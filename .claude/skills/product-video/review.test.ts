@@ -79,10 +79,12 @@ describe('marker CRUD and formatting', () => {
 	})
 })
 
+const hasFfmpeg = Boolean(Bun.which('ffmpeg'))
+
 describe('review HTTP server, Range streaming and live marker persistence', () => {
-	test('serves video with HTTP 206 Range requests, persists markers and annotates frames', async () => {
+	test('serves video with HTTP 206 Range requests, blocks traversal and persists markers', async () => {
 		const video = join(scratch, 'sample.mp4')
-		await $`ffmpeg -v error -y -f lavfi -i color=c=0x223344:s=640x360:d=2:r=30 -c:v libx264 -pix_fmt yuv420p ${video}`
+		await writeFile(video, Buffer.alloc(4096, 0x42))
 		const markersPath = join(scratch, 'sample.markers.json')
 
 		const srv = await startReviewServer({
@@ -102,7 +104,7 @@ describe('review HTTP server, Range streaming and live marker persistence', () =
 
 			const rangeRes = await fetch(`${srv.url}/media/video`, { headers: { range: 'bytes=0-255' } })
 			expect(rangeRes.status).toBe(206)
-			expect(rangeRes.headers.get('content-range')).toMatch(/^bytes 0-255\/\d+$/)
+			expect(rangeRes.headers.get('content-range')).toBe('bytes 0-255/4096')
 			expect((await rangeRes.arrayBuffer()).byteLength).toBe(256)
 
 			const badRes = await fetch(`${srv.url}/skill/%2e%2e/%2e%2e/etc/passwd`)
@@ -119,22 +121,34 @@ describe('review HTTP server, Range streaming and live marker persistence', () =
 			expect(created.marker.id).toBe('m-1')
 			expect(existsSync(markersPath)).toBe(true)
 
-			// Verify frame annotation & crop generation on a real frame
-			const rawFrame = join(scratch, 'raw.png')
-			const outFrame = join(scratch, 'ann.png')
-			const outCrop = join(scratch, 'crop.png')
-			await $`ffmpeg -v error -y -ss 0.75 -i ${video} -frames:v 1 ${rawFrame}`
-			const store = await readMarkers(markersPath)
-			await annotateMarkerFrame(rawFrame, outFrame, outCrop, store.markers[0], 0, { width: 640, height: 360 }, false)
-			expect(existsSync(outFrame)).toBe(true)
-			expect(existsSync(outCrop)).toBe(true)
+			const patchRes = await fetch(`${srv.url}/api/markers/m-1`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ note: 'Updated via HTTP' })
+			})
+			expect(patchRes.status).toBe(200)
+			expect((await readMarkers(markersPath)).markers[0]?.note).toBe('Updated via HTTP')
 
-			// Remove via API and confirm disk store is cleared
 			const delRes = await fetch(`${srv.url}/api/markers/m-1`, { method: 'DELETE' })
 			expect(delRes.status).toBe(200)
 			expect((await readMarkers(markersPath)).markers).toEqual([])
 		} finally {
 			srv.stop()
 		}
+	})
+
+	// Matches factory's evidence.test.ts: CI ubuntu-latest does not install ffmpeg.
+	test.skipIf(!hasFfmpeg)('annotates marker frames and zoomed crops with ffmpeg', async () => {
+		const video = join(scratch, 'annotated.mp4')
+		await $`ffmpeg -v error -y -f lavfi -i color=c=0x223344:s=640x360:d=2:r=30 -c:v libx264 -pix_fmt yuv420p ${video}`
+		const rawFrame = join(scratch, 'raw.png')
+		const outFrame = join(scratch, 'ann.png')
+		const outCrop = join(scratch, 'crop.png')
+		await $`ffmpeg -v error -y -ss 0.75 -i ${video} -frames:v 1 ${rawFrame}`
+		const markersPath = join(scratch, 'annotated.markers.json')
+		const { marker } = await addMarker(markersPath, { t: 0.75, x: 0.5, y: 0.4, note: 'Fix title weight' }, { width: 640, height: 360, fps: 30, duration: 2 })
+		await annotateMarkerFrame(rawFrame, outFrame, outCrop, marker, 0, { width: 640, height: 360 }, false)
+		expect(existsSync(outFrame)).toBe(true)
+		expect(existsSync(outCrop)).toBe(true)
 	})
 })
