@@ -6,10 +6,12 @@
 	const { gsap, SplitText, CustomEase } = window
 	gsap.registerPlugin(SplitText, CustomEase)
 
-	// Launch-film easing: arrive fast and settle long so the landing reads; leave accelerating.
+	// Role-based easing: arrive fast and settle long so the landing reads; leave accelerating;
+	// swap moves cameras/worlds smoothly; snappy gives UI actions crisp weight without cartoon bounce.
 	CustomEase.create('land', 'M0,0 C0.12,0.9 0.25,1 1,1')
 	CustomEase.create('leave', 'M0,0 C0.6,0 0.9,0.35 1,1')
 	CustomEase.create('swap', 'M0,0 C0.7,0 0.2,1 1,1')
+	CustomEase.create('snappy', 'M0,0 C0.2,0.8 0.2,1 1,1')
 
 	// Seeks a clip and waits until that frame is on screen. The target sits 1 ms inside the
 	// frame: a time exactly on a frame boundary rounds either way, which shows one frame twice
@@ -29,19 +31,24 @@
 			video.currentTime = target
 		})
 
+	const resolveEl = (target) => (typeof target === 'string' ? document.querySelector(target) : target)
+
 	const Film = {
 		/**
 		 * Starts the film. `duration` in seconds; a narrated film can leave it out and use
 		 * `Film.scenes()`. `music` is a path relative to the HTML file, `musicGain` in dB;
 		 * `effectsGain` moves every sound effect at once against the music.
+		 * Optional `bpm` and `beatOffset` set a drift-free beat grid when no `.beats.json` exists.
 		 * Build the timeline inside `build(film)`; it runs after fonts and images load.
 		 */
-		create({ duration, music, musicGain = -6, narrationGain = 0, effectsGain = 0, build }) {
+		create({ duration, music, musicGain = -6, narrationGain = 0, effectsGain = 0, bpm, beatOffset = 0, build }) {
 			const tl = gsap.timeline({ paused: true })
 			const film = {
 				tl,
 				cues: [],
+				sections: [],
 				audio: { music, musicGain, narrationGain, effectsGain, dips: [] },
+				beats: window.BEATS ?? (bpm ? { bpm, interval: 60 / bpm, phase: beatOffset, usable: true, beats: [], bars: [] } : null),
 				duration: duration ?? Film.scenes().total,
 				ready: false,
 				/**
@@ -60,6 +67,18 @@
 				 */
 				dip(from, to, gain = -24) {
 					film.audio.dips.push({ from, to, gain })
+				},
+				/** Returns the exact time of beat `n` (0-based), from measured beats or `bpm`, with zero drift. */
+				beat(n) {
+					if (film.beats?.beats?.[n] !== undefined) return film.beats.beats[n]
+					const iv = film.beats?.interval ?? 0.5
+					const ph = film.beats?.phase ?? 0
+					return Math.round((ph + n * iv) * 1000) / 1000
+				},
+				/** Returns the exact time of 4-beat bar `n` (0-based), for layout and scene changes. */
+				bar(n) {
+					if (film.beats?.bars?.[n] !== undefined) return film.beats.bars[n]
+					return film.beat(n * 4)
 				},
 				/** `clips: false` leaves the videos where they are, for a pass that only reads the layout. */
 				async seek(t, { clips = true } = {}) {
@@ -119,7 +138,7 @@
 		 * so captions and cues follow the clip's marks (`live` prints them) instead of guesses.
 		 */
 		clipAt(video, clipTime) {
-			const el = typeof video === 'string' ? document.querySelector(video) : video
+			const el = resolveEl(video)
 			const { start, from = 0, rate = 1 } = el.dataset
 			return Number(start) + (clipTime - Number(from)) / Number(rate)
 		},
@@ -129,6 +148,11 @@
 			tl.set(el, { autoAlpha: 0 }, 0)
 			tl.set(el, { autoAlpha: 1 }, from)
 			if (to !== undefined) tl.set(el, { autoAlpha: 0 }, to)
+			const node = resolveEl(el)
+			if (window.film?.sections && node) {
+				const id = node.id || node.dataset?.scene || node.dataset?.beat || `scene-${window.film.sections.length + 1}`
+				window.film.sections.push({ id, from, to: to ?? null })
+			}
 		},
 
 		/**
@@ -162,6 +186,25 @@
 		},
 
 		/**
+		 * Shrinks `el`'s font size in steps until it fits within `maxWidth` and `maxLines`,
+		 * never below `minSize`. Call at the top of `build()` before measuring or splitting text.
+		 */
+		fitText(el, { maxWidth, maxLines = 2, minSize = 28, step = 2 } = {}) {
+			const node = resolveEl(el)
+			if (!node) return minSize
+			const limitW = maxWidth ?? node.parentElement?.clientWidth ?? innerWidth * 0.85
+			let size = Number.parseFloat(getComputedStyle(node).fontSize) || 64
+			while (size > minSize) {
+				const lineHeight = Number.parseFloat(getComputedStyle(node).lineHeight) || size * 1.15
+				const lines = Math.round(node.scrollHeight / lineHeight)
+				if (node.scrollWidth <= limitW + 1 && lines <= maxLines) break
+				size = Math.max(minSize, size - step)
+				node.style.fontSize = `${size}px`
+			}
+			return size
+		},
+
+		/**
 		 * Kinetic headline: words rise through a mask with a stagger, and leave upward at `out`.
 		 * Returns the words; `words.gone` is the film time the last word has left. A single word
 		 * swapping in place may start the next at `gone - 0.05` (a slot roll, no empty frame);
@@ -181,13 +224,57 @@
 		},
 
 		/** Supporting elements arrive: lift, sharpen and fade in with a stagger. */
-		rise(tl, els, at, { stagger = 0.08, y = 40, blur = 10 } = {}) {
-			tl.from(els, { y, autoAlpha: 0, filter: `blur(${blur}px)`, duration: 0.8, ease: 'land', stagger }, at)
+		rise(tl, els, at, { stagger = 0.08, y = 32, blur = 6, dur = 0.65 } = {}) {
+			const fromVars = { y, autoAlpha: 0, duration: dur, ease: 'land', stagger }
+			if (blur > 0) fromVars.filter = `blur(${blur}px)`
+			tl.from(els, fromVars, at)
 		},
 
 		/** Elements leave accelerating, so the next composition can arrive. */
-		leave(tl, els, at, { y = -30, blur = 8 } = {}) {
-			tl.to(els, { y, autoAlpha: 0, filter: `blur(${blur}px)`, duration: 0.35, ease: 'leave' }, at)
+		leave(tl, els, at, { y = -24, blur = 6, dur = 0.32 } = {}) {
+			const toVars = { y, autoAlpha: 0, duration: dur, ease: 'leave' }
+			if (blur > 0) toVars.filter = `blur(${blur}px)`
+			tl.to(els, toVars, at)
+		},
+
+		/** Crisp editorial clip-path reveal (`dir`: 'up' | 'down' | 'left' | 'right' | 'center'). */
+		reveal(tl, el, at, { dir = 'up', dur = 0.6, ease = 'land', y = 0 } = {}) {
+			const clips = {
+				up: 'inset(100% 0% 0% 0%)',
+				down: 'inset(0% 0% 100% 0%)',
+				left: 'inset(0% 0% 0% 100%)',
+				right: 'inset(0% 100% 0% 0%)',
+				center: 'inset(50% 0% 50% 0%)'
+			}
+			const start = { clipPath: clips[dir] ?? clips.up, ...(y ? { y } : {}) }
+			const end = { clipPath: 'inset(0% 0% 0% 0%)', ...(y ? { y: 0 } : {}), duration: dur, ease }
+			tl.fromTo(el, start, end, at)
+		},
+
+		/**
+		 * Circular iris reveal from a point (e.g. a clicked button or cursor), opening the next
+		 * world out of the interaction itself.
+		 */
+		iris(tl, el, at, { x = '50%', y = '50%', dur = 0.55, ease = 'swap' } = {}) {
+			const px = typeof x === 'number' ? `${x}px` : x
+			const py = typeof y === 'number' ? `${y}px` : y
+			tl.fromTo(el, { clipPath: `circle(0% at ${px} ${py})` }, { clipPath: `circle(150% at ${px} ${py})`, duration: dur, ease }, at)
+		},
+
+		/** Colour flood: shifts the background (and optionally text) cleanly between light/dark/brand registers. */
+		flood(tl, el, at, { color, textColor, dur = 0.45, ease = 'swap' } = {}) {
+			const vars = { duration: dur, ease }
+			if (color) vars.backgroundColor = color
+			if (textColor) vars.color = textColor
+			tl.to(el, vars, at)
+		},
+
+		/** Optical blur-swap on one stage: outgoing clears before incoming sharpens, preventing overlap. */
+		blurSwap(tl, outEl, inEl, at, { dur = 0.34, blur = 8 } = {}) {
+			const half = dur / 2
+			tl.set(inEl, { autoAlpha: 0 }, 0)
+			tl.to(outEl, { autoAlpha: 0, filter: `blur(${blur}px)`, duration: half, ease: 'leave' }, at)
+			tl.fromTo(inEl, { autoAlpha: 0, filter: `blur(${blur}px)` }, { autoAlpha: 1, filter: 'blur(0px)', duration: half, ease: 'land', immediateRender: false }, at + half)
 		},
 
 		/**
@@ -200,19 +287,19 @@
 		},
 
 		/**
-		 * A slow push so a held graphic (type, a number, an end card) never freezes. Never on
-		 * product footage, a screenshot or a camera that focuses: they hold still between moves.
+		 * A slow push for a held graphic or end card when subtle motion is wanted. Never on
+		 * product footage, a screenshot, a camera that focuses, or a title while it is being read.
 		 */
-		drift(tl, el, from, to, { scale = 1.04, x, y } = {}) {
+		drift(tl, el, from, to, { scale = 1.03, x, y } = {}) {
 			// Only the properties asked for, so an exit tween on x or y can share the element.
 			const start = { scale: 1, ...(x === undefined ? {} : { x: 0 }), ...(y === undefined ? {} : { y: 0 }) }
 			const end = { scale, ...(x === undefined ? {} : { x }), ...(y === undefined ? {} : { y }) }
 			tl.fromTo(el, start, { ...end, duration: to - from, ease: 'none' }, from)
 		},
 
-		/** A product surface swings in from a 3D tilt and lands flat; give its parent a perspective. */
-		tilt(tl, el, at, { rotateX = 24, rotateY = -14, y = 120, dur = 1.2 } = {}) {
-			tl.from(el, { rotateX, rotateY, y, scale: 0.86, autoAlpha: 0, duration: dur, ease: 'land' }, at)
+		/** A product surface swings in from a 3D tilt and lands flat; prefer crisp flat rises for UI readability. */
+		tilt(tl, el, at, { rotateX = 18, rotateY = -10, y = 90, dur = 1.0 } = {}) {
+			tl.from(el, { rotateX, rotateY, y, scale: 0.9, autoAlpha: 0, duration: dur, ease: 'land' }, at)
 		},
 
 		/**
@@ -225,19 +312,20 @@
 		 * stops at the clip's edges (or its own), so the region may sit off-centre near an edge, and
 		 * never enlarges a clip past its recorded pixels: it caps the zoom there and warns.
 		 * `Film.focus(tl, camera, null, at)` zooms back out; focus again to pan to the next action.
-		 * Returns the region's box in the frame once the move ends, to place a callout beside it.
+		 * Returns the region's box in the frame once the move ends, to pass straight into `Film.callout`.
 		 */
-		focus(tl, camera, target, at, { fill = 0.6, scale, dur = 1, ease = 'swap' } = {}) {
+		focus(tl, camera, target, at, { fill = 0.6, scale, dur = 0.85, ease = 'swap' } = {}) {
+			const cam = resolveEl(camera)
 			if (!target) {
-				tl.to(camera, { transformOrigin: '0 0', scale: 1, x: 0, y: 0, duration: dur, ease }, at)
+				tl.to(cam, { transformOrigin: '0 0', scale: 1, x: 0, y: 0, duration: dur, ease }, at)
 				return
 			}
-			const frame = camera.offsetParent
+			const frame = cam.offsetParent ?? document.body
 			// Layout offsets, not rendered boxes, so tweens already on the timeline do not skew them.
 			const offset = (el) => {
 				let x = 0
 				let y = 0
-				for (let node = el; node && node !== camera; node = node.offsetParent) {
+				for (let node = el; node && node !== cam; node = node.offsetParent) {
 					x += node.offsetLeft
 					y += node.offsetTop
 				}
@@ -245,11 +333,11 @@
 			}
 
 			let region
-			let bounds = { x: 0, y: 0, width: camera.offsetWidth, height: camera.offsetHeight }
+			let bounds = { x: 0, y: 0, width: cam.offsetWidth, height: cam.offsetHeight }
 			let limit = Number.POSITIVE_INFINITY
 			let source
 			if (Array.isArray(target)) {
-				const media = typeof target[0] === 'string' ? document.querySelector(target[0]) : target[0]
+				const media = resolveEl(target[0])
 				const shown = Film.contentBox(media)
 				const origin = offset(media)
 				const box = typeof target[1] === 'string' ? Film.clipMark(media, target[1]).region : target[1]
@@ -260,7 +348,8 @@
 				limit = 1 / shown.ratio
 				source = media.getAttribute('src')
 			} else {
-				region = { ...offset(target), width: target.offsetWidth, height: target.offsetHeight }
+				const el = resolveEl(target)
+				region = { ...offset(el), width: el.offsetWidth, height: el.offsetHeight }
 			}
 
 			let zoom = scale ?? Math.min((frame.clientWidth * fill) / region.width, (frame.clientHeight * fill) / region.height)
@@ -276,15 +365,81 @@
 				const b = -origin - start * zoom
 				return Math.min(Math.max(a, b), Math.max(Math.min(a, b), wanted))
 			}
-			const x = place(frame.clientWidth, camera.offsetLeft, bounds.x, bounds.width, region.x + region.width / 2)
-			const y = place(frame.clientHeight, camera.offsetTop, bounds.y, bounds.height, region.y + region.height / 2)
-			tl.to(camera, { transformOrigin: '0 0', scale: zoom, x, y, duration: dur, ease }, at)
+			const x = place(frame.clientWidth, cam.offsetLeft, bounds.x, bounds.width, region.x + region.width / 2)
+			const y = place(frame.clientHeight, cam.offsetTop, bounds.y, bounds.height, region.y + region.height / 2)
+			tl.to(cam, { transformOrigin: '0 0', scale: zoom, x, y, duration: dur, ease }, at)
 			// Where the region lands in the frame once the move ends: put a callout beside it.
 			return {
-				x: camera.offsetLeft + x + region.x * zoom,
-				y: camera.offsetTop + y + region.y * zoom,
+				x: cam.offsetLeft + x + region.x * zoom,
+				y: cam.offsetTop + y + region.y * zoom,
 				width: region.width * zoom,
 				height: region.height * zoom
+			}
+		},
+
+		/**
+		 * Places a screen-size callout cleanly BESIDE `targetBox` (the rect returned by `Film.focus`
+		 * or `getBoundingClientRect`), picking the side with the most room inside the frame so it
+		 * never covers the target or clips off-screen. Keep the callout element outside the camera.
+		 */
+		callout(tl, el, targetBox, at, { side = 'auto', gap = 24, margin = 48, out, dur = 0.45 } = {}) {
+			const node = resolveEl(el)
+			if (!node || !targetBox) return
+			const w = node.offsetWidth
+			const h = node.offsetHeight
+			const fw = innerWidth
+			const fh = innerHeight
+			const space = {
+				bottom: fh - margin - (targetBox.y + targetBox.height + gap),
+				top: targetBox.y - gap - margin,
+				right: fw - margin - (targetBox.x + targetBox.width + gap),
+				left: targetBox.x - gap - margin
+			}
+			let pick = side
+			if (pick === 'auto') {
+				const order = ['bottom', 'top', 'right', 'left']
+				pick = order.find((s) => (s === 'bottom' || s === 'top' ? space[s] >= h : space[s] >= w)) ?? order.sort((a, b) => space[b] - space[a])[0]
+			}
+			const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+			let x = clamp(targetBox.x + (targetBox.width - w) / 2, margin, fw - margin - w)
+			let y = clamp(targetBox.y + (targetBox.height - h) / 2, margin, fh - margin - h)
+			let enterY = 16
+			if (pick === 'bottom') {
+				y = clamp(targetBox.y + targetBox.height + gap, margin, fh - margin - h)
+				enterY = 16
+			} else if (pick === 'top') {
+				y = clamp(targetBox.y - gap - h, margin, fh - margin - h)
+				enterY = -16
+			} else if (pick === 'right') {
+				x = clamp(targetBox.x + targetBox.width + gap, margin, fw - margin - w)
+				enterY = 0
+			} else if (pick === 'left') {
+				x = clamp(targetBox.x - gap - w, margin, fw - margin - w)
+				enterY = 0
+			}
+			tl.set(node, { position: 'absolute', left: 0, top: 0, x, y, autoAlpha: 0 }, 0)
+			tl.fromTo(node, { y: y + enterY, autoAlpha: 0 }, { y, autoAlpha: 1, duration: dur, ease: 'land', immediateRender: false }, at)
+			if (out !== undefined) {
+				tl.to(node, { y: y - enterY * 0.5, autoAlpha: 0, duration: 0.25, ease: 'leave' }, out)
+			}
+		},
+
+		/**
+		 * Timed captions in one container: `cues` is `[{ start, end, text }]`, shown one group at a
+		 * time with a clean scrim and a hard kill at `end` so captions never collide or linger.
+		 */
+		captions(tl, cues, container) {
+			const host = resolveEl(container)
+			if (!host) return
+			for (const cue of cues) {
+				const line = document.createElement('div')
+				line.className = 'caption-line'
+				line.textContent = cue.text
+				host.appendChild(line)
+				tl.set(line, { autoAlpha: 0 }, 0)
+				tl.fromTo(line, { y: 12, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.16, ease: 'snappy', immediateRender: false }, cue.start)
+				tl.to(line, { autoAlpha: 0, duration: 0.12, ease: 'power2.in' }, Math.max(cue.start + 0.16, cue.end - 0.12))
+				tl.set(line, { autoAlpha: 0 }, cue.end)
 			}
 		},
 
@@ -311,7 +466,7 @@
 		 * `video.dataset.until = mark.clipTime + 0.6`: the clip holds that frame.
 		 */
 		clipMark(video, name) {
-			const el = typeof video === 'string' ? document.querySelector(video) : video
+			const el = resolveEl(video)
 			const src = el.getAttribute('src')
 			const marks = window.CLIPS?.[src]?.marks ?? []
 			const mark = marks.find((entry) => entry.name === name)
@@ -342,18 +497,20 @@
 
 		/** Swaps the text of `el` at `at` with a quick pop, e.g. a status changing state. */
 		swap(tl, el, at, text) {
-			const before = el.textContent
-			tl.to(el, { scale: 0.6, autoAlpha: 0, duration: 0.15, ease: 'leave' }, at)
-			tl.set(el, { textContent: text }, at + 0.15)
-			tl.fromTo(el, { scale: 0.6, autoAlpha: 0 }, { scale: 1, autoAlpha: 1, duration: 0.35, ease: 'back.out(2)', immediateRender: false }, at + 0.15)
+			const node = resolveEl(el)
+			const before = node.textContent
+			tl.to(node, { scale: 0.72, autoAlpha: 0, duration: 0.14, ease: 'leave' }, at)
+			tl.set(node, { textContent: text }, at + 0.14)
+			tl.fromTo(node, { scale: 0.72, autoAlpha: 0 }, { scale: 1, autoAlpha: 1, duration: 0.3, ease: 'snappy', immediateRender: false }, at + 0.14)
 			return before
 		},
 
 		/** Counts `el` from `from` to `to` with `decimals` places (8.4: `decimals: 1`); shows `from` until then. */
-		counter(tl, el, at, { from = 0, to, dur = 1.2, decimals = 0 } = {}) {
+		counter(tl, el, at, { from = 0, to, dur = 1.1, decimals = 0 } = {}) {
+			const node = resolveEl(el)
 			const value = { n: from }
 			const show = () => {
-				el.textContent = value.n.toFixed(decimals)
+				node.textContent = value.n.toFixed(decimals)
 			}
 			show()
 			tl.to(value, { n: to, duration: dur, ease: 'land', onUpdate: show }, at)
@@ -365,15 +522,65 @@
 		 * Clicks pulse the cursor and its `.ripple`.
 		 */
 		cursor(tl, cursor, points) {
-			tl.set(cursor, { x: points[0].x, y: points[0].y }, 0)
+			const node = resolveEl(cursor)
+			tl.set(node, { x: points[0].x, y: points[0].y }, 0)
 			for (const point of points.slice(1)) {
-				const glide = point.dur ?? 0.7
-				tl.to(cursor, { x: point.x, y: point.y, duration: glide, ease: 'swap' }, point.at - glide)
+				const glide = point.dur ?? 0.65
+				tl.to(node, { x: point.x, y: point.y, duration: glide, ease: 'swap' }, point.at - glide)
 				if (!point.click) continue
-				tl.to(cursor, { scale: 0.82, duration: 0.08, yoyo: true, repeat: 1, ease: 'power2.out' }, point.at)
-				const ripple = cursor.querySelector('.ripple')
-				if (ripple) tl.fromTo(ripple, { scale: 0.2, autoAlpha: 0.6 }, { scale: 2.4, autoAlpha: 0, duration: 0.5, ease: 'power2.out' }, point.at)
+				tl.to(node, { scale: 0.82, duration: 0.08, yoyo: true, repeat: 1, ease: 'power2.out' }, point.at)
+				const ripple = node.querySelector('.ripple')
+				if (ripple) tl.fromTo(ripple, { scale: 0.2, autoAlpha: 0.55 }, { scale: 2.2, autoAlpha: 0, duration: 0.45, ease: 'power2.out' }, point.at)
 			}
+		},
+
+		/**
+		 * Returns `{ eligible, spans, cuts }` for static-frame deduplication during rendering.
+		 * Any frame outside `spans` and not crossing a `cut` is byte-identical to its predecessor,
+		 * so the renderer can reuse the previous JPEG directly without capturing Chrome again.
+		 */
+		activeSpans() {
+			const film = window.film
+			if (!film) return { eligible: false, spans: [], cuts: [] }
+			// Canvas, iframe or non-GSAP CSS animations can change pixels outside GSAP's timeline.
+			if (document.querySelector('canvas, iframe')) return { eligible: false, spans: [], cuts: [] }
+			if (document.getAnimations().length > 0) return { eligible: false, spans: [], cuts: [] }
+
+			const spans = []
+			const cuts = [0]
+			let hasCall = false
+			const walk = (tl, offset) => {
+				if (typeof tl.vars?.onUpdate === 'function') {
+					const dur = tl.totalDuration()
+					if (dur > 0) spans.push([offset, offset + dur])
+				}
+				for (const child of tl.getChildren(false, true, true)) {
+					const start = offset + child.startTime()
+					const dur = child.totalDuration()
+					if (typeof child.getChildren === 'function') {
+						if (dur > child.duration() + 1e-6) spans.push([start, start + dur])
+						walk(child, start)
+					} else if (dur <= 1e-6) {
+						if (typeof child.vars?.onComplete === 'function' || typeof child.vars?.onReverseComplete === 'function') hasCall = true
+						cuts.push(start)
+					} else {
+						spans.push([start, start + dur])
+					}
+				}
+			}
+			walk(film.tl, 0)
+			if (hasCall) return { eligible: false, spans: [], cuts: [] }
+
+			// Any playing <video data-start> changes pixels from `start` until `until` or video end.
+			for (const video of document.querySelectorAll('video[data-start]')) {
+				const start = Number(video.dataset.start ?? 0)
+				const from = Number(video.dataset.from ?? 0)
+				const rate = Number(video.dataset.rate ?? 1)
+				const until = Math.min(Number(video.dataset.until ?? Infinity), video.duration || Infinity)
+				const end = Number.isFinite(until) && rate > 0 ? start + Math.max(0, (until - from) / rate) : film.duration
+				spans.push([Math.max(0, start), Math.min(film.duration, end)])
+			}
+			return { eligible: true, spans, cuts }
 		}
 	}
 

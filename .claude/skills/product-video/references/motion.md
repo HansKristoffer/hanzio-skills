@@ -1,120 +1,124 @@
 # Motion
 
-How to build a composition that reads as a professionally edited launch film rather than a slideshow. The grammar is adapted from [motion-video-kit](https://github.com/echris6/motion-video-kit) (MIT), which distilled it from 28 professional SaaS launch films.
+How to build a composition that reads like a modern, clear, professionally edited product film rather than a slideshow or generic AI promo.
+
+## Clarity and story spine
+
+Before choosing animations, lock the video's **story spine** in `brief.md`:
+
+- **One viewer, one task, one piece of real data.** Carry the exact same real item (one PR, one invoice, one customer question, one metric) from the opening hook through the product demo to the payoff. Switching examples mid-video forces the viewer to re-learn the context and kills comprehension.
+- **One idea per beat.** Every beat answers one question: what is the problem, what action happens, what changes as a result, or what should the viewer do next.
+- **Short, plain copy that fits real reading speed.** Keep headlines to 3-6 words per line (max 2 lines) and callouts/captions to <= 12 words. Hold every readable block for at least `0.5s + 0.3s * words` (`lint` flags blocks shown too briefly to read). Never write hype filler ("unlock", "supercharge", "revolutionize", "elevate", "seamless", "next-gen").
+- **Design tokens as numbers, not adjectives.** Pick exact surface, ink, muted text and one accent hex, exact display/body fonts, exact radii, and one layout rhythm. Keep surfaces warm or crisp neutral (warm paper `#f6f5f0`, clean white, or deep graphite `#0f1012`) with real hairlines and strong WCAG contrast (`>= 4.5:1` body, `>= 3.0:1` display).
+
+## Banned AI-slop defaults
+
+Avoid these patterns unless the product's own brand explicitly uses them:
+
+- Giant drifting purple/pink/blue radial blobs behind every scene (they look synthetic and force software rendering to repaint full-screen gradients every frame).
+- Purple-to-magenta gradient headlines (`background-clip: text`) and neon glow drop-shadows.
+- 3D-tilted product windows (`Film.tilt`) floating in void space. Present product UI crisp and flat (`0deg`) so text stays razor-sharp and readable.
+- Generic "heading above 3 identical feature cards" rows. Show a concrete before/after, a real state change, or one focused close-up instead.
+- Creeping scale drift on titles while viewers are reading them, or on product UI/footage.
+- Floating callout pills parked on top of the UI rows they describe. Use `Film.callout` to place callouts cleanly beside the focused element.
 
 ## The render contract
 
-`video.ts render` loads the HTML, injects GSAP (with SplitText and CustomEase) and `film.js`, and calls `film.seek(t)` for every frame at 60 fps. Every visual state must therefore be a pure function of time:
+`video.ts render` loads the HTML, injects GSAP (with SplitText and CustomEase), `film.js`, `lint.js`, timing, clip marks and `.beats.json`, and calls `film.seek(t)` for every frame. Every visual state must be a pure function of time:
 
 - Put every motion on `film.tl`, the paused master timeline, inside `build(film)`.
-- Never use `setTimeout`, `setInterval`, `requestAnimationFrame`, `Date.now()`, CSS transitions or `Math.random()` without a fixed seed. A CSS animation is tolerated (seek pauses it at the film time) but GSAP is better.
-- Never let two tweens drive the same property of the same element at the same time; they cancel each other. End a drift where the exit begins, or wrap the element: camera > push > subject, one transform per wrapper.
-- Measure layout (`offsetLeft`, `getBoundingClientRect`) at the top of `build`, before any `from()` tween moves things.
-- Build soft colour fields from `radial-gradient`, as the templates do. A large `filter: blur()` or a `backdrop-filter` is redrawn on every frame and makes each one several times slower to render; `lint` names the element.
-- Mark a product mock built in HTML with `data-lint="ui"`: its interface-sized text is exempt from the 28 px rule that `lint` applies to everything else.
-- A `<video data-start="3.2" src="assets/clip.mp4">` plays from 3.2 s on the film clock, seeked frame by frame. Use it for a recorded live walkthrough (`<part>/video.mp4`) inside a browser or device frame.
-- Size comes from `<meta name="film-size" content="1920x1080">`. Use `1080x1920` for vertical social cuts and `1080x1080` for square.
+- Never use `setTimeout`, `setInterval`, `requestAnimationFrame`, `Date.now()`, CSS transitions or unseeded `Math.random()`. Avoid CSS animations too; GSAP keeps the timeline deterministic and enables static-frame reuse during rendering.
+- Never let two tweens drive the same property of the same element at the same time; they cancel each other. Wrap the element (camera > stage > subject) so each wrapper owns one transform.
+- Measure layout (`offsetLeft`, `getBoundingClientRect`) and call `Film.fitText` at the top of `build(film)`, before any `from()` tween moves elements.
+- Avoid large `filter: blur()` and `backdrop-filter` across moving elements; they repaint every pixel on every frame and slow renders down. `lint` reports heavy filters.
+- Mark HTML product mocks with `data-lint="ui"` so interface-sized labels are exempt from the 28 px title rule. Mark intentional long holds (over 2.5 s) with `data-hold`.
+- `<video data-start="3.2" src="assets/clip.mp4">` plays from 3.2 s on the film clock, seeked frame by frame.
+- Size comes from `<meta name="film-size" content="1920x1080">`. Use `1080x1920` for vertical 9:16 social cuts (or `init <slug> --vertical`) and `1080x1080` for square.
+
+## Vertical 9:16 safe zones
+
+On `1080x1920` vertical videos (TikTok, Instagram Reels, YouTube Shorts), platform chrome covers the top, bottom and right edge. Keep all titles, captions, UI focus regions and CTAs inside the safe inner frame:
+
+- Top margin: at least 10 % (192 px)
+- Bottom margin: at least 22 % (422 px)
+- Left margin: at least 5 % (54 px)
+- Right margin: at least 14 % (151 px)
+
+Both `lint` and `stills --safe tiktok|reels|shorts` check and draw these danger zones automatically (portrait compositions run safe-zone lint by default).
 
 ## Real product footage
 
 A recorded clip plays inside a composition on the film clock, frame-exact:
 
 1. Write a silent part, for example `clip-agents.json` with `[{ "id": "agents", "dur": 9 }]`, and run `narrate` on it (no key needed for silent parts).
-2. Record it with a walkthrough script (`references/walkthrough.md`): reach the start state before `record()`, then do the action inside `rec.scene`. Pass `record({ cursor: false })` when nothing is clicked. Start with the subject just out of view when the product animates on arrival, so the animation happens on camera.
-3. `bun $SKILL/video.ts walk clip-agents.walk.mjs` records the clip and prints every `rec.mark` and click with its time in the clip and a `crop=W:H:X:Y` for the marked element, and writes them to `clip-agents/video.marks.json`. Recordings are 2x density (3840x2160) at 60 fps, so a crop can be enlarged about 2x in the film and stay sharp; crops are in those video pixels. Mark the region you will crop to (the widget, the panel) as well as the events. Crop with `bun $SKILL/video.ts crop clip-agents.json <mark> assets/clip-agents.mp4 --pad 8`, or with an explicit `W:H:X:Y` in video pixels, and look at the preview frame it writes for anything outside the subject at its edges. The crop gets `assets/clip-agents.marks.json` beside it, with every mark moved into its pixels.
-4. Play it in a frame: `<video src="assets/clip-agents.mp4" data-start="13.3" data-from="1.15" data-rate="0.85" data-until="9.4" muted></video>`. `data-start` is the film time it begins, `data-from` the clip's in-point, `data-rate` its speed, and `data-until` the clip time it holds on, so the beat ends on its payoff instead of whatever the recording did next.
-5. Time and aim the beat from the marks, never by hand. `Film.clipMark('#agents video', 'click text=Send').t` is the film time of that click, and `.clipTime` the clip's own (`video.dataset.until = mark.clipTime + 0.5` holds the clip on a payoff that is on screen only briefly, such as a toast); `Film.clipAt('#agents video', 5.0)` the film time the clip reaches 5.0 s. Put the caption, the cue and the camera move there, and aim the camera at the mark itself (below).
-
-Scrolls and pointer glides in a recording are captured frame by frame at 60 fps, so they play smoothly. The page's own animations (a dialog opening, a toast) are captured at 10-30 fps; show fast animation in a composition instead.
+2. Record it with a walkthrough script (`references/walkthrough.md`): reach the start state before `record()`, then perform the action inside `rec.scene`. Pass `record({ cursor: false })` when nothing is clicked.
+3. `bun $SKILL/video.ts walk clip-agents.walk.mjs` records the clip at 2x density (3840x2160, 60 fps) and writes `clip-agents/video.marks.json` with timestamps and `crop=W:H:X:Y` boxes. Crop with `bun $SKILL/video.ts crop clip-agents.json <mark> assets/clip-agents.mp4 --pad 8`, inspect the `.preview.png`, and keep the shifted `assets/clip-agents.marks.json` beside it.
+4. Play it in a crisp flat frame: `<video src="assets/clip-agents.mp4" data-start="13.3" data-from="1.15" data-rate="0.85" data-until="9.4" muted></video>`.
+5. Time and aim beats from marks, never by hand: `Film.clipMark('#agents video', 'click text=Send').t` gives the exact film time, `.clipTime` gives the clip time (`video.dataset.until = mark.clipTime + 0.5` holds on the payoff), and `Film.clipAt('#agents video', 5.0)` maps any clip timestamp onto the film clock.
 
 ## The camera on product footage
 
-The viewer reads the product, so the camera behaves like a careful editor's, not a screensaver:
+The viewer reads the product, so the camera behaves like a calm editor:
 
-- **Still, move, still.** Between deliberate moves the camera does not move at all: no drift, no slow push, no creeping zoom on footage, a screenshot or a window the camera focuses. A slow scale change on screen text shimmers and reads as lag. Life in a product shot comes from the product: the pointer, values changing, a result landing.
-- **A zoom is an event with a reason.** Zoom in when the detail the narration or caption names is too small to read at full view, or to point at the payoff. Not on every beat, and never into a region where nothing happens.
-- **Aim at the action, from the marks.** `Film.focus(tl, camera, ['#clip video', 'click text=Apply changes'], at, { scale: 1.8 })` frames the click with the pointer in the middle; a mark with a selector frames that element. Never guess pixel offsets. The camera stops at the clip's edges, so an action near an edge sits off-centre but whole, pointer included.
-- **Timing.** Start the zoom about 0.6-0.9 s before the click so it lands (1 s, `swap` ease) just before the pointer presses; hold through the result; pan to the next action with another `Film.focus`; zoom out with `Film.focus(tl, camera, null, at)` when the viewer needs the whole screen again. Keep the camera still while text is being read.
-- **How far.** 1.5-2.2x is a good close-up for a 2x recording. `Film.focus` never enlarges a clip past its recorded pixels: it caps the zoom and `render` and `stills` print a warning. When a closer shot is needed, record that clip with `walk --scale 3` or crop closer; never accept the warning.
-- **One transform.** The camera wrapper is the only thing that scales footage: no drift or tilt on it or inside it while it focuses, or the region it measured is no longer where it aims.
+- **Still, move, still.** Between deliberate moves the camera holds completely still: no drift, no slow push, no creeping zoom on footage, screenshots or focused UI. Slow scaling on screen text shimmers and reads as blur.
+- **A zoom needs a reason.** Zoom in when a detail is too small to read at full frame or to spotlight a payoff. Never zoom into an idle region.
+- **Aim from marks.** `Film.focus(tl, camera, ['#clip video', 'click text=Apply changes'], at, { scale: 1.8 })` frames the click cleanly inside the clip bounds and returns the landed screen box to pass straight into `Film.callout`.
+- **Timing.** Start the zoom 0.6-0.9 s before the click (`swap` ease), hold still through the result, pan to the next action with another `Film.focus`, or zoom back out with `Film.focus(tl, camera, null, at)`.
+- **Stay sharp.** Keep close-ups around 1.5-2.2x on a 2x recording. `Film.focus` caps zoom where pixels soften and prints a warning; record with `walk --scale 3` or crop tighter instead of ignoring the warning.
+- **One transform.** Only the camera wrapper scales or pans footage.
 
-## Six rules
+## Six motion rules
 
-1. **The foreground becomes the transition.** A headline, logo or shape scales through the camera, blurred and fading, while the next scene is already in place underneath (`Film.flyThrough`). There is never an empty gap between scenes.
-2. **One persistent actor.** A cursor, card, window or shape keeps its identity across shots. Unrelated reveals in sequence feel like a slideshow, however well each one is animated.
-3. **Density comes from hierarchy.** One primary move (camera or subject), supporting staggers (cards, labels), and fine tertiary detail (a status that changes, a count, a highlight), all overlapping. Do not start and stop the whole frame on every beat.
-4. **Change speed; do not drift at a constant rate.** Fast arrival, a readable landing, an accelerating exit. That is what the `land` and `leave` eases do.
-5. **Hard cuts are fine** when subject, scale or direction match and the motion continues after the cut.
-6. **Show cause and effect.** A click produces a state, a prompt produces a result, a scan produces findings. Every animated action visibly produces something.
+1. **Transitions come from the scene.** Reveal the next view out of the action (`Film.iris` from a click, `Film.reveal` wipe, `Film.flood` register shift, `Film.blurSwap`, or `Film.flyThrough` on a compact mark). Never fade to an empty background between beats.
+2. **One persistent actor.** A cursor, card, window or real record carries continuity across shots so the video feels edited as one film, not unrelated slides.
+3. **Clear visual hierarchy.** One primary subject at a time, supported by tight staggers and fine tertiary state changes (a pill flipping, a counter landing).
+4. **Fast arrival, calm landing, clean exit.** Use `land` to arrive and settle, `snappy` for UI clicks and toggles, `swap` for camera moves and wipes, and `leave` to clear out.
+5. **Hard cuts work** when subject, scale, beat pulse (`film.beat(n)`) or motion direction carries across the cut.
+6. **Every action produces a visible result.** A click produces a state change, a command produces output, a comparison resolves to one clear before/after.
 
-## Composition
+## Composition and lessons from critic rounds
 
-- The lead subject fills 60-85 % of the frame in feature beats. A small card in a big empty field reads as cheap.
-- Vary the composition: wide product, UI close-up (`Film.focus`), typographic impact, card stack, big number, end card. Do not repeat "heading above three cards".
-- One or two reading targets at a time.
-- Frame 0 is a finished composition, not a half-entered word.
-- New text enters only after the outgoing text has cleared. Text never crosses text, and never sits on busy footage without a backing.
-- Keep one wipe direction and one title position through a sequence of similar shots.
-- Use real product imagery wherever the product appears (see `assets.md`). A built mock is for ideas the product cannot show.
-
-## Lessons from critic rounds
-
-These come up in nearly every first cut; build them in from the start.
-
-- **Overlap every handover.** The next beat's subject starts rising while the last one leaves (about 0.3 s of overlap, matching direction: out upward, in from below). A frame that shows only the background reads as a dropout.
-- **Text never crosses text.** The outgoing title leaves 0.3 s before the stage does; the incoming title enters after it. Titles that swap in one place use `Film.headline(..., { out, outDur: 0.15 })`, which returns `words.gone`, the time its last word has left: start a single swapped word at `gone - 0.05` so no frame is empty, and a title of several words or lines at `gone`, or the two splice into one line.
-- **Show the payoff of every claim.** If a beat says an agent opens a PR, the camera ends on the PR. A claim with no visible result reads as filler.
-- **Callouts belong to their subject.** Keep them outside the zooming camera at screen size (at least 32 px), place them beside, never on top of, a ring or highlight on the thing they name, and let them leave just before that subject does. Check the ring's position on a still with the target outlined (`outline: 3px solid red` on the spot).
-- **Zoomed captures fade at the edges.** A full-frame overlay that fades to the background over the outer 7 % stops cropped words from being cut off hard.
-- **Before a camera move into the product, the title makes way.** Text on top of busy UI is unreadable; the title leaves, and the product fills the frame.
-- **Fly through compact things, lift wide text out.** A logo, a mark or a short word can scale through the camera; a full-width headline clips at the frame edges, so it leaves with `Film.leave` (lift and blur) while the next scene rises.
-- **End a clip beat on its payoff.** When a recorded clip finishes its action, cut to the next beat within about 0.5 s, and make sure the crossfade into it has finished before the action starts.
-- **A footage beat moves through the product, not the camera.** Screen footage changes in small regions, so `check` reads it as frozen; that is fine while the pointer or the product moves. Give the beat a zoom onto the action and a payoff, not a drift (see "The camera on product footage").
-- **A claim stays on screen until its proof appears.** "Answers straight away" must still be up when the answer lands. Cut a wait out of a clip with a jump cut: two `<video>` elements of the same clip in one frame, the first playing up to the action, the second from just before the result (`Film.show` switches them). Speed up typing with `data-rate`, not the answer.
-- **A dark logo intro over a living background:** `mix-blend-mode: lighten` on the video drops its flat dark field and keeps the letters, so the end card does not jump to a flat colour.
-- **Check the first and last frames of every video asset.** A logo intro or a recorded clip often starts empty or ends on a dead frame; set `data-from` past the lead-in so the beat opens on something.
-- **Count only what is true on the way.** A counter shows every value it passes: a share or a count of things can count up, a price, a rating or a date cannot ("From 105 DKK" is a false claim for a few frames). Land those with a scale or blur settle instead.
-- **Size for a phone.** On a 1080p frame, anything that must be read is at least 28 px, callouts at least 32 px; the CTA is a 48-60 px pill held at least 1.8 s; a concept label is at least 24 px and not dimmed.
+- **Frame 0 is a finished composition.** Never start on a blank screen or half-entered headline.
+- **Fill 60-85 % of the frame** with the lead subject in feature beats.
+- **Let landed text hold dead still.** Hold titles and UI still for 1-2 s while viewers read them (static holds also render near-instantly via static-frame reuse). Avoid dead empty pauses over 2.5 s.
+- **Text never crosses text.** Clear outgoing text before incoming text enters. `Film.headline(..., { out, outDur: 0.16 })` returns `words.gone`; start the replacement at `words.gone` (or `words.gone - 0.05` for a single-word slot roll).
+- **Use `Film.callout` outside the camera.** Pass the box returned by `Film.focus` into `Film.callout(tl, '#note', box, at, { out })` so the callout renders at crisp screen size (at least 32 px) cleanly beside the target with zero overlap.
+- **Before zooming into UI, clear the headline.** Text over dense product UI is hard to read; let the title leave before the UI takes the frame.
+- **End clip beats on the payoff.** Hold ~0.5 s on the visible result, then cut cleanly. Cut slow waits out with two `<video>` tags switching via `Film.show`.
+- **Count only values that are true on the way.** Counters work for quantities and shares (`142 -> 18`, `94%`); land prices, dates or ratings with `Film.reveal` or `Film.rise` instead of counting through false numbers.
+- **Size for a phone.** On 1920x1080, every readable line is at least 28 px, callouts at least 32 px, and the final CTA pill is 48-60 px held at least 1.8 s. Check `review-phone.png` (360 px tiles) from `stills --review`.
 
 ## Pacing
 
-- About 12-15 compositions in 30 s; beats of 1.4-3.5 s.
-- In graphics beats (type, numbers, cards, the end card) no motionless stretch over 0.6 s; a held graphic gets a slow 3-5 % push (`Film.drift`) plus a tertiary change. `lint` reports these before a render and `check` measures them after. Product footage is the exception: the camera holds still while the product acts.
-- Hold longest on the frames that carry the message: the product doing its job, the number, the CTA.
-- End card: 1.5-2 s readable, gently drifting, music resolving on it.
-- Launch films: 15-45 s, music-led, no narration, every claim on screen. Explainers: as long as the narration needs.
+- About 4-6 clear story beats in 18 s (8-14 in 30-45 s); each beat lasts 2.0-4.5 s depending on reading load.
+- Cut major transitions on `film.bar(n)` and micro-beats on `film.beat(n)` when music has a measured beat grid (`audio.md`).
+- Hold longest on the frames carrying the product payoff, the proof metric, and the final CTA (1.8-2.5 s).
+- Launch films: 15-45 s, music-led, every claim legible on mute. Explainers: timed to narration via `Film.scenes()`.
 
 ## The Film helpers
 
 | Helper | Mechanism |
 | --- | --- |
-| `Film.show(tl, el, from, to)` | Hard-cut a layer in and out; layers share one stage. |
-| `Film.headline(tl, el, at, { out })` | Kinetic type: words rise through a line mask with a stagger and leave upward at `out`. Gradient text survives the split. |
-| `Film.rise(tl, els, at)` / `Film.leave(tl, els, at)` | Supporting elements lift, sharpen and fade in; they leave accelerating. |
-| `Film.flyThrough(tl, el, at)` | Foreground fly-through transition. |
-| `Film.drift(tl, el, from, to, { scale, x, y })` | A slow push so held graphics stay alive; never on product footage. |
-| `Film.tilt(tl, el, at)` | A product surface swings in from a 3D tilt; give a parent a `perspective`. |
-| `Film.focus(tl, camera, target, at, { fill, scale })` | The camera moves onto an element, or a clip's mark (`[video, 'click text=Save']`), and holds still; `null` zooms out. Stays inside the clip's edges, caps the zoom where footage turns soft, and returns where the region lands in the frame, so a callout can sit right beside it. |
-| `Film.clipMark(video, name)` | A clip's mark: `t`, its film time, and `region`, the box it frames. |
-| `Film.cursor(tl, cursor, points)` | A cursor that glides and clicks, with a ripple. |
-| `Film.swap(tl, el, at, text)` | A value or status changes state with a pop. |
-| `Film.stack(tl, cards, at)` | Cards arrive and stack; covered cards recede. |
-| `Film.counter(tl, el, at, { to, decimals })` | A number counts up; `decimals: 1` for 8.4. |
-| `film.cue(t, sound, gainDb, { pitch, pan })` | A sound effect from `sfx/` whose loudest moment lands on the visual event at `t` (see `audio.md`). |
-| `film.dip(from, to, gainDb)` | Pulls the music down, e.g. a dead stop before the logo hit. |
+| `Film.show(tl, el, from, to)` | Hard-cut a section in and out and register it for `stills --review` and `preview` section jumps. |
+| `Film.fitText(el, { maxWidth, maxLines, minSize })` | Shrinks font size cleanly before splitting so headlines never overflow or wrap unexpectedly. |
+| `Film.headline(tl, el, at, { out, stagger, outDur })` | Kinetic type: words rise through a line mask and leave upward at `out`; returns `words` with `words.gone`. |
+| `Film.rise(tl, els, at, { stagger, y, blur, dur })` / `Film.leave(tl, els, at)` | Crisp arrival and accelerating exit; pass `blur: 0` for sharp editorial cards. |
+| `Film.reveal(tl, el, at, { dir, dur, ease, y })` | Clean `clip-path` wipe (`up`, `down`, `left`, `right`, `center`) for editorial titles, panels and before/after splits. |
+| `Film.iris(tl, el, at, { x, y, dur, ease })` | Circular `clip-path` reveal expanding out of a clicked button or cursor point. |
+| `Film.flood(tl, el, at, { color, textColor, dur })` | Smooth background/register flood (e.g. light paper to dark graphite end card). |
+| `Film.blurSwap(tl, outEl, inEl, at, { dur, blur })` | Optical cross-swap on one stage where outgoing clears before incoming sharpens. |
+| `Film.flyThrough(tl, el, at, { dur, scale })` | Foreground scale-through transition for a compact mark or single word (not wide headlines). |
+| `Film.focus(tl, camera, target, at, { fill, scale, dur })` | Smooth camera zoom/pan onto an element or `[video, mark]`, clamped to bounds and sharpness; returns the landed frame box. `null` zooms back out. |
+| `Film.callout(tl, el, targetBox, at, { side, gap, margin, out })` | Auto-places a screen-size callout beside `targetBox` (returned by `Film.focus`) with zero overlap and clean margin clamping. |
+| `Film.captions(tl, cues, container)` | Renders timed `[{ start, end, text }]` captions in one slot with a hard kill at `end` so captions never collide. |
+| `Film.clipMark(video, name)` / `Film.clipAt(video, clipTime)` | Maps a recorded clip's marks and timestamps onto the film timeline. |
+| `Film.cursor(tl, cursor, points)` | Pointer gliding smoothly between coordinates and clicking with a ripple. |
+| `Film.swap(tl, el, at, text)` | Snappy status or value state swap. |
+| `Film.stack(tl, cards, at, { gap, offset })` | Cards arrive and stack while earlier cards recede cleanly. |
+| `Film.counter(tl, el, at, { from, to, dur, decimals })` | Tabular count-up for quantities and shares (`font-variant-numeric: tabular-nums`). |
+| `Film.drift(tl, el, from, to, { scale, x, y })` | Subtle slow push for an abstract backdrop or ambient emblem only; never on readable titles or product footage. |
+| `film.beat(n)` / `film.bar(n)` | Drift-free beat and 4-beat bar times from `<music>.beats.json` or `bpm`/`beatOffset`. |
+| `film.cue(t, sound, gainDb, { pitch, pan, at })` | Sound effect from `sfx/` whose peak lands on `t` (`audio.md`). |
+| `film.dip(from, to, gainDb)` | Ramped music dip (e.g. breath under a key line or dead stop before the end hit). |
 
-Raw GSAP is always available for anything else (`tl.to`, `tl.from`, `tl.fromTo`, eases `land`, `leave`, `swap`, `SplitText`).
-
-## Mechanisms worth borrowing
-
-- **Selection to expansion:** a selected card or row expands into the detailed view of the next beat.
-- **Materializing result:** a shell appears first, then its regions fill in order (`#result` in the launch template).
-- **Persistent rails:** a line or path survives a text swap and connects two states.
-- **Continuous canvas:** the camera travels over one layout; the selected item stays sharp while neighbours blur.
-- **Card stack or fan:** screens arrive and occlude; one becomes a collection, or the collection resolves to one.
-- **Wall to one actor:** information overload collapses to one clear subject. Good for "before" versus "after".
-- **Logo as portal:** the brand shape grows until its inside becomes the next frame.
-- **Colour-field takeover:** a soft gradient fills the frame for a brand handoff. Use once.
-- **Request, picker, confirmation:** a request stays anchored while a sheet rises, a choice is made and the state confirms.
-
-Borrow mechanisms, never another brand's layouts, footage or logos.
+Raw GSAP is always available (`tl.to`, `tl.from`, `tl.fromTo`, eases `land`, `leave`, `swap`, `snappy`, `SplitText`).
