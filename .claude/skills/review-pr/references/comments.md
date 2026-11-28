@@ -55,6 +55,11 @@ How the good ones read:
 
 <What the change does, in one or two sentences of your own.>
 
+**The ask**
+- met: <requirement, quoted> (`path:line`)
+- partial: <requirement, quoted>: <the part that is absent>
+- missing: <requirement, quoted>
+
 **Blocking**
 - <claim> (`path:line`)
 
