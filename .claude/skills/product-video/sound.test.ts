@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { KIT_SOUNDS, RATE, atLevel, kitSound, loudest, soundCard, trimmed, wav, type Stereo } from './sound.ts'
+import { KIT_SOUNDS, RATE, analyzeBeats, atLevel, kitSound, loudest, soundCard, trimmed, wav, type Stereo } from './sound.ts'
 
 const names = Object.keys(KIT_SOUNDS)
 
@@ -63,5 +63,49 @@ describe('preparing a sound', () => {
 		expect(file.readUInt32LE(24)).toBe(48000)
 		expect(file.readUInt16LE(34)).toBe(24)
 		expect(file.length).toBe(44 + Math.round(0.21 * RATE) * 6)
+	})
+})
+
+/** A click track at `bpm` for `seconds`, with every 4th beat louder (the downbeat). */
+function clickTrack(bpm: number, seconds: number, phase = 0): Stereo {
+	const left = new Float32Array(Math.round(seconds * RATE))
+	const interval = 60 / bpm
+	for (let n = 0; phase + n * interval < seconds - 0.05; n++) {
+		const start = Math.round((phase + n * interval) * RATE)
+		const amp = n % 4 === 0 ? 0.8 : 0.45
+		const len = Math.round(0.035 * RATE)
+		for (let i = 0; i < len && start + i < left.length; i++) {
+			const t = i / RATE
+			left[start + i] += Math.sin(2 * Math.PI * (n % 4 === 0 ? 180 : 900) * t) * amp * Math.exp(-t / 0.01)
+		}
+	}
+	return { left, right: left.slice() }
+}
+
+describe('beat detection', () => {
+	test('finds 120 BPM and aligns beats and 4-beat bars', () => {
+		const res = analyzeBeats(clickTrack(120, 12, 0.1))
+		expect(res.usable).toBe(true)
+		expect(res.bpm).toBeCloseTo(120, 0)
+		expect(res.confidence).toBeGreaterThan(0.5)
+		expect(res.beats[0]).toBeCloseTo(0.1, 1)
+		expect(res.bars[0]).toBeCloseTo(0.1, 1)
+		expect(res.bars[1]).toBeCloseTo(2.1, 1)
+	})
+
+	test('refines non-integer intervals without drifting over 24 seconds (95 BPM)', () => {
+		const res = analyzeBeats(clickTrack(95, 24, 0.05))
+		expect(res.usable).toBe(true)
+		expect(res.bpm).toBeCloseTo(95, 0)
+		const expected20 = 0.05 + 20 * (60 / 95)
+		const nearest = res.beats.reduce((best, t) => (Math.abs(t - expected20) < Math.abs(best - expected20) ? t : best))
+		expect(Math.abs(nearest - expected20)).toBeLessThan(0.025)
+	})
+
+	test('reports unusable on a flat tone with no rhythm', () => {
+		const flat = new Float32Array(RATE * 8).fill(0.1)
+		const res = analyzeBeats({ left: flat, right: flat.slice() })
+		expect(res.usable).toBe(false)
+		expect(res.beats).toEqual([])
 	})
 })

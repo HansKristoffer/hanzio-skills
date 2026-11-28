@@ -452,3 +452,226 @@ export function describeSound(card: SoundCard) {
 	].filter(Boolean)
 	return `${card.seconds.toFixed(2)}s, loudest at ${card.anchor.toFixed(2)}s, level ${card.level.toFixed(1)} dBFS, peak ${card.peak.toFixed(1)} dBFS, ${Math.round(card.low * 100)}% low / ${Math.round(card.high * 100)}% air${notes.length ? `; ${notes.join('; ')}` : ''}`
 }
+
+/** Beat grid measured from a music track, so cuts and hits land on the pulse instead of guesses. */
+export type BeatAnalysis = {
+	bpm: number | null
+	interval: number | null
+	phase: number
+	confidence: number
+	usable: boolean
+	beats: number[]
+	bars: number[]
+}
+
+/**
+ * Measures the beat grid of a stereo track: 10 ms log-RMS onset flux, prior-weighted
+ * autocorrelation across 60-190 BPM with octave disambiguation, and least-squares grid
+ * refinement so non-integer tempos (e.g. 95 or 128 BPM) never drift across a film.
+ */
+export function analyzeBeats(sound: Stereo): BeatAnalysis {
+	const empty: BeatAnalysis = { bpm: null, interval: null, phase: 0, confidence: 0, usable: false, beats: [], bars: [] }
+	const energy = power(sound)
+	const block = Math.round(RATE * 0.01) // 480 samples = exact 10 ms at 48 kHz
+	const step = block / RATE
+	const frames = Math.floor(energy.length / block)
+	const seconds = energy.length / RATE
+	if (frames < 40) return empty
+
+	const env = new Float64Array(frames)
+	for (let f = 0; f < frames; f++) {
+		let sum = 0
+		const start = f * block
+		for (let i = 0; i < block; i++) sum += energy[start + i]
+		env[f] = Math.sqrt(sum / block)
+	}
+
+	// Half-wave rectified first difference of log energy, with local mean removed.
+	const rawFlux = new Float64Array(frames)
+	for (let f = 1; f < frames; f++) {
+		rawFlux[f] = Math.max(0, Math.log(env[f] + 1e-6) - Math.log(env[f - 1] + 1e-6))
+	}
+	const flux = new Float64Array(frames)
+	const meanRad = 40
+	let winSum = 0
+	for (let f = 0; f < Math.min(meanRad, frames); f++) winSum += rawFlux[f]
+	for (let f = 0; f < frames; f++) {
+		if (f + meanRad < frames) winSum += rawFlux[f + meanRad]
+		if (f - meanRad - 1 >= 0) winSum -= rawFlux[f - meanRad - 1]
+		const count = Math.min(frames, f + meanRad + 1) - Math.max(0, f - meanRad)
+		flux[f] = Math.max(0, rawFlux[f] - winSum / count)
+	}
+
+	// Pick onset peaks above local median + 1.5 * MAD with 60 ms refractory period.
+	const onsets: { t: number; strength: number }[] = []
+	const peakRad = 100
+	let lastPeak = -6
+	for (let f = 1; f < frames - 1; f++) {
+		if (flux[f] <= 0 || flux[f] < flux[f - 1] || flux[f] < flux[f + 1]) continue
+		if (f - lastPeak < 6) continue
+		const lo = Math.max(0, f - peakRad)
+		const hi = Math.min(frames, f + peakRad + 1)
+		const slice = Array.from(flux.subarray(lo, hi)).sort((a, b) => a - b)
+		const median = slice[Math.floor(slice.length / 2)]
+		const devs = slice.map((v) => Math.abs(v - median)).sort((a, b) => a - b)
+		const mad = devs[Math.floor(devs.length / 2)]
+		if (flux[f] > median + Math.max(1.5 * mad, 0.05)) {
+			onsets.push({ t: f * step, strength: flux[f] })
+			lastPeak = f
+		}
+	}
+	if (onsets.length < 4) return empty
+
+	// Autocorrelation across 60-190 BPM; unweighted z-score grades real periodicity.
+	const minLag = Math.max(1, Math.floor(60 / 190 / step))
+	const maxLag = Math.min(frames - 1, Math.ceil(60 / 60 / step))
+	if (minLag >= maxLag) return empty
+
+	let fluxMean = 0
+	for (let f = 0; f < frames; f++) fluxMean += flux[f]
+	fluxMean /= frames
+	const centred = flux.map((v) => v - fluxMean)
+	let zero = 0
+	for (let f = 0; f < frames; f++) zero += centred[f] * centred[f]
+	if (zero <= 1e-12) return empty
+
+	const ac = new Float64Array(maxLag + 1)
+	const acVals: number[] = []
+	for (let lag = minLag; lag <= maxLag; lag++) {
+		let sum = 0
+		for (let f = lag; f < frames; f++) sum += centred[f] * centred[f - lag]
+		ac[lag] = sum / zero
+		acVals.push(ac[lag])
+	}
+	const meanAc = acVals.reduce((s, v) => s + v, 0) / acVals.length
+	const sdAc = Math.sqrt(acVals.reduce((s, v) => s + (v - meanAc) ** 2, 0) / acVals.length)
+
+	let bestLag = minLag
+	let bestScore = -Infinity
+	for (let lag = minLag; lag <= maxLag; lag++) {
+		const bpm = 60 / (lag * step)
+		const prior = Math.exp(-0.5 * (Math.log2(bpm / 120) / 0.8) ** 2)
+		const score = ac[lag] * prior
+		if (score > bestScore) {
+			bestScore = score
+			bestLag = lag
+		}
+	}
+	if (ac[bestLag] <= 0) return empty
+
+	const gridScore = (iv: number, ph: number) => {
+		const tol = iv / 8
+		let caught = 0
+		for (const onset of onsets) {
+			const dist = (((onset.t - ph) % iv) + iv) % iv
+			if (Math.min(dist, iv - dist) <= tol) caught += onset.strength
+		}
+		const points = Math.max(1, Math.floor(seconds / iv))
+		return caught / points
+	}
+	const bestPhase = (iv: number) => {
+		const steps = Math.max(8, Math.round(iv / step))
+		let bestPh = 0
+		let best = -1
+		for (let k = 0; k < steps; k++) {
+			const ph = (k * iv) / steps
+			const sc = gridScore(iv, ph)
+			if (sc > best) {
+				best = sc
+				bestPh = ph
+			}
+		}
+		return { phase: bestPh, score: best }
+	}
+
+	// Octave disambiguation: test half and double intervals.
+	let interval = bestLag * step
+	let { phase, score } = bestPhase(interval)
+	for (const factor of [0.5, 2]) {
+		const alt = interval * factor
+		if (alt < 60 / 190 || alt > 60 / 60) continue
+		const cand = bestPhase(alt)
+		if (cand.score > score * 1.15) {
+			interval = alt
+			phase = cand.phase
+			score = cand.score
+		}
+	}
+
+	// Least-squares refinement of interval and phase against matched onsets to eliminate step rounding drift.
+	const matched: { n: number; t: number; w: number }[] = []
+	for (const onset of onsets) {
+		const n = Math.round((onset.t - phase) / interval)
+		if (Math.abs(onset.t - (phase + n * interval)) <= interval / 8) {
+			matched.push({ n, t: onset.t, w: onset.strength })
+		}
+	}
+	if (matched.length >= 3) {
+		let sw = 0
+		let sn = 0
+		let st = 0
+		let snn = 0
+		let snt = 0
+		for (const m of matched) {
+			sw += m.w
+			sn += m.w * m.n
+			st += m.w * m.t
+			snn += m.w * m.n * m.n
+			snt += m.w * m.n * m.t
+		}
+		const denom = sw * snn - sn * sn
+		if (denom > 1e-9) {
+			const refIv = (sw * snt - sn * st) / denom
+			const refPh = (st - refIv * sn) / sw
+			if (refIv >= 60 / 190 && refIv <= 60 / 60 && Math.abs(refIv - interval) < interval * 0.05) {
+				interval = refIv
+				phase = ((refPh % interval) + interval) % interval
+			}
+		}
+	}
+
+	const round3 = (t: number) => Math.round(t * 1000) / 1000
+	const beats: number[] = []
+	let n = phase - interval >= -0.01 ? -1 : 0
+	for (; ; n++) {
+		const t = phase + n * interval
+		if (t > seconds + 1e-6) break
+		beats.push(round3(Math.max(0, t)))
+	}
+
+	// Pick downbeat phase (0..3) with highest summed local RMS energy to mark 4-beat bars.
+	const barEnergy = [0, 0, 0, 0]
+	for (const [i, t] of beats.entries()) {
+		const f = Math.min(frames - 1, Math.max(0, Math.round(t / step)))
+		barEnergy[i % 4] += env[f]
+	}
+	const downbeat = barEnergy.indexOf(Math.max(...barEnergy))
+	const bars = beats.filter((_, i) => i % 4 === downbeat)
+
+	const aligned = onsets.filter((o) => {
+		const dist = (((o.t - phase) % interval) + interval) % interval
+		return Math.min(dist, interval - dist) <= interval / 8
+	}).length
+	const z = sdAc > 0 ? (ac[bestLag] - meanAc) / sdAc : 0
+	const periodicity = Math.max(0, Math.min(1, (z - 2) / 4))
+	const alignment = aligned / onsets.length
+	const confidence = Math.round((0.5 * periodicity + 0.5 * alignment) * 1000) / 1000
+	const bpm = Math.round((60 / interval) * 10) / 10
+	return {
+		bpm,
+		interval: Math.round(interval * 10000) / 10000,
+		phase: round3(phase),
+		confidence,
+		usable: confidence >= 0.35 && beats.length >= 4,
+		beats,
+		bars
+	}
+}
+
+/** One line summary of a beat measurement, plus the bar times to cut on. */
+export function describeBeats(analysis: BeatAnalysis) {
+	if (!analysis.bpm || analysis.beats.length === 0) return 'beats: no steady pulse detected (cut on phrases and visual beats instead)'
+	const barPreview = analysis.bars.slice(0, 12).map((t) => `${t}s`).join(', ')
+	const note = analysis.usable ? '' : ' (low confidence: cut on visual beats rather than the grid)'
+	return `beats: ${analysis.bpm} BPM (${analysis.interval}s/beat, ${analysis.beats.length} beats, confidence ${analysis.confidence})${note}\nbars:  ${barPreview}${analysis.bars.length > 12 ? ', ...' : ''}`
+}

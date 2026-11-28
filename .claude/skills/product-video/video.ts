@@ -5,25 +5,52 @@
 import { $ } from 'bun'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { availableParallelism, homedir, tmpdir } from 'node:os'
+import { availableParallelism, homedir, tmpdir, totalmem } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { KIT_SOUNDS, REFERENCE_LEVEL, atLevel, describeSound, kitSound, levelBetween, readAudio, soundCard, trimmed, wav, withoutRumble, type SoundCard, type Stereo } from './sound.ts'
+import { KIT_SOUNDS, REFERENCE_LEVEL, analyzeBeats, atLevel, describeBeats, describeSound, kitSound, levelBetween, readAudio, soundCard, trimmed, wav, withoutRumble, type BeatAnalysis, type SoundCard, type Stereo } from './sound.ts'
+import { addMarker, annotateMarkerFrame, buildReviewHtml, cleanDir, formatMarkerReport, readMarkers, removeMarkers, resolveCompositionFor, resolveMarkersPath, resolveVideoFor, startReviewServer, type MediaMeta } from './review.ts'
 
 const SKILL_DIR = import.meta.dir
 const PAD_SECONDS = 0.8
 const SIZE = { width: 1920, height: 1080 }
 /** Frame rate of recorded parts: scrolls and pointer glides are captured at it. */
 const FPS = 60
-/** The length of the pieces a composition is rendered in; each is drawn and encoded on its own. */
-const CHUNK_SECONDS = 0.25
+/** Half-second chunks balance parallel worker load with fast `--from`/`--to` partial redraws. */
+const CHUNK_SECONDS = 0.5
 // Screen text survives a re-encode by X or YouTube only from a high-quality master. Colours are
 // converted and tagged as BT.709, which players assume for HD; untagged, yellows and reds shift.
 const COLOR = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
-const ENCODE = ['-c:v', 'libx264', '-preset', 'slow', '-crf', '14', '-pix_fmt', 'yuv420p', ...COLOR]
-/** Scales to W:H with the sharpest filter, converting to BT.709. */
-const scaleTo = (width: number, height: number) => `scale=${width}:${height}:flags=lanczos:out_color_matrix=bt709:out_range=tv`
+const ENCODE = ['-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', ...COLOR]
+const DRAFT_ENCODE = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p', ...COLOR]
+/** Scales to W:H with the sharpest filter, converting to BT.709; skips Lanczos when already at size. */
+const scaleTo = (width: number, height: number, resize = true) =>
+	resize
+		? `scale=${width}:${height}:flags=lanczos:out_color_matrix=bt709:out_range=tv`
+		: 'scale=out_color_matrix=bt709:out_range=tv'
 const ELEVENLABS = 'https://api.elevenlabs.io/v1'
+
+/** Platform UI overlay danger zones as fractions of frame size (top, bottom, left, right). */
+const SAFE_ZONES: Record<string, { label: string; top: number; bottom: number; left: number; right: number }> = {
+	tiktok: { label: 'TikTok', top: 0.1, bottom: 0.22, left: 0.05, right: 0.14 },
+	reels: { label: 'Reels', top: 0.08, bottom: 0.2, left: 0.05, right: 0.12 },
+	shorts: { label: 'Shorts', top: 0.06, bottom: 0.18, left: 0.05, right: 0.12 },
+	title: { label: 'title-safe', top: 0.05, bottom: 0.05, left: 0.05, right: 0.05 }
+}
+const SAFE_ALIASES: Record<string, string> = { ig: 'reels', instagram: 'reels', 'youtube-shorts': 'shorts', 'yt-shorts': 'shorts' }
+const resolveSafeZone = (name?: string) => (name ? SAFE_ALIASES[name.toLowerCase()] ?? name.toLowerCase() : undefined)
+
+/** Flags enabling atomic BeginFrame composition capture in Playwright's headless Chromium. */
+const BEGINFRAME_ARGS = [
+	'--deterministic-mode',
+	'--enable-begin-frame-control',
+	'--run-all-compositor-stages-before-draw',
+	'--disable-new-content-rendering-timeout',
+	'--disable-threaded-animation',
+	'--disable-threaded-scrolling',
+	'--disable-checker-imaging',
+	'--disable-image-animation-resync'
+]
 
 /** A scene without text is silent and lasts `dur` seconds (1.5 by default), e.g. a pause. */
 type Scene = { id: string; text?: string; dur?: number }
@@ -39,46 +66,20 @@ type Recording = {
 /** Where things happen in a clip, in its own pixels and seconds: `<clip>.marks.json` beside the mp4. */
 type ClipMarks = { width: number; height: number; marks: { name: string; t: number; box?: Box; point?: { x: number; y: number } }[] }
 
-const [command, ...args] = process.argv.slice(2)
-const commands: Record<string, (...args: string[]) => Promise<void>> = {
-	init,
-	narrate,
-	music,
-	sfx,
-	'set-key': setKey,
-	stills,
-	lint,
-	render,
-	site,
-	browse,
-	walk,
-	live,
-	crop,
-	card,
-	concat,
-	check,
-	doctor
-}
-
-if (!command || !commands[command]) {
-	console.error(`usage: bun video.ts <${Object.keys(commands).join('|')}> ...  (see SKILL.md)`)
-	process.exit(1)
-}
-try {
-	await commands[command](...args)
-} catch (error) {
-	// The message is what an agent acts on; a stack trace through this file is noise.
-	console.error(`error: ${error instanceof Error ? error.message : String(error)}`)
-	process.exit(1)
-}
-
 /**
  * Creates `<repo>/.video-build/<slug>/`, kept out of git through `.git/info/exclude`, with
  * a brief, `film.html` from the launch template (or the narrated explainer with
  * `--narrated`, which also writes `film.json`) and folders for assets and sound effects.
+ * `--vertical` sets 1080x1920 (9:16); `--dark` starts in a dark graphite palette.
  */
-async function init(slug: string, flag?: string) {
-	if (!slug) throw new Error('usage: init <slug> [--narrated]')
+async function init(...rest: string[]) {
+	const { values, positionals } = parseArgs({
+		args: rest,
+		allowPositionals: true,
+		options: { narrated: { type: 'boolean' }, vertical: { type: 'boolean' }, dark: { type: 'boolean' } }
+	})
+	const slug = positionals[0]
+	if (!slug) throw new Error('usage: init <slug> [--narrated] [--vertical] [--dark]')
 
 	const gitRoot = await $`git rev-parse --show-toplevel`.nothrow().quiet().text()
 	const root = gitRoot.trim() || process.cwd()
@@ -89,7 +90,9 @@ async function init(slug: string, flag?: string) {
 		// `--git-path` finds the shared exclude file from a worktree too.
 		const exclude = resolve(root, (await $`git rev-parse --git-path info/exclude`.cwd(root).text()).trim())
 		const current = existsSync(exclude) ? await readFile(exclude, 'utf8') : ''
-		const missing = ['/.video-build/', `/${slug}.mp4`].filter((line) => !current.split('\n').includes(line))
+		const missing = ['/.video-build/', `/${slug}.mp4`, `/${slug}.markers.json`, `/${slug}.markers-sheet.png`, `/${slug}.markers-frames/`].filter(
+			(line) => !current.split('\n').includes(line)
+		)
 		if (missing.length > 0) {
 			await mkdir(dirname(exclude), { recursive: true })
 			await appendFile(exclude, `${current.endsWith('\n') || !current ? '' : '\n'}${missing.join('\n')}\n`)
@@ -100,9 +103,28 @@ async function init(slug: string, flag?: string) {
 	await mkdir(join(build, 'sfx'), { recursive: true })
 	if (!existsSync(join(build, 'brief.md'))) await copyFile(join(SKILL_DIR, 'templates/brief.md'), join(build, 'brief.md'))
 
-	const narrated = flag === '--narrated'
-	if (!existsSync(join(build, 'film.html'))) {
-		await copyFile(join(SKILL_DIR, 'templates', narrated ? 'explainer.html' : 'launch.html'), join(build, 'film.html'))
+	const narrated = Boolean(values.narrated)
+	const filmPath = join(build, 'film.html')
+	if (!existsSync(filmPath)) {
+		let html = await readFile(join(SKILL_DIR, 'templates', narrated ? 'explainer.html' : 'launch.html'), 'utf8')
+		if (values.vertical) html = html.replace('content="1920x1080"', 'content="1080x1920"')
+		if (values.dark) {
+			html = html
+				.replace('--bg: #f6f5f0;', '--bg: #0f1012;')
+				.replace('--surface: #ffffff;', '--surface: #181a1f;')
+				.replace('--surface-2: #efede7;', '--surface-2: #14161a;')
+				.replace('--line: rgba(17, 17, 16, 0.11);', '--line: rgba(246, 245, 240, 0.12);')
+				.replace('--line-strong: rgba(17, 17, 16, 0.22);', '--line-strong: rgba(246, 245, 240, 0.22);')
+				.replace('--text: #111110;', '--text: #f6f5f0;')
+				.replace('--muted: #52514c;', '--muted: #a8a7a0;')
+				.replace('--accent: #2563eb;', '--accent: #60a5fa;')
+				.replace('--btn-fg: #ffffff;', '--btn-fg: #0f1012;')
+				.replace('--accent-soft: rgba(37, 99, 235, 0.10);', '--accent-soft: rgba(96, 165, 250, 0.16);')
+				.replace('--good: #146c32;', '--good: #4ade80;')
+				.replace('--good-soft: rgba(20, 108, 50, 0.10);', '--good-soft: rgba(74, 222, 128, 0.14);')
+				.replace('.row.new { border-color: var(--accent); background: #fafcff; }', '.row.new { border-color: var(--accent); background: #1c2230; }')
+		}
+		await writeFile(filmPath, html)
 	}
 	if (narrated && !existsSync(join(build, 'film.json'))) {
 		const example: Scene[] = [
@@ -181,36 +203,105 @@ function stillTimes(values: { every?: string; at?: string; around?: string }, se
 	return inside(Array.from({ length: Math.floor(seconds / every + 1e-6) + 1 }, (_, i) => i * every))
 }
 
+let cachedFfmpegFilters: Promise<string> | null = null
+async function hasFfmpegFilter(name: string) {
+	cachedFfmpegFilters ??= $`ffmpeg -hide_banner -filters`.nothrow().quiet().text()
+	return new RegExp(`\\b${name}\\b`).test(await cachedFfmpegFilters)
+}
+
 /**
  * Contact sheets sized for reading: each at most 1920 px a side, which is what an agent sees
  * without the image being scaled down, with tiles as large as the number of frames allows (480 px
- * wide for a full sheet of 16:9) and each tile labelled with its time. Writes `<base>.png`, or
- * `<base>-1.png`, `<base>-2.png` when one sheet cannot hold them, and returns the paths.
+ * wide for a full sheet of 16:9) and each tile labelled with its time. Uses ffmpeg directly when
+ * no browser page or safe-zone overlay is needed, avoiding an extra Chromium launch. Writes
+ * `<base>.png`, or `<base>-1.png`, `<base>-2.png` when one sheet cannot hold them.
  */
-async function contactSheets(frames: { file: string; t: number }[], base: string, size: { width: number; height: number }) {
+async function contactSheets(
+	frames: { file: string; t: number }[],
+	base: string,
+	size: { width: number; height: number },
+	options: { tileWidth?: number; cols?: number; safe?: string; openPage?: { setViewportSize(size: { width: number; height: number }): Promise<void>; goto(url: string): Promise<unknown>; screenshot(opts: { path: string }): Promise<unknown> } } = {}
+) {
 	const folder = dirname(base)
+	await mkdir(folder, { recursive: true })
 	for (const old of await readdir(folder)) {
 		if (old === `${basename(base)}.png` || (old.startsWith(`${basename(base)}-`) && /-\d+\.png$/.test(old))) await rm(join(folder, old))
 	}
-	const aspect = size.width / size.height
-	const most = Math.max(1, Math.floor(1920 / Math.round(Math.sqrt(480 * 270 * aspect))))
-	const columns = Math.min(most, Math.ceil(Math.sqrt(frames.length)))
-	let width = Math.floor(1920 / columns)
-	let height = Math.round(width / aspect)
-	if (height > 1900) [width, height] = [Math.round(1900 * aspect), 1900]
-	const perSheet = columns * Math.max(1, Math.floor(1900 / height))
+	if (frames.length === 0) return []
 
-	const browser = await launchBrowser()
-	const page = await browser.newPage()
+	const aspect = size.width / size.height
+	let columns: number
+	let width: number
+	let height: number
+	if (options.tileWidth) {
+		width = options.tileWidth
+		height = Math.round(width / aspect)
+		const maxCols = Math.max(1, Math.floor(1920 / width))
+		columns = Math.min(options.cols ?? maxCols, frames.length)
+	} else {
+		const most = Math.max(1, Math.floor(1920 / Math.round(Math.sqrt(480 * 270 * aspect))))
+		columns = Math.min(options.cols ?? most, aspect < 1 ? Math.min(5, frames.length) : Math.ceil(Math.sqrt(frames.length)))
+		width = Math.floor(1920 / columns)
+		height = Math.round(width / aspect)
+		if (height > 1900) [width, height] = [Math.round(1900 * aspect), 1900]
+	}
+	const perSheet = columns * Math.max(1, Math.floor(1900 / height))
+	const safeKey = resolveSafeZone(options.safe)
+	const safeZone = safeKey ? SAFE_ZONES[safeKey] : undefined
+
+	// Pure-ffmpeg path for rendered videos (`check`, `stills video.mp4`) without safe-zone overlays:
+	// builds crisp labelled grids in ~250 ms without launching Chromium.
+	if (!safeZone && !options.openPage && (await hasFfmpegFilter('drawtext'))) {
+		try {
+			const sheets: string[] = []
+			const fontSize = Math.max(16, Math.round(width / 22))
+			for (let first = 0; first < frames.length; first += perSheet) {
+				const tiles = frames.slice(first, first + perSheet)
+				const rows = Math.ceil(tiles.length / columns)
+				const inputs = tiles.flatMap(({ file }) => ['-i', file])
+				const filters = tiles.map(
+					({ t }, i) =>
+						`[${i}:v]scale=${width}:${height}:flags=lanczos,drawtext=text='${t}s':x=6:y=6:fontsize=${fontSize}:fontcolor=white:box=1:boxcolor=0xff2d55:boxborderw=5[t${i}]`
+				)
+				const joined = tiles.map((_, i) => `[t${i}]`).join('')
+				const graph =
+					tiles.length === 1
+						? filters[0].replace('[t0]', '[out]')
+						: `${filters.join(';')};${joined}concat=n=${tiles.length}:v=1:a=0,tile=${columns}x${rows}:color=0x808080[out]`
+				const sheet = frames.length > perSheet ? `${base}-${sheets.length + 1}.png` : `${base}.png`
+				await $`ffmpeg -v error -y ${inputs} -filter_complex ${graph} -map ${'[out]'} -frames:v 1 ${sheet}`
+				sheets.push(sheet)
+			}
+			return sheets
+		} catch {
+			// Fall back to Playwright sheet rendering if drawtext lacks a default font.
+		}
+	}
+
+	const ownBrowser = options.openPage ? null : await launchBrowser()
+	const page = options.openPage ?? (await ownBrowser!.newPage())
 	const sheets: string[] = []
 	const html = `${base}.sheet.html`
+	const safeOverlay = safeZone
+		? `<div style="position:absolute;inset:0;pointer-events:none">` +
+			`<div style="position:absolute;left:0;right:0;top:0;height:${(safeZone.top * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
+			`<div style="position:absolute;left:0;right:0;bottom:0;height:${(safeZone.bottom * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
+			`<div style="position:absolute;left:0;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;width:${(safeZone.left * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
+			`<div style="position:absolute;right:0;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;width:${(safeZone.right * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
+			`<div style="position:absolute;left:${(safeZone.left * 100).toFixed(1)}%;right:${(safeZone.right * 100).toFixed(1)}%;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;border:2px dashed rgba(255,45,85,0.85)"></div>` +
+			`<span style="position:absolute;right:4px;top:4px;padding:2px 6px;background:rgba(17,17,16,0.78);color:#fff;font-size:${Math.max(11, Math.round(width / 34))}px">${safeZone.label} safe</span>` +
+			`</div>`
+		: ''
 	for (let first = 0; first < frames.length; first += perSheet) {
 		const tiles = frames.slice(first, first + perSheet)
 		const rows = Math.ceil(tiles.length / columns)
 		await writeFile(
 			html,
 			`<!doctype html><body style="margin:0;background:#808080;display:grid;grid-template-columns:repeat(${columns},${width}px);font:700 ${Math.max(16, Math.round(width / 22))}px/1 monospace">${tiles
-				.map(({ file, t }) => `<div style="position:relative;width:${width}px;height:${height}px"><img src="file://${resolve(file)}" style="width:100%;height:100%;display:block"><span style="position:absolute;left:0;top:0;padding:4px 8px;background:#ff2d55;color:#fff">${t}s</span></div>`)
+				.map(
+					({ file, t }) =>
+						`<div style="position:relative;width:${width}px;height:${height}px;overflow:hidden"><img src="file://${resolve(file)}" style="width:100%;height:100%;display:block">${safeOverlay}<span style="position:absolute;left:0;top:0;padding:4px 8px;background:#ff2d55;color:#fff">${t}s</span></div>`
+				)
 				.join('')}</body>`
 		)
 		await page.setViewportSize({ width: columns * width, height: rows * height })
@@ -219,7 +310,7 @@ async function contactSheets(frames: { file: string; t: number }[], base: string
 		await page.screenshot({ path: sheet })
 		sheets.push(sheet)
 	}
-	await browser.close()
+	if (ownBrowser) await ownBrowser.close()
 	await rm(html, { force: true })
 	return sheets
 }
@@ -230,8 +321,9 @@ async function videoFrames(video: string, times: number[], dir: string) {
 	await mkdir(dir, { recursive: true })
 	const frames = times.map((t) => ({ t, file: join(dir, `${t.toFixed(2).padStart(7, '0')}.jpg`) }))
 	const queue = [...frames]
+	const workers = Math.min(12, Math.max(1, frames.length))
 	await Promise.all(
-		Array.from({ length: 8 }, async () => {
+		Array.from({ length: workers }, async () => {
 			for (let frame = queue.shift(); frame; frame = queue.shift()) {
 				await $`ffmpeg -v error -y -ss ${frame.t} -i ${video} -frames:v 1 -vf scale=${"'min(1920,iw)'"}:-2 -q:v 2 ${frame.file}`.nothrow()
 			}
@@ -246,28 +338,82 @@ async function videoSize(video: string) {
 }
 
 /**
- * How many browsers to draw frames with: half the cores, up to 32. Measured on the starter
- * film at 2x: 64 cores take 37 s with 32 browsers, 46 s with 16 and 38 s with 48; 8 cores
- * take half as long with 4 browsers as with 2.
+ * How many browsers to draw frames with: half the cores, capped by RAM (1.5 GB per worker) and
+ * at 24 so parallel Chromium + x264 processes do not thrash kernel scheduling on large servers.
  */
 function defaultWorkers() {
-	return Math.min(32, Math.max(1, Math.floor(availableParallelism() / 2)))
+	const byCpu = Math.max(1, Math.floor(availableParallelism() / 2))
+	const byMem = Math.max(1, Math.floor(totalmem() / (1.5 * 1024 ** 3)))
+	return Math.min(24, byCpu, byMem)
+}
+
+/**
+ * Picks key review timestamps for `--review`: one settled frame per beat (`beats`), three frames
+ * around every scene seam (`seams`), and the beat frames again for a 360 px mobile legibility
+ * sheet (`phone`). Falls back to even sampling when a video or composition has no `Film.show` sections.
+ */
+function planReviewTimes(durationSeconds: number, sections: { id: string; from: number; to: number | null }[]) {
+	const clamp = (t: number) => round(Math.min(Math.max(t, 0), Math.max(0, durationSeconds - 0.01)))
+	const uniq = (times: number[]) => [...new Set(times.map(clamp))].sort((a, b) => a - b)
+
+	if (sections.length === 0) {
+		const count = Math.min(12, Math.max(4, Math.ceil(durationSeconds / 2.5)))
+		const beats = uniq(Array.from({ length: count }, (_, i) => (i === 0 ? 0 : i === count - 1 ? durationSeconds - 0.1 : (i * durationSeconds) / (count - 1))))
+		return { beats, seams: [] as number[], phone: beats }
+	}
+
+	const sorted = [...sections].sort((a, b) => a.from - b.from)
+	const beatTimes: number[] = [0]
+	const boundaries: number[] = []
+	for (const [i, section] of sorted.entries()) {
+		const end = section.to ?? sorted[i + 1]?.from ?? durationSeconds
+		const span = Math.max(0.2, end - section.from)
+		// Settled moment inside the beat: past the entrance, before the exit.
+		beatTimes.push(section.from + Math.min(0.9, span * 0.55))
+		if (section.from > 0.05) boundaries.push(section.from)
+		if (section.to !== null && section.to < durationSeconds - 0.05) boundaries.push(section.to)
+	}
+	beatTimes.push(Math.max(0, durationSeconds - 0.1))
+
+	const uniqueBoundaries = uniq(boundaries)
+	const seamTimes = uniq(uniqueBoundaries.flatMap((b) => [b - 0.08, b, b + 0.18])).slice(0, 24)
+	const beats = uniq(beatTimes).slice(0, 16)
+	return { beats, seams: seamTimes, phone: beats }
 }
 
 /**
  * Frames to look at, as contact sheets with every tile labelled by its time, from a composition
  * (`<part>.html`, drawn in parallel without rendering the film, and linted) or from any rendered
  * video (`<video>.mp4`). `--every 0.5` is the default; `--at 1.2,4` picks moments; `--around 2.3`
- * steps through a transition, 13 frames 0.05 s apart. Full-size frames are kept beside the sheet.
+ * steps through a transition, 13 frames 0.05 s apart; `--review` emits three targeted review
+ * sheets (beats, seams, and a 360 px phone-width legibility sheet); `--safe tiktok|reels|shorts|title`
+ * overlays platform safe-zone danger areas and enables safe-zone lint checks.
  */
 async function stills(file: string, ...rest: string[]) {
-	if (!file) throw new Error('usage: stills <part>.html|<video>.mp4 [--every 0.5 | --at 1,2.5 | --around 2.3]')
-	const { values } = parseArgs({ args: rest, options: { every: { type: 'string' }, at: { type: 'string' }, around: { type: 'string' } } })
+	if (!file) throw new Error('usage: stills <part>.html|<video>.mp4 [--every 0.5 | --at 1,2.5 | --around 2.3 | --review] [--safe tiktok|reels|shorts|title]')
+	const { values } = parseArgs({
+		args: rest,
+		options: { every: { type: 'string' }, at: { type: 'string' }, around: { type: 'string' }, review: { type: 'boolean' }, safe: { type: 'string' } }
+	})
+	const safe = resolveSafeZone(values.safe)
+	if (safe && !SAFE_ZONES[safe]) throw new Error(`unknown --safe preset "${values.safe}"; choose one of: ${Object.keys(SAFE_ZONES).join(', ')}`)
 
 	if (!file.endsWith('.html')) {
 		const base = file.replace(/\.[^.]+$/, '.stills')
-		const frames = await videoFrames(file, stillTimes(values, await duration(file)), base)
-		const sheets = await contactSheets(frames, base, await videoSize(file))
+		const seconds = await duration(file)
+		const size = await videoSize(file)
+		if (values.review) {
+			const plan = planReviewTimes(seconds, [])
+			const frames = await videoFrames(file, plan.beats, base)
+			const [beatSheets, phoneSheets] = await Promise.all([
+				contactSheets(frames, `${base}-beats`, size, { safe }),
+				contactSheets(frames, `${base}-phone`, size, { tileWidth: 360, safe })
+			])
+			console.log(`${[...beatSheets, ...phoneSheets].join('\n')}\n${frames.length} frames; full size in ${base}/`)
+			return
+		}
+		const frames = await videoFrames(file, stillTimes(values, seconds), base)
+		const sheets = await contactSheets(frames, base, size, { safe })
 		console.log(`${sheets.join('\n')}\n${frames.length} frames; full size in ${base}/`)
 		return
 	}
@@ -277,25 +423,40 @@ async function stills(file: string, ...rest: string[]) {
 	await rm(out, { recursive: true, force: true })
 	await mkdir(out, { recursive: true })
 
-	const first = await openComposition(file)
-	const times = stillTimes(values, first.film.duration)
+	const prep = await prepareComposition(file, { safe })
+	const first = await openPrepared(prep, 1)
+	const plan = values.review ? planReviewTimes(first.film.duration, first.film.sections) : null
+	const times = plan ? [...new Set([...plan.beats, ...plan.seams])].sort((a, b) => a - b) : stillTimes(values, first.film.duration)
 	const frames = times.map((t) => ({ t, file: join(out, `${t.toFixed(2).padStart(7, '0')}.png`) }))
+	const byTime = new Map(frames.map((frame) => [frame.t, frame]))
+
 	// Each browser takes the next frame until none is left: a still costs as much as a rendered frame.
 	const queue = [...frames]
-	const workers = Math.min(defaultWorkers(), Math.ceil(frames.length / 3))
-	const pages = [first, ...(await Promise.all(Array.from({ length: workers - 1 }, () => openComposition(file))))]
+	const workers = Math.max(1, Math.min(defaultWorkers(), Math.ceil(frames.length / 3)))
+	const others = await Promise.all(Array.from({ length: workers - 1 }, () => openPrepared(prep, 1)))
+	const pages = [first, ...others]
 	await Promise.all(
 		pages.map(async ({ page }) => {
 			for (let frame = queue.shift(); frame; frame = queue.shift()) {
-				await seekFrame(page, frame.t)
+				await seekFast(page, frame.t)
 				await page.screenshot({ path: frame.file })
 			}
 		})
 	)
 	const findings = await lintFindings(first.page, first.film)
-	await Promise.all(pages.map(({ browser }) => browser.close()))
+	await Promise.all(others.map(({ browser }) => browser.close()))
 
-	const sheets = await contactSheets(frames, join(dir, 'stills'), first.size)
+	let sheets: string[] = []
+	if (plan) {
+		const pick = (list: number[]) => list.map((t) => byTime.get(t)).filter((f): f is { t: number; file: string } => Boolean(f))
+		const beatSheets = await contactSheets(pick(plan.beats), join(dir, 'review-beats'), first.size, { safe, openPage: first.page })
+		const seamSheets = plan.seams.length > 0 ? await contactSheets(pick(plan.seams), join(dir, 'review-seams'), first.size, { safe, openPage: first.page }) : []
+		const phoneSheets = await contactSheets(pick(plan.phone), join(dir, 'review-phone'), first.size, { tileWidth: 360, safe, openPage: first.page })
+		sheets = [...beatSheets, ...seamSheets, ...phoneSheets]
+	} else {
+		sheets = await contactSheets(frames, join(dir, 'stills'), first.size, { safe, openPage: first.page })
+	}
+	await first.browser.close()
 	console.log(`${sheets.join('\n')}\n${frames.length} frames; full size in ${out}/`)
 	printLint(findings)
 }
@@ -303,12 +464,17 @@ async function stills(file: string, ...rest: string[]) {
 /**
  * Reads the composition's layout through time, without drawing a frame, for what a viewer would
  * see as a defect: empty frames, text crossing text or cut off at the frame's edge, type too small
- * for a phone, stretches where nothing moves, two tweens fighting over one property, and filters
- * that make every frame slow to draw. `lint <part>.html`; `stills` runs it too.
+ * for a phone, reading time too short, low text contrast, portrait safe-zone collisions, overflow
+ * clipping, broken images, unintended dead stretches, fighting tweens, and slow filters.
+ * `lint <part>.html [--safe tiktok|reels|shorts|title]`; `stills` runs it too.
  */
-async function lint(htmlFile: string) {
-	if (!htmlFile) throw new Error('usage: lint <part>.html')
-	const { browser, page, film } = await openComposition(htmlFile)
+async function lint(htmlFile: string, ...rest: string[]) {
+	if (!htmlFile) throw new Error('usage: lint <part>.html [--safe tiktok|reels|shorts|title]')
+	const { values } = parseArgs({ args: rest, options: { safe: { type: 'string' } } })
+	const safe = resolveSafeZone(values.safe)
+	if (safe && !SAFE_ZONES[safe]) throw new Error(`unknown --safe preset "${values.safe}"; choose one of: ${Object.keys(SAFE_ZONES).join(', ')}`)
+	const prep = await prepareComposition(htmlFile, { safe })
+	const { browser, page, film } = await openPrepared(prep, 1)
 	const findings = await lintFindings(page, film)
 	await browser.close()
 	printLint(findings)
@@ -330,28 +496,295 @@ function printLint(findings: string[]) {
 }
 
 /**
+ * Writes a self-contained browser player beside `<part>.html` (`<part>.preview.html`) so a human
+ * can scrub, play/pause, step frames, jump to sections, and toggle safe-zone overlays at 60 fps
+ * without running a server or rendering an MP4. `preview <part>.html [--out path]`
+ */
+async function preview(htmlFile: string, ...rest: string[]) {
+	if (!htmlFile) throw new Error('usage: preview <part>.html [--out path.html]')
+	const { values } = parseArgs({ args: rest, options: { out: { type: 'string' } } })
+	const prep = await prepareComposition(htmlFile)
+	const built = await readFile(prep.built, 'utf8')
+	const out = resolve(values.out ?? htmlFile.replace(/\.html$/, '.preview.html'))
+	const { width, height } = prep.size
+
+	const hud = `
+<style id="pv-style">
+  html { background: #0c0c0e !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important; }
+  body { position: fixed !important; left: 50% !important; top: calc(50% - 34px) !important; transform-origin: center center !important; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }
+  #pv-safe { position: fixed; pointer-events: none; z-index: 2147483640; display: none; }
+  #pv-safe .pv-band { position: absolute; background: rgba(255,45,85,0.22); }
+  #pv-safe .pv-box { position: absolute; border: 2px dashed rgba(255,45,85,0.85); }
+  #pv-hud { position: fixed; left: 0; right: 0; bottom: 0; height: 68px; background: rgba(16,16,18,0.96); border-top: 1px solid rgba(255,255,255,0.12); color: #f4f4f5; font: 500 13px/1 system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 6px 18px; z-index: 2147483647; box-sizing: border-box; user-select: none; }
+  #pv-row { display: flex; align-items: center; gap: 10px; }
+  #pv-hud button, #pv-hud select { background: #222227; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14); border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  #pv-hud button:hover { background: #2e2e35; }
+  #pv-scrub { flex: 1; accent-color: #3b82f6; cursor: pointer; }
+  #pv-time { font-variant-numeric: tabular-nums; min-width: 150px; text-align: right; color: #a1a1aa; }
+  #pv-sections { display: flex; gap: 6px; overflow-x: auto; }
+  #pv-sections button { padding: 3px 8px; font-size: 11px; color: #d4d4d8; }
+</style>
+<script>
+(() => {
+  const W = ${width}, H = ${height};
+  const ZONES = ${JSON.stringify(SAFE_ZONES)};
+  const hud = document.createElement('div');
+  hud.id = 'pv-hud';
+  hud.innerHTML = '<div id="pv-row"><button id="pv-play">Play</button><button id="pv-prev" title="Previous frame">&lt;</button><button id="pv-next" title="Next frame">&gt;</button><input id="pv-scrub" type="range" min="0" max="1" step="0.001" value="0"><span id="pv-time">0.00s / 0.00s</span><select id="pv-rate"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.5">1.5x</option></select><select id="pv-zone"><option value="">Safe: Off</option><option value="tiktok">TikTok</option><option value="reels">Reels</option><option value="shorts">Shorts</option><option value="title">Title-safe</option></select></div><div id="pv-sections"></div>';
+  const safeEl = document.createElement('div');
+  safeEl.id = 'pv-safe';
+  document.documentElement.appendChild(safeEl);
+  document.documentElement.appendChild(hud);
+
+  const fit = () => {
+    const scale = Math.min((window.innerWidth - 32) / W, (window.innerHeight - 100) / H, 1);
+    document.body.style.transform = 'translate(-50%, -50%) scale(' + scale + ')';
+    const r = document.body.getBoundingClientRect();
+    Object.assign(safeEl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  };
+  window.addEventListener('resize', fit);
+  fit();
+
+  const playBtn = hud.querySelector('#pv-play');
+  const scrub = hud.querySelector('#pv-scrub');
+  const timeEl = hud.querySelector('#pv-time');
+  const rateEl = hud.querySelector('#pv-rate');
+  const zoneEl = hud.querySelector('#pv-zone');
+  const secEl = hud.querySelector('#pv-sections');
+
+  let playing = false, cur = 0, lastTs = 0, seeking = false;
+  const drawSafe = () => {
+    const z = ZONES[zoneEl.value];
+    if (!z) { safeEl.style.display = 'none'; return; }
+    safeEl.style.display = 'block';
+    const pct = (n) => (n * 100).toFixed(1) + '%';
+    safeEl.innerHTML =
+      '<div class="pv-band" style="left:0;right:0;top:0;height:' + pct(z.top) + '"></div>' +
+      '<div class="pv-band" style="left:0;right:0;bottom:0;height:' + pct(z.bottom) + '"></div>' +
+      '<div class="pv-band" style="left:0;top:' + pct(z.top) + ';bottom:' + pct(z.bottom) + ';width:' + pct(z.left) + '"></div>' +
+      '<div class="pv-band" style="right:0;top:' + pct(z.top) + ';bottom:' + pct(z.bottom) + ';width:' + pct(z.right) + '"></div>' +
+      '<div class="pv-box" style="left:' + pct(z.left) + ';right:' + pct(z.right) + ';top:' + pct(z.top) + ';bottom:' + pct(z.bottom) + '"></div>';
+  };
+  zoneEl.addEventListener('change', drawSafe);
+
+  const waitReady = setInterval(() => {
+    if (!window.film?.ready) return;
+    clearInterval(waitReady);
+    fit();
+    const dur = window.film.duration || 1;
+    scrub.max = String(dur);
+    for (const s of window.film.sections || []) {
+      const btn = document.createElement('button');
+      btn.textContent = s.id + ' (' + s.from.toFixed(1) + 's)';
+      btn.onclick = () => go(s.from);
+      secEl.appendChild(btn);
+    }
+    const go = async (t) => {
+      cur = Math.min(Math.max(t, 0), dur);
+      scrub.value = String(cur);
+      timeEl.textContent = cur.toFixed(2) + 's / ' + dur.toFixed(2) + 's (f' + Math.round(cur * 60) + ')';
+      if (seeking) return;
+      seeking = true;
+      await window.film.seek(cur);
+      seeking = false;
+    };
+    const tick = (ts) => {
+      if (playing) {
+        const dt = lastTs ? ((ts - lastTs) / 1000) * Number(rateEl.value) : 0;
+        lastTs = ts;
+        const next = cur + dt;
+        go(next >= dur ? 0 : next);
+      } else { lastTs = 0; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    const toggle = () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; };
+    playBtn.onclick = toggle;
+    hud.querySelector('#pv-prev').onclick = () => { playing = false; playBtn.textContent = 'Play'; go(cur - 1 / 60); };
+    hud.querySelector('#pv-next').onclick = () => { playing = false; playBtn.textContent = 'Play'; go(cur + 1 / 60); };
+    scrub.oninput = () => { playing = false; playBtn.textContent = 'Play'; go(Number(scrub.value)); };
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { e.preventDefault(); toggle(); }
+      else if (e.code === 'ArrowLeft') { e.preventDefault(); playing = false; playBtn.textContent = 'Play'; go(cur - (e.shiftKey ? 0.5 : 1 / 60)); }
+      else if (e.code === 'ArrowRight') { e.preventDefault(); playing = false; playBtn.textContent = 'Play'; go(cur + (e.shiftKey ? 0.5 : 1 / 60)); }
+    });
+    go(0);
+  }, 30);
+})();
+</script>`
+
+	await writeFile(out, built.replace(/<\/body>/i, `</body>${hud}`))
+	console.log(`${out}\nOpen in Chrome to scrub, step frames (Left/Right), play (Space), and check safe zones.`)
+}
+
+let cachedGpuEncoder: Promise<string | null> | null = null
+
+/** Probes for a working hardware H.264 encoder once per process (VideoToolbox, NVENC, VAAPI, QSV). */
+async function detectGpuEncoder(): Promise<string | null> {
+	cachedGpuEncoder ??= (async () => {
+		const encoders = await $`ffmpeg -hide_banner -encoders`.nothrow().quiet().text()
+		const candidates: { name: string; pre?: string[]; post?: string[] }[] =
+			process.platform === 'darwin'
+				? [{ name: 'h264_videotoolbox' }]
+				: [
+						{ name: 'h264_nvenc', post: ['-preset', 'p4'] },
+						{ name: 'h264_vaapi', pre: ['-vaapi_device', '/dev/dri/renderD128'], post: ['-vf', 'format=nv12,hwupload'] },
+						{ name: 'h264_qsv' }
+					]
+		for (const candidate of candidates) {
+			if (!encoders.includes(candidate.name)) continue
+			const proc = Bun.spawn(
+				[
+					'ffmpeg',
+					'-v',
+					'error',
+					'-y',
+					...(candidate.pre ?? []),
+					'-f',
+					'lavfi',
+					'-i',
+					'testsrc2=size=128x128:rate=30',
+					'-frames:v',
+					'1',
+					'-c:v',
+					candidate.name,
+					...(candidate.post ?? []),
+					'-f',
+					'null',
+					'-'
+				],
+				{ stdout: 'ignore', stderr: 'ignore' }
+			)
+			if ((await proc.exited) === 0) return candidate.name
+		}
+		return null
+	})()
+	return cachedGpuEncoder
+}
+
+/** Builds per-chunk ffmpeg encoding arguments with bounded thread count and optional hardware encoding. */
+function chunkEncodeArgs({
+	draft,
+	preset,
+	hw,
+	threads,
+	gpu,
+	width,
+	height,
+	resize
+}: {
+	draft: boolean
+	preset?: string
+	hw: boolean
+	threads: number
+	gpu: string | null
+	width: number
+	height: number
+	resize: boolean
+}) {
+	const vf = scaleTo(width, height, resize)
+	if (gpu && (hw || (draft && !preset))) {
+		if (gpu === 'h264_videotoolbox') {
+			return { pre: [] as string[], vf, codec: ['-c:v', gpu, '-b:v', draft ? '6M' : '24M', '-pix_fmt', 'yuv420p', ...COLOR] }
+		}
+		if (gpu === 'h264_nvenc') {
+			return { pre: [] as string[], vf, codec: ['-c:v', gpu, '-preset', draft ? 'p1' : 'p5', '-cq', draft ? '24' : '16', '-pix_fmt', 'yuv420p', ...COLOR] }
+		}
+		if (gpu === 'h264_vaapi') {
+			return { pre: ['-vaapi_device', '/dev/dri/renderD128'], vf: `${vf},format=nv12,hwupload`, codec: ['-c:v', gpu, '-qp', draft ? '24' : '16', ...COLOR] }
+		}
+		if (gpu === 'h264_qsv') {
+			return { pre: [] as string[], vf, codec: ['-c:v', gpu, '-global_quality', draft ? '24' : '16', '-pix_fmt', 'yuv420p', ...COLOR] }
+		}
+	}
+	const codec = draft && !preset ? DRAFT_ENCODE : preset ? ['-c:v', 'libx264', '-preset', preset, '-crf', draft ? '23' : '14', '-pix_fmt', 'yuv420p', ...COLOR] : ENCODE
+	return { pre: [] as string[], vf, codec: [...codec, '-threads', String(threads)] }
+}
+
+/**
+ * Marks frames that are byte-identical to their immediate predecessor, so the renderer reuses the
+ * previous JPEG instead of asking Chrome to re-rasterize static holds. Leaves a 1-frame safety
+ * cushion after every tween and cut so endings never freeze early.
+ */
+function buildStaticFrameSet(activity: { eligible: boolean; spans: [number, number][]; cuts: number[] }, fps: number, totalFrames: number) {
+	const duplicate = new Uint8Array(totalFrames)
+	if (!activity.eligible) return duplicate
+	const eps = 1e-4
+	for (let frame = 1; frame < totalFrames; frame++) {
+		const prev = (frame - 1) / fps
+		const t = frame / fps
+		let active = false
+		for (const [start, end] of activity.spans) {
+			if (prev <= end + eps && t >= start - eps) {
+				active = true
+				break
+			}
+		}
+		if (active) continue
+		for (const cut of activity.cuts) {
+			if (cut >= prev - eps && cut <= t + eps) {
+				active = true
+				break
+			}
+		}
+		if (!active) duplicate[frame] = 1
+	}
+	return duplicate
+}
+
+/** Tests once whether `HeadlessExperimental.beginFrame` returns a JPEG at the expected pixel width. */
+async function probeBeginFrame(
+	cdp: { send(method: string, params?: Record<string, unknown>): Promise<{ screenshotData?: string }> },
+	size: { width: number; height: number },
+	scale: number,
+	quality: number
+) {
+	try {
+		const result = await Promise.race([
+			cdp.send('HeadlessExperimental.beginFrame', { screenshot: { format: 'jpeg', quality, optimizeForSpeed: true } }),
+			new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+		])
+		if (!result?.screenshotData) return false
+		return jpegWidth(Buffer.from(result.screenshotData, 'base64')) === size.width * scale
+	} catch {
+		return false
+	}
+}
+
+/**
  * Renders a composition frame by frame into `<part>/video.mp4` with its audio: narration
  * from `<part>.json`, the music and sound cues it declares. `render <part>.html [--draft]
- * [--from 9 --to 12.5] [--fps 60] [--scale 2] [--workers N] [--audio-only]`.
+ * [--from 9 --to 12.5] [--fps 60] [--scale 2] [--workers N] [--preset fast] [--hw] [--audio-only]`.
  * Frames are drawn at `--scale` times the pixels and scaled down, so text and footage stay
- * crisp and a large clip shown small does not shimmer. `--draft` is 30 fps at scale 1, several
- * times faster, for judging motion. The film is drawn in quarter-second chunks kept in
- * `<part>/chunks/`, by several browsers at once: every frame is a pure function of time, so the
- * chunks join seamlessly. `--from` and `--to` redraw only the chunks in that stretch and reuse the
- * rest, for a change that touches one beat; the result is marked as mixed until a whole render.
- * `--audio-only` remixes the sound onto the frames of the last render.
+ * crisp and a large clip shown small does not shimmer. `--draft` is 30 fps at scale 1 with
+ * ultrafast encoding for quick pacing checks. The film is drawn in half-second chunks kept in
+ * `<part>/chunks/`, by several browsers at once, while audio mixes in parallel; static hold
+ * frames reuse the previous JPEG directly without re-rasterizing Chrome.
  */
 async function render(htmlFile: string, ...rest: string[]) {
 	const { values } = parseArgs({
 		args: rest,
-		options: { fps: { type: 'string' }, scale: { type: 'string' }, workers: { type: 'string' }, draft: { type: 'boolean' }, from: { type: 'string' }, to: { type: 'string' }, 'audio-only': { type: 'boolean' } }
+		options: {
+			fps: { type: 'string' },
+			scale: { type: 'string' },
+			workers: { type: 'string' },
+			preset: { type: 'string' },
+			hw: { type: 'boolean' },
+			draft: { type: 'boolean' },
+			from: { type: 'string' },
+			to: { type: 'string' },
+			'audio-only': { type: 'boolean' }
+		}
 	})
-	const fps = Number(values.fps ?? (values.draft ? 30 : 60))
-	const scale = Number(values.scale ?? (values.draft ? 1 : 2))
+	const draft = Boolean(values.draft)
+	const fps = Number(values.fps ?? (draft ? 30 : 60))
+	const scale = Number(values.scale ?? (draft ? 1 : 2))
+	const quality = draft ? 82 : 92
 	const dir = htmlFile.replace(/\.html$/, '')
 	await mkdir(dir, { recursive: true })
 
-	const first = await openComposition(htmlFile, scale)
+	const prep = await prepareComposition(htmlFile)
+	const first = await openPrepared(prep, scale, { beginFrame: true })
 	const { film, size } = first
 	const silent = join(dir, 'frames.mp4')
 	const chunkDir = join(dir, 'chunks')
@@ -367,7 +800,6 @@ async function render(htmlFile: string, ...rest: string[]) {
 	}
 
 	const frames = Math.round(film.duration * fps)
-	// A quarter of a second per chunk: small enough that a short stretch still spreads over every browser.
 	const chunkFrames = Math.max(1, Math.round(fps * CHUNK_SECONDS))
 	const count = Math.ceil(frames / chunkFrames)
 	const shape = JSON.stringify({ fps, scale, ...size, frames, chunkFrames })
@@ -384,35 +816,85 @@ async function render(htmlFile: string, ...rest: string[]) {
 	await mkdir(chunkDir, { recursive: true })
 	const chunkFile = (index: number) => join(chunkDir, `${String(index).padStart(4, '0')}.mp4`)
 
+	const [activity, gpu] = await Promise.all([
+		first.page.evaluate(() => (window as unknown as { Film?: { activeSpans?(): { eligible: boolean; spans: [number, number][]; cuts: number[] } } }).Film?.activeSpans?.() ?? { eligible: false, spans: [], cuts: [] }),
+		values.hw || draft ? detectGpuEncoder() : Promise.resolve(null)
+	])
+	const staticFrames = buildStaticFrameSet(activity, fps, frames)
+
+	// Start audio mixing in parallel with browser launches and frame capture so audio work hides
+	// behind rendering; attach rejection handling immediately so an early frame error never leaks it.
+	const audioPromise = mixAudio(htmlFile, film)
+	audioPromise.catch(() => {})
+
+	// Check once whether atomic BeginFrame capture works on this Playwright Chromium build;
+	// otherwise fall back to Page.captureScreenshot with a calibrated device clip.
+	const firstCdp = await first.page.context().newCDPSession(first.page)
+	const useBeginFrame = first.beginFrame && (await probeBeginFrame(firstCdp, size, scale, quality))
+	const clip = useBeginFrame ? undefined : await deviceClip(first.page, size, scale)
+
 	const workers = Math.max(1, Math.min(Number(values.workers ?? defaultWorkers()), wanted.length))
-	// The first browser is open already; the others load the same composition.
-	const pages = [first, ...(await Promise.all(Array.from({ length: workers - 1 }, () => openComposition(htmlFile, scale))))]
-	const clip = await deviceClip(first.page, size, scale)
+	const threads = Math.max(1, Math.min(4, Math.floor(availableParallelism() / workers)))
+	const encode = chunkEncodeArgs({ draft, preset: values.preset, hw: Boolean(values.hw), threads, gpu, width: size.width, height: size.height, resize: scale !== 1 })
+
+	// The first browser is open already; the others load the same prepared composition in parallel.
+	const pages = [first, ...(await Promise.all(Array.from({ length: workers - 1 }, () => openPrepared(prep, scale, { beginFrame: useBeginFrame }))))]
 
 	const started = Date.now()
 	const total = wanted.reduce((sum, index) => sum + Math.min(chunkFrames, frames - index * chunkFrames), 0)
 	let done = 0
+	let reused = 0
 	// Each browser takes the next chunk until none is left, so a heavy stretch never holds one back.
 	const queue = [...wanted]
 	await Promise.all(
-		pages.map(async ({ browser, page }) => {
-			const cdp = await page.context().newCDPSession(page)
+		pages.map(async ({ browser, page }, workerIndex) => {
+			const cdp = workerIndex === 0 ? firstCdp : await page.context().newCDPSession(page)
+			let beginTime = 1000
 			for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
-				const draft = `${chunkFile(index)}.part`
+				const draftFile = `${chunkFile(index)}.part`
 				const encoder = Bun.spawn(
-					['ffmpeg', '-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-', '-vf', scaleTo(size.width, size.height), ...ENCODE, '-r', String(fps), '-f', 'mp4', draft],
+					['ffmpeg', '-v', 'error', '-y', ...encode.pre, '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-', '-vf', encode.vf, ...encode.codec, '-r', String(fps), '-f', 'mp4', draftFile],
 					{ stdin: 'pipe' }
 				)
-				for (let frame = index * chunkFrames; frame < Math.min((index + 1) * chunkFrames, frames); frame++) {
-					await seekFrame(page, frame / fps)
-					const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 95, optimizeForSpeed: true, ...(clip && { clip }) })
-					encoder.stdin.write(Buffer.from(data, 'base64'))
+				let lastJpeg: Buffer | null = null
+				const startFrame = index * chunkFrames
+				const endFrame = Math.min((index + 1) * chunkFrames, frames)
+				for (let frame = startFrame; frame < endFrame; frame++) {
+					let jpeg: Buffer
+					if (lastJpeg && staticFrames[frame]) {
+						jpeg = lastJpeg
+						reused++
+					} else {
+						await seekFast(page, frame / fps)
+						if (useBeginFrame) {
+							beginTime += 1000 / fps
+							const res = (await cdp.send('HeadlessExperimental.beginFrame', {
+								frameTimeTicks: beginTime,
+								interval: 1000 / fps,
+								screenshot: { format: 'jpeg', quality, optimizeForSpeed: true }
+							})) as { screenshotData?: string }
+							if (!res.screenshotData) throw new Error(`empty BeginFrame screenshot on frame ${frame}`)
+							jpeg = Buffer.from(res.screenshotData, 'base64')
+						} else {
+							const { data } = await cdp.send('Page.captureScreenshot', {
+								format: 'jpeg',
+								quality,
+								optimizeForSpeed: true,
+								fromSurface: true,
+								captureBeyondViewport: false,
+								...(clip && { clip })
+							})
+							jpeg = Buffer.from(data, 'base64')
+						}
+						lastJpeg = jpeg
+					}
+					encoder.stdin.write(jpeg)
 					await encoder.stdin.flush()
 					if (++done % (fps * 5) === 0) console.log(`frame ${done}/${total}`)
 				}
 				encoder.stdin.end()
 				if ((await encoder.exited) !== 0) throw new Error(`encoding chunk ${index} failed`)
-				await rename(draft, chunkFile(index))
+				await rename(draftFile, chunkFile(index))
 				sources[index] = film.source
 			}
 			await browser.close()
@@ -424,11 +906,13 @@ async function render(htmlFile: string, ...rest: string[]) {
 	await writeFile(list, Array.from({ length: count }, (_, index) => `file '${basename(chunkFile(index))}'`).join('\n'))
 	await $`ffmpeg -v error -y -f concat -safe 0 -i ${list} -c copy ${silent}`
 	const stretch = ranged ? ` for ${round((from * chunkFrames) / fps)}-${round(Math.min(to * chunkFrames, frames) / fps)}s` : ''
-	console.log(`rendered ${total} frames${stretch} in ${round((Date.now() - started) / 1000)}s with ${workers} ${workers === 1 ? 'browser' : 'browsers'}, ${size.width * scale}x${size.height * scale} scaled to ${size.width}x${size.height} at ${fps} fps`)
+	const dedup = reused > 0 ? `, ${reused} static frames reused` : ''
+	const mode = useBeginFrame ? ', beginFrame' : ''
+	console.log(`rendered ${total} frames${stretch} in ${round((Date.now() - started) / 1000)}s with ${workers} ${workers === 1 ? 'browser' : 'browsers'}${mode}${dedup}, ${size.width * scale}x${size.height * scale} scaled to ${size.width}x${size.height} at ${fps} fps`)
 	const mixed = mixedNote(sources)
 	if (mixed) console.warn('this render mixes chunks from more than one version of the composition: render it whole (no --from/--to) before delivering')
 
-	await mux(silent, await mixAudio(htmlFile, film), join(dir, 'video.mp4'), mixed)
+	await mux(silent, await audioPromise, join(dir, 'video.mp4'), mixed)
 }
 
 /**
@@ -699,46 +1183,54 @@ async function card(output: string, ...rest: string[]) {
 }
 
 /**
- * Measures a finished video: a contact sheet beside it, frozen stretches (frames that barely
+ * Measures a finished video: a contact sheet beside it, dead stretches (frames that barely
  * change, sampled at 10 fps), judder, and loudness (integrated, range, true peak, and second by
- * second). `check <sound.wav>` measures one sound instead.
+ * second), run in parallel. `check <sound.wav>` measures one sound instead.
  */
 async function check(video: string) {
 	if (!video) throw new Error('usage: check <video.mp4> | check <sound.wav>')
 	if (/\.(wav|mp3|aiff|m4a|flac|ogg)$/i.test(video)) return console.log(describeSound(soundCard(await readAudio(video))))
 
-	const seconds = await duration(video)
+	const [seconds, size, comment, rateRaw, hasAudio] = await Promise.all([
+		duration(video),
+		videoSize(video),
+		$`ffprobe -v error -show_entries format_tags=comment -of csv=p=0 ${video}`.nothrow().text().then((t) => t.trim()),
+		$`ffprobe -v error -select_streams v -show_entries stream=r_frame_rate -of csv=p=0 ${video}`.text().then((t) => t.trim()),
+		$`ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 ${video}`.text().then((t) => t.trim())
+	])
 	const base = video.replace(/\.[^.]+$/, '.stills')
-	const sheetFrames = await videoFrames(video, Array.from({ length: 24 }, (_, i) => round(((i + 0.5) * seconds) / 24)), base)
-	console.log(`contact sheet: ${(await contactSheets(sheetFrames, base, await videoSize(video))).join(', ')}`)
-	const comment = (await $`ffprobe -v error -show_entries format_tags=comment -of csv=p=0 ${video}`.nothrow().text()).trim()
+	const [num, den] = rateRaw.split('/').map(Number)
+	const rate = num / (den || 1)
+
+	// Run frame extraction, frozen scan, judder scan and loudness measurement concurrently.
+	const [sheets, stats, full, loud] = await Promise.all([
+		videoFrames(video, Array.from({ length: 24 }, (_, i) => round(((i + 0.5) * seconds) / 24)), base).then((frames) => contactSheets(frames, base, size)),
+		$`ffmpeg -hide_banner -i ${video} -vf fps=10,scale=320:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet(),
+		$`ffmpeg -hide_banner -i ${video} -vf scale=480:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet(),
+		hasAudio ? $`ffmpeg -hide_banner -i ${video} -af ebur128=peak=true -f null -`.nothrow().quiet().then((r) => r.stderr.toString()) : Promise.resolve('')
+	])
+
+	console.log(`contact sheet: ${sheets.join(', ')}`)
 	if (comment.startsWith('mixed')) console.log('NOT FINAL: this render mixes chunks from more than one version of the composition; render it whole (no --from/--to) before delivering')
 
-	const stats = await $`ffmpeg -hide_banner -i ${video} -vf fps=10,scale=320:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet()
-	const diffs = [...stats.stderr.toString().matchAll(/YAVG=([0-9.]+)/g)].map((match) => Number(match[1]))
+	const diffs = [...stats.stderr.toString().matchAll(/YAVG=([0-9.eE+-]+)/g)].map((match) => Number(match[1]))
 	const frozen = frozenStretches(diffs, 0.35, 10)
 	const total = frozen.reduce((sum, [from, to]) => sum + to - from, 0)
 	const longest = frozen.toSorted((a, b) => b[1] - b[0] - (a[1] - a[0]))[0]
 	console.log(
-		`frozen: ${round(total)}s of ${round(seconds)}s` +
+		`still: ${round(total)}s of ${round(seconds)}s` +
 			(longest ? `, longest ${round(longest[1] - longest[0])}s at ${round(longest[0])}s` : '') +
-			' (aim in graphics beats: under 1s per 30s, no hold over 0.6s except the end card; in product footage a still camera is right while the pointer or the product moves)'
+			' (clean 1-2s holds let titles and UI read; flag unintended dead stretches over 2.5s)'
 	)
-	const holds = frozen.filter(([from, to]) => to - from > 0.6)
-	if (holds.length > 0) console.log(`holds over 0.6s: ${holds.map(([from, to]) => `${round(from)}-${round(to)}s`).join(', ')}`)
+	const holds = frozen.filter(([from, to]) => to - from > 2.0)
+	if (holds.length > 0) console.log(`holds over 2.0s: ${holds.map(([from, to]) => `${round(from)}-${round(to)}s`).join(', ')}`)
 
 	// Judder: at the full frame rate, a frame that repeats its predecessor while the frames on either
 	// side move. A smooth scroll or zoom changes every frame; one assembled or seeked at the wrong
 	// rate stalls every second or third frame, which reads as stutter.
-	const [num, den] = (await $`ffprobe -v error -select_streams v -show_entries stream=r_frame_rate -of csv=p=0 ${video}`.text()).trim().split('/').map(Number)
-	const rate = num / (den || 1)
-	const full = await $`ffmpeg -hide_banner -i ${video} -vf scale=480:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet()
-	const steps = [...full.stderr.toString().matchAll(/YAVG=([0-9.]+)/g)].map((match) => Number(match[1]))
+	const steps = [...full.stderr.toString().matchAll(/YAVG=([0-9.eE+-]+)/g)].map((match) => Number(match[1]))
 	const stalls = steps.flatMap((diff, i) => (i > 0 && diff < 0.05 && steps[i - 1] > 0.6 && steps[i + 1] > 0.6 ? [i + 1] : []))
 	const stretches = judderStretches(stalls)
-	// Stalls an even number of frames apart are footage at half the rate (a 30 fps clip, which may
-	// repeat frames of its own): how it was filmed. Odd gaps, a stall every third frame, are judder
-	// from assembling or seeking at the wrong rate.
 	const span = ([from, to]: number[]) => `${round(from / rate)}-${round(to / rate)}s`
 	const halfRate = stretches.filter((stretch) => stretch.gaps.every((gap) => gap % 2 === 0))
 	const judder = stretches.filter((stretch) => !halfRate.includes(stretch))
@@ -749,9 +1241,7 @@ async function check(video: string) {
 	)
 	if (halfRate.length > 0) console.log(`half-rate footage (a ${rate / 2} fps clip, expected): ${halfRate.map((stretch) => span(stretch.frames)).join(', ')}`)
 
-	const hasAudio = (await $`ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 ${video}`.text()).trim()
 	if (!hasAudio) return console.log('loudness: no audio track')
-	const loud = (await $`ffmpeg -hide_banner -i ${video} -af ebur128=peak=true -f null -`.nothrow().quiet()).stderr.toString()
 	const summary = loud.slice(loud.lastIndexOf('Summary:'))
 	const pick = (label: string) => summary.match(new RegExp(`${label}:\\s+(-?[0-9.]+)`))?.[1]
 	if (Number(pick('I')) <= -69) return console.log('loudness: the audio track is silent')
@@ -786,8 +1276,14 @@ type Cue = { t: number; sound: string; gain: number; pitch?: number; pan?: numbe
 type FilmState = {
 	duration: number
 	cues: Cue[]
+	sections: { id: string; from: number; to: number | null }[]
 	audio: { music?: string; musicGain: number; narrationGain: number; effectsGain?: number; dips: { from: number; to: number; gain: number }[] }
 	/** A fingerprint of the composition as loaded, so a render knows which version drew each chunk. */
+	source: string
+}
+type PreparedComposition = {
+	built: string
+	size: { width: number; height: number }
 	source: string
 }
 
@@ -820,12 +1316,14 @@ async function seekableClip(clip: string, h264: boolean) {
 	return copy
 }
 
+let cachedH264: boolean | null = null
+
 /**
- * Loads a composition with GSAP, the film runtime, any narration timing and the marks of its
- * clips injected, at the size its `<meta name="film-size" content="1080x1920">` asks for
- * (1920x1080 by default), drawn at `scale` times the pixels.
+ * Prepares a composition once on disk (`.<part>.build.html` beside the HTML so relative asset
+ * paths resolve): injects GSAP, `film.js`, `lint.js`, narration timing, clip marks, seekable
+ * clip copies, and measured beat data (`.beats.json` beside the music track when present).
  */
-async function openComposition(htmlFile: string, scale = 1) {
+async function prepareComposition(htmlFile: string, options: { safe?: string } = {}): Promise<PreparedComposition> {
 	const source = resolve(htmlFile)
 	const html = await readFile(source, 'utf8')
 	const sizeMatch = html.match(/name="film-size"\s+content="(\d+)x(\d+)"/)
@@ -833,50 +1331,70 @@ async function openComposition(htmlFile: string, scale = 1) {
 
 	const timingFile = join(source.replace(/\.html$/, ''), 'timing.json')
 	const timing: Timing = existsSync(timingFile) ? await Bun.file(timingFile).json() : []
-	const browser = await launchBrowser(nativeScale(size, scale))
-	let page = await browser.newPage({ viewport: null })
-	if (!(await fills(page, size, scale))) {
-		await page.close()
-		page = await browser.newPage({ viewport: size, deviceScaleFactor: scale })
+
+	// Check H.264 support once only when the composition actually embeds an mp4 <video>.
+	const videoMatches = [...html.matchAll(/<video\b[^>]*\ssrc="([^"]+\.mp4)"/g)]
+	if (videoMatches.length > 0 && cachedH264 === null) {
+		const probeBrowser = await launchBrowser()
+		const probePage = await probeBrowser.newPage()
+		cachedH264 = await probePage.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.640033"') !== '')
+		await probeBrowser.close()
 	}
 
-	// Each <video src="x.mp4">, with an `x.marks.json` beside it (from `live` or `crop`), played from a
-	// copy that seeks fast when the clip needs one.
-	const h264 = await page.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.640033"') !== '')
 	const clips: Record<string, ClipMarks> = {}
 	let body = html
-	for (const [, src] of html.matchAll(/<video\b[^>]*\ssrc="([^"]+\.mp4)"/g)) {
+	for (const [, src] of videoMatches) {
 		const file = join(dirname(source), src.replace(/\.mp4$/, '.marks.json'))
 		const marks = existsSync(file) ? await Bun.file(file).json() : undefined
 		if (marks) clips[src] = marks
-		const copy = await seekableClip(join(dirname(source), src), h264)
+		const copy = await seekableClip(join(dirname(source), src), cachedH264 ?? true)
 		const copySrc = relative(dirname(source), copy)
 		if (copySrc === src) continue
 		body = body.replaceAll(`src="${src}"`, `src="${copySrc}"`)
 		if (marks) clips[copySrc] = marks
 	}
+
+	// Auto-load `<music>.beats.json` when the composition declares `music: '...'` and a beat file exists.
+	const musicMatch = html.match(/\bmusic\s*:\s*['"]([^'"]+)['"]/)
+	let beatData: BeatAnalysis | null = null
+	if (musicMatch) {
+		const beatsFile = `${resolve(dirname(source), musicMatch[1])}.beats.json`
+		if (existsSync(beatsFile)) beatData = await Bun.file(beatsFile).json().catch(() => null)
+	}
+
 	const gsapDir = join(SKILL_DIR, 'node_modules/gsap/dist')
 	const head = [
-		`<script>window.TIMING = ${JSON.stringify(timing.map(({ id, dur }) => ({ id, dur })))}; window.CLIPS = ${JSON.stringify(clips)}</script>`,
+		`<script>window.TIMING = ${JSON.stringify(timing.map(({ id, dur }) => ({ id, dur })))}; window.CLIPS = ${JSON.stringify(clips)}; window.BEATS = ${JSON.stringify(beatData)}; window.LINT_SAFE = ${JSON.stringify(options.safe ?? null)}</script>`,
 		...['gsap.min.js', 'SplitText.min.js', 'CustomEase.min.js'].map((file) => `<script src="file://${join(gsapDir, file)}"></script>`),
 		...['film.js', 'lint.js'].map((file) => `<script src="file://${join(SKILL_DIR, file)}"></script>`),
 		`<style>html, body { width: ${size.width}px; height: ${size.height}px; margin: 0; overflow: hidden; }</style>`
 	].join('\n')
 
-	// Written next to the source so relative asset paths keep working.
 	const built = join(dirname(source), `.${basename(source, '.html')}.build.html`)
-	await writeFile(built, body.replace(/<head>/i, `<head>\n${head}`))
+	const output = body.replace(/<head>/i, `<head>\n${head}`)
+	await writeFile(built, output)
+	return { built, size, source: Bun.hash(output).toString(36) }
+}
+
+/** Opens one worker browser on an already-prepared composition, optionally with BeginFrame enabled. */
+async function openPrepared(prep: PreparedComposition, scale = 1, options: { beginFrame?: boolean } = {}) {
+	const own = { args: options.beginFrame ? BEGINFRAME_ARGS : [], used: false }
+	const browser = await launchBrowser(nativeScale(prep.size, scale), own)
+	let page = await browser.newPage({ viewport: null })
+	if (!(await fills(page, prep.size, scale))) {
+		await page.close()
+		page = await browser.newPage({ viewport: prep.size, deviceScaleFactor: scale })
+	}
 
 	const errors: string[] = []
 	page.on('pageerror', (error: Error) => errors.push(error.message))
-	// Film helpers warn about things a viewer will see, such as a clip enlarged past its pixels.
 	const warned = new Set<string>()
 	page.on('console', (message: { type(): string; text(): string }) => {
 		if (message.type() !== 'warning' || warned.has(message.text())) return
 		warned.add(message.text())
 		console.warn(message.text())
 	})
-	await page.goto(`file://${built}`)
+	await page.goto(`file://${prep.built}`)
 	try {
 		await page.waitForFunction(() => (window as unknown as { film?: { ready: boolean } }).film?.ready, undefined, { timeout: 30_000 })
 	} catch {
@@ -885,18 +1403,18 @@ async function openComposition(htmlFile: string, scale = 1) {
 	}
 
 	const state = await page.evaluate(() => {
-		const { duration, cues, audio } = (window as unknown as { film: FilmState }).film
-		return { duration, cues, audio }
+		const { duration, cues, audio, sections = [] } = (window as unknown as { film: FilmState }).film
+		return { duration, cues, audio, sections }
 	})
-	const film: FilmState = { ...state, source: Bun.hash(body + head).toString(36) }
-	return { browser, page, film, size }
+	const film: FilmState = { ...state, source: prep.source }
+	return { browser, page, film, size: prep.size, beginFrame: Boolean(options.beginFrame && own.used) }
 }
 
-/** Seeks the film and waits for the frame to be painted. */
-async function seekFrame(page: { evaluate: (fn: (t: number) => Promise<void>, t: number) => Promise<void> }, t: number) {
+/** Seeks the film and forces synchronous style/layout flush without waiting for two vsync ticks. */
+async function seekFast(page: { evaluate: (fn: (t: number) => Promise<void>, t: number) => Promise<void> }, t: number) {
 	await page.evaluate(async (time) => {
 		await (window as unknown as { film: { seek(t: number): Promise<void> } }).film.seek(time)
-		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+		void document.body.offsetHeight
 	}, t)
 }
 
@@ -1055,28 +1573,34 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 
 /**
  * A picture of a mix to read instead of listening: its spectrum over time (pitch upward, loudness
- * as brightness) with a line and a name at every cue and a band over every music dip, so a cue
- * that lands off its event, a quiet start or a missing dead stop shows.
+ * as brightness) with a line and a name at every cue and a band over every music dip, drawn
+ * directly by ffmpeg without launching a browser.
  */
 async function soundPicture(audio: string, out: string, seconds: number, cues: Cue[], dips: { from: number; to: number }[]) {
 	const width = 1880
-	const spectrum = `${out}.spectrum.png`
-	await $`ffmpeg -v error -y -i ${audio} -lavfi showspectrumpic=s=${width}x420:legend=0:scale=log:fscale=log:color=magma ${spectrum}`
-	const x = (t: number) => 20 + (t / seconds) * width
+	const height = 420
+	const pad = 20
+	const x = (t: number) => Math.round(pad + (t / Math.max(seconds, 0.01)) * width)
+	const drawtext = await hasFfmpegFilter('drawtext')
+	const overlays: string[] = [`pad=${width + pad * 2}:${height + 60}:${pad}:${pad}:color=0x111111`]
+	for (const { from, to } of dips) {
+		overlays.push(`drawbox=x=${x(from)}:y=${pad}:w=${Math.max(2, x(to) - x(from))}:h=${height}:color=0x50a0ff@0.28:t=fill`)
+	}
 	const every = seconds > 60 ? 10 : seconds > 20 ? 2 : 1
-	const marks = [
-		...Array.from({ length: Math.floor(seconds / every) + 1 }, (_, i) => `<i style="left:${x(i * every)}px;top:440px;height:8px;background:#999"></i><b style="left:${x(i * every) - 20}px;top:452px;width:40px;text-align:center;color:#999">${i * every}s</b>`),
-		...dips.map(({ from, to }) => `<i style="left:${x(from)}px;top:20px;width:${x(to) - x(from)}px;height:420px;background:rgba(80,160,255,.25)"></i>`),
-		...cues.map(({ t, sound }, i) => `<i style="left:${x(t)}px;top:20px;height:420px;background:#3dff9e"></i><b style="left:${x(t) + 4}px;top:${22 + (i % 4) * 16}px;color:#3dff9e">${sound}</b>`)
-	]
-	const html = `${out}.html`
-	await writeFile(html, `<!doctype html><body style="margin:0;background:#111;font:600 13px/1 monospace"><img src="file://${resolve(spectrum)}" style="position:absolute;left:20px;top:20px"><style>i,b{position:absolute;width:2px;white-space:nowrap;font-style:normal}</style>${marks.join('')}</body>`)
-	const browser = await launchBrowser()
-	const page = await browser.newPage({ viewport: { width: width + 40, height: 480 } })
-	await page.goto(`file://${resolve(html)}`)
-	await page.screenshot({ path: out })
-	await browser.close()
-	await Promise.all([spectrum, html].map((file) => rm(file, { force: true })))
+	for (let s = 0; s <= Math.floor(seconds); s += every) {
+		overlays.push(`drawbox=x=${x(s)}:y=${pad + height}:w=2:h=8:color=0x999999:t=fill`)
+		if (drawtext) overlays.push(`drawtext=text='${s}s':x=${x(s) - 10}:y=${pad + height + 12}:fontsize=13:fontcolor=0x999999`)
+	}
+	for (const [i, cue] of cues.entries()) {
+		const cx = x(cue.t)
+		overlays.push(`drawbox=x=${cx}:y=${pad}:w=2:h=${height}:color=0x3dff9e:t=fill`)
+		if (drawtext) {
+			const label = cue.sound.replace(/[:'\\]/g, '')
+			overlays.push(`drawtext=text='${label}':x=${cx + 4}:y=${pad + 4 + (i % 4) * 16}:fontsize=13:fontcolor=0x3dff9e`)
+		}
+	}
+	const graph = `showspectrumpic=s=${width}x${height}:legend=0:scale=log:fscale=log:color=magma,${overlays.join(',')}`
+	await $`ffmpeg -v error -y -i ${audio} -lavfi ${graph} -frames:v 1 ${out}`
 	return out
 }
 
@@ -1111,7 +1635,7 @@ function frozenStretches(diffs: number[], threshold: number, rate: number) {
 
 /**
  * Generates a music bed with ElevenLabs Music: `music <out.mp3> --seconds 30 --prompt "..."`.
- * Prints short-term loudness per second, so a slow intro or an early fade shows up.
+ * Prints short-term loudness per second and measures its beat grid into `<out.mp3>.beats.json`.
  */
 async function music(output: string, ...rest: string[]) {
 	const { values } = parseArgs({ args: rest, options: { seconds: { type: 'string' }, prompt: { type: 'string' } } })
@@ -1125,8 +1649,28 @@ async function music(output: string, ...rest: string[]) {
 	await Bun.write(raw, await elevenLabs(`${ELEVENLABS}/music?output_format=mp3_44100_192`, key, body))
 	await $`ffmpeg -v error -y -i ${raw} -af silenceremove=start_periods=1:start_threshold=-45dB,atrim=0:${seconds},afade=t=in:d=0.005 -b:a 192k ${output}`
 
-	const loud = (await $`ffmpeg -hide_banner -i ${output} -af ebur128 -f null -`.nothrow().quiet()).stderr.toString()
-	console.log(`${output} (${round(await duration(output))}s)\nloudness by second: ${loudnessBySecond(loud)}`)
+	const [loud, stereo] = await Promise.all([
+		$`ffmpeg -hide_banner -i ${output} -af ebur128 -f null -`.nothrow().quiet().then((r) => r.stderr.toString()),
+		readAudio(output)
+	])
+	const grid = analyzeBeats(stereo)
+	await writeFile(`${resolve(output)}.beats.json`, JSON.stringify(grid, null, 2))
+	console.log(`${output} (${round(await duration(output))}s)\nloudness by second: ${loudnessBySecond(loud)}\n${describeBeats(grid)}`)
+}
+
+/**
+ * Measures the beat grid (BPM, beat times, 4-beat bars, confidence) of any music file and writes
+ * `<file>.beats.json` beside it so `film.beat(n)` and `film.bar(n)` align cuts to the real pulse.
+ * `beats <music.mp3> [--json]`
+ */
+async function beats(file: string, ...rest: string[]) {
+	if (!file) throw new Error('usage: beats <audio-file> [--json]')
+	const { values } = parseArgs({ args: rest, options: { json: { type: 'boolean' } } })
+	const grid = analyzeBeats(await readAudio(file))
+	const out = `${resolve(file)}.beats.json`
+	await writeFile(out, JSON.stringify(grid, null, 2))
+	if (values.json) console.log(JSON.stringify({ file: out, ...grid }, null, 2))
+	else console.log(`${out}\n${describeBeats(grid)}`)
 }
 
 /**
@@ -1244,9 +1788,9 @@ async function startBrowser<T>(launch: (options: Record<string, unknown>) => Pro
 	}
 }
 
-async function launchBrowser(args: string[] = []) {
+async function launchBrowser(args: string[] = [], own: { args: string[]; used?: boolean } = { args: [] }) {
 	const browser = await chromium()
-	return startBrowser((options) => browser.launch(options), { args })
+	return startBrowser((options) => browser.launch(options), { args }, own)
 }
 
 /**
@@ -1567,6 +2111,8 @@ async function doctor(flag?: string) {
 		const missing = ['libx264', 'libvpx-vp9', 'aac'].filter((name) => !encoders.includes(name))
 		missing.push(...['loudnorm', 'sidechaincompress', 'ebur128', 'tblend'].filter((name) => !filters.includes(name)))
 		add(missing.length === 0, `ffmpeg ${missing.length ? `lacks ${missing.join(', ')}` : 'with x264, VP9 and the audio filters'}`, missing.length ? 'install a full ffmpeg build (the distro package or a static build)' : undefined)
+		const gpu = await detectGpuEncoder()
+		add(gpu ? true : null, gpu ? `hardware H.264 encoder (${gpu}): used by --draft and render --hw` : 'no hardware H.264 encoder: CPU libx264 handles all renders')
 		if (!Bun.which('ffprobe')) add(false, 'ffprobe', 'it ships with ffmpeg; put it on the PATH')
 	}
 
@@ -1687,7 +2233,8 @@ async function speakSay(text: string, base: string) {
 		return `${base}.aiff`
 	}
 	if (!Bun.which('espeak-ng')) throw new Error('--say needs `say` (macOS) or `espeak-ng` (Linux: apt install espeak-ng)')
-	await $`espeak-ng -v ${process.env.SAY_VOICE ?? 'en-us'} -s 160 -w ${`${base}.wav`} ${text}`
+	// espeak-ng uses a 200-char buffer for -w, so write relative to the audio directory.
+	await $`espeak-ng -v ${process.env.SAY_VOICE ?? 'en-us'} -s 160 -w ${`${basename(base)}.wav`} ${text}`.cwd(dirname(base))
 	return `${base}.wav`
 }
 
@@ -1717,4 +2264,349 @@ function timestamp(seconds: number) {
 
 function round(seconds: number) {
 	return Math.round(seconds * 1000) / 1000
+}
+
+/** Probes a video file's dimensions, frame rate and duration in parallel. */
+async function probeVideo(video: string) {
+	const [size, rateRaw, seconds] = await Promise.all([
+		videoSize(video),
+		$`ffprobe -v error -select_streams v -show_entries stream=r_frame_rate -of csv=p=0 ${video}`.text().then((t) => t.trim()),
+		duration(video)
+	])
+	const [num, den] = rateRaw.split('/').map(Number)
+	const fps = Math.max(1, Math.round(num / (den || 1)) || 60)
+	return { ...size, fps, duration: round(seconds) }
+}
+
+/**
+ * Starts a local review website (`http://127.0.0.1:<port>`) to watch a rendered video (with audio
+ * and Range seeking) or scrub a live HTML composition, and drop spatial + time markers directly
+ * onto frames. Markers persist automatically to `markers.json` beside the video/part so an AI
+ * agent can inspect, fix and remove them. Pass `--out review.html` for an offline static page.
+ * `review <video.mp4|part.html> [--port 4173] [--host 127.0.0.1] [--markers file] [--open] [--out file.html]`
+ */
+async function review(target: string, ...rest: string[]) {
+	if (!target) throw new Error('usage: review <video.mp4|part.html> [--port 4173] [--host 127.0.0.1] [--markers file] [--open] [--out file.html]')
+	const { values } = parseArgs({
+		args: rest,
+		options: {
+			port: { type: 'string' },
+			host: { type: 'string' },
+			markers: { type: 'string' },
+			open: { type: 'boolean' },
+			out: { type: 'string' }
+		}
+	})
+	const abs = resolve(target)
+	if (!existsSync(abs)) throw new Error(`${target} does not exist`)
+
+	let meta: MediaMeta
+	let mediaFile: string
+	const assetRoot = dirname(abs)
+	if (abs.endsWith('.html')) {
+		const prep = await prepareComposition(abs)
+		const opened = await openPrepared(prep, 1)
+		const dur = round(opened.film.duration)
+		await opened.browser.close()
+		meta = {
+			kind: 'composition',
+			target: abs,
+			title: `${basename(dirname(abs))}/${basename(abs)}`,
+			width: prep.size.width,
+			height: prep.size.height,
+			fps: 60,
+			duration: dur
+		}
+		mediaFile = prep.built
+	} else {
+		const info = await probeVideo(abs)
+		meta = {
+			kind: 'video',
+			target: abs,
+			title: basename(abs),
+			width: info.width,
+			height: info.height,
+			fps: info.fps,
+			duration: info.duration
+		}
+		mediaFile = abs
+	}
+
+	const markersPath = resolveMarkersPath(abs, values.markers)
+	if (values.out) {
+		const outPath = resolve(values.out)
+		const store = await readMarkers(markersPath, { width: meta.width, height: meta.height, fps: meta.fps, duration: meta.duration })
+		const html = buildReviewHtml({
+			meta,
+			markersPath,
+			live: false,
+			mediaUrl: relative(dirname(outPath), mediaFile),
+			initialMarkers: store.markers
+		})
+		await writeFile(outPath, html)
+		console.log(`${outPath}\nOffline review page written (export markers.json to ${markersPath}, or run \`review\` without --out for live disk sync).`)
+		return
+	}
+
+	const host = values.host ?? '127.0.0.1'
+	const requestedPort = values.port !== undefined ? Number(values.port) : undefined
+	let started: Awaited<ReturnType<typeof startReviewServer>> | null = null
+	if (requestedPort !== undefined) {
+		started = await startReviewServer({ meta, markersPath, mediaFile, assetRoot, skillDir: SKILL_DIR, host, port: requestedPort })
+	} else {
+		for (const candidate of [...Array.from({ length: 18 }, (_, i) => 4173 + i), 0]) {
+			try {
+				started = await startReviewServer({ meta, markersPath, mediaFile, assetRoot, skillDir: SKILL_DIR, host, port: candidate })
+				break
+			} catch (error) {
+				if (candidate === 0 || !/EADDRINUSE|in use/i.test(String(error))) throw error
+			}
+		}
+	}
+	if (!started) throw new Error('could not bind a local review server port')
+
+	console.log(`review studio: ${started.url}`)
+	console.log(`target:        ${abs}`)
+	console.log(`markers file:  ${markersPath}`)
+	console.log('Click any frame to pin a point or drag to mark a box; markers save to disk automatically.')
+	console.log('Tell your AI agent to inspect and fix the markers, then press Ctrl+C when done.')
+
+	if (values.open && hasDisplay()) {
+		const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
+		if (Bun.which(opener)) Bun.spawn([opener, started.url], { stdout: 'ignore', stderr: 'ignore' })
+	}
+
+	await new Promise<void>((done) => {
+		const stop = () => {
+			started?.stop()
+			done()
+		}
+		process.once('SIGINT', stop)
+		process.once('SIGTERM', stop)
+	})
+}
+
+/**
+ * Inspects, adds or removes spatial-temporal review markers saved by the review website.
+ * - `markers <target> [--json] [--no-frames] [--markers file]` prints every open marker with
+ *   coordinates, matched DOM element (when a composition exists) and an annotated contact sheet + crops.
+ * - `markers remove <target> <id...> [--all] [--markers file]` deletes fixed markers (syncs live).
+ * - `markers add <target> --at <sec> --x <0..1> --y <0..1> [--w --h] --note "..."` adds one via CLI.
+ * - `markers clear <target> [--markers file]` removes all markers.
+ */
+async function markers(...rest: string[]) {
+	const sub = rest[0]
+	if (!sub) {
+		throw new Error(
+			'usage: markers <target> [--json] [--no-frames] | markers remove <target> <id...> [--all] | markers add <target> --at s --x 0..1 --y 0..1 --note "..." | markers clear <target>'
+		)
+	}
+
+	if (sub === 'remove' || sub === 'rm' || sub === 'clear') {
+		const { values, positionals } = parseArgs({
+			args: rest.slice(1),
+			allowPositionals: true,
+			options: { all: { type: 'boolean' }, markers: { type: 'string' } }
+		})
+		const [target, ...ids] = positionals
+		const removeAll = sub === 'clear' || Boolean(values.all)
+		if (!target || (!removeAll && ids.length === 0)) {
+			throw new Error('usage: markers remove <target> <id...> [--all] [--markers file]')
+		}
+		const markersPath = resolveMarkersPath(target, values.markers)
+		const { removed, remaining } = await removeMarkers(markersPath, ids, removeAll)
+		const missing = removeAll ? [] : ids.filter((id) => !removed.includes(id))
+		if (remaining === 0) {
+			await rm(markersPath.replace(/\.json$/, '-sheet.png'), { force: true })
+			await rm(markersPath.replace(/\.json$/, '-frames'), { recursive: true, force: true })
+		}
+		console.log(`removed ${removed.length} marker${removed.length === 1 ? '' : 's'}${removed.length ? ` (${removed.join(', ')})` : ''}; ${remaining} remaining in ${markersPath}`)
+		if (missing.length > 0) console.warn(`not found: ${missing.join(', ')}`)
+		return
+	}
+
+	if (sub === 'add') {
+		const { values, positionals } = parseArgs({
+			args: rest.slice(1),
+			allowPositionals: true,
+			options: {
+				at: { type: 'string' },
+				x: { type: 'string' },
+				y: { type: 'string' },
+				w: { type: 'string' },
+				h: { type: 'string' },
+				note: { type: 'string' },
+				markers: { type: 'string' }
+			}
+		})
+		const target = positionals[0]
+		if (!target || values.at === undefined || values.x === undefined || values.y === undefined || !values.note) {
+			throw new Error('usage: markers add <target> --at <sec> --x <0..1> --y <0..1> [--w <0..1> --h <0..1>] --note "..."')
+		}
+		const abs = resolve(target)
+		const markersPath = resolveMarkersPath(abs, values.markers)
+		const videoFile = resolveVideoFor(abs)
+		const defaults = videoFile ? await probeVideo(videoFile) : { width: SIZE.width, height: SIZE.height, fps: 60, duration: 0 }
+		const { marker, store } = await addMarker(
+			markersPath,
+			{
+				t: Number(values.at),
+				x: Number(values.x),
+				y: Number(values.y),
+				...(values.w !== undefined && values.h !== undefined ? { w: Number(values.w), h: Number(values.h) } : {}),
+				note: values.note
+			},
+			{ target: relative(dirname(markersPath), abs), ...defaults }
+		)
+		console.log(`added ${marker.id} to ${markersPath}\n${formatMarkerReport(store.markers.findIndex((m) => m.id === marker.id), marker, { width: store.width, height: store.height })}`)
+		return
+	}
+
+	const { values, positionals } = parseArgs({
+		args: rest,
+		allowPositionals: true,
+		options: { json: { type: 'boolean' }, 'no-frames': { type: 'boolean' }, markers: { type: 'string' } }
+	})
+	const target = positionals[0]
+	if (!target) throw new Error('usage: markers <target> [--json] [--no-frames] [--markers file]')
+
+	const abs = resolve(target)
+	const markersPath = resolveMarkersPath(abs, values.markers)
+	const store = await readMarkers(markersPath)
+	if (values.json) {
+		console.log(JSON.stringify({ markersPath, ...store }, null, 2))
+		return
+	}
+	if (store.markers.length === 0) {
+		console.log(`markers: none open in ${markersPath}`)
+		return
+	}
+
+	const videoFile = resolveVideoFor(abs)
+	const compFile = resolveCompositionFor(abs)
+	const size = videoFile ? await videoSize(videoFile) : { width: store.width, height: store.height }
+	const elements = new Map<string, string | null>()
+	const framePaths = new Map<string, { frame: string; crop: string }>()
+	let sheets: string[] = []
+	const framesDir = markersPath.replace(/\.json$/, '-frames')
+	const sheetBase = markersPath.replace(/\.json$/, '-sheet')
+
+	if (!values['no-frames'] && (videoFile || compFile)) {
+		await cleanDir(framesDir)
+		const rawDir = join(framesDir, '.raw')
+		await mkdir(rawDir, { recursive: true })
+		const rawFiles = new Map<string, string>()
+
+		// If a composition exists, probe the exact DOM element under each marker and capture raw frames if no video exists.
+		if (compFile) {
+			const prep = await prepareComposition(compFile)
+			const opened = await openPrepared(prep, 1)
+			try {
+				for (const [i, m] of store.markers.entries()) {
+					await seekFast(opened.page, m.t)
+					const cx = (m.w ? m.x + m.w / 2 : m.x) * opened.size.width
+					const cy = (m.h ? m.y + m.h / 2 : m.y) * opened.size.height
+					const hit = await opened.page.evaluate(({ x, y }) => {
+						const els = document.elementsFromPoint(x, y)
+						const pick = els.find((el) => el !== document.documentElement && el !== document.body && getComputedStyle(el).visibility !== 'hidden' && Number(getComputedStyle(el).opacity) > 0.05)
+						if (!pick) return null
+						const tag = pick.id ? `#${pick.id}` : pick.tagName.toLowerCase()
+						const cls = [...pick.classList].slice(0, 2).map((c) => `.${c}`).join('')
+						const text = (pick.textContent ?? '').trim().replace(/\s+/g, ' ')
+						const snippet = text ? ` "${text.length > 36 ? `${text.slice(0, 35)}...` : text}"` : ''
+						return `${tag}${cls}${snippet}`
+					}, { x: cx, y: cy })
+					elements.set(m.id, hit)
+					if (!videoFile) {
+						const raw = join(rawDir, `${String(i + 1).padStart(2, '0')}-${m.id}.png`)
+						await opened.page.screenshot({ path: raw })
+						rawFiles.set(m.id, raw)
+					}
+				}
+			} finally {
+				await opened.browser.close()
+			}
+		}
+
+		// When a rendered video exists, extract exact frames from it in parallel at native resolution.
+		if (videoFile) {
+			await Promise.all(
+				store.markers.map(async (m, i) => {
+					const raw = join(rawDir, `${String(i + 1).padStart(2, '0')}-${m.id}.png`)
+					await $`ffmpeg -v error -y -ss ${m.t} -i ${videoFile} -frames:v 1 ${raw}`.nothrow()
+					if (existsSync(raw)) rawFiles.set(m.id, raw)
+				})
+			)
+		}
+
+		const drawtext = await hasFfmpegFilter('drawtext')
+		const annotatedTiles: { file: string; t: number }[] = []
+		await Promise.all(
+			store.markers.map(async (m, i) => {
+				const raw = rawFiles.get(m.id)
+				if (!raw) return
+				const prefix = `${String(i + 1).padStart(2, '0')}-${m.id}`
+				const outFrame = join(framesDir, `${prefix}.png`)
+				const outCrop = join(framesDir, `${prefix}-crop.png`)
+				await annotateMarkerFrame(raw, outFrame, outCrop, m, i, size, drawtext)
+				framePaths.set(m.id, { frame: outFrame, crop: outCrop })
+				annotatedTiles.push({ file: outFrame, t: m.t })
+			})
+		)
+		annotatedTiles.sort((a, b) => a.t - b.t)
+		await rm(rawDir, { recursive: true, force: true })
+		if (annotatedTiles.length > 0) sheets = await contactSheets(annotatedTiles, sheetBase, size)
+	}
+
+	console.log(`markers: ${store.markers.length} open in ${markersPath}`)
+	if (sheets.length > 0) console.log(`annotated sheet: ${sheets.join(', ')}`)
+	if (framePaths.size > 0) console.log(`frames & crops:  ${framesDir}/`)
+	console.log('')
+	for (const [i, m] of store.markers.entries()) {
+		const paths = framePaths.get(m.id)
+		console.log(formatMarkerReport(i, m, size, { element: elements.get(m.id), framePath: paths?.frame, cropPath: paths?.crop }))
+		console.log('')
+	}
+	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
+}
+
+export { buildStaticFrameSet, chunkEncodeArgs, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts }
+
+const commands: Record<string, (...args: string[]) => Promise<void>> = {
+	init,
+	narrate,
+	music,
+	beats,
+	sfx,
+	'set-key': setKey,
+	stills,
+	lint,
+	preview,
+	review,
+	markers,
+	render,
+	site,
+	browse,
+	walk,
+	live,
+	crop,
+	card,
+	concat,
+	check,
+	doctor
+}
+
+if (import.meta.main) {
+	const [command, ...args] = process.argv.slice(2)
+	if (!command || !commands[command]) {
+		console.error(`usage: bun video.ts <${Object.keys(commands).join('|')}> ...  (see SKILL.md)`)
+		process.exit(1)
+	}
+	try {
+		await commands[command](...args)
+	} catch (error) {
+		// The message is what an agent acts on; a stack trace through this file is noise.
+		console.error(`error: ${error instanceof Error ? error.message : String(error)}`)
+		process.exit(1)
+	}
 }

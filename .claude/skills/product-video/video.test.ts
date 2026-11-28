@@ -1,0 +1,124 @@
+import { describe, expect, test } from 'bun:test'
+import { buildStaticFrameSet, chunkEncodeArgs, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts } from './video.ts'
+
+describe('stillTimes', () => {
+	test('defaults to every 0.5 s clamped to duration', () => {
+		expect(stillTimes({}, 1.5)).toEqual([0, 0.5, 1, 1.5])
+	})
+
+	test('steps 13 frames around a transition', () => {
+		const times = stillTimes({ around: '2.0' }, 5)
+		expect(times.length).toBe(13)
+		expect(times[0]).toBe(1.7)
+		expect(times[6]).toBe(2)
+		expect(times[12]).toBe(2.3)
+	})
+
+	test('deduplicates and clamps --at values', () => {
+		expect(stillTimes({ at: '-1,0,2.5,2.5,99' }, 10)).toEqual([0, 2.5, 10])
+	})
+})
+
+describe('planReviewTimes', () => {
+	test('samples settled beat frames and seams around section boundaries', () => {
+		const plan = planReviewTimes(18, [
+			{ id: 'hook', from: 0, to: 3 },
+			{ id: 'ui', from: 3, to: 10 },
+			{ id: 'cta', from: 10, to: null }
+		])
+		expect(plan.beats[0]).toBe(0)
+		expect(plan.beats.at(-1)).toBe(17.9)
+		expect(plan.beats.some((t) => t > 0.5 && t < 3)).toBe(true)
+		expect(plan.beats.some((t) => t > 3.5 && t < 10)).toBe(true)
+		expect(plan.seams).toContain(2.92)
+		expect(plan.seams).toContain(3)
+		expect(plan.seams).toContain(3.18)
+		expect(plan.seams).toContain(9.92)
+		expect(plan.seams).toContain(10)
+		expect(plan.seams).toContain(10.18)
+		expect(plan.phone).toEqual(plan.beats)
+	})
+
+	test('falls back to even sampling when a video has no declared sections', () => {
+		const plan = planReviewTimes(20, [])
+		expect(plan.beats.length).toBeGreaterThanOrEqual(4)
+		expect(plan.beats[0]).toBe(0)
+		expect(plan.beats.at(-1)).toBe(19.9)
+		expect(plan.seams).toEqual([])
+	})
+})
+
+describe('buildStaticFrameSet', () => {
+	test('marks only frames strictly outside active spans and cuts, keeping a landing cushion', () => {
+		// 10 fps over 2 s = 20 frames (0.0s .. 1.9s).
+		// Active span [0.2, 0.5] and cut at 1.2.
+		const dup = buildStaticFrameSet({ eligible: true, spans: [[0.2, 0.5]], cuts: [0, 1.2] }, 10, 20)
+		// Frame 0 is never a duplicate; frame 1 (0.1s) borders cut at 0, so captured;
+		// frame 2..6 cover span [0.2, 0.5] plus 1-frame landing cushion at 0.6s.
+		expect(dup[0]).toBe(0)
+		expect(dup[2]).toBe(0)
+		expect(dup[5]).toBe(0)
+		expect(dup[6]).toBe(0)
+		// Frame 7..11 (0.7s..1.1s) are completely static holds.
+		expect(dup[7]).toBe(1)
+		expect(dup[10]).toBe(1)
+		expect(dup[11]).toBe(1)
+		// Cut at 1.2s forces frame 12 (1.2s) and 13 (1.3s) fresh; 14+ are static again.
+		expect(dup[12]).toBe(0)
+		expect(dup[13]).toBe(0)
+		expect(dup[14]).toBe(1)
+		expect(dup[19]).toBe(1)
+	})
+
+	test('marks nothing duplicate when the composition is ineligible', () => {
+		const dup = buildStaticFrameSet({ eligible: false, spans: [], cuts: [] }, 30, 60)
+		expect(dup.every((v) => v === 0)).toBe(true)
+	})
+})
+
+describe('chunkEncodeArgs', () => {
+	test('uses ultrafast and skips Lanczos scaling for 1x drafts', () => {
+		const args = chunkEncodeArgs({ draft: true, hw: false, threads: 2, gpu: null, width: 1920, height: 1080, resize: false })
+		expect(args.vf).not.toContain('lanczos')
+		expect(args.codec).toContain('ultrafast')
+		expect(args.codec).toContain('-threads')
+		expect(args.codec).toContain('2')
+	})
+
+	test('uses fast CRF 14 and Lanczos downscaling for full 2x renders', () => {
+		const args = chunkEncodeArgs({ draft: false, hw: false, threads: 3, gpu: null, width: 1920, height: 1080, resize: true })
+		expect(args.vf).toContain('scale=1920:1080:flags=lanczos')
+		expect(args.codec).toContain('fast')
+		expect(args.codec).toContain('14')
+	})
+
+	test('places vaapi device before input when using VAAPI', () => {
+		const args = chunkEncodeArgs({ draft: true, hw: true, threads: 2, gpu: 'h264_vaapi', width: 1920, height: 1080, resize: false })
+		expect(args.pre).toEqual(['-vaapi_device', '/dev/dri/renderD128'])
+		expect(args.vf).toContain('hwupload')
+		expect(args.codec).toContain('h264_vaapi')
+	})
+})
+
+describe('helpers', () => {
+	test('resolves platform safe-zone aliases', () => {
+		expect(resolveSafeZone('ig')).toBe('reels')
+		expect(resolveSafeZone('Instagram')).toBe('reels')
+		expect(resolveSafeZone('yt-shorts')).toBe('shorts')
+		expect(resolveSafeZone('tiktok')).toBe('tiktok')
+	})
+
+	test('finds frozen stretches and judder runs', () => {
+		expect(frozenStretches([1, 0.1, 0.1, 0.1, 1], 0.35, 10)).toEqual([[0.1, 0.4]])
+		expect(judderStretches([10, 13, 16])).toEqual([{ frames: [10, 16], count: 3, gaps: [3, 3] }])
+		expect(judderStretches([10, 13])).toEqual([])
+	})
+
+	test('subtracts cuts cleanly from scene intervals', () => {
+		expect(withoutCuts(0, 10, [{ start: 2, end: 4 }, { start: 7, end: 8 }])).toEqual([
+			[0, 2],
+			[4, 7],
+			[8, 10]
+		])
+	})
+})
