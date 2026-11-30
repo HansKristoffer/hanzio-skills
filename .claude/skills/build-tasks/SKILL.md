@@ -69,7 +69,7 @@ Implementers already running keep going. Running this skill again resumes from t
 
 ### Close
 
-12. When every task is Done, call the Skill tool with `unslop` over the integration branch's whole diff against its base, for what only shows across tasks: duplicated helpers, two shapes for one thing.
+12. When every task is Done, call the Skill tool with `review` over the integration branch's whole diff against its base, for cross-task bugs, duplicated helpers, and two shapes for one thing (it fixes confirmed findings and runs a fast `unslop` pass).
 13. **Done check.** Re-read the master document's Ask, when it has one, and every acceptance criterion in the task documents. For each, cite the evidence the implementer reported and check it still holds on the integration branch: rerun the test or command. A criterion without evidence is not done: start one more implementer for it, or list it in the report.
 14. Remove every implementer worktree and every merged `task/<slug>-*` branch.
 15. Report the tasks done, the merges, the done check, and anything skipped or flagged. Then mark the draft PR ready (`gh pr ready`) and call the Skill tool with `land-pr` on it, with each task's proof as its evidence; "full send" lands it unattended.

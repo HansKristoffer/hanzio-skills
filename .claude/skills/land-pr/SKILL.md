@@ -1,6 +1,6 @@
 ---
 name: land-pr
-description: Open, update and land a PR by writing its body, watching CI and reviews, fixing conflicts, failures and review comments, verifying deploys, and shipping release-please PRs. Use to open, describe, babysit, merge or check a deploy for a PR, to address or answer review comments, or on "full send" and "full stop".
+description: Open, update and land a PR (including stacked PRs) by writing a clear PR body, watching CI and reviews, fixing conflicts, failures and review comments, verifying deploys, and shipping release-please PRs. Use to open, stack, describe, babysit, merge or check a deploy for a PR, to address or answer review comments, or on "full send" and "full stop".
 ---
 
 # Land a PR
@@ -21,7 +21,7 @@ Before editing, read the repository's agent and contributor instructions (`AGENT
 
 ## Select the PR and working tree
 
-Use the PR number/URL supplied by the user, or resolve the current branch with `gh pr view`. If the current branch has no PR and the user asked to open or land it, push the branch and create one against the release branch or default branch (`gh pr create --base <base> --title <title> --body-file <file>`), with the body from **Write the PR body**; add `--draft` if the user said so. Otherwise, if there is no unambiguous PR, ask for the target. Use authenticated `gh` commands; an authentication failure is a blocker, not an empty check list.
+Use the PR number/URL supplied by the user, or resolve the current branch with `gh pr view`. If the current branch has no PR and the user asked to open or land it, push the branch and create one against the release branch or default branch (`gh pr create --base <base> --title <title> --body-file <file>`), with the body from **Write the PR body**; add `--draft` if the user said so. When creating, updating, describing, or landing **stacked PRs** (where a PR targets a parent PR's branch instead of the default branch), read [references/stacked-prs.md](references/stacked-prs.md) first. Otherwise, if there is no unambiguous PR, ask for the target. Use authenticated `gh` commands; an authentication failure is a blocker, not an empty check list.
 
 ```bash
 git status --short
@@ -36,9 +36,9 @@ The default requested workflow is automatic: resolve conflicts or fix CI errors,
 
 ## Write the PR body
 
-When you create a PR, write its body with the template in [references/pr-body.md](references/pr-body.md). For an existing PR, read the current title and body (`gh pr view "$PR" --repo "$REPO" --json title,body,author`) and rewrite it with the same template when it is empty, a placeholder, or does not show the change; leave a body that already follows the template alone. Do this at the first point where you are only waiting for checks, so it costs no time. Build the body in a temporary file and apply it with `gh pr edit "$PR" --repo "$REPO" --body-file <file>`; an inline `--body` string breaks on the backticks and quotes in code blocks.
+When you create a PR, write its body with the template in [references/pr-body.md](references/pr-body.md) (plus the stack block from [references/stacked-prs.md](references/stacked-prs.md) when the PR is part of a stack). For an existing PR, read the current title and body (`gh pr view "$PR" --repo "$REPO" --json title,body,author`) and rewrite it with the same template when it is empty, a placeholder, or does not show the change; leave a body that already follows the template alone. Do this at the first point where you are only waiting for checks, so it costs no time. Build the body in a temporary file and apply it with `gh pr edit "$PR" --repo "$REPO" --body-file <file>`; an inline `--body` string breaks on the backticks and quotes in code blocks.
 
-The body describes the PR's change, not the CI loop. Fixes that only make CI pass do not belong in it. When a fix changes behavior a reviewer should know about, or the loop produces the evidence the body lacked (a check that failed before the fix and passes after), update **Summary** or **Evidence** once the PR is green. A watch-only request means no body edits.
+The body describes the PR's change, not the CI loop. Fixes that only make CI pass do not belong in it. When a fix changes behavior a reviewer should know about, or the loop produces the evidence the body lacked (a check that failed before the fix and passes after), update **How it's solved** or **Evidence** once the PR is green. A watch-only request means no body edits.
 
 ## Resolve merge conflicts
 
@@ -158,11 +158,11 @@ Run this only after the user chose to merge, once the watched PR is green. The a
 
 A failing check that is not required does not block the merge on GitHub, but the PR is not green either. Before merging over one, name the check and why it fails, and ask.
 
-Right before merging, run `git fetch` and re-read the PR. Merge only when it passes the **merge gate** on its latest head: the success conditions in **Watch the current head**, `mergeStateStatus` other than `BEHIND`, and no base commits since the green run that touch this PR's files. GitHub reports a branch that is behind its base as `CLEAN` unless branch protection requires it to be up to date, so compare the files yourself: `git diff --name-only "$GREEN_BASE" "origin/$BASE"` against `gh pr diff "$PR" --repo "$REPO" --name-only`, where `GREEN_BASE` is the `baseRefOid` you recorded while watching the green head. When it is `BEHIND` or the files overlap, merge the base in as in **Resolve merge conflicts**, push, and wait for green again.
+Right before merging, run `git fetch` and re-read the PR. If `baseRefName` is another open PR's branch (this PR sits on top of a stack), do not merge it into the parent PR branch unless the user explicitly asked to collapse the stack: follow [references/stacked-prs.md](references/stacked-prs.md) to merge the parent PR first and retarget this one. Merge only when it passes the **merge gate** on its latest head: the success conditions in **Watch the current head**, `mergeStateStatus` other than `BEHIND`, and no base commits since the green run that touch this PR's files. GitHub reports a branch that is behind its base as `CLEAN` unless branch protection requires it to be up to date, so compare the files yourself: `git diff --name-only "$GREEN_BASE" "origin/$BASE"` against `gh pr diff "$PR" --repo "$REPO" --name-only`, where `GREEN_BASE` is the `baseRefOid` you recorded while watching the green head. When it is `BEHIND` or the files overlap, merge the base in as in **Resolve merge conflicts**, push, and wait for green again.
 
 Merge with a method the repository allows (`gh repo view --repo "$REPO" --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`). Use the same method as recent merges into the base branch; with release-please, prefer squash when allowed, since release-please builds the changelog from the commits that land on the branch. Guard the head: `gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$HEAD_SHA"` (or `--merge` / `--rebase`). Never use `--admin` or bypass branch protection. If a required review or another rule blocks the merge, stop and ask. If someone else is merging it, poll until it merges and treat a close without merge as the end of the task. Record the merge commit (`gh pr view "$PR" --repo "$REPO" --json mergeCommit`).
 
-Start **Watch the base branch** on the merge commit. If the user chose to check the deploy, continue with **Check the deploy**. If the user also chose to ship the release, continue with **Release with release-please**. When the merged PR was itself the release PR, confirm the tag and release as in **Merge the release PR** below. Otherwise finish with one line, for example “PR #123 is merged and its runs on main passed. Fixed the failing typecheck on the way.”
+Start **Watch the base branch** on the merge commit. If this PR was a layer in a stack, follow **Merging a stack** in [references/stacked-prs.md](references/stacked-prs.md) to retarget and reconcile the next PR before merging it. If the user chose to check the deploy, continue with **Check the deploy**. If the user also chose to ship the release, continue with **Release with release-please**. When the merged PR was itself the release PR, confirm the tag and release as in **Merge the release PR** below. Otherwise finish with one line, for example “PR #123 is merged and its runs on main passed. Fixed the failing typecheck on the way.” Call out any unchecked **After merge** checklist items from the PR body so they are not missed.
 
 ## Watch the base branch
 

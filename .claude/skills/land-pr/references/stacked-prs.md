@@ -1,0 +1,72 @@
+# Stacked PRs
+
+Use this when splitting a larger change into a chain of dependent PRs, or when describing, updating, or landing a PR that sits in a stack. If the repository uses a stacking tool (`gt` / Graphite, `gh stack`, `spr`), follow its commands; otherwise use plain `git` and `gh` below.
+
+## When to stack and how to slice
+
+Stack when a change grows large enough to slow down review (roughly past 400 to 500 non-generated lines, or multiple distinct layers) and splits cleanly into independent steps.
+
+- **Slice bottom-up.** Every PR in the stack must compile, pass tests, and be safe to merge on its own. A lower PR never depends on code in a higher PR.
+- **Typical layer order:** schema/types or pure helpers -> backend routes/jobs/logic -> UI or entry-point wiring. Hide unfinished user-facing entry points until the top PR (or behind a feature flag).
+- **Keep the stack small.** Aim for 2 to 4 meaningful PRs rather than many tiny ones that split a single concept across five reviews.
+
+## Creating the stack
+
+1. **Branch each layer from its parent.** Fetch the latest remote first, branch layer 1 from `origin/<default-branch>`, layer 2 from layer 1, and layer 3 from layer 2:
+
+```bash
+git fetch origin
+git checkout -b feat/billing-schema origin/main
+# commit layer 1, verify, push
+git checkout -b feat/billing-worker feat/billing-schema
+# commit layer 2, verify, push
+```
+
+2. **Point each PR's `--base` at its parent branch** so GitHub's diff shows only that layer's changes:
+   - Layer 1: `gh pr create --base main ...`
+   - Layer 2: `gh pr create --base feat/billing-schema ...`
+   - Layer 3: `gh pr create --base feat/billing-worker ...`
+3. **Draft vs ready:** open upper layers with `--draft` when layer 1 is still likely to change shape, or ready-for-review when reviewers should read the whole stack together.
+4. **Titles:** follow the repository's commit convention. If the repo has no stack title convention, adding `[1/3]`, `[2/3]`, `[3/3]` at the end of the title helps reviewers spot the order in PR lists.
+5. **Backfill the stack list:** once every PR in the stack exists, edit the earlier PRs' bodies so every PR links the full stack.
+
+## PR body text for stacked PRs
+
+Put a compact **Stack** block at the very top of every PR in the stack (above the opening paragraph) so a reviewer opening any PR immediately sees the full chain, which PR they are reading, and where to start:
+
+```markdown
+**Stack (2 of 3):**
+1. #101 Add invoice status column and migration (base: `main`)
+2. **#102 Compute overdue invoices in billing worker** (this PR, base: `#101`)
+3. #103 Show overdue badge on billing page (base: `#102`)
+```
+
+Rules for stacked PR bodies:
+
+- **Bold the current PR** and mark it `(this PR, base: ...)`. Keep the same order (bottom to top) on every PR in the stack.
+- **Describe only this layer.** The opening context, **How it's solved**, **Evidence**, and **What to watch out for** cover this PR's own changes, not the whole epic. One short sentence in the opening can name the broader goal when helpful.
+- **Point to later layers under `## Not included`.** For example, on `#101`: "Worker calculation is in #102; UI badge is in #103." That stops reviewers from asking where the callers are.
+- **Put closing keywords (`Closes #50`) only on the PR that finishes the issue** (usually the top layer). Putting `Closes #50` on layer 1 closes the issue before the rest of the stack ships.
+
+## Updating a stack
+
+When a lower PR changes (review fixes or a base-branch merge), propagate the update upward in order (layer 1 -> layer 2 -> layer 3):
+
+1. On layer 2, merge layer 1's updated branch (`git merge --no-commit --no-ff <parent-sha>`, resolve conflicts, verify, commit, and push). Prefer `git merge` over force-pushing a rebase on open PRs so GitHub keeps inline review comment anchors intact, unless the repository explicitly asks for rebased stacks.
+2. Run `scripts/check-diff.sh` against each PR's **own** `origin/$BASE` (its parent branch), not `origin/main`, so the check covers only that layer's diff.
+3. Repeat up the chain.
+
+## Merging a stack
+
+Always merge bottom-up (layer 1 -> layer 2 -> layer 3). Never merge an upper PR into its parent PR's branch unless the user explicitly asks to collapse the stack into one PR.
+
+After layer 1 merges into the default branch:
+
+1. **Check layer 2's base branch.** GitHub usually retargets layer 2 to `main` when layer 1's branch is deleted, but not always. Verify with `gh pr view "$NEXT_PR" --repo "$REPO" --json baseRefName`, and retarget it if needed:
+
+```bash
+gh pr edit "$NEXT_PR" --repo "$REPO" --base "$DEFAULT_BRANCH"
+```
+
+2. **Reconcile after a squash merge.** If layer 1 was squash-merged, `origin/$DEFAULT_BRANCH` holds one new squashed commit while layer 2 still has layer 1's original commits. Before reconciling, record layer 2's own file list (`gh pr diff "$NEXT_PR" --repo "$REPO" --name-only`). Fetch `origin/$DEFAULT_BRANCH`, merge it into layer 2 cleanly (or replay only layer 2's commits if the repository uses rebased stacks), and compare the resulting `gh pr diff "$NEXT_PR" --repo "$REPO"` against the recorded list so layer 2 keeps only its own changes and never reverts a layer-1 fix in a shared file.
+3. **Update and land layer 2.** Push, wait for green checks against the default branch, update the stack block (for example, marking `#101` merged) if helpful, and merge when authorized. Repeat for each remaining layer.
