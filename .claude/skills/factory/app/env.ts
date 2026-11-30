@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 export const APP_DIR = import.meta.dir
 export const SKILL_DIR = join(APP_DIR, '..')
-export const DEFAULT_PORT = 4400
+export const DEFAULT_PORT = 4440
 
 export function factoryHome() {
 	if (process.env.FACTORY_HOME) return process.env.FACTORY_HOME

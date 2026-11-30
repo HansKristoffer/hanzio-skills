@@ -1,5 +1,5 @@
 // Shared test setup: a temp FACTORY_HOME, a free port, a scratch repository with a bare origin,
-// and the fake `t3`. Tests never touch port 4400 or the machine's real T3 Code.
+// and the fake `t3`. Tests never touch port 4440 or the machine's real T3 Code.
 import { Database } from 'bun:sqlite'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

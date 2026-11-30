@@ -1,5 +1,5 @@
 // Runs the real CLI: it must start a server that outlives it, outside the caller's systemd scope,
-// and replace a server that runs other code. Uses a free port and a temp home, never 4400.
+// and replace a server that runs other code. Uses a free port and a temp home, never 4440.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,7 +43,7 @@ const health = async () => {
 }
 
 beforeAll(() => {
-	expect(port).not.toBe(4400)
+	expect(port).not.toBe(4440)
 })
 
 afterAll(async () => {
