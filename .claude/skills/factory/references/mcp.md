@@ -7,8 +7,8 @@ The factory service is also an MCP server, at `/mcp` on its own port. An agent o
 `factory mcp` prints both addresses and the command that adds the server:
 
 ```bash
-claude mcp add --transport http factory http://<machine>.<tailnet>.ts.net:4400/mcp
-codex mcp add factory --url http://<machine>.<tailnet>.ts.net:4400/mcp
+claude mcp add --transport http factory http://<machine>.<tailnet>.ts.net:4440/mcp
+codex mcp add factory --url http://<machine>.<tailnet>.ts.net:4440/mcp
 ```
 
 - The service listens on loopback, and on the machine's Tailscale address when Tailscale is up. If Tailscale comes up later, the service finds it within a minute. `mcp.tailnet` is null until then.

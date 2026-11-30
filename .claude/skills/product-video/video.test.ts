@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts } from './video.ts'
+import { beginFrameStart, buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts } from './video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -123,6 +123,86 @@ describe('helpers', () => {
 			[4, 7],
 			[8, 10]
 		])
+	})
+})
+
+describe('BeginFrame capture', () => {
+	/** A JPEG header that says it is `width` pixels wide, enough for the probe's width check. */
+	const jpeg = (width: number) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, width >> 8, width & 0xff, 0, 0, 0, 0, 0, 0, 0, 0]).toString('base64')
+
+	/**
+	 * Chrome under BeginFrame control, as the renderer sees it: a frame sent without a time is
+	 * stamped with the monotonic clock, and a frame not later than the last one drawn gets the
+	 * old picture back.
+	 */
+	function fakeChrome() {
+		let last = -Infinity
+		let drawn = 0
+		const pictures: string[] = []
+		const cdp = {
+			async send(_method: string, params: Record<string, unknown> = {}) {
+				const at = typeof params.frameTimeTicks === 'number' ? params.frameTimeTicks : Number(process.hrtime.bigint() / 1_000_000n)
+				if (at > last) {
+					last = at
+					drawn++
+				}
+				pictures.push(`picture ${drawn}`)
+				return { screenshotData: jpeg(200) }
+			}
+		}
+		return { cdp, pictures }
+	}
+
+	test('starts above Chrome\'s monotonic clock', () => {
+		expect(beginFrameStart()).toBeGreaterThan(Number(process.hrtime.bigint() / 1_000_000n))
+		expect(beginFrameStart()).toBeGreaterThan(uptime() * 1000)
+		expect(beginFrameStart(12.3456)).toBe(12_346 + 60_000)
+	})
+
+	test('the first rendered frame is a new picture, not the probe\'s', async () => {
+		const chrome = fakeChrome()
+		const start = beginFrameStart()
+		expect(await probeBeginFrame(chrome.cdp, { width: 100, height: 50 }, 2, 90, start)).toBe(true)
+		// The render loop moves its time on by one frame before each beginFrame.
+		await chrome.cdp.send('HeadlessExperimental.beginFrame', { frameTimeTicks: start + 1000 / 60 })
+		expect(chrome.pictures).toEqual(['picture 1', 'picture 2'])
+	})
+
+	test('the probe sends its frame time', async () => {
+		const sent: Record<string, unknown>[] = []
+		const cdp = { send: async (_method: string, params: Record<string, unknown> = {}) => (sent.push(params), { screenshotData: jpeg(100) }) }
+		expect(await probeBeginFrame(cdp, { width: 50, height: 50 }, 2, 90, 123_456)).toBe(true)
+		expect(sent[0].frameTimeTicks).toBe(123_456)
+	})
+})
+
+describe('waitForFilm', () => {
+	/**
+	 * A page under BeginFrame control: `requestAnimationFrame` never fires, so only polling on a
+	 * timer sees the composition become ready, after `readyAfter` ms.
+	 */
+	function beginFramePage(readyAfter: number) {
+		const opened = Date.now()
+		return {
+			async waitForFunction(fn: () => unknown, _arg: undefined, { timeout, polling }: { timeout: number; polling: number | 'raf' }) {
+				const ready = () => Date.now() - opened >= readyAfter
+				if (ready()) return true
+				if (polling === 'raf' || polling === undefined) {
+					await Bun.sleep(timeout)
+					throw new Error(`waiting for ${fn} timed out`)
+				}
+				const deadline = opened + timeout
+				while (Date.now() < deadline) {
+					await Bun.sleep(polling)
+					if (ready()) return true
+				}
+				throw new Error('timed out')
+			}
+		}
+	}
+
+	test('sees a composition that becomes ready after the first check', async () => {
+		expect(await waitForFilm(beginFramePage(250), 2000)).toBe(true)
 	})
 })
 

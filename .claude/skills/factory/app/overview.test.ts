@@ -143,8 +143,8 @@ test('a restart removes an overview file no issue points to', async () => {
 })
 
 test('the overview link goes at the top of the body once, in the form gather.sh leaves out', () => {
-	const once = withOverview('Fixes #4', 'http://factory:4400/overview/t1')
-	expect(once).toBe('> [!TIP]\n> Review [the summary of this PR](http://factory:4400/overview/t1)\n\nFixes #4')
-	expect(withOverview(once, 'http://other:4400/overview/t1')).toBe('> [!TIP]\n> Review [the summary of this PR](http://other:4400/overview/t1)\n\nFixes #4')
+	const once = withOverview('Fixes #4', 'http://factory:4440/overview/t1')
+	expect(once).toBe('> [!TIP]\n> Review [the summary of this PR](http://factory:4440/overview/t1)\n\nFixes #4')
+	expect(withOverview(once, 'http://other:4440/overview/t1')).toBe('> [!TIP]\n> Review [the summary of this PR](http://other:4440/overview/t1)\n\nFixes #4')
 	expect(withOverview(once, null)).toBe(once)
 })

@@ -5,7 +5,7 @@
 import { $ } from 'bun'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { availableParallelism, homedir, tmpdir, totalmem } from 'node:os'
+import { availableParallelism, homedir, tmpdir, totalmem, uptime } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { KIT_SOUNDS, REFERENCE_LEVEL, analyzeBeats, atLevel, describeBeats, describeSound, kitSound, levelBetween, readAudio, soundCard, trimmed, wav, withoutRumble, type BeatAnalysis, type SoundCard, type Stereo } from './sound.ts'
@@ -732,16 +732,28 @@ function buildStaticFrameSet(activity: { eligible: boolean; spans: [number, numb
 	return duplicate
 }
 
-/** Tests once whether `HeadlessExperimental.beginFrame` returns a JPEG at the expected pixel width. */
+/**
+ * The `frameTimeTicks` to start BeginFrame capture from, in ms on Chrome's monotonic clock.
+ * Chrome only draws a frame later than the last one it drew, and a frame sent without a time
+ * is stamped with that clock (about the machine's uptime), so every frame, the probe
+ * included, is timed from a minute past it. `os.uptime` counts time asleep too, so it is never
+ * behind Chrome's clock.
+ */
+function beginFrameStart(uptimeSeconds = uptime()) {
+	return Math.ceil(uptimeSeconds * 1000) + 60_000
+}
+
+/** Tests once whether `HeadlessExperimental.beginFrame` returns a JPEG at the expected pixel width, drawing at `frameTimeTicks`. */
 async function probeBeginFrame(
 	cdp: { send(method: string, params?: Record<string, unknown>): Promise<{ screenshotData?: string }> },
 	size: { width: number; height: number },
 	scale: number,
-	quality: number
+	quality: number,
+	frameTimeTicks: number
 ) {
 	try {
 		const result = await Promise.race([
-			cdp.send('HeadlessExperimental.beginFrame', { screenshot: { format: 'jpeg', quality, optimizeForSpeed: true } }),
+			cdp.send('HeadlessExperimental.beginFrame', { frameTimeTicks, screenshot: { format: 'jpeg', quality, optimizeForSpeed: true } }),
 			new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
 		])
 		if (!result?.screenshotData) return false
@@ -830,7 +842,8 @@ async function render(htmlFile: string, ...rest: string[]) {
 	// Check once whether atomic BeginFrame capture works on this Playwright Chromium build;
 	// otherwise fall back to Page.captureScreenshot with a calibrated device clip.
 	const firstCdp = await first.page.context().newCDPSession(first.page)
-	const useBeginFrame = first.beginFrame && (await probeBeginFrame(firstCdp, size, scale, quality))
+	const frameStart = beginFrameStart()
+	const useBeginFrame = first.beginFrame && (await probeBeginFrame(firstCdp, size, scale, quality, frameStart))
 	const clip = useBeginFrame ? undefined : await deviceClip(first.page, size, scale)
 
 	const workers = Math.max(1, Math.min(Number(values.workers ?? defaultWorkers()), wanted.length))
@@ -849,7 +862,8 @@ async function render(htmlFile: string, ...rest: string[]) {
 	await Promise.all(
 		pages.map(async ({ browser, page }, workerIndex) => {
 			const cdp = workerIndex === 0 ? firstCdp : await page.context().newCDPSession(page)
-			let beginTime = 1000
+			// The first frame is later than the probe, or Chrome keeps answering with the picture it drew then.
+			let beginTime = frameStart
 			for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
 				const draftFile = `${chunkFile(index)}.part`
 				const encoder = Bun.spawn(
@@ -1376,6 +1390,16 @@ async function prepareComposition(htmlFile: string, options: { safe?: string } =
 	return { built, size, source: Bun.hash(output).toString(36) }
 }
 
+/**
+ * Waits for the composition to call itself ready. Polls on a timer: Playwright polls on
+ * `requestAnimationFrame` by default, which never fires in a browser started with BeginFrame
+ * control, so a composition not ready on the first check (a large screenshot still decoding)
+ * would wait out the timeout.
+ */
+function waitForFilm(page: { waitForFunction(fn: () => unknown, arg: undefined, options: { timeout: number; polling: number }): Promise<unknown> }, timeout = 30_000) {
+	return page.waitForFunction(() => (window as unknown as { film?: { ready: boolean } }).film?.ready, undefined, { timeout, polling: 100 })
+}
+
 /** Opens one worker browser on an already-prepared composition, optionally with BeginFrame enabled. */
 async function openPrepared(prep: PreparedComposition, scale = 1, options: { beginFrame?: boolean } = {}) {
 	const own = { args: options.beginFrame ? BEGINFRAME_ARGS : [], used: false }
@@ -1396,7 +1420,7 @@ async function openPrepared(prep: PreparedComposition, scale = 1, options: { beg
 	})
 	await page.goto(`file://${prep.built}`)
 	try {
-		await page.waitForFunction(() => (window as unknown as { film?: { ready: boolean } }).film?.ready, undefined, { timeout: 30_000 })
+		await waitForFilm(page)
 	} catch {
 		await browser.close()
 		throw new Error(`the composition never became ready${errors.length ? `: ${errors.join('; ')}` : ' (did it call Film.create?)'}`)
@@ -2603,7 +2627,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts }
+export { beginFrameStart, buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,
