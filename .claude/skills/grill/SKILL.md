@@ -5,7 +5,7 @@ description: Interview the user in rounds until a plan, design or scope has no o
 
 # Grill
 
-Topic: the plan, idea or scope in the conversation, or the one the calling skill names. The calling skill may bring its own typical roots, its own rules for who decides, and the document where decisions are recorded; those win over the defaults here.
+Topic: the plan, idea or scope in the conversation, or the one the calling skill names. When working in a repository, read its `AGENTS.md` / `CLAUDE.md` first; its rules and glossary win over the defaults here. The calling skill may also bring its own typical roots, its own rules for who decides, and the document where decisions are recorded; those win over the defaults here.
 
 ## The decision tree
 

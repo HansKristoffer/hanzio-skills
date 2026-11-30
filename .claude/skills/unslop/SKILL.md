@@ -5,7 +5,7 @@ description: Simplify and refactor working code, prose and tests by deepening sh
 
 # Unslop
 
-Apply this **after** a feature or fix works, to the files it touched and their closely related helpers, unless the user asks for a wider pass. Shrinking an interface also takes in every caller of it. Three kinds of request start in a reference, after **Learn the repository first**:
+Apply this **after** a feature or fix works, to the files it touched and their closely related helpers, unless the user asks for a wider pass. Shrinking an interface also takes in every caller of it. Because the rules below are concrete and self-contained, running this pass on a fast lower-cost model (such as `Claude Haiku 5.5` in a subagent, as `review` does after bug fixes land) works well without spending a frontier model on cleanup. Three kinds of request start in a reference, after **Learn the repository first**:
 
 - Only text (a doc, a PR description, copy): go straight to [references/prose.md](references/prose.md).
 - Tests (writing them, an audit, a sweep): go straight to [references/tests.md](references/tests.md). A whole-subsystem test campaign also needs [references/test-campaign.md](references/test-campaign.md).
@@ -150,4 +150,4 @@ Summarize the pass's own diff: the files and the intent, each behavior change, a
 
 Keep it shorter than the diff. Every paragraph defending a simplification is complexity smuggled back in as prose, so when the write-up runs longer than what you deleted, cut the write-up. If nothing needed improvement, say so in one sentence.
 
-Next: call the Skill tool with `land-pr` to land the change.
+Next: call the Skill tool with `land-pr` to land the change (or `review` first if a two-model bug review has not run yet).

@@ -78,7 +78,8 @@ Fix each finding or answer it in the plan's review log. Two rounds at most; what
 
 Reply with the plan's path, one line per slice, and the open questions. End with the next step:
 
-- one or a few slices: build slice 1, then call the Skill tool with `unslop` and land it with `land-pr` ("full send" runs that unattended);
+- open questions for a customer or teammate: call the Skill tool with `create-message` to draft them as a lettered option list;
+- one or a few slices: build slice 1, then call the Skill tool with `review` (or `unslop` for small changes) and land it with `land-pr` ("full send" runs that unattended);
 - many slices, or work to run in parallel: call the Skill tool with `build-tasks` to split the plan and run it.
 
 ## When the plan changes
