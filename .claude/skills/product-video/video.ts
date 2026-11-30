@@ -2163,10 +2163,21 @@ async function doctor(flag?: string) {
 	if (rows.some(([ok]) => ok === false)) process.exit(1)
 }
 
-/** Stores the key from stdin in `$SKILL/.env` (mode 600) without printing it. */
+/**
+ * Stores the key from stdin without printing it: in agentgate's shared shell variables when
+ * agentgate is installed, so every machine and every later session finds it, else in
+ * `$SKILL/.env` (mode 600). A skill sync can replace the skill folder, so `.env` is the fallback.
+ */
 async function setKey() {
 	const key = (await Bun.stdin.text()).trim()
 	if (!key) throw new Error('usage: printf %s "<key>" | bun video.ts set-key')
+
+	const bin = Bun.which('agentgate')
+	if (bin) {
+		const stored = await agentgate(bin, ['env', 'set', 'ELEVENLABS_API_KEY'], key)
+		if (stored.ok) return console.log('stored ElevenLabs key in agentgate (agentgate env), shared with every machine')
+		console.error('agentgate could not store the key; storing it in the skill folder instead')
+	}
 
 	const envFile = join(SKILL_DIR, '.env')
 	const others = existsSync(envFile)
@@ -2191,13 +2202,35 @@ async function elevenLabs(url: string, key: string, body: unknown) {
 	return response.arrayBuffer()
 }
 
-async function elevenLabsKey() {
+/**
+ * The key from `ELEVENLABS_API_KEY`, then agentgate's shared variables, then `$SKILL/.env`.
+ * Agentgate is asked directly because agent shells are non-interactive and skip the
+ * `~/.bashrc` block that exports its variables.
+ */
+async function elevenLabsKey(envFile = join(SKILL_DIR, '.env'), bin = Bun.which('agentgate')) {
 	if (process.env.ELEVENLABS_API_KEY) return process.env.ELEVENLABS_API_KEY
 
-	const envFile = join(SKILL_DIR, '.env')
+	if (bin) {
+		// A missing variable exits 1 with its message on stdout, so only a 0 exit is a key.
+		const shared = await agentgate(bin, ['env', 'get', 'ELEVENLABS_API_KEY'])
+		if (shared.ok && shared.out) return shared.out
+	}
+
 	if (!existsSync(envFile)) return undefined
 	const line = (await readFile(envFile, 'utf8')).split('\n').find((entry) => entry.startsWith('ELEVENLABS_API_KEY='))
 	return line?.slice('ELEVENLABS_API_KEY='.length).trim().replace(/^["']|["']$/g, '') || undefined
+}
+
+/** Runs the agentgate CLI quietly, with `input` on stdin so a secret never shows in `ps`. */
+async function agentgate(bin: string, args: string[], input?: string) {
+	const child = Bun.spawn([bin, ...args], {
+		stdin: input === undefined ? 'ignore' : new Blob([input]),
+		stdout: 'pipe',
+		stderr: 'ignore',
+		timeout: 10_000
+	})
+	const out = (await new Response(child.stdout).text()).trim()
+	return { ok: (await child.exited) === 0, out }
 }
 
 async function speakElevenLabs(text: string, path: string, key: string) {
@@ -2570,7 +2603,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { buildStaticFrameSet, chunkEncodeArgs, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts }
+export { buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,
