@@ -162,7 +162,17 @@ Right before merging, run `git fetch` and re-read the PR. Merge only when it pas
 
 Merge with a method the repository allows (`gh repo view --repo "$REPO" --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`). Use the same method as recent merges into the base branch; with release-please, prefer squash when allowed, since release-please builds the changelog from the commits that land on the branch. Guard the head: `gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$HEAD_SHA"` (or `--merge` / `--rebase`). Never use `--admin` or bypass branch protection. If a required review or another rule blocks the merge, stop and ask. If someone else is merging it, poll until it merges and treat a close without merge as the end of the task. Record the merge commit (`gh pr view "$PR" --repo "$REPO" --json mergeCommit`).
 
-If the user chose to check the deploy, continue with **Check the deploy**. If the user also chose to ship the release, continue with **Release with release-please**. When the merged PR was itself the release PR, confirm the tag and release as in **Merge the release PR** below. Otherwise finish with one line, for example “PR #123 is merged. Fixed the failing typecheck on the way.”
+Start **Watch the base branch** on the merge commit. If the user chose to check the deploy, continue with **Check the deploy**. If the user also chose to ship the release, continue with **Release with release-please**. When the merged PR was itself the release PR, confirm the tag and release as in **Merge the release PR** below. Otherwise finish with one line, for example “PR #123 is merged and its runs on main passed. Fixed the failing typecheck on the way.”
+
+## Watch the base branch
+
+Run this after every merge this skill makes, the release PR's included. The merge commit starts its own runs on the base branch (release, deploy, changelog), which the PR's checks never covered. Wait for them with [scripts/base-branch-runs.sh](scripts/base-branch-runs.sh), in the background as with the checks:
+
+```bash
+bash "$SKILL_DIR/scripts/base-branch-runs.sh" "$MERGE_SHA" --repo "$REPO" --branch "$BASE"
+```
+
+The step is done when the final message carries its result: that the merge's runs passed, or each failed workflow with its note. A workflow marked `red since <date>` was failing before this merge: name it once with that date, for example “Expo Release on main has been red since 2026-11-12, not from this PR”, and fix it only when the user asks. A workflow marked `new` is this merge's failure, handled like a failing check on the PR: diagnose it as in **Diagnose and fix failures**, then fix it forward in a new PR when the user's authorization covers that, or report the diagnosis and ask. On a timeout, name the runs still going.
 
 ## Check the deploy
 
@@ -204,7 +214,7 @@ It waits until an open release PR contains the merge commit and prints `<number>
 
 **Fix failures.** Diagnose and fix like any other failure, pushing to the release PR branch. Release-only problems are common: a lockfile or generated file not updated for the bumped version, a version string the release config does not list, or a changelog format check. Fixes on that branch are overwritten whenever release-please regenerates it after another push to the release branch; if the release PR's head changes underneath you, re-check whether your fix survived. A fix that belongs in the product code still lands through the release PR, since merging it brings the commit into the release branch. The same budget applies, counted separately from the watched PR's.
 
-**Merge the release PR.** When every relevant check is green and it is mergeable, merge it with the allowed method and `--match-head-commit` on the verified head. Then watch the release-please run on the resulting merge commit: it creates the tag and GitHub release. Confirm with `gh release list --repo "$REPO" --limit 5`. Watch any publish or deploy workflows the release triggers and report their outcome, but do not approve production deployment gates or retry a failed publish without asking. A version npm accepted can take minutes to become installable (the publish log says "Your package is being processed"), and `npm view` and the `latest` tag lag longer. Wait in one background command until the registry serves that exact version, then install it (`bun add <pkg>@x.y.z`):
+**Merge the release PR.** When every relevant check is green and it is mergeable, merge it with the allowed method and `--match-head-commit` on the verified head. Then run **Watch the base branch** on the resulting merge commit: its release-please run creates the tag and GitHub release. Confirm with `gh release list --repo "$REPO" --limit 5`. Watch any publish or deploy workflows the release triggers and report their outcome, but do not approve production deployment gates or retry a failed publish without asking. A version npm accepted can take minutes to become installable (the publish log says "Your package is being processed"), and `npm view` and the `latest` tag lag longer. Wait in one background command until the registry serves that exact version, then install it (`bun add <pkg>@x.y.z`):
 
 ```bash
 for _ in $(seq 120); do
