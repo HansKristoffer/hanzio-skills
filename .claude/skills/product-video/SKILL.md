@@ -77,13 +77,15 @@ You cannot watch the film or hear it. After every change, run the cheapest comma
 
 ## ElevenLabs key
 
-Narration and music use ElevenLabs, and so does a custom sound effect the kit lacks. The local sound-effect kit needs no key. The key comes from `ELEVENLABS_API_KEY` or `$SKILL/.env` (mode 600, gitignored).
+Narration and music use ElevenLabs, and so does a custom sound effect the kit lacks. The local sound-effect kit needs no key. The key comes from, in order: `ELEVENLABS_API_KEY`, agentgate's shared shell variables (`agentgate env get ELEVENLABS_API_KEY`, read directly because agent shells skip the `~/.bashrc` block that exports them), then `$SKILL/.env` (mode 600, gitignored). `doctor` reports whether a key was found.
 
-When a command exits with `NO_ELEVENLABS_KEY`, or ElevenLabs rejects the key, stop and ask the user in chat for their ElevenLabs API key. Store it without echoing it, then rerun:
+When a command exits with `NO_ELEVENLABS_KEY`, or ElevenLabs rejects the key, stop and ask the user in chat for their ElevenLabs API key. With agentgate installed, offer them `agentgate env set ELEVENLABS_API_KEY` in their own terminal, which keeps the key out of the chat. Otherwise store the key they paste without echoing it, then rerun:
 
 ```bash
 printf '%s' '<key>' | bun $SKILL/video.ts set-key
 ```
+
+`set-key` saves to agentgate when it is installed, so every machine and later session finds the key and a skill sync cannot wipe it; it falls back to `$SKILL/.env`.
 
 Never repeat the key in a reply, write it into a repository or print it to a log. Without ElevenLabs, narration can use `narrate <part>.json --say`, and music can be a licensed track the user supplies.
 

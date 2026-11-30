@@ -1,5 +1,8 @@
-import { describe, expect, test } from 'bun:test'
-import { buildStaticFrameSet, chunkEncodeArgs, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts } from './video.ts'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, resolveSafeZone, stillTimes, withoutCuts } from './video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -120,5 +123,57 @@ describe('helpers', () => {
 			[4, 7],
 			[8, 10]
 		])
+	})
+})
+
+describe('elevenLabsKey', () => {
+	// Every test passes its own agentgate (or none), so the machine's real agentgate and key are never read.
+	const saved = process.env.ELEVENLABS_API_KEY
+	let dir = ''
+	let envFile = ''
+
+	/** A fake agentgate: prints `value` for `env get`, or exits 1 the way a missing variable does. */
+	async function fakeAgentgate(value?: string) {
+		const bin = join(dir, 'agentgate')
+		const body = value === undefined ? 'echo "No shell variable $3"; exit 1' : `echo "${value}"`
+		await writeFile(bin, `#!/bin/sh\n${body}\n`)
+		await chmod(bin, 0o755)
+		return bin
+	}
+
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), 'video-key-'))
+		envFile = join(dir, '.env')
+		delete process.env.ELEVENLABS_API_KEY
+	})
+
+	afterEach(async () => {
+		if (saved === undefined) delete process.env.ELEVENLABS_API_KEY
+		else process.env.ELEVENLABS_API_KEY = saved
+		await rm(dir, { recursive: true, force: true })
+	})
+
+	test('the environment variable wins', async () => {
+		process.env.ELEVENLABS_API_KEY = 'from-env'
+		expect(await elevenLabsKey(envFile, await fakeAgentgate('from-agentgate'))).toBe('from-env')
+	})
+
+	test('asks agentgate before the skill .env', async () => {
+		await writeFile(envFile, 'ELEVENLABS_API_KEY=from-file\n')
+		expect(await elevenLabsKey(envFile, await fakeAgentgate('from-agentgate'))).toBe('from-agentgate')
+	})
+
+	test('falls back to the skill .env when agentgate has no key', async () => {
+		await writeFile(envFile, 'ELEVENLABS_API_KEY="from-file"\n')
+		expect(await elevenLabsKey(envFile, await fakeAgentgate())).toBe('from-file')
+	})
+
+	test('reads the skill .env without agentgate installed', async () => {
+		await writeFile(envFile, 'ELEVENLABS_API_KEY=from-file\n')
+		expect(await elevenLabsKey(envFile, null)).toBe('from-file')
+	})
+
+	test('returns undefined when nothing has a key', async () => {
+		expect(await elevenLabsKey(envFile, await fakeAgentgate())).toBeUndefined()
 	})
 })
