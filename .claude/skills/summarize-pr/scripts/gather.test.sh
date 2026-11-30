@@ -60,7 +60,7 @@ jq -n --arg head "$head_sha" '{
 	number: 7, title: "Change a", url: "https://github.com/acme/app/pull/7", state: "OPEN",
 	author: { login: "me" }, baseRefName: "main", headRefName: "feature", headRefOid: $head,
 	additions: 1, deletions: 4, changedFiles: 3,
-	body: "> [!TIP]\n> Review [the summary of this PR](http://factory:4400/overview/abc)\n\nMakes a three. Builds on #3."
+	body: "> [!TIP]\n> Review [the summary of this PR](http://factory:4440/overview/abc)\n\nMakes a three. Builds on #3."
 }' > "$fake/pr.json"
 jq -n '{ files: [{ path: "src/a.ts", additions: 1, deletions: 1 }, { path: "src/old.test.ts", additions: 0, deletions: 3 }] }' \
 	> "$fake/files.json"
