@@ -1,0 +1,92 @@
+{
+	"data": {
+		"repository": {
+			"pullRequest": {
+				"state": "OPEN",
+				"headRefOid": "ccccccccccccccccccccccccccccccccccccccc2",
+				"reviewRequests": {
+					"nodes": [
+						{
+							"requestedReviewer": {
+								"slug": "team-1"
+							}
+						},
+						{
+							"requestedReviewer": {
+								"login": "person-2"
+							}
+						},
+						{
+							"requestedReviewer": {
+								"login": "person-3"
+							}
+						},
+						{
+							"requestedReviewer": {
+								"login": "person-4"
+							}
+						}
+					]
+				},
+				"timelineItems": {
+					"nodes": [
+						{
+							"createdAt": "2026-12-01T11:35:11Z",
+							"requestedReviewer": {
+								"slug": "team-4"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:11Z",
+							"requestedReviewer": {
+								"login": "person-5"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:11Z",
+							"requestedReviewer": {
+								"slug": "team-5"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:11Z",
+							"requestedReviewer": {
+								"slug": "team-1"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:12Z",
+							"requestedReviewer": {
+								"login": "person-2"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:14Z",
+							"requestedReviewer": {
+								"login": "person-9"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:15Z",
+							"requestedReviewer": {
+								"slug": "team-5"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:35:15Z",
+							"requestedReviewer": {
+								"login": "person-3"
+							}
+						},
+						{
+							"createdAt": "2026-12-01T11:37:06Z",
+							"requestedReviewer": {
+								"login": "person-4"
+							}
+						}
+					]
+				}
+			}
+		}
+	}
+}

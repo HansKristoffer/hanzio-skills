@@ -197,3 +197,145 @@ export async function contains(ref: PrRef, head: string, commit: string) {
 	const result = await gh(['api', `repos/${ref.owner}/${ref.name}/compare/${commit}...${head}`, '--jq', '.status'])
 	return result.ok && (result.out === 'ahead' || result.out === 'identical')
 }
+
+// ---- review requests on other people's PRs ----
+
+export type Reviewer = { login: string } | { team: string }
+
+export type ReviewRequestHit = {
+	/** 'owner/name', lower case */
+	repo: string
+	number: number
+	title: string
+	url: string
+	createdAt: string
+	updatedAt: string
+	isDraft: boolean
+	/** headRefOid */
+	head: string
+	author: string
+	/** Who is asked right now */
+	requested: Reviewer[]
+}
+
+const REVIEWER = 'requestedReviewer { ... on User { login } ... on Team { slug } }'
+const REQUESTS = `reviewRequests(first: 20) { nodes { ${REVIEWER} } }`
+const SEARCH = `query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on PullRequest {
+  number title url createdAt updatedAt isDraft headRefOid author { login } ${REQUESTS}
+} } } }`
+const STATE = `query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+  state headRefOid ${REQUESTS}
+  timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt ${REVIEWER} } } }
+} } }`
+
+/** The raw GraphQL reads behind the searches and `reviewState`, which the fixture recorder saves as they come. */
+export const reviewReads = {
+	search: async (q: string) => JSON.parse(await must(['api', 'graphql', '-f', `query=${SEARCH}`, '-f', `q=${q}`])),
+	state: async (pr: string) => {
+		const ref = parsePrUrl(pr)
+		return JSON.parse(
+			await must(['api', 'graphql', '-f', `query=${STATE}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.name}`, '-F', `pr=${ref.number}`])
+		)
+	}
+}
+
+type RawReviewer = { login?: string; slug?: string } | null
+
+// A reviewer GitHub can no longer name (a deleted account, a mannequin) is dropped.
+const reviewers = (nodes: { requestedReviewer: RawReviewer }[]) =>
+	nodes.flatMap(({ requestedReviewer: r }): Reviewer[] => (r?.login ? [{ login: r.login }] : r?.slug ? [{ team: r.slug }] : []))
+
+async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequestHit[]> {
+	const raw = await reviewReads.search(`is:pr is:open draft:false repo:${repo} ${qualifier}`)
+	const nodes = raw.data.search.nodes as Record<string, any>[]
+	return nodes.map((node) => ({
+		repo: repo.toLowerCase(),
+		number: node.number,
+		title: node.title,
+		url: node.url,
+		createdAt: node.createdAt,
+		updatedAt: node.updatedAt,
+		isDraft: node.isDraft,
+		head: node.headRefOid,
+		// A deleted author comes back as null; GitHub shows it as ghost.
+		author: node.author?.login ?? 'ghost',
+		requested: reviewers(node.reviewRequests.nodes)
+	}))
+}
+
+/** PRs in `repo` that ask `login` itself to review. A team request does not match. */
+export const searchReviewRequests = (repo: string, login: string) => searchPrs(repo, `user-review-requested:${login}`)
+
+/** PRs in `repo` that ask the team `team` (its slug, in the repo's organization) to review. */
+export const searchTeamReviewRequests = (repo: string, team: string) =>
+	searchPrs(repo, `team-review-requested:${repo.split('/')[0]}/${team}`)
+
+export type ReviewById =
+	| { missing: true }
+	| {
+			missing: false
+			state: 'PENDING' | 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+			submittedAt: string | null
+			login: string
+	  }
+
+const reviewPath = (pr: string, reviewId: number) => {
+	const ref = parsePrUrl(pr)
+	return `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/reviews/${reviewId}`
+}
+
+/** One review. A pending review is visible only to its author, so another login reads it as missing, not as an error. */
+export async function reviewById(pr: string, reviewId: number): Promise<ReviewById> {
+	const path = reviewPath(pr, reviewId)
+	const result = await gh(['api', path])
+	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
+	if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
+	const review = JSON.parse(result.out) as {
+		state: Extract<ReviewById, { missing: false }>['state']
+		submitted_at?: string | null
+		user: { login: string }
+	}
+	return { missing: false, state: review.state, submittedAt: review.submitted_at ?? null, login: review.user.login }
+}
+
+export type ReviewState = {
+	state: 'OPEN' | 'CLOSED' | 'MERGED'
+	head: string
+	requested: Reviewer[]
+	/** Every time a review was asked for, of the last 30, oldest first */
+	requests: { at: string; reviewer: Reviewer }[]
+}
+
+export async function reviewState(pr: string): Promise<ReviewState> {
+	const pull = (await reviewReads.state(pr)).data.repository.pullRequest
+	const events = pull.timelineItems.nodes as { createdAt: string; requestedReviewer: RawReviewer }[]
+	return {
+		state: pull.state,
+		head: pull.headRefOid,
+		requested: reviewers(pull.reviewRequests.nodes),
+		requests: events.flatMap((event) => reviewers([event]).map((reviewer) => ({ at: event.createdAt, reviewer })))
+	}
+}
+
+/**
+ * Whether every commit from `since` to `head` merges (has more than one parent), as when the author
+ * only brought the base branch in: such a push asks nothing new of the reviewer. No new commit at all holds too.
+ */
+export async function onlyMergeCommits(pr: string, since: string, head: string) {
+	const ref = parsePrUrl(pr)
+	const out = await must(['api', `repos/${ref.owner}/${ref.name}/compare/${since}...${head}`, '--jq', '[.commits[].parents | length]'])
+	return (JSON.parse(out) as number[]).every((parents) => parents > 1)
+}
+
+// The CLI submits and deletes under the thread's login, which owns the pending review.
+
+export async function submitPendingReview(pr: string, reviewId: number, event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT') {
+	const out = await must(['api', '-X', 'POST', `${reviewPath(pr, reviewId)}/events`, '-f', `event=${event}`])
+	const review = JSON.parse(out) as { html_url: string; submitted_at: string }
+	return { url: review.html_url, submittedAt: review.submitted_at }
+}
+
+/** Only a pending review can be deleted; GitHub refuses a submitted one. */
+export async function deletePendingReview(pr: string, reviewId: number) {
+	await must(['api', '-X', 'DELETE', reviewPath(pr, reviewId)])
+}
