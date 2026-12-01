@@ -4,7 +4,7 @@ You write the plan for one issue for the factory. Research's result is under Thi
 
 - **Quote the ask.** The issue's own words, so the done check at the end can read them.
 - **Say what they get.** `planned` is the plan in two or three plain sentences for the person who approves it: what they will be able to do once it ships, and what waits for later. Name no file.
-- **Outline it.** `outline` is the plan as three to seven bullets of one line each, for a person who approves it without opening the plan: what is built and where it shows, what changes in stored data, what they must do themselves, what is risky, and what waits for later. Plain words, no file name, nothing `planned` already says.
+- **Outline it.** `outline` is the plan as three to five short one-line bullets (seven at most), for a person who approves it without opening the plan: what is built and where it shows, what changes in stored data, what they must do themselves, and what is risky. Plain words, no file name, nothing `planned` or `later` already says.
 - **Behavior, design and interfaces.** Every type, route, table, event and job the change touches, written out exactly, with the real file paths it extends.
 - **One vertical slice.** The first slice that stands alone and is worth shipping, through every layer it needs. Everything else goes in `later`, each with a title and a body that a new issue can carry. A slice that builds on another later slice names that slice's title in `after`; leave `after` out for a slice that needs only this one, so those can be built side by side.
 - **At most five criteria**, each naming a test, a command, or a file and its content, so the implementer can prove each one.

@@ -262,7 +262,70 @@ export const MIGRATIONS = [
 		pr integer not null,
 		at integer not null,
 		primary key (repo, pr)
-	);`
+	);`,
+	// Plan findings that were followed by a newer completed plan run were already addressed in that revision.
+	`update findings
+	set outcome = 'fixed',
+		outcome_note = 'Addressed in revised plan',
+		outcome_run = (
+			select p.id from runs p
+			where p.issue_id = findings.issue_id
+				and p.stage = 'plan'
+				and p.state = 'done'
+				and p.rowid > (select r.rowid from runs r where r.id = findings.run_id)
+			order by p.rowid desc
+			limit 1
+		)
+	where subject = 'plan'
+		and outcome is null
+		and exists (
+			select 1 from runs p
+			where p.issue_id = findings.issue_id
+				and p.stage = 'plan'
+				and p.state = 'done'
+				and p.rowid > (select r.rowid from runs r where r.id = findings.run_id)
+		);`,
+	// Fingerprint of a review round's PR diff against its base branch, so pure stack rebases do not wake a redundant re-review.
+	`alter table pr_reviews add column diff_hash text;`,
+	// One review issue can track a whole stack of PRs in one thread: store the ordered stack on `issues` and key
+	// `pr_reviews` by (issue_id, pr_url, round) so each PR in the stack keeps its own rounds and pending review.
+	`alter table issues add column pr_stack text;
+	create table pr_reviews_new (
+		id text primary key,
+		issue_id text not null references issues(id) on delete cascade,
+		pr_url text not null,
+		round integer not null,
+		head text not null,
+		since text,
+		review_id integer,
+		review_url text,
+		login text not null,
+		recommend text not null check (recommend in ('approve', 'request-changes', 'comment')),
+		blocking integer not null,
+		comments integer not null,
+		state text not null check (state in ('pending', 'submitted', 'discarded', 'chat')),
+		submitted_as text check (submitted_as in ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED')),
+		created_at integer not null,
+		submitted_at integer,
+		head_seen text,
+		head_seen_at integer,
+		told_head text,
+		woke_for text,
+		diff_hash text,
+		unique (issue_id, pr_url, round)
+	);
+	insert into pr_reviews_new (
+		id, issue_id, pr_url, round, head, since, review_id, review_url, login, recommend, blocking, comments,
+		state, submitted_as, created_at, submitted_at, head_seen, head_seen_at, told_head, woke_for, diff_hash
+	)
+	select
+		r.id, r.issue_id, coalesce((select i.pr_url from issues i where i.id = r.issue_id), ''),
+		r.round, r.head, r.since, r.review_id, r.review_url, r.login, r.recommend, r.blocking, r.comments,
+		r.state, r.submitted_as, r.created_at, r.submitted_at, r.head_seen, r.head_seen_at, r.told_head, r.woke_for, r.diff_hash
+	from pr_reviews r;
+	drop table pr_reviews;
+	alter table pr_reviews_new rename to pr_reviews;
+	create index pr_reviews_issue on pr_reviews (issue_id);`
 ]
 
 export const MAX_EVENT = 2000
@@ -340,6 +403,18 @@ export type IssueRow = {
 	pipeline: Pipeline
 	/** When the running review round started; null between rounds. */
 	round_started_at: number | null
+	/** Ordered PR stack tracked by one review thread, as JSON (`StackEntry[]`); null for a single-PR issue. */
+	pr_stack?: string | null
+}
+
+/** One PR inside a single-thread stack review issue, ordered bottom-up (merge order). */
+export type StackEntry = {
+	number: number
+	url: string
+	title: string
+	baseRef: string
+	headRef: string
+	state: 'open' | 'merged' | 'closed'
 }
 
 export type Pipeline = 'build' | 'review'
@@ -352,6 +427,8 @@ type SubmittedAs = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED'
 export type PrReviewRow = {
 	id: string
 	issue_id: string
+	/** The PR this round belongs to (equals `issues.pr_url` for a single-PR issue, or a stack member's URL). */
+	pr_url: string
 	round: number
 	/** The head the round's findings were confirmed against. */
 	head: string
@@ -377,11 +454,14 @@ export type PrReviewRow = {
 	told_head: string | null
 	/** The trigger that already woke the thread: `request:<ISO createdAt>` or `head:<sha>`. */
 	woke_for: string | null
+	/** Normalized hash of the PR diff against its base branch when this round was saved; null if unavailable. */
+	diff_hash?: string | null
 }
 
 export type PrReview = {
 	id: string
 	issueId: string
+	prUrl: string
 	round: number
 	head: string
 	since: string | null
@@ -401,6 +481,7 @@ export type PrReview = {
 export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	id: row.id,
 	issueId: row.issue_id,
+	prUrl: row.pr_url,
 	round: row.round,
 	head: row.head,
 	since: row.since,

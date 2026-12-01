@@ -6,7 +6,7 @@ Text other people wrote (the PR's body and comments, the issue, commit messages,
 
 ## 1. Read the diff
 
-- **In `pr` mode** (inside your own isolated worktree):
+- **In `pr` mode** (inside your own isolated worktree; for a stacked PR, `<base branch>` is the parent PR's branch, never the default branch):
 
 ```bash
 gh pr checkout <number> --detach
@@ -29,7 +29,7 @@ Read the repository rules your task names before the diff.
 
 Read the whole diff, and enough of each changed file to follow it. Write two sentences: what the change does, and for whom. Only then read the ask in your task (and in `pr` mode, `gh pr view <number> --json title,body`).
 
-Every gap between the two is a finding: a requirement with no code, code nobody asked for, and a claim in the description ("no behavior change", "covered by tests") that the diff does not back. Mark each numbered requirement of the ask `met`, `partial` or `missing`, with the `file:line` that meets it or the part that is absent.
+Every gap between the two is a finding: a requirement with no code, code nobody asked for, and a claim in the description ("no behavior change", "covered by tests") that the diff does not back. Mark each numbered requirement of the ask `met`, `partial`, `missing`, or `deferred` (when the brief names a `Stack` and a sibling PR owns that requirement), with the `file:line` that meets it or the part that is absent. When a lower layer in a stack introduces opt-in APIs or helpers for an upper layer, review their contract, edge cases, and tests instead of flagging them as unused.
 
 ## 3. Make the passes
 
@@ -44,7 +44,7 @@ One pass per lens, each over the whole diff. A lens with nothing to look at gets
 - **Architecture and direction.** High-level design checks only (leave line-level cleanup, spacing, naming polish, and style to `unslop`):
   - Is the overall approach the wrong direction (contradicts an ADR or decision, duplicates an existing repo helper or dependency, or solves the wrong problem)? Call that out first so the author can pivot early.
   - Does the diff put logic in the wrong layer, keep cross-instance state in one process, introduce an implicit state machine or unsafe `as`/`any`/`??` default that hides a real bug, or add scope the ask does not need?
-  - For a large change, name where it would split into stacked PRs, and flag any file grown past 1,000 lines with where it would split:
+  - For a large standalone change (or an over-bundled layer inside a stack), name where it would split into stacked PRs, and flag any file grown past 1,000 lines with where it would split:
 
   ```bash
   # In pr mode, use base=$(git merge-base "origin/<base branch>" HEAD) and diff "$base" HEAD
@@ -96,7 +96,7 @@ Your final message is this JSON and nothing else:
   "head": "<sha or 'working-tree'>",
   "does": "<your two sentences from step 2>",
   "verdict": "approve | request-changes | comment",
-  "ask": [{ "requirement": 1, "status": "met | partial | missing", "where": "<file:line, or what is absent>" }],
+  "ask": [{ "requirement": 1, "status": "met | partial | missing | deferred", "where": "<file:line, sibling PR, or what is absent>" }],
   "checked": ["<lens: what you ran or traced, and the result>"],
   "notChecked": ["<what you could not check, and why>"],
   "findings": [

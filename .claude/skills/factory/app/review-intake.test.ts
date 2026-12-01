@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FAKE_GH, tempDir } from './fixtures/harness.ts'
-import { pickToStart, readReviewRequests, type ReviewItem, type StartInput } from './review-intake.ts'
+import { annotateStacks, pickToStart, readReviewRequests, resolveStackForPr, type ReviewItem, type StartInput } from './review-intake.ts'
 import type { ReviewIntake } from './settings.ts'
 
 let dir: string
@@ -96,4 +96,80 @@ test('a skip holds a PR back until a review request comes after it', () => {
 	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: null }] })).toEqual([3, 1])
 	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: 900 }] })).toEqual([3, 1])
 	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: 1100 }] })).toEqual([2, 3, 1])
+})
+
+const stacked = (number: number, baseRef: string, headRef: string, via: ReviewItem['via'], createdAt: number) =>
+	({ number, baseRef, headRef, via, createdAt, url: `https://github.com/acme/api/pull/${number}` }) as ReviewItem
+
+test('annotateStacks groups chained PRs bottom-up even when upper layers are older, and breaks cycles safely', () => {
+	// Mirrors #10965 -> #10050 -> #10966 -> #10782 where upper layers (#10050, #10782) have older timestamps/numbers.
+	const raw = [
+		stacked(10050, 'b1', 'b2', 'direct', 100),
+		stacked(10782, 'b3', 'b4', 'direct', 200),
+		stacked(10965, 'main', 'b1', 'direct', 300),
+		stacked(10966, 'b2', 'b3', 'direct', 400),
+		stacked(10500, 'main', 'solo', 'direct', 150)
+	]
+	const out = annotateStacks(raw)
+	expect(out.map((i) => i.number)).toEqual([10965, 10050, 10966, 10782, 10500])
+	expect(out[0]!.stack).toEqual({ root: 10965, index: 1, total: 4, parent: null, prs: [10965, 10050, 10966, 10782] })
+	expect(out[1]!.stack).toEqual({ root: 10965, index: 2, total: 4, parent: 10965, prs: [10965, 10050, 10966, 10782] })
+	expect(out[3]!.stack).toEqual({ root: 10965, index: 4, total: 4, parent: 10966, prs: [10965, 10050, 10966, 10782] })
+	expect(out[4]!.stack).toBeUndefined()
+
+	// A cycle between two branches terminates cleanly without dropping either PR.
+	const cyclic = annotateStacks([stacked(1, 'b2', 'b1', 'direct', 100), stacked(2, 'b1', 'b2', 'direct', 200)])
+	expect(cyclic.map((i) => i.number)).toEqual([1, 2])
+})
+
+test('pickToStart starts stacked PRs bottom-up, promotes eligible ancestors of direct PRs, and does not deadlock on skipped parents', () => {
+	const stack = [
+		stacked(10050, 'b1', 'b2', 'direct', 100),
+		stacked(10965, 'main', 'b1', 'team:platform-team', 300),
+		stacked(10966, 'b2', 'b3', 'team:platform-team', 400),
+		stacked(20000, 'main', 'other', 'direct', 250)
+	]
+	const run = (intake: Partial<ReviewIntake>, rest: Partial<Omit<StartInput, 'intake' | 'items'>> = {}) =>
+		pickToStart({ items: stack, intake: { auto: 'all', teams: ['platform-team'], cap: 5, ...intake }, busy: 0, open: new Set(), skips: [], ...rest }).map(
+			(i) => i.number
+		)
+
+	// Under `all`: #10965 (parent of direct #10050) is promoted ahead of #10050; #20000 (direct) beats team-only child #10966.
+	expect(run({ auto: 'all', cap: 5 })).toEqual([10965, 10050, 20000, 10966])
+	expect(run({ auto: 'all', cap: 2 })).toEqual([10965, 10050])
+	// Under `direct`: team-only parent #10965 is ineligible, so direct #10050 still starts without deadlocking.
+	expect(run({ auto: 'direct', cap: 5 })).toEqual([10050, 20000])
+	// Skipping parent #10965 lets #10050 start normally.
+	expect(run({ auto: 'all', cap: 2 }, { skips: [{ pr: 10965, at: 1000, lastRequestAt: null }] })).toEqual([10050, 20000])
+})
+
+test('resolveStackForPr finds the full bottom-up stack from any PR in the chain, excluding unrelated PRs by the same author', () => {
+	const pr = (number: number, baseRef: string, headRef: string, createdAt: number, isDraft = false) => ({
+		number,
+		title: `PR ${number}`,
+		url: `https://github.com/acme/api/pull/${number}`,
+		isDraft,
+		baseRef,
+		headRef,
+		createdAt,
+		head: 'a'.repeat(40)
+	})
+	const authorPrs = [
+		pr(10050, 'b1', 'b2', 100),
+		pr(10782, 'b3', 'b4', 200),
+		pr(10965, 'main', 'b1', 300),
+		pr(10966, 'b2', 'b3', 400),
+		pr(99999, 'main', 'unrelated', 50)
+	]
+	// Starting from the base PR (#10965) OR a middle/top PR (#10050, #10782) resolves the exact same bottom-up chain.
+	for (const anchor of [10965, 10050, 10782]) {
+		const chain = resolveStackForPr(anchor, authorPrs)
+		expect(chain.map((p) => p.number)).toEqual([10965, 10050, 10966, 10782])
+		expect(chain[0]!.stack).toEqual({ root: 10965, index: 1, total: 4, parent: null, prs: [10965, 10050, 10966, 10782] })
+		expect(chain[3]!.stack).toEqual({ root: 10965, index: 4, total: 4, parent: 10966, prs: [10965, 10050, 10966, 10782] })
+	}
+	// An unrelated standalone PR resolves to itself with no stack metadata.
+	const solo = resolveStackForPr(99999, authorPrs)
+	expect(solo.map((p) => p.number)).toEqual([99999])
+	expect(solo[0]!.stack).toBeUndefined()
 })

@@ -213,6 +213,17 @@ export type ReviewStatus = {
 	last: Pick<PrReviewRow, 'round' | 'state' | 'head' | 'told_head' | 'recommend' | 'blocking' | 'comments' | 'submitted_as' | 'created_at'> | null
 	/** Why the service cannot see the pending review on GitHub; null when it can. */
 	unseen: string | null
+	/** Present when one review thread tracks a multi-PR stack. */
+	stack?: {
+		total: number
+		open: number
+		reviewed: number
+		pending: number
+		chat: number
+		blocking: number
+		comments: number
+		stale: boolean
+	}
 }
 
 const RECOMMENDS = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
@@ -298,8 +309,20 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		group = 'working'
 		tone = 'live'
 		running = true
-		label = `Review round ${review.running.n} running`
+		label = review.stack ? `Reviewing stack (${review.stack.reviewed}/${review.stack.open})` : `Review round ${review.running.n} running`
 		since = review.running.since
+	} else if (review?.stack && (review.stack.pending > 0 || review.stack.chat > 0)) {
+		group = 'needs'
+		tone = 'warn'
+		const pendingN = review.stack.pending + review.stack.chat
+		label = pendingN === 1 ? 'Submit your review on GitHub' : `Submit ${pendingN} reviews on GitHub`
+		detail = dotted(
+			`${review.stack.total} PR stack`,
+			`${review.stack.blocking} blocking`,
+			plural(review.stack.comments, 'comment')
+		)
+		since = lastReview?.created_at ?? null
+		alarm = dotted(review.stack.stale && 'New commits since a pending review', review.unseen)
 	} else if (lastReview?.state === 'pending') {
 		group = 'needs'
 		tone = 'warn'
@@ -324,8 +347,10 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		label = `Waiting on ${waiting.who.join(', ') || 'the author'}`
 		// The note says the author pushed after an approval or a discard, which starts no round by itself.
 		detail = dotted(
-			lastReview &&
-				`Round ${lastReview.round} ${lastReview.state === 'discarded' ? 'discarded' : lastReview.submitted_as ? SUBMITTED[lastReview.submitted_as] : 'submitted'}`,
+			review.stack
+				? `${review.stack.open} of ${review.stack.total} PRs open in stack`
+				: lastReview &&
+						`Round ${lastReview.round} ${lastReview.state === 'discarded' ? 'discarded' : lastReview.submitted_as ? SUBMITTED[lastReview.submitted_as] : 'submitted'}`,
 			waiting.note
 		)
 		since = waiting.since
@@ -352,12 +377,13 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 
 	const closed = state !== 'open'
 	const at = outcome === 'shipped' ? STAGES.length : STAGES.indexOf(stage)
-	const prFindings = findings.filter((f) => f.severity !== 'pre-existing')
+	const prFindings = findings.filter((f) => f.subject === 'pr' && f.severity !== 'pre-existing')
 	const openFindingsCount = prFindings.filter((f) => f.outcome === null || f.outcome === 'upheld').length
 	const importantFindingsCount = prFindings.filter((f) => f.severity === 'important' && (f.outcome === null || f.outcome === 'upheld')).length
 
 	const stages: DerivedStage[] = STAGES.map((st, n) => {
-		const mine = runs.filter((r) => r.stage === st)
+		// Plan reviews belong to the Plan phase, never the post-Implement PR Review stage.
+		const mine = runs.filter((r) => (r.stage === 'review' && r.subject === 'plan' ? 'plan' : r.stage) === st)
 		const last = mine.at(-1) ?? null
 		const isNow = n === at && !closed
 		const isRun = isNow && running && activeRun !== null

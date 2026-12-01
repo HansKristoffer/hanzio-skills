@@ -115,6 +115,39 @@ describe('deriveStatus', () => {
 		expect(d.stages[3]!.importantFindings).toBe(1)
 	})
 
+	test('keeps plan review runs and plan findings in the Plan stage, not PR Review', () => {
+		const runs = [
+			makeRun({ id: 'r_1', stage: 'research', state: 'done', started_at: 100, ended_at: 200 }),
+			makeRun({ id: 'r_2', stage: 'plan', state: 'done', started_at: 300, ended_at: 400 }),
+			makeRun({ id: 'r_3', stage: 'review', subject: 'plan', state: 'done', started_at: 450, ended_at: 500 }),
+			makeRun({ id: 'r_4', stage: 'plan', state: 'done', started_at: 550, ended_at: 600 })
+		]
+		const findings: FindingRow[] = [
+			{
+				id: 'f_plan',
+				issue_id: 't1',
+				run_id: 'r_3',
+				subject: 'plan',
+				severity: 'important',
+				file: null,
+				line: null,
+				title: 'Fix SQL cutoff',
+				text: 'Details',
+				outcome: null,
+				outcome_note: null,
+				outcome_run: null
+			}
+		]
+		const d = deriveStatus({ ...baseInput(), stage: 'plan', runs, findings })
+		expect(d.stages.map((s) => [s.stage, s.state, s.runs, s.openFindings])).toEqual([
+			['research', 'done', 1, 0],
+			['plan', 'current', 3, 0],
+			['implement', 'pending', 0, 0],
+			['review', 'pending', 0, 0],
+			['land', 'pending', 0, 0]
+		])
+	})
+
 	test('classifies usage limits and waiting on GitHub review', () => {
 		const lim = deriveStatus({
 			...baseInput(),
@@ -191,6 +224,39 @@ describe('deriveStatus of a review issue', () => {
 		const pushed = { ...onAuthor, note: 'New commits since your review' }
 		const d = deriveStatus({ ...baseInput(), waiting: pushed, review: { running: null, last: round({ state: 'submitted', submitted_as: 'APPROVED' }), unseen: null } })
 		expect(d.detail).toBe('Round 1 approved · New commits since your review')
+	})
+
+	test('a stack review reports stack progress while running, aggregate pending reviews, and author wait once submitted', () => {
+		const running = deriveStatus({
+			...baseInput(),
+			review: { running: { n: 1, since: 3000 }, last: round({}), unseen: null, stack: { total: 4, open: 4, reviewed: 2, pending: 2, chat: 0, blocking: 1, comments: 4, stale: false } }
+		})
+		expect(running).toMatchObject({ group: 'working', label: 'Reviewing stack (2/4)', since: 3000 })
+
+		const pending = deriveStatus({
+			...baseInput(),
+			waiting: onAuthor,
+			review: { running: null, last: round({}), unseen: null, stack: { total: 4, open: 3, reviewed: 3, pending: 2, chat: 0, blocking: 1, comments: 5, stale: true } }
+		})
+		expect(pending).toMatchObject({
+			group: 'needs',
+			tone: 'warn',
+			label: 'Submit 2 reviews on GitHub',
+			detail: '4 PR stack · 1 blocking · 5 comments',
+			alarm: 'New commits since a pending review'
+		})
+
+		const waiting = deriveStatus({
+			...baseInput(),
+			waiting: onAuthor,
+			review: { running: null, last: round({ state: 'submitted', submitted_as: 'APPROVED' }), unseen: null, stack: { total: 3, open: 2, reviewed: 2, pending: 0, chat: 0, blocking: 0, comments: 0, stale: false } }
+		})
+		expect(waiting).toMatchObject({
+			group: 'waiting',
+			tone: 'idle',
+			label: 'Waiting on @someone-else',
+			detail: '2 of 3 PRs open in stack'
+		})
 	})
 })
 
