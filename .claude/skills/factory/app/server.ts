@@ -11,6 +11,7 @@ import {
 	parseResolved,
 	pruneOld,
 	prunedThrough,
+	publicPrReview,
 	randomId,
 	settleDeliveries,
 	type DecisionRow,
@@ -64,7 +65,7 @@ import {
 	type Settings,
 	type Stage
 } from './settings.ts'
-import { gh, login, readPr, type RawPr } from './gh.ts'
+import { gh, login, readPr, reviewById, reviewState, type RawPr } from './gh.ts'
 import {
 	commentText,
 	githubViewer,
@@ -100,7 +101,7 @@ import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow
 import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
-import { deriveBrief, deriveStatus, publicEvent, publicRound, type StreamEvent } from './view.ts'
+import { deriveBrief, deriveStatus, publicEvent, publicRound, type ReviewStatus, type StreamEvent } from './view.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
 
 export type Tailnet = { ip: string; name?: string }
@@ -358,8 +359,19 @@ export function startServer(options: ServerOptions) {
 		db.query('select * from sends where issue_id = $id and arrived_at is null order by id').all({ id }) as SendRow[]
 	/** A message the service gave the thread that T3 Code has held for longer than a free thread would. */
 	const undelivered = (id: string) => openSends(id).some((row) => row.flagged_at !== null)
+	/** A review issue between rounds whose latest round waits on the user: a pending review to submit, or one given in chat. */
+	const reviewAsks = (issue: IssueRow) => {
+		if (issue.pipeline !== 'review' || issue.round_started_at) return false
+		const state = roundsOf(issue.id).at(-1)?.state
+		return state === 'pending' || state === 'chat'
+	}
 	const needsYouFrom = (issue: IssueRow, decisions: DecisionRow[], isUndelivered: boolean) =>
-		decisions.some(waits) || issue.nudges >= MAX_NUDGES || gone(issue) || issue.pr_pokes >= MAX_POKES || isUndelivered
+		decisions.some(waits) ||
+		issue.nudges >= MAX_NUDGES ||
+		gone(issue) ||
+		issue.pr_pokes >= MAX_POKES ||
+		isUndelivered ||
+		reviewAsks(issue)
 	const needsYou = (issue: IssueRow) => needsYouFrom(issue, decisionsOf(issue.id), undelivered(issue.id))
 	const blockingOpen = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional)
 
@@ -646,9 +658,19 @@ export function startServer(options: ServerOptions) {
 			runs,
 			findings,
 			prChecks: pr?.checks.state ?? null,
-			reviewRound:
-				i.pipeline === 'review' && i.round_started_at ? { n: nextRound(i.id), since: i.round_started_at } : null
+			review: reviewStatusOf(i)
 		})
+
+	function reviewStatusOf(i: IssueRow): ReviewStatus | null {
+		if (i.pipeline !== 'review') return null
+		const last = roundsOf(i.id).at(-1) ?? null
+		return {
+			running: i.round_started_at ? { n: (last?.round ?? 0) + 1, since: i.round_started_at } : null,
+			last,
+			// A review issue's PR is not read by the build loop, so its read error is the pending review's.
+			unseen: last?.state === 'pending' ? i.pr_read_error : null
+		}
+	}
 
 	const boardItem = (i: IssueRow, ctx: IssueViewCtx = {}) => {
 		const runs = ctx.runs ?? runsOf(i.id)
@@ -686,7 +708,9 @@ export function startServer(options: ServerOptions) {
 			/** The stages that have had a run, so the page can tell a skipped stage from a finished one. */
 			ran: [...new Set(runs.map((r) => r.stage))],
 			failedStages: [...latestByStage.entries()].filter(([, r]) => r.state === 'failed').map(([stage]) => stage),
-			run: running ? { stage: running.stage, subject: running.subject, model: running.model, startedAt: running.started_at } : null
+			run: running ? { stage: running.stage, subject: running.subject, model: running.model, startedAt: running.started_at } : null,
+			/** A review issue's latest saved review on GitHub. */
+			reviewUrl: i.pipeline === 'review' ? (roundsOf(i.id).at(-1)?.review_url ?? null) : null
 		}
 	}
 
@@ -746,7 +770,7 @@ export function startServer(options: ServerOptions) {
 		let needs = 0
 		for (const i of open) {
 			const isWaiting =
-				waitingIds.has(i.id) || i.nudges >= MAX_NUDGES || gone(i) || i.pr_pokes >= MAX_POKES || flaggedIds.has(i.id)
+				waitingIds.has(i.id) || i.nudges >= MAX_NUDGES || gone(i) || i.pr_pokes >= MAX_POKES || flaggedIds.has(i.id) || reviewAsks(i)
 			if (!isWaiting) continue
 			needs++
 			needsByRepo[i.repo] = (needsByRepo[i.repo] ?? 0) + 1
@@ -3115,6 +3139,135 @@ export function startServer(options: ServerOptions) {
 		return { round, since }
 	}
 
+	/** The latest round, when it is a pending review that `login` saved: the only one a thread may submit or discard,
+	 * since GitHub shows a pending review to its author alone. */
+	function pendingRound(issue: IssueRow, loginValue: unknown) {
+		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		const last = roundsOf(issue.id).at(-1) ?? fail(409, 'no review round is saved yet')
+		if (last.state !== 'pending' || last.review_id === null) {
+			fail(409, `round ${last.round} is ${last.state}, not pending: there is no pending review to submit or discard`)
+		}
+		const who = text(loginValue, 'login', { required: true, max: 100 })!
+		if (!sameLogin(who, last.login)) {
+			fail(409, `round ${last.round}'s pending review was saved by @${last.login}, and this gh login is @${who}, which cannot see it`)
+		}
+		return { url: issue.pr_url!, reviewId: last.review_id }
+	}
+
+	/** The latest round, when it is still the pending review `reviewId` names. */
+	function roundOfReview(issue: IssueRow, reviewId: unknown) {
+		const last = roundsOf(issue.id).at(-1)
+		if (!last || last.state !== 'pending' || last.review_id !== reviewId) {
+			fail(409, `review ${String(reviewId)} is not the latest round's pending review`)
+		}
+		return last
+	}
+
+	function recordSubmitted(issue: IssueRow, round: PrReviewRow, as: PrReviewRow['submitted_as'], at: number) {
+		db.query(`update pr_reviews set state = 'submitted', submitted_as = $as, submitted_at = $at where id = $id`).run({ as, at, id: round.id })
+		db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
+		addEvent(issue.id, 'review', `Round ${round.round} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
+	}
+
+	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */
+	function recordDiscarded(issue: IssueRow, round: PrReviewRow, why: string, { redo = false } = {}) {
+		db.transaction(() => {
+			db.query(`update pr_reviews set state = 'discarded' where id = $id`).run({ id: round.id })
+			db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
+			if (redo) {
+				db.query('update issues set round_started_at = $now, waiting_on = null, waiting_note = null, waiting_since = null where id = $id').run({
+					now: Date.now(),
+					id: issue.id
+				})
+			}
+		})()
+		addEvent(issue.id, 'review', `Round ${round.round}'s pending review ${why}`)
+	}
+
+	function reviewWritten(issue: IssueRow, body: Record<string, unknown>) {
+		const round = roundOfReview(issue, body.reviewId)
+		const as = oneOf(body.submittedAs, ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const, 'submittedAs')
+		const at = Date.parse(text(body.submittedAt, 'submittedAt', { required: true, max: 100 })!)
+		if (!Number.isFinite(at)) fail(400, `submittedAt: ${String(body.submittedAt)} is not a time; give GitHub's submitted_at`)
+		recordSubmitted(issue, round, as, at)
+		return { round: round.round, state: 'submitted', submittedAs: as }
+	}
+
+	function reviewDiscarded(issue: IssueRow, body: Record<string, unknown>) {
+		const round = roundOfReview(issue, body.reviewId)
+		recordDiscarded(issue, round, 'was discarded on the user\'s word; the next round runs now', { redo: true })
+		return { round: round.round, state: 'discarded', next: round.round + 1 }
+	}
+
+	/** Every round, and what the issue waits for now. */
+	function reviewStatus(issue: IssueRow) {
+		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		const rounds = roundsOf(issue.id)
+		const last = rounds.at(-1) ?? null
+		const author = issue.waiting_note ?? 'the author'
+		const waitsFor = (): string => {
+			if (issue.state !== 'open') return `nothing: the issue is ${issue.state}`
+			if (issue.round_started_at || !last) return `this thread: round ${(last?.round ?? 0) + 1} runs; record it with factory review saved`
+			switch (last.state) {
+				case 'pending':
+					return `the user: to submit or discard round ${last.round}'s pending review ${last.review_url}. The service reads it every 10 minutes${issue.pr_read_error ? `, but: ${issue.pr_read_error}` : ''}`
+				case 'chat':
+					return `the user: to delete or submit their own pending draft on GitHub; then this thread saves round ${last.round} with factory review saved --review-id`
+				default: {
+					const pushCounts = last.state === 'submitted' && (last.submitted_as === 'CHANGES_REQUESTED' || last.submitted_as === 'COMMENTED')
+					return `${author}: a new review request${pushCounts ? ', or a push that stands for 30 minutes,' : ''} starts round ${last.round + 1}`
+				}
+			}
+		}
+		return { pr: issue.pr_url, rounds: rounds.map(publicPrReview), waitsFor: waitsFor() }
+	}
+
+	/** Reads each pending round's review on GitHub. A submitted one is recorded with GitHub's submit time. A missing
+	 * one counts as discarded only when the service's own login saved it and the PR still reads (decision 14): no
+	 * other login can see a pending review, so the round stays pending and the page says the service cannot see it. */
+	async function readPendingRounds(issues = db.query(`select * from issues where state = 'open' and pipeline = 'review'`).all() as IssueRow[]) {
+		let own: Promise<string> | null = null
+		for (const issue of issues) {
+			const last = roundsOf(issue.id).at(-1)
+			if (!issue.pr_url || last?.state !== 'pending' || last.review_id === null) continue
+			const cannot = `Can't see round ${last.round}'s pending review on GitHub`
+			let unseen: string | null = null
+			try {
+				const review = await reviewById(issue.pr_url, last.review_id)
+				if (!review.missing) {
+					if (review.state !== 'PENDING') {
+						const at = review.submittedAt ? Date.parse(review.submittedAt) : Date.now()
+						recordSubmitted(issue, last, review.state === 'DISMISSED' ? null : review.state, at)
+						continue
+					}
+				} else {
+					own ??= login()
+					const me = await own
+					if (sameLogin(me, last.login)) {
+						await reviewState(issue.pr_url)
+						recordDiscarded(issue, last, 'was deleted on GitHub')
+						continue
+					}
+					unseen = `${cannot}: @${last.login} saved it, and the service reads GitHub as @${me}`
+				}
+			} catch (error) {
+				unseen = `${cannot}: ${(error as Error).message.slice(0, 200)}`
+			}
+			if (unseen !== issue.pr_read_error) {
+				db.query('update issues set pr_read_error = $unseen where id = $id').run({ unseen, id: issue.id })
+				emit(issue.id)
+			}
+		}
+	}
+
+	/** The Issue page's Check GitHub: reads the issue's pending round now rather than at the next reconcile. */
+	async function reviewCheck(id: unknown) {
+		const issue = getIssue(text(id, 'id', { required: true, max: 100 })!) ?? fail(404, `no issue ${String(id)}`)
+		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		await readPendingRounds([issue])
+		return { reviews: roundsOf(issue.id).map(publicPrReview) }
+	}
+
 	function issueWait(issue: IssueRow, body: Record<string, unknown>) {
 		if (body.clear) {
 			clearWaiting(issue.id)
@@ -3173,7 +3326,8 @@ export function startServer(options: ServerOptions) {
 	 * that waits is woken for anything it waits on. One that does not (it works, or a decision is open) is told
 	 * only that its PR was merged or closed, which a person can do at any moment and nothing else would report. */
 	async function reconcile(now = Date.now()) {
-		// A review issue's PR is someone else's: its rounds have their own loop, and nothing here applies to it.
+		await readPendingRounds()
+		// A review issue's PR is someone else's: its rounds have their own loop above, and nothing below applies to it.
 		const withPr = db.query(`select * from issues where state = 'open' and pr_url is not null and pipeline = 'build'`).all() as IssueRow[]
 		for (const issue of withPr) {
 			let pr: PrState
@@ -3521,7 +3675,8 @@ export function startServer(options: ServerOptions) {
 				handledNote: row.handled_note,
 				handledAt: row.handled_at
 			})),
-			rounds: ctx.rounds.map(publicRound)
+			rounds: ctx.rounds.map(publicRound),
+			reviews: issue.pipeline === 'review' ? roundsOf(issue.id).map(publicPrReview) : []
 		}
 	}
 
@@ -4081,10 +4236,30 @@ export function startServer(options: ServerOptions) {
 					return prWritten(issue, input)
 			}
 		}
-		if (method === 'POST' && url.pathname === '/api/issue/review/saved') {
+		// The page's Check GitHub, so it is not for the CLI alone.
+		if (method === 'POST' && url.pathname === '/api/issue/review/check') return reviewCheck((await body()).id)
+		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts[2] === 'review' && parts.length === 4) {
 			local()
 			const input = await body()
-			return reviewSaved(openIssueOf(req), input)
+			if (parts[3] === 'status') return reviewStatus(getIssue(thread(req)) ?? fail(404, `no factory issue for thread ${thread(req)}; run factory start first`))
+			const issue = openIssueOf(req)
+			switch (parts[3]) {
+				case 'saved':
+					return reviewSaved(issue, input)
+				case 'submit': {
+					const event = oneOf(input.event, ['approve', 'request-changes', 'comment'] as const, 'event')
+					const { url, reviewId } = pendingRound(issue, input.login)
+					return { url, reviewId, event: ({ approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' } as const)[event] }
+				}
+				case 'discard': {
+					const { url, reviewId } = pendingRound(issue, input.login)
+					return { url, reviewId }
+				}
+				case 'written':
+					return reviewWritten(issue, input)
+				case 'discarded':
+					return reviewDiscarded(issue, input)
+			}
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts.length === 3) {
 			local()
