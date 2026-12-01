@@ -19,11 +19,11 @@ Reply with the new thread's link. That thread runs the rounds, and this one is d
 
 1. **Set the model.** Read `reviewPipeline` from `factory settings`: its `orchestrator` is the model this thread runs on, and its `note` holds the project's review notes, which every round follows. When this thread's provider, model or options differ from `orchestrator`, call `t3_thread_configure` with `modelSelection: { instanceId: <provider>, model: <model>, options: <options> }`, as step 2 of `SKILL.md` does.
 2. **Take the PR in:** `factory start --pr <url> --review`. It puts this worktree on the PR's head and holds merge at `never`. **Done when** `git rev-parse HEAD` is the PR's head.
-3. **Find the ask.** The PR's linked Linear ticket is what was asked for: take its key from the PR title or branch (such as `ADMIN-2353`) and read it with the Linear MCP's `get_issue`. With no ticket, the review skill falls back to the PR title and names that under Not checked.
+3. **Find the ask.** The PR's linked Linear ticket is what was asked for: take its key from the PR title or branch (such as `ENG-123`) and read it with the Linear MCP's `get_issue`. With no ticket, the review skill falls back to the PR title and names that under Not checked.
 4. **Review.** Call the Skill tool with `review` on the PR's URL. It runs in GitHub PR mode, and you hand its frame:
    - the ask, as the ticket's numbered requirements;
-   - `reviewPipeline.note`: the checks it names (for Kanpla, `pnpm functions:affected` against the PR's "After merge" list) and the repositories it names (Kanpla's ADRs in Kanpla/adr);
-   - every bot comment (Cursor Bugbot, aikido-pr-checks, the Claude bot) under Already raised.
+   - `reviewPipeline.note`: the checks and the repositories it names, such as a command whose output the PR's deploy list must match, or a repository of decision records;
+   - every bot comment under Already raised.
 5. **Save the pending review** with the review skill's `post-review.py` and `--json`, never `--submit`. The summary is never empty, even with no findings: it gives the recommendation and what was checked, since GitHub can refuse a later submit of an empty review. See **Saving a round** for each exit code.
 6. **Close the turn** with one message: the recommendation, the blocking and comment counts, the `<pr url>/files` link where the user submits, what was not checked, how many findings were dropped as unconfirmed, and any drafted replies. End the turn; the service wakes you.
 
