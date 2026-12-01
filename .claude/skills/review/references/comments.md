@@ -73,7 +73,7 @@ How the good ones read:
 
 **Checked**
 - <what was run or traced, with its result>
-- Browser: <the scenarios clicked through as which user, with the result, and where the captures are>
+- Browser: <what was tested as which user, the bugs found, and where the captures are>
 
 **Not checked / what CI could miss**
 - <what was out of reach, or what green automated checks still do not prove>

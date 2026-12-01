@@ -1,11 +1,11 @@
 ---
 name: review
-description: Review local changes or a GitHub PR with two models (Claude Opus 5.5 and Gemini 4 Neon) and confirm each finding against the code, and in the running app for UI changes. Fixes confirmed issues and runs Haiku unslop on local code; writes a pending or posted review on a PR. Use to review code, a branch, or a PR, or re-review.
+description: Review local changes or a GitHub PR with two models (Claude Opus 5.5 and Gemini 4 Neon), test UI changes in the running app for bugs, and confirm each finding against the code. Fixes confirmed issues and runs Haiku unslop on local code; writes a pending or posted review on a PR. Use to review code, a branch, or a PR, or re-review.
 ---
 
 # Review
 
-Two **reviewers**, subagents on different models, read the diff independently to catch bugs, broken callers, security/rollout risks, missing tests, and wrong direction. You confirm every finding against the code, and in the running app when it is UI-shaped, before acting on it.
+Two **reviewers**, subagents on different models, read the diff independently to catch bugs, broken callers, security/rollout risks, missing tests, and wrong direction. You test the feature in the running app at the same time, hunting for what does not work, and confirm every finding against the code (and in the app when it is UI-shaped) before acting on it.
 
 Pick the mode from the request:
 
@@ -63,7 +63,7 @@ Write down what you hand the reviewers and build the summary from:
 - **Already raised** (PR mode only). One line per existing thread, bot or human. The review adds to these and repeats none.
 - **House style** (PR mode only). From the last command: the labels, language, directness, and tone this repository's human reviewers use.
 - **Earlier round** (PR mode only). A review by the user's login on an older commit makes this a re-review (last section).
-- **Browser.** Whether the browser rule (step 3) applies to the diff, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
+- **Browser.** Whether the browser rule (step 2) applies to the diff, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
 
 For a standalone PR past roughly 1,000 changed lines outside generated files, still review, and make where the change could split into stacked PRs the first finding. Skip that split finding when the PR is already one focused layer in a stack.
 
@@ -110,7 +110,11 @@ Setup, when you run tests: <the install command, or "none needed">
 
 The brief carries facts only. Your own reading of the diff stays out of it: a reviewer handed a suspicion returns it confirmed.
 
-While they run, read the whole diff yourself (`git diff "$BASE_SHA"` plus untracked files in local mode, or `gh pr diff "$PR" --repo "$REPO"` in PR mode) with enough of each changed file to follow it. You judge their findings against that reading. When the browser rule applies, start the app now too ([references/browser.md](references/browser.md) step 1), so it is ready when the findings arrive.
+While they run, read the whole diff yourself (`git diff "$BASE_SHA"` plus untracked files in local mode, or `gh pr diff "$PR" --repo "$REPO"` in PR mode) with enough of each changed file to follow it. You judge their findings against that reading.
+
+### Test the feature in the browser
+
+When the diff touches UI, a user flow, a form or a picker, also test the feature in the running app while the reviewers run: use it as each kind of user it is for and try to break it. What you find is part of the review. Leave the browser out for backend or library changes with good tests, docs, and config, unless a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"); then step 3 needs the app anyway. This is **the browser rule**. Follow [references/browser.md](references/browser.md): it starts the app, picks the accounts, says how to hunt for bugs, keeps the evidence, and says when to skip and how to write the skip.
 
 ## 3. Confirm the findings
 
@@ -118,13 +122,9 @@ Each reviewer returns the JSON described in [references/reviewer.md](references/
 
 1. **Merge** findings with one cause into one, keeping the sharper example. Two reviewers reporting it raises the odds; it still gets confirmed.
 2. **Confirm** it against the code (the working tree in local mode, or `$tree` in PR mode). Look first for the evidence that the code is fine: a guard upstream, a type that rules the input out, a test that covers it. Then trace the finding's example from an entry point to the line, and run a test or the typecheck when a command settles it faster than reading.
-3. **Try it in the browser** when the browser rule below says so. A reproduction confirms the finding; a browser that shows the right result drops or downgrades it.
+3. **Try it in the browser** when its claim is about what a user sees or saves ([references/browser.md](references/browser.md) step 3). A reproduction confirms the finding; a browser that shows the right result drops or downgrades it. The bugs your own testing found go through this list too.
 4. **Decide.** Confirmed: keep it. It hinges on intent or on a system outside the repository: mark it `question`. No path reaches it: drop it and note the reason in one line.
 5. Where the reviewers disagree, the code (or the running app) decides, never the count.
-
-### The browser rule
-
-Click through the change in the running app when the diff touches UI, a user flow, a form or a picker, or when a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"). Leave the browser out for backend or library changes with good tests, docs, and config. Follow [references/browser.md](references/browser.md): it starts the app, picks the account, runs the PR's own test steps and each UI-shaped finding, keeps the evidence, and says when to skip and how to write the skip.
 
 Do the same for the `ask` lists: each requirement a reviewer marks `partial` or `missing`, or the two mark differently, is checked against the code, and a confirmed `missing` is a blocking finding. For a stacked PR sharing one ticket across sibling PRs, requirements owned by another PR in the stack stay `deferred` rather than `missing`, and new opt-in APIs or props introduced in a lower layer for an upper layer are not unused code (keep findings on their contract, edge cases, and tests).
 
@@ -137,7 +137,7 @@ Then cut:
 
 Order what is left with direction/approach concerns first, then blocking findings. Collapse any repeating bug class, suggestion, or nitpick into one entry that names the class and lists every affected `file:line`, so all instances are fixed in one pass. Drop nitpicks on clean routine changes and on agent-authored PRs (where a nit triggers another commit and CI round); otherwise keep at most three nitpicks, and only when they prevent real confusion.
 
-Done when every surviving finding has a line you read, the path that reaches it, what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: the scenarios tried with their captures, or a one-line skip under Not checked. Zero findings is a real result: report what was checked.
+Done when every surviving finding has a line you read, the path that reaches it, what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: what you tested and the bugs it found, with their captures, or a one-line skip under Not checked. Zero findings is a real result: report what was checked.
 
 ## 4. Act on the findings
 
@@ -211,7 +211,7 @@ When a parent reviews a stack by giving each PR to a child running this skill (t
 
 1. Before starting the children, it decides from the stack's diffs whether any PR meets the browser rule. If none does, no app starts.
 2. If one does, it starts the app on the **top** PR's head, which holds every layer, as [references/browser.md](references/browser.md) says, and adds to each child's frame: `App: <address>, running <sha> (top of the stack), accounts: <the seeded users and what each can do>`.
-3. A child uses its own `agent-browser` session on that address and never starts the app itself. Children running at the same time each work on records they create, so one child's save cannot change what another sees.
+3. A child tests its own PR's feature and settles its findings in its own `agent-browser` session on that address, and never starts the app itself. Children running at the same time each work on records they create, so one child's save cannot change what another sees.
 4. A finding reproduced on the top shows what users get once the stack lands. Whether this layer causes it is decided by the code; a layer that only breaks when merged alone gets a note saying so.
 5. The parent stops the app once every child has returned.
 
