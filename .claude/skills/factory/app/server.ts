@@ -62,6 +62,7 @@ import {
 	type DelegatedStage,
 	sameLogin,
 	type PartialSettings,
+	type ReviewIntake,
 	type Settings,
 	type Stage
 } from './settings.ts'
@@ -97,6 +98,7 @@ import {
 	type PrState
 } from './pr.ts'
 import { check, outcomeShape } from './results.ts'
+import { pickToStart, readReviewRequests, type ReviewItem } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
 import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
@@ -1056,9 +1058,14 @@ export function startServer(options: ServerOptions) {
 	}
 	/** With no choice made, a project that has a file reads it, and one without keeps its settings here. */
 	const storeOf = (repo: string, config: ConfigRead): Store => storeChoice(repo) ?? (config.file || config.error ? 'file' : 'machine')
-	/** A project's own settings come from its store only: the other one is left out whole. */
-	const projectLayers = (repo: string, store: Store, config: ConfigRead) =>
-		resolve({ global: settingsRow('global'), ...(store === 'file' ? { file: config.file } : { repo: settingsRow(`repo:${repo}`) }) })
+	/** A project's own settings come from its store only: the other one is left out whole. Review intake is the
+	 * exception, kept on this machine whatever the store, since it describes the user's own review requests. */
+	const projectLayers = (repo: string, store: Store, config: ConfigRead) => {
+		const machine = settingsRow(`repo:${repo}`)
+		if (store !== 'file') return resolve({ global: settingsRow('global'), repo: machine })
+		const intake = machine?.reviewPipeline?.intake
+		return resolve({ global: settingsRow('global'), file: config.file, ...(intake && { repo: { reviewPipeline: { intake } } }) })
+	}
 
 	function resolveFor(root: string, repo: string, fetch: boolean) {
 		// A project kept on this machine never reads the file, so a broken file there is no error.
@@ -2022,9 +2029,8 @@ export function startServer(options: ServerOptions) {
 	}
 
 	async function settingsView() {
-		const seen = db.query('select repo, root, max(created_at) from issues group by repo order by repo').all() as { repo: string; root: string }[]
 		const entries = await Promise.all(
-			seen.map(async ({ repo, root }) => {
+			[...checkouts()].map(async ([repo, root]) => {
 				const { branch, config } = await readConfigSnapshotAsync(root)
 				const page = settingsRow(`repo:${repo}`) ?? {}
 				const store = storeOf(repo, config)
@@ -2068,7 +2074,7 @@ export function startServer(options: ServerOptions) {
 		let layer: PartialSettings | undefined
 		if (writeLayer) {
 			try {
-				layer = validate(layerBody)
+				layer = validate(layerBody, 'settings', scope === 'global' ? 'global' : 'repo')
 			} catch (error) {
 				return fail(400, (error as Error).message)
 			}
@@ -2106,17 +2112,15 @@ export function startServer(options: ServerOptions) {
 			info = repoInfo(text(body.cwd, 'cwd', { required: true })!)
 		} else {
 			const repo = text(body.repo, 'repo', { required: true })!.toLowerCase()
-			const known = db.query('select root from issues where repo = $repo order by created_at desc limit 1').get({ repo }) as
-				| { root: string }
-				| null
-			if (!known) {
-				const seen = (db.query('select distinct repo from issues order by repo').all() as { repo: string }[]).map((r) => r.repo)
+			const known = checkouts()
+			const root = known.get(repo)
+			if (!root) {
 				return fail(
 					400,
-					`repo: the factory has never worked in ${repo}, so it does not know where its checkout is. From the factory's own machine, pass cwd (the checkout's path) instead of repo; from anywhere else, start one issue there from a T3 Code thread first. It knows: ${seen.join(', ') || 'no repository yet'}`
+					`repo: no T3 Code project checks out ${repo} and the factory has never worked in it, so it does not know where its checkout is. From the factory's own machine, pass cwd (the checkout's path) instead of repo; from anywhere else, add the checkout as a project in T3 Code first. It knows: ${[...known.keys()].join(', ') || 'no repository yet'}`
 				)
 			}
-			info = { repo, root: known.root }
+			info = { repo, root }
 		}
 		if (pr) {
 			const duplicate = openWithPr(info.repo, pr)
@@ -2308,7 +2312,7 @@ export function startServer(options: ServerOptions) {
 			github: await cachedGithubViewer(refresh),
 			linear: conn ? { connected: true, name: conn.name, organization: conn.organization, connectedAt: conn.connectedAt } : { connected: false },
 			sources: intakeSources(),
-			repos: knownRepos()
+			repos: [...checkouts().keys()]
 		}
 	}
 
@@ -2327,7 +2331,7 @@ export function startServer(options: ServerOptions) {
 		const before = id ? (sources.find((s) => s.id === id) ?? fail(404, `no intake source ${id}`)) : null
 		let source: IntakeSource
 		try {
-			source = parseSource(body, before, knownRepos())
+			source = parseSource(body, before, [...checkouts().keys()])
 		} catch (error) {
 			return fail(400, (error as Error).message)
 		}
@@ -2401,6 +2405,172 @@ export function startServer(options: ServerOptions) {
 			{ repo: source.repo, title: item.title.slice(0, 300), body: item.body, source: item.url, merge: source.merge, again: body.again === true },
 			false
 		)
+	}
+
+	// ---- Review requests: the PRs that wait on the user's review, per project that sets reviewPipeline.intake ----
+
+	type ReviewRead = { items: ReviewItem[]; readAt: number | null; error?: string }
+	/** Each project's last read, kept in memory for the Intake page; the poll fills it every 10 minutes. */
+	const reviewReads = new Map<string, ReviewRead>()
+	let reviewPoll: Promise<void> | null = null
+
+	/** The projects whose machine settings hold `reviewPipeline.intake`, with it resolved. Only those are polled. */
+	function intakeProjects() {
+		return [...checkouts()].flatMap(([repo, root]) => {
+			// The intake lives in the machine row only, so a project without it skips reading its config file.
+			if (!settingsRow(`repo:${repo}`)?.reviewPipeline?.intake) return []
+			const intake = resolveFor(root, repo, false).resolved.settings.reviewPipeline.intake
+			return intake ? [{ repo, root, intake }] : []
+		})
+	}
+
+	/** The last good list stays on the page, under the error. */
+	function readFailed(repo: string, error: unknown) {
+		const last = reviewReads.get(repo)
+		reviewReads.set(repo, { items: last?.items ?? [], readAt: last?.readAt ?? null, error: (error as Error).message.slice(0, 300) })
+	}
+
+	async function readReviews(repo: string, intake: ReviewIntake, me: string) {
+		try {
+			const items = await readReviewRequests(repo, me, intake.teams)
+			reviewReads.set(repo, { items, readAt: Date.now() })
+			return items
+		} catch (error) {
+			readFailed(repo, error)
+			return null
+		}
+	}
+
+	/** Review issues that hold one of the project's slots: a round runs, or the latest round waits on the user. */
+	const busyReviews = (repo: string) =>
+		(
+			db
+				.query(
+					`select count(*) as n from issues i where i.repo = $repo and i.state = 'open' and i.pipeline = 'review' and (i.round_started_at is not null
+					or (select r.state from pr_reviews r where r.issue_id = i.id order by r.round desc limit 1) in ('pending', 'chat'))`
+				)
+				.get({ repo }) as { n: number }
+		).n
+
+	/** The newest review request on the PR for the login or one of the teams, in ms; null when none is on record. */
+	async function lastRequestAt(pr: string, me: string, teams: string[]) {
+		const { requests } = await reviewState(pr)
+		const times = requests
+			.filter(({ reviewer }) => ('login' in reviewer ? sameLogin(reviewer.login, me) : teams.some((t) => t.toLowerCase() === reviewer.team.toLowerCase())))
+			.map(({ at }) => Date.parse(at))
+		return times.length ? Math.max(...times) : null
+	}
+
+	/** Lapses the skips a newer review request lifted, then starts what `pickToStart` allows. */
+	async function autoStart(repo: string, intake: ReviewIntake, items: ReviewItem[], me: string) {
+		const skipRows = db.query('select pr, at from review_skips where repo = $repo').all({ repo }) as { pr: number; at: number }[]
+		const skips = await Promise.all(
+			skipRows.map(async (skip) => {
+				const item = items.find((i) => i.number === skip.pr)
+				// A PR that left the list keeps its skip; a request that brings it back is newer than the skip.
+				const lastAt = item ? await lastRequestAt(item.url, me, intake.teams).catch(() => null) : null
+				return { ...skip, lastRequestAt: lastAt }
+			})
+		)
+		for (const lapsed of skips.filter((s) => s.lastRequestAt !== null && s.lastRequestAt > s.at)) {
+			db.query('delete from review_skips where repo = $repo and pr = $pr').run({ repo, pr: lapsed.pr })
+		}
+		if (intake.auto === 'off') return
+
+		const reviewing = db
+			.query(`select coalesce(pr_url, source) as pr from issues where repo = $repo and state = 'open' and pipeline = 'review'`)
+			.all({ repo }) as { pr: string | null }[]
+		const open = new Set(items.filter((item) => reviewing.some((r) => r.pr && samePr(r.pr, item.url))).map((item) => item.url))
+		for (const item of pickToStart({ items, intake, busy: busyReviews(repo), open, skips })) {
+			try {
+				await newThread({ repo, pr: item.url, title: item.title.slice(0, 300), review: true }, true)
+			} catch (error) {
+				const read = reviewReads.get(repo)
+				if (read) read.error = `Could not start ${item.ref}: ${(error as Error).message.slice(0, 300)}`
+			}
+		}
+	}
+
+	/** Decision 4: reads each project's review requests and starts what its intake allows. Costs one search per
+	 * project and team, and no tokens, when nothing is new. A poll that is still running is joined, not doubled. */
+	function checkReviewRequests() {
+		reviewPoll ??= (async () => {
+			const projects = intakeProjects()
+			for (const repo of reviewReads.keys()) if (!projects.some((p) => p.repo === repo)) reviewReads.delete(repo)
+			if (!projects.length) return
+			let me: string
+			try {
+				me = await login()
+			} catch (error) {
+				for (const { repo } of projects) readFailed(repo, error)
+				return
+			}
+			for (const { repo, intake } of projects) {
+				const items = await readReviews(repo, intake, me)
+				if (items) await autoStart(repo, intake, items, me)
+			}
+			emit(null, { kind: 'intake' })
+		})().finally(() => {
+			reviewPoll = null
+		})
+		return reviewPoll
+	}
+
+	/** What the factory did with each PR in a project: its open issue, else its newest closed one. */
+	function reviewIssuesOf(repo: string) {
+		const rows = db
+			.query('select id, state, pr_url, source from issues where repo = $repo and (pr_url is not null or source is not null) order by created_at desc')
+			.all({ repo }) as Pick<IssueRow, 'id' | 'state' | 'pr_url' | 'source'>[]
+		return (url: string) => {
+			const same = rows.filter((r) => [r.pr_url, r.source].some((u) => u && samePr(u, url)))
+			const issue = same.find((r) => r.state === 'open') ?? same[0]
+			return issue ? { id: issue.id, state: issue.state, url: pageUrl(issue.id) } : null
+		}
+	}
+
+	/** The Intake page's Review requests. A project not read yet (its intake was just saved) is read now, starting nothing. */
+	async function reviewsView(refresh = false) {
+		if (refresh) await checkReviewRequests()
+		const projects = intakeProjects()
+
+		const unread = projects.filter((p) => !reviewReads.has(p.repo))
+		if (unread.length) {
+			try {
+				const me = await login()
+				for (const p of unread) await readReviews(p.repo, p.intake, me)
+			} catch (error) {
+				for (const p of unread) readFailed(p.repo, error)
+			}
+		}
+
+		return {
+			projects: projects.map(({ repo, root, intake }) => {
+				const read = reviewReads.get(repo) ?? { items: [], readAt: null }
+				const issueOf = reviewIssuesOf(repo)
+				const skipped = new Set((db.query('select pr from review_skips where repo = $repo').all({ repo }) as { pr: number }[]).map((r) => r.pr))
+				return {
+					repo,
+					root,
+					intake,
+					items: read.items.map((item) => ({ ...item, issue: issueOf(item.url), skipped: skipped.has(item.number) })),
+					readAt: read.readAt,
+					...(read.error && { error: read.error })
+				}
+			})
+		}
+	}
+
+	/** A skip holds the PR back from auto-start until a newer review request; the page lists it either way. */
+	function skipReview(body: Record<string, unknown>) {
+		const repo = text(body.repo, 'repo', { required: true, max: 200 })!.toLowerCase()
+		if (!REPO_NAME.test(repo)) fail(400, `repo: ${repo} is not <owner/name>`)
+		const pr = typeof body.pr === 'number' && Number.isInteger(body.pr) && body.pr > 0 ? body.pr : fail(400, `pr: ${String(body.pr)} is not a pull request number`)
+		const skip = typeof body.skip === 'boolean' ? body.skip : fail(400, 'skip: give true or false')
+
+		if (skip) db.query('insert into review_skips (repo, pr, at) values ($repo, $pr, $at) on conflict (repo, pr) do update set at = $at').run({ repo, pr, at: Date.now() })
+		else db.query('delete from review_skips where repo = $repo and pr = $pr').run({ repo, pr })
+		emit(null, { kind: 'intake' })
+		return { ok: true }
 	}
 
 	/** Who merged a shipped PR: the factory on its own (merge `auto`, or auto-ship), or a person, who merges with
@@ -3914,13 +4084,33 @@ export function startServer(options: ServerOptions) {
 
 	/** What a T3 Code project's folder holds: whether it is there, whether it is a git checkout, and of which repository. */
 	function checkout(root: string) {
-		if (!existsSync(root)) return { exists: false, git: false, repo: null }
+		if (!existsSync(root)) return { exists: false, git: false, repo: null, root: null }
 		try {
 			const info = repoInfo(root)
-			return { exists: true, git: true, repo: info.hasOrigin ? info.repo : null }
+			return { exists: true, git: true, repo: info.hasOrigin ? info.repo : null, root: info.root }
 		} catch {
-			return { exists: true, git: false, repo: null }
+			return { exists: true, git: false, repo: null, root: null }
 		}
+	}
+
+	/** Every repository the factory can start a thread in, with its checkout: the T3 Code projects that check one out,
+	 * and the repositories past issues worked in. A past issue's checkout wins, as it did before projects counted. */
+	function checkouts() {
+		const roots = new Map<string, string>()
+		let listed: T3Project[] = []
+		try {
+			listed = projectList()
+		} catch {
+			// T3 Code keeps no projects on this machine; past issues still name their checkouts.
+		}
+		for (const project of listed) {
+			if (project.archived) continue
+			const folder = checkout(project.root)
+			if (folder.repo && folder.root) roots.set(folder.repo, folder.root)
+		}
+		const seen = db.query('select repo, root, max(created_at) from issues group by repo').all() as { repo: string; root: string }[]
+		for (const { repo, root } of seen) roots.set(repo, root)
+		return new Map([...roots].sort(([a], [b]) => a.localeCompare(b)))
 	}
 
 	/** T3 Code's projects on this machine, each with the repository it checks out and whether the factory works in it. */
@@ -4430,6 +4620,12 @@ export function startServer(options: ServerOptions) {
 			const id = parts[3] ? decodeURIComponent(parts[3]) : null
 			const refresh = url.searchParams.get('refresh') === '1'
 			if (method === 'GET' && parts.length === 2) return intakeView(refresh)
+			if (method === 'GET' && url.pathname === '/api/intake/reviews') return reviewsView(refresh)
+			if (method === 'POST' && url.pathname === '/api/intake/reviews/start') {
+				const input = await body()
+				return newThread({ repo: input.repo, pr: input.pr, review: true, again: input.again === true }, false)
+			}
+			if (method === 'POST' && url.pathname === '/api/intake/reviews/skip') return skipReview(await body())
 			if (method === 'PUT' && url.pathname === '/api/intake/linear') return connectLinear(await body())
 			if (method === 'DELETE' && url.pathname === '/api/intake/linear') {
 				writeScope('intake:linear', null)
@@ -4635,6 +4831,7 @@ export function startServer(options: ServerOptions) {
 	const reconcileEvery = options.reconcileEveryMs ?? 10 * 60 * 1000
 	if (reconcileEvery > 0) timers.push(setInterval(() => void reconcile().catch(() => {}), reconcileEvery))
 	if (reconcileEvery > 0) timers.push(setInterval(() => void checkSources().catch(() => {}), reconcileEvery))
+	if (reconcileEvery > 0) timers.push(setInterval(() => void checkReviewRequests().catch(() => {}), reconcileEvery))
 	const webhookEvery = options.webhookEveryMs ?? 30 * 1000
 	if (webhookEvery > 0) timers.push(setInterval(() => void webhook.flush().catch(() => {}), webhookEvery))
 	// Posts that were due while the service was down.

@@ -322,9 +322,12 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		group = 'waiting'
 		tone = 'idle'
 		label = `Waiting on ${waiting.who.join(', ') || 'the author'}`
-		detail = lastReview
-			? `Round ${lastReview.round} ${lastReview.state === 'discarded' ? 'discarded' : lastReview.submitted_as ? SUBMITTED[lastReview.submitted_as] : 'submitted'}`
-			: null
+		// The note says the author pushed after an approval or a discard, which starts no round by itself.
+		detail = dotted(
+			lastReview &&
+				`Round ${lastReview.round} ${lastReview.state === 'discarded' ? 'discarded' : lastReview.submitted_as ? SUBMITTED[lastReview.submitted_as] : 'submitted'}`,
+			waiting.note
+		)
 		since = waiting.since
 	} else if (waiting) {
 		group = 'waiting'

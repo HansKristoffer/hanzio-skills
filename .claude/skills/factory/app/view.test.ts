@@ -186,6 +186,12 @@ describe('deriveStatus of a review issue', () => {
 		})
 		expect(status(round({ state: 'discarded' })).detail).toBe('Round 1 discarded')
 	})
+
+	test('a waiting round shows that the author pushed since the review', () => {
+		const pushed = { ...onAuthor, note: 'New commits since your review' }
+		const d = deriveStatus({ ...baseInput(), waiting: pushed, review: { running: null, last: round({ state: 'submitted', submitted_as: 'APPROVED' }), unseen: null } })
+		expect(d.detail).toBe('Round 1 approved · New commits since your review')
+	})
 })
 
 describe('deriveBrief', () => {

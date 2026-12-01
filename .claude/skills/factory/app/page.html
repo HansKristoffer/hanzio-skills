@@ -3291,6 +3291,8 @@ function reviewView(data, status) {
 			await api('POST', '/api/issue/review/check', { id: i.id })
 			markIssueDirty(i.id)
 			toast('Read the review on GitHub')
+			// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
+			await refreshBoard()
 			drawIssue(i.id, route().tab, { force: true })
 		} catch (e) { error.textContent = e.message }
 		btn.disabled = false
@@ -3953,7 +3955,11 @@ const intake = {
 	starting: new Set(),
 	notes: new Map(),
 	linearKey: '',
-	linearFormOpen: false
+	linearFormOpen: false,
+	// GET /api/intake/reviews: each project that reads review requests, with its last read.
+	reviews: null,
+	reviewsError: null,
+	reviewsLoading: false
 }
 const sourceSheet = { el: null }
 
@@ -3989,6 +3995,7 @@ async function loadIntake(force = false) {
 			try { await req } finally { if (intake.viewInflight === req) intake.viewInflight = null }
 		}
 	}
+	if (fetchedView) loadReviews(force)
 	const ids = new Set(intake.view.sources.map((s) => s.id))
 	for (const id of intake.lists.keys()) if (!ids.has(id)) intake.lists.delete(id)
 	if (intake.filter.source && !ids.has(intake.filter.source)) intake.filter.source = ''
@@ -4005,6 +4012,48 @@ async function loadIntake(force = false) {
 	// Avoid double-rendering Intake when draw() just painted fresh cached data.
 	if (route().page === 'intake' && (fetchedView || !startedAny)) drawIntake()
 	if (sourceSheet.el?.open && intake.form) drawSourceSheet()
+}
+
+/** `force` polls GitHub now, which also auto-starts what a project's intake allows, as the service's 10-minute poll does. */
+async function loadReviews(force = false) {
+	intake.reviewsLoading = true; intake.ver++
+	try {
+		intake.reviews = await api('GET', `/api/intake/reviews${force ? '?refresh=1' : ''}`)
+		intake.reviewsError = null
+	} catch (e) { intake.reviewsError = e.message }
+	intake.reviewsLoading = false; intake.ver++
+	if (route().page === 'intake') drawIntake()
+}
+
+async function startReview(project, item, again) {
+	intake.starting.add(item.url); intake.notes.delete(item.url); intake.ver++; drawIntake()
+	try {
+		const res = await api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: item.url, again: again || undefined })
+		if (res.duplicateOf) {
+			if (res.duplicateOf.id) item.issue = { id: res.duplicateOf.id, state: 'open' }
+			else intake.notes.set(item.url, { text: 'A thread for it is starting now' })
+		} else if (res.closed) {
+			item.issue = { id: res.closed[res.closed.length - 1].id, state: 'closed' }
+		} else {
+			item.issue = { id: res.issue, state: 'open' }
+			toast(`Started the review of ${item.ref}`)
+			refreshBoard()
+		}
+	} catch (e) {
+		intake.notes.set(item.url, { text: e.message, bad: true })
+	}
+	intake.starting.delete(item.url); intake.ver++; drawIntake()
+}
+
+async function skipReview(project, item, skip) {
+	try {
+		await api('POST', '/api/intake/reviews/skip', { repo: project.repo, pr: item.number, skip })
+		item.skipped = skip
+		intake.notes.delete(item.url)
+	} catch (e) {
+		intake.notes.set(item.url, { text: e.message, bad: true })
+	}
+	intake.ver++; drawIntake()
 }
 
 async function loadItems(id, force = false) {
@@ -4225,6 +4274,58 @@ function intakeRow(source, item, showSource) {
 	)
 }
 
+const AUTO_LABELS = { off: 'Off', direct: 'Requests to me', all: 'Requests to me and my teams' }
+
+function reviewRow(project, item) {
+	const f = item.issue
+	const note = intake.notes.get(item.url)
+	let act
+	if (intake.starting.has(item.url)) act = h('button', { type: 'button', class: 'btn sm primary', disabled: true }, 'Starting...')
+	else if (f && f.state === 'open') act = [chip('In factory', 'ok'), h('a', { class: 'btn sm', href: issueHref(f) }, 'Open')]
+	else if (f) act = [chip('Reviewed before'), h('a', { class: 'btn quiet sm', href: issueHref(f) }, 'Record'), h('button', { type: 'button', class: 'btn sm', onclick: () => startReview(project, item, true) }, 'Start again')]
+	else act = [
+		h('button', { type: 'button', class: 'btn quiet sm', title: item.skipped ? 'Auto-start may take it again' : 'Auto-start leaves it until a new review request', onclick: () => skipReview(project, item, !item.skipped) }, item.skipped ? 'Unskip' : 'Skip'),
+		h('button', { type: 'button', class: 'btn primary sm', onclick: () => startReview(project, item) }, icon('play', 'sm'), 'Start')
+	]
+
+	// The title is the PR author's text: it goes in as text, never as HTML.
+	return h('div', { class: 'in-row', 'data-list-row': '' },
+		h('span', {}),
+		h('div', { class: 'in-ref', title: 'GitHub pull request' }, icon('github', 'sm'), h('span', {}, `#${item.number}`)),
+		h('div', { class: 'in-main' },
+			isUrl(item.url) ? h('a', { class: 'in-title', href: item.url, target: '_blank', rel: 'noreferrer', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
+			h('div', { class: 'in-meta' },
+				item.via === 'direct' ? chip('Asks you', 'warn') : chip(`Asks ${item.via.slice('team:'.length)}`),
+				h('span', {}, `@${item.author}`),
+				item.skipped ? chip('Skipped') : null
+			),
+			note ? h('div', { class: note.bad ? 'error' : 'muted', style: 'margin-top:4px;font-size:12px' }, note.text) : null
+		),
+		h('div', { class: 'in-end' },
+			item.createdAt ? h('span', { class: 'mono subtle' }, when(item.createdAt)) : null,
+			h('div', { class: 'row' }, act)
+		)
+	)
+}
+
+/** One card per project that reads review requests. Shown whether or not any issue source is set up. */
+function reviewSections() {
+	if (intake.reviewsError) return [h('p', { class: 'notice bad', style: 'margin:0 0 12px' }, `Review requests: ${intake.reviewsError}`)]
+	return (intake.reviews?.projects || []).map((p) => h('section', { class: 'card', style: 'margin-bottom:14px', 'aria-label': `Review requests in ${p.repo}` },
+		h('div', { class: 'card-head' },
+			h('div', {},
+				h('h2', {}, 'Review requests', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, p.items.length)),
+				h('p', { class: 'muted', style: 'font-size:12px;margin-top:2px' }, ...dotted(p.repo, `Auto-start: ${AUTO_LABELS[p.intake.auto]}`, p.readAt ? ['read ', when(p.readAt)] : 'not read yet'))
+			),
+			h('button', { type: 'button', class: 'btn sm', disabled: intake.reviewsLoading, onclick: () => loadReviews(true) }, icon('refresh', 'sm'), intake.reviewsLoading ? 'Reading...' : 'Check GitHub')
+		),
+		p.error ? h('p', { class: 'notice bad', style: 'margin:0 14px 10px' }, p.error) : null,
+		p.items.length
+			? p.items.map((item) => reviewRow(p, item))
+			: h('div', { class: 'empty' }, h('h3', {}, 'No review requests'), h('p', { class: 'muted' }, p.intake.teams.length ? `Open PRs that ask you or ${p.intake.teams.join(', ')} show up here.` : 'Open PRs that ask you show up here.'))
+	))
+}
+
 function drawIntake() {
 	drawBreadcrumb([])
 	const v = intake.view
@@ -4235,6 +4336,7 @@ function drawIntake() {
 		return render(h('div', { class: 'in-setup page-enter' },
 			h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Intake'), h('p', { class: 'sub' }, 'Connect GitHub or Linear, pick a repository or team, and start open issues in one click.'))),
 			v.error ? h('p', { class: 'error' }, v.error) : null,
+			...reviewSections(),
 			h('div', { class: 'in-setup-cards' },
 				h('section', { class: 'card in-setup-card' },
 					h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { class: 'row' }, icon('github'), 'GitHub'), gh.ok ? chip(`@${gh.login}`, 'ok') : chip('Not signed in', 'bad')),
@@ -4249,7 +4351,7 @@ function drawIntake() {
 				)
 			),
 			h('section', { class: 'card in-setup-next' },
-				h('div', {}, h('h3', { style: 'font-size:14.5px;font-weight:600' }, 'Add your first source'), h('p', { class: 'muted', style: 'font-size:13px;margin-top:2px' }, v.repos.length ? 'Choose a GitHub repository or Linear team to populate this queue.' : 'Start one issue from a T3 Code thread in the repository first so the factory knows its checkout.')),
+				h('div', {}, h('h3', { style: 'font-size:14.5px;font-weight:600' }, 'Add your first source'), h('p', { class: 'muted', style: 'font-size:13px;margin-top:2px' }, v.repos.length ? 'Choose a GitHub repository or Linear team to populate this queue.' : 'Add the repository\'s checkout as a project in T3 Code first, so the factory knows where it is.')),
 				v.repos.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => openSourceSheet(null) }, icon('plus', 'sm'), 'Add source') : null
 			)
 		))
@@ -4331,6 +4433,7 @@ function drawIntake() {
 			),
 			v.error ? h('p', { class: 'notice bad', style: 'margin:0 0 12px' }, v.error) : null,
 			...errors.map(([s, e]) => h('p', { class: 'notice bad', style: 'margin:0 0 10px' }, `${s.name}: ${e}`)),
+			...reviewSections(),
 			h('section', { class: 'card' },
 				h('div', { class: 'in-bar' },
 					h('div', { class: 'seg', role: 'tablist' },
@@ -4537,6 +4640,49 @@ function settingsEditor(scope, layer, resolved, locked) {
 	return form
 }
 
+/** `reviewPipeline.intake`, kept on this machine whatever the project's store: it describes the user's own review
+ * requests. Saving merges it into the machine row, so the machine's other settings stay as they are. */
+function reviewIntakeEditor(scope, repo) {
+	const saved = repo.page.reviewPipeline?.intake
+	const error = h('span', { class: 'error' })
+	const auto = h('select', { 'aria-label': 'Auto-start' }, ...Object.entries(AUTO_LABELS).map(([v, label]) => h('option', { value: v, selected: (saved?.auto || 'off') === v }, label)))
+	const teams = h('input', { value: (saved?.teams || []).join(', '), placeholder: 'None, e.g. admin-team', 'aria-label': 'Review teams' })
+	const cap = h('input', { type: 'number', min: 1, max: 10, value: saved?.cap ?? '', placeholder: '3', 'aria-label': 'Busy reviews at once' })
+	const write = async (value) => {
+		error.textContent = ''
+		const { intake: _old, ...pipeline } = repo.page.reviewPipeline || {}
+		const reviewPipeline = value ? { ...pipeline, intake: value } : pipeline
+		const { reviewPipeline: _before, ...rest } = repo.page
+		try {
+			await api('PUT', `/api/settings/${encodeURIComponent(scope)}`, { ...rest, ...(Object.keys(reviewPipeline).length && { reviewPipeline }) })
+			settingsCache.dirty = true; intake.fetchedAt = 0; toast(value ? 'Review requests saved' : 'Stopped reading review requests'); drawSettings({ force: true })
+		} catch (e) { error.textContent = e.message }
+	}
+	const save = () => {
+		const next = { auto: auto.value, teams: teams.value.split(',').map((t) => t.trim()).filter(Boolean) }
+		if (cap.value !== '') next.cap = Number(cap.value)
+		write(next)
+	}
+	return h('section', { class: 'card', style: 'margin-top:14px', 'aria-label': 'Review requests' },
+		h('div', { class: 'part' },
+			h('h3', {}, 'Review requests'),
+			h('p', {}, saved
+				? 'Open PRs that ask you or one of these teams to review are listed on Intake. Kept on this machine, whichever store the project uses.'
+				: 'Not read. Save to list open PRs that ask you or one of your teams to review on Intake. Kept on this machine, whichever store the project uses.'),
+			h('div', { class: 'fields', style: 'margin-top:12px' },
+				field('Auto-start', auto, 'Off lists them only. The others start a review thread by themselves'),
+				field('Teams', teams, 'Team slugs in the repository\'s organization. Comma-separated'),
+				field('Busy reviews at once', cap, 'Auto-start waits while this many reviews run or wait on you')
+			)
+		),
+		h('div', { class: 'savebar' },
+			h('button', { type: 'button', class: 'btn primary', onclick: save }, 'Save'),
+			saved ? h('button', { type: 'button', class: 'btn quiet danger', onclick: () => write(null) }, 'Stop reading') : null,
+			error
+		)
+	)
+}
+
 function projectSettings(scope, name, repo) {
 	const ref = repo.branch || 'the default branch'
 	const error = h('p', { class: 'error', style: 'margin-top:10px' })
@@ -4549,7 +4695,8 @@ function projectSettings(scope, name, repo) {
 	const local = Object.keys(repo.page).length > 0
 	const copyIn = () => {
 		if (local && !confirm('Replace this machine\'s settings with values from factory.config.yaml?')) return
-		settingsSeed = { scope, layer: repo.file }; drawSettings()
+		const intake = repo.page.reviewPipeline?.intake
+		settingsSeed = { scope, layer: intake ? { ...repo.file, reviewPipeline: { ...repo.file.reviewPipeline, intake } } : repo.file }; drawSettings()
 	}
 	const body = repo.store === 'machine'
 		? [
@@ -4568,7 +4715,8 @@ function projectSettings(scope, name, repo) {
 			option('machine', 'On this machine', 'Kept by the factory here. Nothing goes into the repository.'),
 			option('file', 'In the repository', `Read from factory.config.yaml on ${ref}. Changes apply once merged.`)
 		),
-		error, body
+		error, body,
+		reviewIntakeEditor(scope, repo)
 	]
 }
 
@@ -4711,7 +4859,7 @@ function renderSettingsView() {
 				navItem('global', 'All projects'),
 				navItem('appearance', 'Appearance'),
 				navItem('integrations', 'MCP & Webhooks'),
-				h('div', { class: 'snav-h' }, projects.length ? 'Projects' : 'Projects appear once worked'),
+				h('div', { class: 'snav-h' }, projects.length ? 'Projects' : 'Projects appear once added to T3 Code'),
 				...projects.map(([repo, r]) => navItem(`repo:${repo}`, repo, r.store === 'file' ? 'repo' : 'local'))
 			),
 			h('div', { id: 'settings-pane' }, rightPane),
@@ -5127,7 +5275,11 @@ async function flushLiveUpdate(forceAll = false) {
 		markIssueDirty(id)
 		return drawIssue(id, tab, { force: true })
 	}
-	if (page === 'intake') { syncIntakeFromBoard(); return drawIntake() }
+	if (page === 'intake') {
+		syncIntakeFromBoard()
+		if (!intake.fetchedAt) return loadIntake(false)
+		return drawIntake()
+	}
 	if (page === 'settings' && hadGlobal && !settingsDirty) return drawSettings({ force: true })
 }
 
