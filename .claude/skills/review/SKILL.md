@@ -187,7 +187,7 @@ What the user asked for decides how far it goes:
 | to approve or to request changes on this PR, in those words | `--submit approve` or `--submit request-changes`. An approval under the user's login counts toward branch protection, so it takes their word for this PR. |
 | only what you think of it | Reply in the conversation. Nothing goes to GitHub. |
 
-The script checks every comment against the PR's diff and moves one that sits outside the changed lines into the summary, since GitHub refuses the whole review for a single such line. `--dry-run` prints what it would send. Its exit codes:
+The script checks every comment against the PR's diff and moves one that sits outside the changed lines into the summary, since GitHub refuses the whole review for a single such line. `--dry-run` prints what it would send. `--json` prints the result as one line on stdout, `{"state", "id", "url", "inline", "summary"}`, for a caller that records the review's id (the factory's review pipeline does). Its exit codes:
 
 - `3`, the head moved: read `git diff <reviewed sha>..<new head>`, update the findings and the `head`, and run it again.
 - `4`, the user already has a pending review on this PR: leave it, because it can hold comments they wrote, and give the review in your reply.
