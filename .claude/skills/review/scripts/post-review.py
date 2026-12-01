@@ -3,7 +3,7 @@
 
 Usage:
     python3 -I post-review.py <review.json> [--submit comment|approve|request-changes]
-                              [--repo OWNER/REPO] [--dry-run]
+                              [--repo OWNER/REPO] [--dry-run] [--json]
 
 review.json:
     {
@@ -27,6 +27,11 @@ moved into the summary under its path and line. A span that leaves its hunk is c
 down to its last line.
 
 --dry-run prints the request body and writes nothing.
+
+--json prints the saved or submitted review as one line on stdout, for a caller that
+records it:
+    {"state": "PENDING", "id": 123, "url": "<html_url>", "inline": 3, "summary": 0}
+inline counts the comments anchored to the diff, summary the ones moved into the body.
 
 Exit codes:
     0  saved, submitted, or printed by --dry-run
@@ -180,6 +185,7 @@ def run(argv: list[str]) -> int:
     parser.add_argument("--submit", choices=sorted(EVENTS))
     parser.add_argument("--repo")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("-h", "--help", action="store_true")
     try:
         args = parser.parse_args(argv)
@@ -221,6 +227,11 @@ def run(argv: list[str]) -> int:
         os.unlink(request)
 
     state = posted.get("state", "?")
+    if args.json:
+        saved = {"state": state, "id": posted.get("id"), "url": posted.get("html_url", ""), "inline": len(inline), "summary": len(loose)}
+        print(json.dumps(saved))
+        return 0
+
     print(f"post-review: {state}, {len(inline)} inline, {len(loose)} in the summary")
     if state == "PENDING":
         print(f"post-review: yours to submit at https://github.com/{repo}/pull/{review['pr']}/files")
