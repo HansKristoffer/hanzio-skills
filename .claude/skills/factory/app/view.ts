@@ -239,7 +239,7 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 	const hasOpen = (kind: string) => openDecisions.some((d) => d.kind === kind)
 	const attention = state === 'open' && (threadGone || undelivered || stuck || prChecks === 'failing' || hasOpen('blocked'))
 
-	const actionLabel = hasOpen('plan')
+	let actionLabel = hasOpen('plan')
 		? 'Review plan'
 		: hasOpen('merge')
 			? 'Review & merge'
@@ -315,7 +315,8 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		group = 'needs'
 		tone = 'warn'
 		const pendingN = review.stack.pending + review.stack.chat
-		label = pendingN === 1 ? 'Submit your review on GitHub' : `Submit ${pendingN} reviews on GitHub`
+		label = pendingN === 1 ? 'Submit your review' : `Submit ${pendingN} reviews`
+		actionLabel = pendingN === 1 ? 'Submit review' : 'Submit reviews'
 		detail = dotted(
 			`${review.stack.total} PR stack`,
 			`${review.stack.blocking} blocking`,
@@ -326,7 +327,8 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 	} else if (lastReview?.state === 'pending') {
 		group = 'needs'
 		tone = 'warn'
-		label = 'Submit your review on GitHub'
+		label = 'Submit your review'
+		actionLabel = 'Submit review'
 		detail = dotted(
 			`Round ${lastReview.round} recommends ${RECOMMENDS[lastReview.recommend]}`,
 			`${lastReview.blocking} blocking`,
