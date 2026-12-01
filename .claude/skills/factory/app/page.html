@@ -1305,7 +1305,8 @@ let justSubmitted = null
 const boardFilter = { quick: '', stage: '', sort: 'priority', query: '' }
 const doneFilter = { outcome: '', sort: 'recent', query: '' }
 let newMode = 'issue'
-const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '' }
+// A pasted PR is reviewed unless the user opened it: most PRs pasted here are someone else's to review.
+const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '', review: true }
 
 // ---- DOM & formatting helpers ----
 
@@ -4678,9 +4679,12 @@ async function buildNewIssueForm(onDone) {
 		newDraft.repo = (repoScope && repos.includes(repoScope)) ? repoScope : repos[0]
 	}
 	const wrap = h('div', { class: 'stack' })
+	// Kept across a rebuild, which a fetched PR's author can cause.
+	let fetchNote = ''
 	const rebuild = () => {
+		const reviewing = newMode === 'pr' && newDraft.review
 		const error = h('span', { class: 'error' })
-		const fetchStatus = h('span', { class: 'fhint' })
+		const fetchStatus = h('span', { class: 'fhint' }, fetchNote)
 		const repo = h('select', { onchange: (e) => { newDraft.repo = e.target.value } }, ...repos.map((r) => h('option', { value: r, selected: r === newDraft.repo }, r)))
 		const title = h('input', { value: newDraft.title, placeholder: newMode === 'pr' ? 'Leave empty to use the PR title' : 'What should be fixed or built', oninput: (e) => { newDraft.title = e.target.value } })
 		const pr = h('input', { value: newDraft.pr, placeholder: 'https://github.com/owner/repo/pull/34', oninput: (e) => { newDraft.pr = e.target.value } })
@@ -4690,7 +4694,7 @@ async function buildNewIssueForm(onDone) {
 			h('option', { value: 'ask', selected: newDraft.merge === 'ask' }, 'Ask before merging'),
 			h('option', { value: 'never', selected: newDraft.merge === 'never' }, 'Never merge (a person merges)')
 		)
-		const body = h('textarea', { style: 'min-height:130px', placeholder: newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
+		const body = h('textarea', { style: 'min-height:130px', placeholder: reviewing ? 'What the review should look at (optional)' : newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
 		const fetchUrl = async (urlInput, btn) => {
 			const url = urlInput.value.trim(); if (!url) return
 			btn.disabled = true; error.textContent = ''; fetchStatus.textContent = 'Reading from GitHub...'
@@ -4699,21 +4703,26 @@ async function buildNewIssueForm(onDone) {
 				if (repos.includes(item.repo)) { newDraft.repo = item.repo; repo.value = item.repo }
 				if (item.title && !newDraft.title.trim()) { newDraft.title = item.title; title.value = item.title }
 				if (item.body && !newDraft.body.trim()) { newDraft.body = item.body; body.value = item.body }
-				if (item.kind === 'pr') { newDraft.pr = item.url; pr.value = item.url; if (newMode !== 'pr') { newMode = 'pr'; rebuild(); return } }
-				else { newDraft.source = item.url; source.value = item.url }
-				fetchStatus.textContent = `Loaded ${item.repo} #${item.number}${item.state ? ` (${item.state.toLowerCase()})` : ''}`
+				fetchNote = `Loaded ${item.repo} #${item.number}${item.state ? ` (${item.state.toLowerCase()})` : ''}${item.author ? ` by @${item.author}` : ''}`
+				if (item.kind === 'pr') {
+					Object.assign(newDraft, { pr: item.url, review: !item.mine })
+					newMode = 'pr'; rebuild(); return
+				}
+				newDraft.source = item.url; source.value = item.url
+				fetchStatus.textContent = fetchNote
 			} catch (err) { fetchStatus.textContent = ''; error.textContent = err.message }
 			btn.disabled = false
 		}
 		const start = async (e) => {
 			e.target.disabled = true; error.textContent = ''
 			try {
-				const payload = { repo: repo.value, title: title.value.trim() || undefined, body: body.value, source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined, pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined, merge: merge.value || undefined }
+				const payload = { repo: repo.value, title: title.value.trim() || undefined, body: body.value, source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined, pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined, merge: reviewing ? undefined : (merge.value || undefined), review: reviewing || undefined }
 				const res = await api('POST', '/api/threads', payload)
 				if (res.duplicateOf) error.textContent = `Already open: ${res.duplicateOf.title}`
 				else if (res.closed) error.textContent = 'The factory already closed this item. Start it from a thread with --again.'
 				else {
-					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '' })
+					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '', review: true })
+					fetchNote = ''
 					onDone && onDone()
 					toast('Started factory issue')
 					location.hash = `#/issue/${encodeURIComponent(res.issue)}`
@@ -4729,13 +4738,26 @@ async function buildNewIssueForm(onDone) {
 					h('button', { type: 'button', role: 'tab', class: newMode === 'issue' ? 'on' : '', onclick: () => { newMode = 'issue'; rebuild() } }, 'Bug or feature'),
 					h('button', { type: 'button', role: 'tab', class: newMode === 'pr' ? 'on' : '', onclick: () => { newMode = 'pr'; rebuild() } }, 'Existing PR')
 				),
-				h('div', { class: 'fields' }, field('Repository', repo), field('Who merges', merge)),
 				newMode === 'pr'
 					? field('Pull request URL', h('div', { style: 'display:flex;gap:8px' }, pr, fetchBtn), fetchStatus)
-					: field('GitHub issue or source URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
+					: null,
+				newMode === 'pr'
+					// A div, not field's label: a label names its first button after all of its text.
+					? h('div', { class: 'field' }, h('span', { class: 'flabel' }, 'What to do with it'),
+						h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'What to do with the PR' },
+							...[[true, 'Review it'], [false, 'Take it over']].map(([review, label]) => h('button', {
+								type: 'button', role: 'radio', 'aria-checked': String(newDraft.review === review), class: newDraft.review === review ? 'on' : '',
+								onclick: () => { newDraft.review = review; rebuild() }
+							}, label))
+						),
+						h('span', { class: 'fhint' }, reviewing ? 'Saves a pending review for you to submit; never pushes or merges' : 'Builds on the PR and pushes to its branch')
+					)
+					: null,
+				h('div', { class: 'fields' }, field('Repository', repo), reviewing ? null : field('Who merges', merge)),
+				newMode === 'pr' ? null : field('GitHub issue or source URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
 				field('Title', title, newMode === 'pr' ? 'Optional: defaults to the PR title' : null),
-				field(newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
-				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
+				field(reviewing ? 'Notes for the review' : newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
+				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, reviewing ? 'Start review' : newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
 			]
 		)
 	}
