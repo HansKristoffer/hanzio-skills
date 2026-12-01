@@ -106,7 +106,7 @@ test('two saved rounds chain their heads, wait on the author, and the build loop
 	const item = await boardItem()
 	// A pending round waits on the user, not the author.
 	expect(item.waiting).toBeNull()
-	expect(item.derived).toMatchObject({ group: 'needs', label: 'Submit your review on GitHub' })
+	expect(item.derived).toMatchObject({ group: 'needs', label: 'Submit your review' })
 
 	const prViews = () => h.gh.calls().filter((c) => c.args.slice(0, 2).join(' ') === 'pr view').length
 	const viewsBefore = prViews()
@@ -218,6 +218,234 @@ test('review submit sends the pending review as the event the user named, once',
 		rounds: [{ round: 1, state: 'submitted', submittedAs: 'APPROVED' }],
 		waitsFor: '@someone-else: a new review request starts round 2'
 	})
+})
+
+test("the page's Read shows the pending review's summary, inline comments with ids, and changed files", async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const hunk = ['@@ -1,9 +1,10 @@', ...Array.from({ length: 8 }, (_, n) => ` line ${n + 1}`), '+const fullTree = restrict(tree, within)'].join('\n')
+	const filePatch = '@@ -1,3 +1,4 @@\n const a = 1\n+const b = 2'
+	h.gh.replies({
+		'review-by-id': { out: { node_id: 'PRR_11', state: 'PENDING', user: { login: 'factory-user' } } },
+		'review-detail': {
+			out: {
+				data: {
+					node: {
+						state: 'PENDING',
+						body: 'Recommend request changes.',
+						pullRequest: { state: 'OPEN', headRefOid: NEXT, title: 'Fix scope picker', changedFiles: 3 },
+						comments: {
+							totalCount: 3,
+							nodes: [
+								{ id: 'PRRC_1', path: 'src/a.ts', line: 10, startLine: null, originalLine: 10, originalStartLine: null, outdated: false, diffHunk: hunk, body: 'issue: keeps every ancestor' },
+								// Outdated: GitHub keeps only the line it was written on. A file comment has no hunk.
+								{ id: 'PRRC_2', path: 'src/b.ts', line: null, startLine: null, originalLine: 4, originalStartLine: 2, outdated: true, diffHunk: '@@ -1 +1 @@\n-a\n+b', body: 'nit: name' },
+								{ id: 'PRRC_3', path: 'src/c.ts', line: null, startLine: null, originalLine: null, originalStartLine: null, outdated: false, diffHunk: null, body: 'question: why here?' }
+							]
+						}
+					}
+				}
+			}
+		},
+		'pr-files': {
+			out: [
+				{ filename: 'src/a.ts', status: 'modified', additions: 4, deletions: 1, patch: filePatch },
+				{ filename: 'src/b.ts', previous_filename: 'src/old-b.ts', status: 'renamed', additions: 1, deletions: 1 }
+			]
+		}
+	})
+	const read = await h.call('GET', `/api/issues/${THREAD}/review`)
+	expect(read.status).toBe(200)
+	expect(read.body).toEqual({
+		pr: PR,
+		reviewId: 11,
+		round: 1,
+		head: HEAD,
+		missing: false,
+		state: 'PENDING',
+		body: 'Recommend request changes.',
+		comments: [
+			{ id: 'PRRC_1', path: 'src/a.ts', line: 10, startLine: null, outdated: false, hunk: hunk.split('\n').slice(-6).join('\n'), body: 'issue: keeps every ancestor' },
+			{ id: 'PRRC_2', path: 'src/b.ts', line: 4, startLine: 2, outdated: true, hunk: '@@ -1 +1 @@\n-a\n+b', body: 'nit: name' },
+			{ id: 'PRRC_3', path: 'src/c.ts', line: null, startLine: null, outdated: false, hunk: '', body: 'question: why here?' }
+		],
+		more: 0,
+		files: [
+			{ path: 'src/a.ts', previousPath: null, status: 'modified', additions: 4, deletions: 1, patch: filePatch },
+			{ path: 'src/b.ts', previousPath: 'src/old-b.ts', status: 'renamed', additions: 1, deletions: 1, patch: null }
+		],
+		moreFiles: 1,
+		prState: 'OPEN',
+		prHead: NEXT,
+		prTitle: 'Fix scope picker'
+	})
+	expect(h.gh.calls().find((c) => c.args.includes('graphql'))?.args).toContain('id=PRR_11')
+
+	h.gh.replies({ user: { out: 'another-login' } })
+	expect((await h.call('GET', `/api/issues/${THREAD}/review`)).body.error).toContain('saved by @factory-user')
+	h.gh.replies({ 'review-by-id': NOT_FOUND })
+	expect((await h.call('GET', `/api/issues/${THREAD}/review`)).body.error).toContain('GitHub no longer shows review 11')
+	// Gone between the REST read and the GraphQL one.
+	h.gh.replies({ 'review-by-id': { out: { node_id: 'PRR_11' } }, 'review-detail': { out: { data: { node: null } } } })
+	expect((await h.call('GET', `/api/issues/${THREAD}/review`)).body.error).toContain('GitHub no longer shows review 11')
+})
+
+test("the page's Submit sends the pending review under the service's login, as the verdict picked or the one recommended", async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const submit = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/submit`, body)
+	expect((await boardItem()).derived).toMatchObject({ group: 'needs', label: 'Submit your review', actionLabel: 'Submit review' })
+
+	// The service cannot see a pending review another login saved, so it does not try.
+	h.gh.replies({ user: { out: 'another-login' } })
+	const stranger = await submit({ event: 'approve' })
+	expect(stranger.status).toBe(409)
+	expect(stranger.body.error).toContain('saved by @factory-user')
+
+	h.gh.replies({ 'review-events': { code: 1, err: 'gh: Can not approve your own pull request (HTTP 422)' } })
+	const refused = await submit({ event: 'approve' })
+	expect(refused.status).toBe(502)
+	expect(refused.body.error).toContain('GitHub refused #7: ')
+	expect(roundRow().state).toBe('pending')
+
+	h.gh.replies({ 'review-events': { out: { html_url: `${PR}#pullrequestreview-11`, submitted_at: SUBMITTED_AT } } })
+	const done = await submit({ event: 'recommended' })
+	expect(done.status).toBe(200)
+	expect(done.body).toEqual({ submitted: [{ pr: PR, round: 1, submittedAs: 'CHANGES_REQUESTED', url: `${PR}#pullrequestreview-11` }] })
+	expect(ghCalls('repos/acme/api/pulls/7/reviews/11/events').map((c) => c.args.at(-1))).toEqual(['event=APPROVE', 'event=REQUEST_CHANGES'])
+	expect(roundRow()).toEqual({ round: 1, state: 'submitted', submitted_as: 'CHANGES_REQUESTED', submitted_at: Date.parse(SUBMITTED_AT) })
+	expect((await boardItem()).needsYou).toBe(false)
+
+	const again = await submit({ event: 'comment' })
+	expect(again.status).toBe(409)
+	expect(again.body.error).toContain('round 1 is submitted, not pending')
+	expect((await submit({ event: 'merge' })).status).toBe(400)
+})
+
+test("the page's Submit all goes in merge order as each PR recommends, skips a merged PR, and stops at GitHub's first refusal", async () => {
+	const url = (n: number) => `https://github.com/acme/api/pull/${n}`
+	const entry = (n: number, base: string) => ({ number: n, title: `Layer ${n}`, url: url(n), isDraft: false, baseRefName: base, headRefName: `feat/${n}`, createdAt: `2026-11-0${n - 5}T10:00:00Z`, headRefOid: HEAD })
+	h.gh.replies({
+		view: { out: { number: 6, title: 'Layer 6', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, baseRefName: 'main', headRefName: 'feat/6' } },
+		list: { out: [entry(6, 'main'), entry(7, 'feat/6'), entry(8, 'feat/7'), entry(9, 'feat/8')] }
+	})
+	await h.call('POST', '/api/threads', { cwd: work, pr: url(6), review: true, stack: true })
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken: taken(url(6)), review: true })
+	const recommends = { 6: 'approve', 7: 'approve', 8: 'request-changes', 9: 'comment' } as const
+	for (const [n, recommend] of Object.entries(recommends)) {
+		const id = Number(n) * 10
+		await cli(['review', 'saved', '--pr', `#${n}`, '--head', HEAD, '--recommend', recommend, '--blocking', '0', '--comments', '1', '--review-id', String(id), '--review-url', `${url(Number(n))}#pullrequestreview-${id}`])
+	}
+	const submit = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/submit`, body)
+	// #6 merged while its round was still pending: the page hides it, and Submit all leaves it out.
+	const stack = JSON.parse((h.server.db.query('select pr_stack from issues where id = $id').get({ id: THREAD }) as { pr_stack: string }).pr_stack)
+	stack[0].state = 'merged'
+	h.server.db.query('update issues set pr_stack = $s where id = $id').run({ s: JSON.stringify(stack), id: THREAD })
+	expect((await submit({ event: 'approve', pr: '#6' })).body.error).toContain('#6 is merged')
+
+	expect((await submit({ event: 'approve', all: true, pr: '#7' })).status).toBe(400)
+	// A page that read #7 and #8 before #9 was saved submits nothing.
+	const stale = await submit({ event: 'recommended', all: true, reviewIds: [70, 80] })
+	expect(stale.status).toBe(409)
+	expect(stale.body.error).toContain('changed since the page loaded')
+
+	const events = (n: number, id: number) => `review-events repos/acme/api/pulls/${n}/reviews/${id}/events`
+	h.gh.replies({
+		[events(7, 70)]: { out: { html_url: `${url(7)}#pullrequestreview-70`, submitted_at: SUBMITTED_AT } },
+		[events(8, 80)]: { code: 1, err: 'gh: Unprocessable Entity (HTTP 422)' }
+	})
+	const partial = await submit({ event: 'recommended', all: true, reviewIds: [90, 70, 80] })
+	expect(partial.status).toBe(502)
+	expect(partial.body.error).toContain('Submitted #7, then GitHub refused #8')
+	const sent = h.gh.calls().filter((c) => c.args.some((a) => a.endsWith('/events'))).map((c) => [c.args.find((a) => a.startsWith('repos/')), c.args.at(-1)])
+	expect(sent).toEqual([
+		['repos/acme/api/pulls/7/reviews/70/events', 'event=APPROVE'],
+		['repos/acme/api/pulls/8/reviews/80/events', 'event=REQUEST_CHANGES']
+	])
+	const states = () => Object.fromEntries((h.server.db.query('select pr_url, state from pr_reviews').all() as { pr_url: string; state: string }[]).map((r) => [r.pr_url.split('/').pop(), r.state]))
+	expect(states()).toEqual({ 6: 'pending', 7: 'submitted', 8: 'pending', 9: 'pending' })
+
+	h.gh.replies({ 'review-events': { out: { html_url: `${url(8)}#pullrequestreview-80`, submitted_at: SUBMITTED_AT } } })
+	const rest = await submit({ event: 'recommended', all: true, reviewIds: [80, 90] })
+	expect(rest.body.submitted.map((s: { pr: string; submittedAs: string }) => [s.pr, s.submittedAs])).toEqual([
+		[url(8), 'CHANGES_REQUESTED'],
+		[url(9), 'COMMENTED']
+	])
+	// The service's own read of GitHub recorded a submit first: the page's record of it does not fail.
+	expect((await h.as(THREAD)('POST', '/api/issue/review/written', { reviewId: 90, submittedAs: 'COMMENTED', submittedAt: SUBMITTED_AT })).body).toEqual({ round: 1, state: 'submitted', submittedAs: 'COMMENTED' })
+})
+
+test('the page Submit edits the summary body, removes checked inline comments, and applies per-PR overrides on a stack', async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const submit = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/submit`, body)
+
+	h.gh.replies({
+		'review-by-id': { out: { node_id: 'PRR_11', state: 'PENDING', user: { login: 'factory-user' } } },
+		'review-detail': { out: { data: { node: { state: 'PENDING', comments: { nodes: [{ id: 'PRRC_1' }, { id: 'PRRC_2' }] } } } } },
+		'review-events': { out: { html_url: `${PR}#pullrequestreview-11`, submitted_at: SUBMITTED_AT } }
+	})
+
+	// Refuses deleting a comment id that does not belong to this pending review.
+	const bad = await submit({ event: 'approve', body: 'Looks good now.', removeComments: ['PRRC_OTHER'] })
+	expect(bad.status).toBe(409)
+	expect(bad.body.error).toContain('PRRC_OTHER is no longer on #7')
+	expect(h.gh.calls().filter((c) => c.args.some((a) => a.includes('deletePullRequestReviewComment')))).toHaveLength(0)
+
+	const done = await submit({ event: 'approve', body: 'Edited summary.', removeComments: ['PRRC_1', 'PRRC_1'] })
+	expect(done.status).toBe(200)
+	expect(done.body.submitted).toEqual([{ pr: PR, round: 1, submittedAs: 'APPROVED', url: `${PR}#pullrequestreview-11` }])
+	const delCalls = h.gh.calls().filter((c) => c.args.some((a) => a.includes('deletePullRequestReviewComment')))
+	expect(delCalls).toHaveLength(1)
+	expect(delCalls[0]!.args).toContain('id=PRRC_1')
+	const eventCalls = ghCalls('repos/acme/api/pulls/7/reviews/11/events')
+	expect(eventCalls).toHaveLength(1)
+	expect(JSON.parse(eventCalls[0]!.stdin!)).toEqual({ event: 'APPROVE', body: 'Edited summary.' })
+	const row = h.server.db.query('select comments from pr_reviews where review_id = 11').get() as { comments: number }
+	expect(row.comments).toBe(2)
+})
+
+test('Submit all accepts per-PR overrides for verdict, edited summary, and removed comments', async () => {
+	const url = (n: number) => `https://github.com/acme/api/pull/${n}`
+	const entry = (n: number, base: string) => ({ number: n, title: `Layer ${n}`, url: url(n), isDraft: false, baseRefName: base, headRefName: `feat/${n}`, createdAt: `2026-11-0${n - 5}T10:00:00Z`, headRefOid: HEAD })
+	h.gh.replies({
+		view: { out: { number: 7, title: 'Layer 7', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, baseRefName: 'main', headRefName: 'feat/7' } },
+		list: { out: [entry(7, 'main'), entry(8, 'feat/7')] }
+	})
+	await h.call('POST', '/api/threads', { cwd: work, pr: url(7), review: true, stack: true })
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken: taken(url(7)), review: true })
+	await cli(['review', 'saved', '--pr', '#7', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '1', '--comments', '2', '--review-id', '70', '--review-url', `${url(7)}#pullrequestreview-70`])
+	await cli(['review', 'saved', '--pr', '#8', '--head', HEAD, '--recommend', 'approve', '--blocking', '0', '--comments', '1', '--review-id', '80', '--review-url', `${url(8)}#pullrequestreview-80`])
+	const submit = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/submit`, body)
+
+	// Top-level body/removeComments rejected with all, and unknown override id rejected.
+	expect((await submit({ event: 'recommended', all: true, body: 'nope' })).status).toBe(400)
+	expect((await submit({ event: 'recommended', all: true, overrides: { '999': { event: 'approve' } } })).status).toBe(400)
+
+	h.gh.replies({
+		'review-by-id': { out: { node_id: 'PRR_70', state: 'PENDING', user: { login: 'factory-user' } } },
+		'review-detail': { out: { data: { node: { state: 'PENDING', comments: { nodes: [{ id: 'PRRC_7A' }] } } } } },
+		'review-events': { out: { html_url: `${url(7)}#pullrequestreview-70`, submitted_at: SUBMITTED_AT } }
+	})
+	const res = await submit({
+		event: 'recommended',
+		all: true,
+		reviewIds: [70, 80],
+		overrides: {
+			'70': { event: 'approve', body: 'Ship it after all.', removeComments: ['PRRC_7A'] },
+			'80': { event: 'comment' }
+		}
+	})
+	expect(res.status).toBe(200)
+	expect(res.body.submitted.map((s: { pr: string; submittedAs: string }) => [s.pr, s.submittedAs])).toEqual([
+		[url(7), 'APPROVED'],
+		[url(8), 'COMMENTED']
+	])
+	const ev7 = ghCalls('repos/acme/api/pulls/7/reviews/70/events')[0]!
+	expect(JSON.parse(ev7.stdin!)).toEqual({ event: 'APPROVE', body: 'Ship it after all.' })
+	const ev8 = ghCalls('repos/acme/api/pulls/8/reviews/80/events')[0]!
+	expect(ev8.stdin).toBeNull()
+	expect(ev8.args.at(-1)).toBe('event=COMMENT')
 })
 
 test('review discard deletes the pending review and runs the next round at once', async () => {
@@ -359,7 +587,7 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	expect(second.json).toEqual({ pr: PR2, round: 1, since: null })
 	const item = await boardItem()
 	expect(item.needsYou).toBe(true)
-	expect(item.derived.label).toBe('Submit 2 reviews on GitHub')
+	expect(item.derived.label).toBe('Submit 2 reviews')
 
 	// `review status` includes the stack array with per-PR latest round.
 	const st = await cli(['review', 'status'])
@@ -382,9 +610,14 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	h.gh.replies({
 		'review-events': { out: { state: 'APPROVED', submitted_at: SUBMITTED_AT } }
 	})
+	// The page submits one PR of the stack as its recommendation, then the CLI's --all submits what is left.
+	const page = await h.call('POST', `/api/issues/${THREAD}/review/submit`, { event: 'recommended', pr: '#7' })
+	expect(page.status).toBe(200)
+	expect(page.body.submitted.map((s: { pr: string; submittedAs: string }) => [s.pr, s.submittedAs])).toEqual([[PR1, 'APPROVED']])
+	expect((await boardItem()).derived.label).toBe('Submit your review')
 	const subAll = await cli(['review', 'submit', 'approve', '--all'])
 	expect(subAll.code).toBe(0)
-	expect(subAll.json.submitted).toHaveLength(2)
+	expect(subAll.json.submitted.map((s: { pr: string }) => s.pr)).toEqual([PR2])
 	expect((await boardItem()).derived.group).toBe('waiting')
 
 	// If #7 merges while #8 is still open, the stack issue stays open and does NOT send a close wake yet.

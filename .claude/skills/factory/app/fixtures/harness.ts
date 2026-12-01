@@ -161,7 +161,7 @@ export function setup(options: Partial<ServerOptions> = {}) {
 			pr(raw: unknown) {
 				writeFileSync(ghPr, JSON.stringify(raw))
 			},
-			replies(value: Record<string, { code?: number; out?: unknown }>) {
+			replies(value: Record<string, { code?: number; out?: unknown; err?: string }>) {
 				writeFileSync(ghReply, JSON.stringify(value))
 			},
 			calls(): { args: string[]; stdin: string | null }[] {

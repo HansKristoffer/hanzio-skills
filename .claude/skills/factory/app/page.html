@@ -664,8 +664,79 @@
 	}
 	.rv-round:first-child { border-top: 0; }
 	.rv-n { min-width: 28px; font-weight: 600; color: var(--fg-muted); }
-	.rv-round .alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; margin-left: auto; }
+	.rv-round .alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; }
+	.rv-links { gap: 10px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 	.rv-round .alink:hover { text-decoration: underline; text-underline-offset: 3px; }
+	dialog.sheet.rv-sheet { width: min(920px, 100vw); }
+	.rv-sheet-head { background: var(--panel); }
+	.rv-sheet-head .view-bar { border-bottom: 1px solid var(--border); }
+	.rv-pr-tabs {
+		display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none;
+		padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--surface);
+	}
+	.rv-pr-tabs::-webkit-scrollbar { display: none; }
+	.rv-pr-tabs .tab-btn { height: 38px; padding: 0 11px; gap: 6px; }
+	.rv-tab-verdict {
+		padding: 1px 6px; border-radius: 99px; font: 500 11px/1.4 var(--sans);
+		background: var(--muted); color: var(--fg-muted);
+	}
+	.rv-tab-verdict.v-approve, .rv-tab-verdict.v-done { background: var(--ok-soft); color: var(--ok); }
+	.rv-tab-verdict.v-request-changes { background: var(--warn-soft); color: var(--warn); }
+	.rv-tab-verdict.v-blocked { background: var(--bad-soft); color: var(--bad); }
+	.rv-tab-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+	.rv-pr-banner {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
+		padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius-box); background: var(--surface);
+		font-size: 13px;
+	}
+	.rv-pr-banner-title { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+	.rv-sec { display: grid; gap: 10px; }
+	.rv-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+	.rv-h { margin: 0; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--fg-muted); }
+	.rv-body-input { min-height: 120px; font: 13.5px/1.5 var(--sans); line-height: 1.5; }
+	.rv-preview-box { padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--radius-ctrl); background: var(--surface); }
+	.rv-comments { display: grid; gap: 10px; }
+	.rv-comment { border: 1px solid var(--border); border-radius: var(--radius-box); overflow: hidden; background: var(--panel); }
+	.rv-comment.is-removed { border-style: dashed; background: var(--surface); }
+	.rv-comment.is-removed .rv-comment-head { border-bottom: 0; }
+	.rv-comment.is-removed .rv-comment-where { text-decoration: line-through; color: var(--fg-subtle); }
+	.rv-comment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; font-size: 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+	.rv-comment-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+	.rv-hunk { margin: 0; padding: 6px 0; font: 12px/1.5 var(--mono); overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--bg); }
+	.rv-hunk-lines { display: inline-block; min-width: 100%; }
+	.rv-hunk span { display: block; padding: 0 12px; white-space: pre; }
+	.rv-hunk .add { background: var(--ok-soft); }
+	.rv-hunk .del { background: var(--bad-soft); }
+	.rv-hunk .at { color: var(--fg-subtle); }
+	.rv-comment-body { padding: 10px 12px; }
+	.rv-files { display: grid; gap: 8px; }
+	.rv-file { border: 1px solid var(--border); border-radius: var(--radius-box); overflow: hidden; background: var(--panel); }
+	.rv-file > summary { list-style: none; }
+	.rv-file > summary::-webkit-details-marker { display: none; }
+	.rv-file-head {
+		display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px;
+		padding: 8px 12px; font-size: 12px; background: var(--surface);
+		cursor: pointer; user-select: none; overflow-wrap: anywhere;
+	}
+	.rv-file-head:hover { background: var(--hover); }
+	.rv-file[open] > .rv-file-head { border-bottom: 1px solid var(--border); }
+	.rv-file-chev { color: var(--fg-subtle); transition: transform .15s var(--ease); }
+	.rv-file[open] > .rv-file-head .rv-file-chev { transform: rotate(90deg); }
+	.rv-file-head .diffstat { margin-left: auto; }
+	.rv-file-diff { border-bottom: 0; border-radius: 0; border: 0; max-height: 460px; overflow: auto; }
+	.rv-file-empty { padding: 10px 12px; font-size: 12.5px; }
+	.rv-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn-line); border-radius: var(--radius-box); background: var(--warn-soft); font-size: 13px; }
+	.rv-notice .ic { flex: none; margin-top: 2px; color: var(--warn); }
+	.rv-done-box { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent); border-radius: var(--radius-box); background: var(--ok-soft); color: var(--ok); font-size: 13.5px; font-weight: 500; }
+	.rv-foot-note { display: grid; gap: 4px; min-width: 0; flex: 1 1 200px; }
+	.rv-foot-note .error:empty { display: none; }
+	.rv-foot-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.rv-verdict button.on.v-approve { color: var(--ok); }
+	.rv-verdict button.on.v-request-changes { color: var(--warn); }
+	.rv-verdict button:disabled { opacity: 0.5; cursor: not-allowed; }
+	.sheet-foot { flex-wrap: wrap; }
+	@media (max-width: 600px) { .sheet-foot { padding: 12px 16px; } .rv-foot-controls { width: 100%; justify-content: space-between; } }
+	.select-ctrl.sm { height: 28px; padding: 0 26px 0 9px; }
 	.review-view .empty, .review-view .error:not(:empty) { padding: 12px 16px; }
 
 	/* Interactive 5-stage rail */
@@ -1275,6 +1346,7 @@ const ICONS = {
 	refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
 	search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
 	edit: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+	trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>',
 	copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 	check: '<path d="M20 6 9 17l-5-5"/>',
 	sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
@@ -2264,9 +2336,7 @@ function queueRow(i) {
 				'aria-label': `Copy ${i.title}`,
 				onclick: (e) => { e.stopPropagation(); copyText(issueCopyLine(i), 'Copied issue link') }
 			}, icon('copy', 'sm')),
-			i.reviewUrl && s.label === 'Submit your review on GitHub'
-				? out(i.reviewUrl, 'Open review', 'github', 'btn primary sm')
-				: i.needsYou
+			i.needsYou
 				? h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)
 				: [out(i.prUrl, 'PR', 'pr', 'btn sm'), out(i.threadLink, 'Thread', 'thread', 'btn sm', 'Open in T3 Code')]
 		)
@@ -3394,7 +3464,9 @@ function steerCard(issue) {
 }
 
 const RECOMMEND_NAMES = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
+const VERDICT_SHORT = { approve: 'Approve', 'request-changes': 'Changes', comment: 'Comment' }
 const SUBMITTED_NAMES = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', COMMENTED: 'Commented' }
+const FILE_STATUS_CHIP = { added: ['Added', 'ok'], removed: ['Removed', 'bad'], renamed: ['Renamed', 'accent'], copied: ['Copied', 'accent'] }
 
 function roundChip(r) {
 	if (r.state === 'pending') return chip('Pending: submit it', 'warn', true)
@@ -3403,26 +3475,504 @@ function roundChip(r) {
 	return chip(SUBMITTED_NAMES[r.submittedAs] || 'Submitted', r.submittedAs === 'APPROVED' ? 'ok' : '')
 }
 
-/** A review issue's view in place of the stage rail: each round, the PR's files, the thread, and Check GitHub,
- * which reads the pending round now instead of at the service's next 10-minute read. */
+/** Per issue, kept across the live redraws that rebuild the review card: a submit still running, and the last
+ * error, which a partly submitted stack must not lose. */
+const reviewBusy = new Set()
+const reviewErrors = new Map()
+
+const reviewSheet = { el: null, seq: 0 }
+/** Side drawer for inspecting, editing, and submitting one pending review or every pending PR in a stack.
+ * Shows an editable review summary, inline review comments (each removable before submit), and the PR's changed
+ * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR. */
+function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {}) {
+	if (!reviewSheet.el) {
+		reviewSheet.el = h('dialog', {
+			class: 'sheet wide rv-sheet',
+			'aria-label': 'Review and submit',
+			onclick: (e) => { if (e.target === reviewSheet.el) reviewSheet.el.close() },
+			tabindex: '-1',
+			onclose: () => emptyAfterClose(reviewSheet.el)
+		})
+		document.body.append(reviewSheet.el)
+	}
+	const el = reviewSheet.el
+	const seq = ++reviewSheet.seq
+	const current = () => el.open && reviewSheet.seq === seq
+	const states = entries.map((entry) => ({
+		entry,
+		loading: false,
+		loaded: false,
+		error: '',
+		detail: null,
+		verdict: entry.r.recommend,
+		body: '',
+		originalBody: '',
+		bodyMode: 'edit',
+		removed: new Set(),
+		submitted: false,
+		filesOpen: new Set()
+	}))
+	let activeIdx = 0
+	let submitting = false
+	let submitError = ''
+
+	const isDirty = (st) => st.loaded && (st.body !== st.originalBody || st.removed.size > 0)
+	const blockersOf = (st) => {
+		const d = st.detail
+		if (!d) return []
+		return [
+			d.reviewId !== st.entry.r.reviewId && `GitHub now holds round ${d.round}, not the round ${st.entry.r.round} this page showed. Close this and check again.`,
+			d.state !== 'PENDING' && `This review is already ${SUBMITTED_NAMES[d.state]?.toLowerCase() || d.state.toLowerCase()} on GitHub. Check GitHub updates the page.`,
+			d.prState !== 'OPEN' && `The PR is ${d.prState.toLowerCase()}, so this review can no longer go in.`
+		].filter(Boolean)
+	}
+	const movedOf = (st) => {
+		const d = st.detail
+		if (!d || blockersOf(st).length || d.prHead === d.head) return null
+		return `The PR has new commits since this review: it read ${shortSha(d.head)}, and the head is now ${shortSha(d.prHead)}.`
+	}
+	// The lines share one box as wide as the longest, so a scrolled line keeps its shading to the end.
+	const renderDiff = (text, extraCls = '') => h('pre', { class: `rv-hunk${extraCls ? ` ${extraCls}` : ''}` },
+		h('div', { class: 'rv-hunk-lines' }, ...text.split('\n').map((line) =>
+			h('span', { class: line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'at' : '' }, line || ' ')
+		))
+	)
+	const where = (c) => `${c.path}${c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}-` : ''}${c.line}` : ''}`
+
+	async function loadState(idx) {
+		const st = states[idx]
+		if (!st || st.loading || st.loaded || st.submitted) return
+		st.loading = true
+		st.error = ''
+		draw()
+		try {
+			const detail = await api('GET', `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`)
+			if (!current()) return
+			st.detail = detail
+			st.body = detail.body ?? ''
+			st.originalBody = detail.body ?? ''
+			st.loaded = true
+			// Open files automatically when the diff is compact so changes are immediately visible.
+			st.filesOpen = new Set()
+			if (detail.files?.length && detail.files.length <= 5) {
+				for (const f of detail.files) {
+					if (f.patch && f.patch.split('\n').length <= 160) st.filesOpen.add(f.path)
+				}
+			}
+		} catch (e) {
+			if (!current()) return
+			st.error = e.message
+		} finally {
+			st.loading = false
+			if (current()) draw()
+		}
+	}
+
+	async function doSubmit() {
+		const remaining = states.filter((s) => !s.submitted)
+		if (!remaining.length || submitting) return
+		submitting = true
+		submitError = ''
+		draw()
+		let payload
+		if (!multi) {
+			const st = remaining[0]
+			payload = { event: st.verdict, pr: st.entry.r.prUrl, reviewIds: [st.entry.r.reviewId] }
+			if (st.loaded && st.body !== st.originalBody) payload.body = st.body
+			if (st.removed.size > 0) payload.removeComments = [...st.removed]
+		} else {
+			const overrides = {}
+			for (const s of remaining) {
+				const ov = {}
+				if (s.verdict !== s.entry.r.recommend) ov.event = s.verdict
+				if (s.loaded && s.body !== s.originalBody) ov.body = s.body
+				if (s.removed.size > 0) ov.removeComments = [...s.removed]
+				if (Object.keys(ov).length) overrides[String(s.entry.r.reviewId)] = ov
+			}
+			payload = {
+				event: 'recommended',
+				all: true,
+				reviewIds: remaining.map((s) => s.entry.r.reviewId),
+				...(Object.keys(overrides).length && { overrides })
+			}
+		}
+		const res = await submit(payload)
+		submitting = false
+		if (!current()) return
+		if (res.ok) {
+			el.close()
+			return
+		}
+		submitError = res.error || 'Submit failed'
+		// After a partial stack failure, mark any PRs that went in and refresh any tab whose comments may have changed.
+		const latest = onReload?.()
+		if (latest?.reviews) {
+			const byId = new Map(latest.reviews.map((r) => [r.reviewId, r]))
+			for (const s of states) {
+				const fresh = byId.get(s.entry.r.reviewId)
+				if (fresh && fresh.state !== 'pending') s.submitted = true
+			}
+			const firstOpen = states.findIndex((s) => !s.submitted)
+			if (firstOpen !== -1 && states[activeIdx]?.submitted) activeIdx = firstOpen
+		}
+		// If a tab had removals queued and failed mid-submit, re-read it so deleted comments stay in sync with GitHub.
+		const active = states[activeIdx]
+		if (active && !active.submitted && active.removed.size > 0) {
+			active.loaded = false
+			active.removed.clear()
+			loadState(activeIdx)
+		}
+		draw()
+	}
+
+	function draw({ resetScroll = false } = {}) {
+		const st = states[activeIdx]
+		const remaining = states.filter((s) => !s.submitted)
+		const blockers = st.loaded ? blockersOf(st) : []
+		const moved = st.loaded ? movedOf(st) : null
+		const blocked = blockers.length > 0
+		const anyBlocked = remaining.some((s) => s.loaded && blockersOf(s).length > 0)
+
+		const tabBar = multi
+			? h('div', { class: 'rv-pr-tabs', role: 'tablist', 'aria-label': 'Pending PRs in stack' },
+				...states.map((s, idx) => {
+					const sBlocked = s.loaded && blockersOf(s).length > 0
+					const badgeCls = s.submitted ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
+					const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
+					return h('button', {
+						type: 'button',
+						role: 'tab',
+						class: `tab-btn${idx === activeIdx ? ' on' : ''}`,
+						'aria-selected': String(idx === activeIdx),
+						title: s.entry.title ? `#${s.entry.number}: ${s.entry.title}` : s.entry.name,
+						onclick: () => { activeIdx = idx; draw({ resetScroll: true }); loadState(idx) }
+					},
+						h('span', { class: 'mono' }, s.entry.number ? `#${s.entry.number}` : s.entry.name),
+						h('span', { class: `rv-tab-verdict ${badgeCls}` }, badgeText),
+						!s.submitted && isDirty(s) ? h('span', { class: 'rv-tab-dirty', title: 'Edited' }) : null
+					)
+				})
+			)
+			: null
+
+		const head = h('div', { class: 'rv-sheet-head' },
+			h('div', { class: 'view-bar' },
+				h('div', { class: 'row', style: 'gap:8px;min-width:0' },
+					h('strong', {}, multi ? 'Submit stack review' : `Submit review of ${st.entry.name}`),
+					multi ? h('span', { class: 'count-pill', style: 'height:20px;font-size:11px' }, count(remaining.length, 'PR')) : null
+				),
+				h('div', { class: 'row', style: 'gap:6px' },
+					out(st.entry.r.reviewUrl, 'On GitHub', 'github', 'btn sm'),
+					h('button', { type: 'button', class: 'btn sm', onclick: () => el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
+				)
+			),
+			tabBar
+		)
+
+		let bodyNodes = []
+		if (st.submitted) {
+			bodyNodes = [
+				h('div', { class: 'rv-done-box' }, icon('checkCircle', 'sm'), `Review of ${st.entry.name} was submitted on GitHub.`)
+			]
+		} else if (st.loading) {
+			bodyNodes = [h('p', { class: 'muted' }, 'Reading the review and changes on GitHub...')]
+		} else if (st.error) {
+			bodyNodes = [
+				h('div', { class: 'error', role: 'alert' }, st.error),
+				h('div', {}, h('button', { type: 'button', class: 'btn sm', onclick: () => { st.error = ''; loadState(activeIdx) } }, icon('refresh', 'sm'), 'Try again'))
+			]
+		} else if (st.detail) {
+			const d = st.detail
+			const prTitle = st.entry.title || d.prTitle
+			const banner = prTitle
+				? h('div', { class: 'rv-pr-banner' },
+					h('span', { class: 'rv-pr-banner-title' }, st.entry.number ? [h('span', { class: 'mono subtle', style: 'margin-right:6px' }, `#${st.entry.number}`), prTitle] : prTitle),
+					out(`${st.entry.r.prUrl}/files`, 'Files on GitHub', 'out', 'btn sm quiet')
+				)
+				: null
+
+			// Summary comment section: update status indicators without redrawing the textarea while typing.
+			const editedBadge = h('span', { class: 'chip accent', style: st.body === st.originalBody ? 'display:none' : '' }, 'Edited')
+			const resetBtn = h('button', {
+				type: 'button',
+				class: 'btn sm quiet',
+				style: st.body === st.originalBody ? 'display:none' : '',
+				onclick: () => { st.body = st.originalBody; draw() }
+			}, 'Reset')
+			const summarySection = h('section', { class: 'rv-sec' },
+				h('div', { class: 'rv-sec-head' },
+					h('div', { class: 'row', style: 'gap:6px' },
+						h('h3', { class: 'rv-h' }, 'Review comment'),
+						editedBadge,
+						!blocked ? resetBtn : null
+					),
+					!blocked
+						? h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Review comment mode' },
+							h('button', { type: 'button', class: st.bodyMode === 'edit' ? 'on' : '', onclick: () => { st.bodyMode = 'edit'; draw() } }, 'Edit'),
+							h('button', { type: 'button', class: st.bodyMode === 'preview' ? 'on' : '', onclick: () => { st.bodyMode = 'preview'; draw() } }, 'Preview')
+						)
+						: null
+				),
+				!blocked && st.bodyMode === 'edit'
+					? h('textarea', {
+						class: 'rv-body-input',
+						rows: Math.min(12, Math.max(4, (st.body || '').split('\n').length + 1)),
+						'aria-label': `Review comment for ${st.entry.name}`,
+						placeholder: 'Add a review summary (optional)',
+						disabled: submitting,
+						oninput: (e) => {
+							st.body = e.target.value
+							const changed = st.body !== st.originalBody
+							editedBadge.style.display = changed ? '' : 'none'
+							resetBtn.style.display = changed ? '' : 'none'
+							if (multi) {
+								const tab = el.querySelectorAll('.rv-pr-tabs .tab-btn')[activeIdx]
+								if (tab) {
+									let dot = tab.querySelector('.rv-tab-dirty')
+									const dirty = isDirty(st)
+									if (dirty && !dot) tab.append(h('span', { class: 'rv-tab-dirty', title: 'Edited' }))
+									else if (!dirty && dot) dot.remove()
+								}
+							}
+						}
+					}, st.body)
+					: st.body.trim()
+						? h('div', { class: 'md rv-preview-box' }, md(st.body))
+						: h('p', { class: 'muted' }, 'No review comment.')
+			)
+
+			// Inline review comments section.
+			const totalComments = d.comments.length + d.more
+			const keptComments = Math.max(0, totalComments - st.removed.size)
+			const commentsByFile = new Map()
+			for (const c of d.comments) {
+				if (!st.removed.has(c.id)) commentsByFile.set(c.path, (commentsByFile.get(c.path) || 0) + 1)
+			}
+			const commentsSection = h('section', { class: 'rv-sec rv-comments' },
+				h('div', { class: 'rv-sec-head' },
+					h('h3', { class: 'rv-h' },
+						'Review comments',
+						h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' },
+							st.removed.size > 0 ? `${keptComments} of ${totalComments} kept` : String(totalComments)
+						)
+					),
+					!blocked && st.removed.size > 0
+						? h('button', { type: 'button', class: 'btn sm quiet', disabled: submitting, onclick: () => { st.removed.clear(); draw() } }, 'Restore all')
+						: null
+				),
+				d.comments.length
+					? h('div', { class: 'rv-comments' }, ...d.comments.map((c) => {
+						const removed = c.id && st.removed.has(c.id)
+						const loc = where(c)
+						return h('article', { class: `rv-comment${removed ? ' is-removed' : ''}` },
+							h('div', { class: 'rv-comment-head' },
+								h('span', { class: 'mono rv-comment-where' }, loc),
+								c.outdated ? chip('Outdated') : null,
+								removed ? chip('Removed', 'bad') : null,
+								!blocked && c.id
+									? h('div', { class: 'rv-comment-actions' },
+										removed
+											? h('button', { type: 'button', class: 'btn sm', disabled: submitting, 'aria-label': `Undo remove comment on ${loc}`, onclick: () => { st.removed.delete(c.id); draw() } }, 'Undo')
+											: h('button', { type: 'button', class: 'btn sm quiet danger', disabled: submitting, 'aria-label': `Remove comment on ${loc}`, onclick: () => { st.removed.add(c.id); draw() } }, icon('trash', 'sm'), 'Remove')
+									)
+									: null
+							),
+							!removed && c.hunk ? renderDiff(c.hunk) : null,
+							!removed ? h('div', { class: 'md rv-comment-body' }, md(c.body)) : null
+						)
+					}))
+					: h('p', { class: 'muted' }, 'No inline comments on this review.'),
+				d.more > 0 ? h('p', { class: 'muted' }, `${count(d.more, 'more comment')} on GitHub.`) : null
+			)
+
+			// Changed files section.
+			const files = d.files || []
+			const totalAdd = files.reduce((sum, f) => sum + (f.additions || 0), 0)
+			const totalDel = files.reduce((sum, f) => sum + (f.deletions || 0), 0)
+			const allExpanded = files.length > 0 && files.every((f) => st.filesOpen.has(f.path))
+			const toggleAllBtn = files.length
+				? h('button', {
+					type: 'button',
+					class: 'btn sm quiet',
+					onclick: () => {
+						const expanded = files.every((f) => st.filesOpen.has(f.path))
+						if (expanded) st.filesOpen.clear()
+						else for (const f of files) st.filesOpen.add(f.path)
+						draw()
+					}
+				}, allExpanded ? 'Collapse all' : 'Expand all')
+				: null
+			const filesSection = h('section', { class: 'rv-sec rv-files' },
+				h('div', { class: 'rv-sec-head' },
+					h('div', { class: 'row', style: 'gap:8px' },
+						h('h3', { class: 'rv-h' },
+							'Changes',
+							h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, count(files.length + (d.moreFiles || 0), 'file'))
+						),
+						files.length
+							? h('span', { class: 'diffstat' }, h('span', { class: 'add' }, `+${totalAdd}`), h('span', { class: 'del' }, `−${totalDel}`))
+							: null
+					),
+					toggleAllBtn
+				),
+				files.length
+					? h('div', { class: 'rv-files' }, ...files.map((f) => {
+						const isOpen = st.filesOpen.has(f.path)
+						const statusMeta = FILE_STATUS_CHIP[f.status]
+						const fileComments = commentsByFile.get(f.path) || 0
+						const label = f.previousPath ? `${f.previousPath} -> ${f.path}` : f.path
+						const det = h('details', {
+							class: 'rv-file',
+							open: isOpen,
+							ontoggle: (e) => {
+								if (e.target.open) st.filesOpen.add(f.path)
+								else st.filesOpen.delete(f.path)
+								if (toggleAllBtn) toggleAllBtn.textContent = files.every((x) => st.filesOpen.has(x.path)) ? 'Collapse all' : 'Expand all'
+							}
+						},
+							h('summary', { class: 'rv-file-head' },
+								icon('chevR', 'sm rv-file-chev'),
+								h('span', { class: 'mono' }, label),
+								statusMeta ? chip(statusMeta[0], statusMeta[1]) : null,
+								fileComments ? chip(count(fileComments, 'comment'), 'accent') : null,
+								h('span', { class: 'diffstat' }, h('span', { class: 'add' }, `+${f.additions}`), h('span', { class: 'del' }, `−${f.deletions}`))
+							),
+							f.patch
+								? renderDiff(f.patch, 'rv-file-diff')
+								: h('p', { class: 'rv-file-empty muted' }, 'Binary file or diff too large to display here.')
+						)
+						return det
+					}))
+					: h('p', { class: 'muted' }, 'No changed files loaded. ', out(`${st.entry.r.prUrl}/files`, 'View files on GitHub', 'out', 'alink')),
+				d.moreFiles > 0 ? h('p', { class: 'muted' }, `Showing first ${files.length} files (${count(d.moreFiles, 'more file')} on GitHub).`) : null
+			)
+
+			bodyNodes = [
+				banner,
+				...[...blockers, moved].filter(Boolean).map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
+				summarySection,
+				commentsSection,
+				filesSection
+			].filter(Boolean)
+		}
+
+		// Footer: verdict selector for active PR + Submit button.
+		const noteParts = [`Round ${st.entry.r.round} recommends ${RECOMMEND_NAMES[st.entry.r.recommend]}`]
+		if (st.removed.size > 0) noteParts.push(`${count(st.removed.size, 'comment')} will be removed`)
+		const verdictSeg = !st.submitted
+			? h('div', { class: 'seg rv-verdict', role: 'radiogroup', 'aria-label': `Verdict for ${st.entry.name}` },
+				...Object.entries(RECOMMEND_NAMES).map(([value, label]) => h('button', {
+					type: 'button',
+					role: 'radio',
+					'aria-checked': String(st.verdict === value),
+					class: st.verdict === value ? `on v-${value}` : '',
+					disabled: submitting || blocked,
+					onclick: () => { st.verdict = value; draw() }
+				}, cap(label)))
+			)
+			: null
+		const submitDisabled = submitting || !remaining.length || anyBlocked || (!multi && (st.loading || !!st.error || !st.loaded))
+		const submitLabel = submitting
+			? 'Submitting...'
+			: multi && remaining.length > 1
+				? `Submit all ${remaining.length}`
+				: multi && remaining.length === 1
+					? `Submit ${remaining[0].entry.name}`
+					: 'Submit review'
+		const submitBtn = h('button', {
+			type: 'button',
+			class: 'btn primary',
+			'aria-label': multi ? `Submit all ${remaining.length} pending reviews` : `Submit review of ${st.entry.name}`,
+			disabled: submitDisabled,
+			onclick: () => doSubmit()
+		}, submitLabel)
+
+		const foot = h('div', { class: 'sheet-foot' },
+			h('div', { class: 'rv-foot-note' },
+				h('span', { class: 'subtle' }, noteParts.join(' · ')),
+				h('div', { class: 'error', role: 'alert' }, submitError)
+			),
+			h('div', { class: 'rv-foot-controls' }, verdictSeg, submitBtn)
+		)
+
+		const prevScroll = resetScroll ? 0 : el.querySelector('.sheet-body')?.scrollTop || 0
+		fill(el, head, h('div', { class: 'sheet-body' }, ...bodyNodes), foot)
+		const nextBody = el.querySelector('.sheet-body')
+		if (nextBody && prevScroll) nextBody.scrollTop = prevScroll
+	}
+
+	draw()
+	showSheet(el)
+	loadState(0)
+}
+
+/** A review issue's view in place of the stage rail: each round, the PR's files, the thread, Submit (which opens the
+ * review drawer), and Check GitHub, which reads the pending round now instead of at the service's next 10-minute read. */
 function reviewView(data, status) {
 	const i = data.issue
 	const stack = Array.isArray(data.stack) && data.stack.length > 1 ? data.stack : null
 	const rounds = (data.reviews || []).slice().reverse()
-	const error = h('div', { class: 'error' })
-	const btn = h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub')
+	const error = h('div', { class: 'error', role: 'alert' }, reviewErrors.get(i.id) || '')
+	const controls = []
+	const control = (el) => { el.disabled = reviewBusy.has(i.id); controls.push(el); return el }
+	const setBusy = (busy) => {
+		if (busy) reviewBusy.add(i.id)
+		else reviewBusy.delete(i.id)
+		for (const c of controls) c.disabled = busy
+	}
+	const showError = (message) => {
+		if (message) reviewErrors.set(i.id, message)
+		else reviewErrors.delete(i.id)
+		error.textContent = message
+	}
+	const reload = async () => {
+		markIssueDirty(i.id)
+		// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
+		await refreshBoard()
+		await drawIssue(i.id, route().tab, { force: true })
+	}
+	const btn = control(h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub'))
 	const check = async () => {
-		btn.disabled = true; error.textContent = ''
+		setBusy(true); showError('')
 		try {
 			await api('POST', '/api/issue/review/check', { id: i.id })
-			markIssueDirty(i.id)
 			toast('Read the review on GitHub')
-			// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
-			await refreshBoard()
-			drawIssue(i.id, route().tab, { force: true })
-		} catch (e) { error.textContent = e.message }
-		btn.disabled = false
+			setBusy(false)
+			await reload()
+			return
+		} catch (e) { showError(e.message) }
+		setBusy(false)
 	}
+	// The service submits the pending review on GitHub under its own login, the one that saved it.
+	const submitFromSheet = async (payload) => {
+		setBusy(true); showError('')
+		let res = { ok: false, error: '' }
+		try {
+			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/submit`, payload)
+			const n = out.submitted.length
+			toast(n === 1 ? `Submitted: ${SUBMITTED_NAMES[out.submitted[0].submittedAs].toLowerCase()}` : `Submitted ${n} reviews`)
+			res = { ok: true, error: '' }
+		} catch (e) {
+			showError(e.message)
+			res = { ok: false, error: e.message }
+		}
+		setBusy(false)
+		// Part of a stack can have gone in before GitHub refused one, so the card reloads either way.
+		await reload()
+		return res
+	}
+	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
+		multi,
+		submit: submitFromSheet,
+		onReload: () => issueCache.get(i.id)?.data || null
+	})
+	const submitBtn = (entry) => control(h('button', {
+		type: 'button',
+		class: 'btn primary sm',
+		'aria-label': `Submit review of ${entry.name}`,
+		onclick: () => openSheet([entry], false)
+	}, 'Submit'))
+	const movedChip = (r) => r?.state === 'pending' && r.headSeen ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
 
 	if (stack) {
 		const latestByPr = new Map()
@@ -3432,13 +3982,28 @@ function reviewView(data, status) {
 			const prev = latestByPr.get(key)
 			if (!prev || r.round >= prev.round) latestByPr.set(key, r)
 		}
-		const hasPending = stack.some((s) => latestByPr.get(s.url.toLowerCase())?.state === 'pending')
+		const pendingEntries = stack
+			.map((s) => {
+				const r = s.state === 'open' ? latestByPr.get(s.url.toLowerCase()) : null
+				return r?.state === 'pending' ? { r, name: `#${s.number}`, title: s.title, number: s.number } : null
+			})
+			.filter(Boolean)
+		// A stack's saved PRs can go in while the thread still reviews the rest.
+		const canSubmit = i.state === 'open'
+		const all = canSubmit && pendingEntries.length > 1
+			? control(h('button', {
+				type: 'button',
+				class: 'btn primary sm',
+				onclick: () => openSheet(pendingEntries, true)
+			}, `Submit all ${pendingEntries.length}`))
+			: null
 		return h('section', { class: 'card review-view', 'aria-label': 'Stack review' },
 			h('div', { class: 'card-head' },
 				h('h2', {}, 'Stack review', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, `${stack.length} PRs`)),
 				h('div', { class: 'row', style: 'gap:6px' },
 					out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
-					i.state === 'open' && hasPending ? btn : null
+					i.state === 'open' && pendingEntries.length ? btn : null,
+					all
 				)
 			),
 			h('div', {}, ...stack.map((s, idx) => {
@@ -3452,11 +4017,15 @@ function reviewView(data, status) {
 					h('span', { class: 'rv-n mono' }, `${idx + 1}/${stack.length}`),
 					out(s.url, `#${s.number}`, 'pr', 'alink'),
 					stChip,
+					s.state === 'open' ? movedChip(r) : null,
 					h('span', { style: 'min-width:0;flex:1 1 200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', title: s.title }, s.title),
 					r ? h('span', { class: 'subtle' }, `R${r.round} · ${RECOMMEND_NAMES[r.recommend]} · ${r.blocking} blocking · ${count(r.comments, 'comment')}`) : null,
-					h('div', { class: 'row', style: 'gap:10px;margin-left:auto' },
+					h('div', { class: 'row rv-links' },
 						out(`${s.url}/files`, 'Files', 'out', 'alink'),
-						r?.reviewUrl ? out(r.reviewUrl, 'Review', 'out', 'alink') : null
+						r?.reviewUrl ? out(r.reviewUrl, 'Review', 'out', 'alink') : null,
+						canSubmit && s.state === 'open' && r?.state === 'pending'
+							? submitBtn({ r, name: `#${s.number}`, title: s.title, number: s.number })
+							: null
 					)
 				)
 			})),
@@ -3474,14 +4043,20 @@ function reviewView(data, status) {
 			)
 		),
 		rounds.length
-			? h('div', {}, ...rounds.map((r) => h('div', { class: 'rv-round' },
+			? h('div', {}, ...rounds.map((r, idx) => h('div', { class: 'rv-round' },
 				h('span', { class: 'rv-n mono' }, `R${r.round}`),
 				roundChip(r),
+				idx === 0 ? movedChip(r) : null,
 				h('span', {}, `Recommends ${RECOMMEND_NAMES[r.recommend]}`),
 				h('span', { class: 'subtle' }, `${r.blocking} blocking · ${count(r.comments, 'comment')}`),
 				h('span', { class: 'mono subtle', title: r.head }, shortSha(r.head)),
 				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
-				out(r.reviewUrl, 'Review', 'out', 'alink')
+				h('div', { class: 'row rv-links' },
+					out(r.reviewUrl, 'Review', 'out', 'alink'),
+					idx === 0 && r.state === 'pending' && i.state === 'open' && !status?.running
+						? submitBtn({ r, name: `round ${r.round}`, title: i.title, number: null })
+						: null
+				)
 			)))
 			: h('div', { class: 'empty' }, h('p', { class: 'muted' }, status?.running ? 'Round 1 runs in the thread.' : 'No round saved yet.')),
 		error
