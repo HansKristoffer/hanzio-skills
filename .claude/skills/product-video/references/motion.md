@@ -33,6 +33,7 @@ Avoid these patterns unless the product's own brand explicitly uses them:
 - Avoid large `filter: blur()` and `backdrop-filter` across moving elements; they repaint every pixel on every frame and slow renders down. `lint` reports heavy filters.
 - Mark HTML product mocks with `data-lint="ui"` so interface-sized labels are exempt from the 28 px title rule. Mark intentional long holds (over 2.5 s) with `data-hold`.
 - `<video data-start="3.2" src="assets/clip.mp4">` plays from 3.2 s on the film clock, seeked frame by frame.
+- `<div data-lottie="assets/logo.json" data-start="3.2">` plays a Lottie the same way (**Brand motion from Lottie**).
 - Size comes from `<meta name="film-size" content="1920x1080">`. Use `1080x1920` for vertical 9:16 social cuts (or `init <slug> --vertical`) and `1080x1080` for square.
 
 ## Vertical 9:16 safe zones
@@ -55,6 +56,15 @@ A recorded clip plays inside a composition on the film clock, frame-exact:
 3. `bun $SKILL/video.ts walk clip-agents.walk.mjs` records the clip at 2x density (3840x2160, 60 fps) and writes `clip-agents/video.marks.json` with timestamps and `crop=W:H:X:Y` boxes. Crop with `bun $SKILL/video.ts crop clip-agents.json <mark> assets/clip-agents.mp4 --pad 8`, inspect the `.preview.png`, and keep the shifted `assets/clip-agents.marks.json` beside it.
 4. Play it in a crisp flat frame: `<video src="assets/clip-agents.mp4" data-start="13.3" data-from="1.15" data-rate="0.85" data-until="9.4" muted></video>`.
 5. Time and aim beats from marks, never by hand: `Film.clipMark('#agents video', 'click text=Send').t` gives the exact film time, `.clipTime` gives the clip time (`video.dataset.until = mark.clipTime + 0.5` holds on the payoff), and `Film.clipAt('#agents video', 5.0)` maps any clip timestamp onto the film clock.
+
+## Brand motion from Lottie
+
+A Lottie the brand already ships (a logo build, an icon set, an illustration from its site) is real brand motion: use it in place of redrawing the same thing in GSAP. `site` saves the ones a website loads into `assets/site/lottie/`; a repository keeps them as `.json` or `.lottie` files near its icons.
+
+- `<div data-lottie="assets/site/lottie/01-logo.json" data-start="16.2"></div>` plays it on the film clock as SVG, frame-exact at any frame rate. It takes `data-from`, `data-rate` and `data-until` as a clip does, `data-loop` to repeat it from `data-start` to the end, and `data-fit="cover"` to fill its box instead of fitting inside it. Size the box with CSS.
+- Only Lottie JSON plays. A `.lottie` file is a zip: unzip it and use the JSON under `animations/` (or `a/`). Images must be embedded in the JSON.
+- `el.lottie` is the lottie-web animation once `build` runs; its length in seconds is `el.lottie.totalFrames / el.lottie.frameRate`, and `Film.clipAt(el, t)` gives the film time it reaches its own time `t`, for a cue or a cut on its landing.
+- `lint` reports a Lottie that did not load.
 
 ## The camera on product footage
 
@@ -110,8 +120,8 @@ The viewer reads the product, so the camera behaves like a calm editor:
 | `Film.flyThrough(tl, el, at, { dur, scale })` | Foreground scale-through transition for a compact mark or single word (not wide headlines). |
 | `Film.focus(tl, camera, target, at, { fill, scale, dur })` | Smooth camera zoom/pan onto an element or `[video, mark]`, clamped to bounds and sharpness; returns the landed frame box. `null` zooms back out. |
 | `Film.callout(tl, el, targetBox, at, { side, gap, margin, out })` | Auto-places a screen-size callout beside `targetBox` (returned by `Film.focus`) with zero overlap and clean margin clamping. |
-| `Film.captions(tl, cues, container)` | Renders timed `[{ start, end, text }]` captions in one slot with a hard kill at `end` so captions never collide. |
-| `Film.clipMark(video, name)` / `Film.clipAt(video, clipTime)` | Maps a recorded clip's marks and timestamps onto the film timeline. |
+| `Film.captions(tl, cues, container, { words })` | Renders timed `[{ start, end, text }]` captions in one slot with a hard kill at `end` so captions never collide. `Film.voiceCues()` gives the narration's cues, timed to the voice; `words: true` highlights each word as it is spoken (`audio.md`, **Captions**). |
+| `Film.clipMark(video, name)` / `Film.clipAt(video, clipTime)` | Maps a recorded clip's marks and timestamps (or a Lottie's) onto the film timeline. |
 | `Film.cursor(tl, cursor, points)` | Pointer gliding smoothly between coordinates and clicking with a ripple. |
 | `Film.swap(tl, el, at, text)` | Snappy status or value state swap. |
 | `Film.stack(tl, cards, at, { gap, offset })` | Cards arrive and stack while earlier cards recede cleanly. |
