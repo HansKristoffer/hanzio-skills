@@ -13,7 +13,7 @@ Two people read it: the author, who needs to know what to change and whether the
 
 Four parts, in this order:
 
-1. **Label.** The finding's kind in bold, from the Kinds table in [reviewer.md](reviewer.md): `**issue:**`, `**suggestion:**`, `**question:**`, `**chore:**`, `**thought:**`, `**nitpick:**`, `**praise:**`. A suggestion, question or chore that does not block says so: `**suggestion (non-blocking):**`. The label tells the author what the merge waits for.
+1. **Label.** The finding's kind in bold, from the Kinds table in [reviewer.md](reviewer.md): `**issue:**`, `**suggestion:**`, `**question:**`, `**chore:**`, `**thought:**`, `**nitpick:**`, `**praise:**`. An issue, suggestion, question or chore that does not block says so: `**suggestion (non-blocking):**`. A non-blocking issue is a pre-existing bug the diff did not cause: `**issue (non-blocking):** Not a regression: ...`. The label tells the author what the merge waits for.
 2. **Claim.** One sentence in the present tense that says what happens. State it as fact when you ran or traced it, and open with "If I read this right," when one step rests on reading alone.
 3. **Example.** A line starting `Example:` with a concrete input, its values, and what the user or the system gets.
 4. **Ask.** The smallest change that closes it. Phrase it as a question when the author may know something you cannot see ("Is that intended?", "Could this use `formatMoney` from `lib/money.ts`?").
