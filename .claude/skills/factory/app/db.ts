@@ -475,6 +475,8 @@ export type PrReview = {
 	submittedAs: SubmittedAs | null
 	createdAt: number
 	submittedAt: number | null
+	/** A newer head the service saw on the PR since this round's head. */
+	headSeen: string | null
 }
 
 /** A round as the page and API show it, without the service's own wake bookkeeping. */
@@ -494,7 +496,8 @@ export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	state: row.state,
 	submittedAs: row.submitted_as,
 	createdAt: row.created_at,
-	submittedAt: row.submitted_at
+	submittedAt: row.submitted_at,
+	headSeen: row.head_seen && row.head_seen !== row.head ? row.head_seen : null
 })
 
 /** A message the service gave a thread, until it shows in the thread's messages. */

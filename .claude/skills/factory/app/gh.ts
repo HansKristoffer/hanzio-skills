@@ -304,6 +304,150 @@ export async function reviewById(pr: string, reviewId: number): Promise<ReviewBy
 	return { missing: false, state: review.state, submittedAt: review.submitted_at ?? null, login: review.user.login }
 }
 
+export type ReviewComment = {
+	id: string
+	path: string
+	line: number | null
+	startLine: number | null
+	outdated: boolean
+	hunk: string
+	body: string
+}
+export type ReviewFile = {
+	path: string
+	previousPath: string | null
+	status: string
+	additions: number
+	deletions: number
+	patch: string | null
+}
+export type ReviewDetail =
+	| { missing: true }
+	| {
+			missing: false
+			state: string
+			body: string
+			comments: ReviewComment[]
+			more: number
+			files: ReviewFile[]
+			moreFiles: number
+			prState: string
+			prHead: string
+			prTitle: string
+	  }
+
+/** The diff lines GitHub shows above an inline comment: the last few of its hunk. */
+const HUNK_TAIL = 6
+
+/** A review's summary, inline comments, and PR file diffs, for inspecting and editing a pending review before it is
+ * submitted. REST gives no line numbers for review comments, so comments come from GraphQL by the review's node id
+ * while changed files come from REST in parallel. */
+export async function reviewDetail(pr: string, reviewId: number): Promise<ReviewDetail> {
+	const path = reviewPath(pr, reviewId)
+	const result = await gh(['api', path])
+	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
+	if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
+	const { node_id } = JSON.parse(result.out) as { node_id: string }
+	const ref = parsePrUrl(pr)
+	const query = `query($id: ID!) { node(id: $id) { ... on PullRequestReview { state body pullRequest { state headRefOid title changedFiles }
+		comments(first: 100) { totalCount nodes { id path line startLine originalLine originalStartLine outdated diffHunk body } } } } }`
+	const [out, filesRes] = await Promise.all([
+		must(['api', 'graphql', '-f', `id=${node_id}`, '-f', `query=${query}`]),
+		gh(['api', `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`])
+	])
+	type Node = {
+		id?: string | null
+		path: string
+		line: number | null
+		startLine: number | null
+		originalLine: number | null
+		originalStartLine: number | null
+		outdated: boolean
+		diffHunk: string | null
+		body: string | null
+	}
+	const review = (
+		JSON.parse(out) as {
+			data: {
+				node: {
+					state: string
+					body: string | null
+					pullRequest: { state: string; headRefOid: string; title?: string | null; changedFiles?: number | null }
+					comments: { totalCount: number; nodes: Node[] }
+				} | null
+			}
+		}
+	).data.node
+	// Gone between the two reads.
+	if (!review) return { missing: true }
+	// An outdated comment has no line on the current diff, only the one it was written on.
+	const comments = review.comments.nodes.map((c) => ({
+		id: c.id ?? '',
+		path: c.path,
+		line: c.line ?? c.originalLine,
+		startLine: c.startLine ?? c.originalStartLine,
+		outdated: c.outdated,
+		hunk: (c.diffHunk ?? '').split('\n').slice(-HUNK_TAIL).join('\n'),
+		body: c.body ?? ''
+	}))
+	let files: ReviewFile[] = []
+	if (filesRes.ok && filesRes.out.trim()) {
+		try {
+			const rawFiles = JSON.parse(filesRes.out) as Record<string, unknown>[]
+			if (Array.isArray(rawFiles)) {
+				files = rawFiles.map((f) => ({
+					path: String(f.filename ?? ''),
+					previousPath: typeof f.previous_filename === 'string' && f.previous_filename ? f.previous_filename : null,
+					status: String(f.status ?? 'modified'),
+					additions: Number(f.additions ?? 0),
+					deletions: Number(f.deletions ?? 0),
+					patch: typeof f.patch === 'string' ? f.patch : null
+				}))
+			}
+		} catch {}
+	}
+	const changedFiles = typeof review.pullRequest.changedFiles === 'number' ? review.pullRequest.changedFiles : files.length
+	return {
+		missing: false,
+		state: review.state,
+		body: review.body ?? '',
+		comments,
+		more: review.comments.totalCount - comments.length,
+		files,
+		moreFiles: Math.max(0, changedFiles - files.length),
+		prState: review.pullRequest.state,
+		prHead: review.pullRequest.headRefOid,
+		prTitle: review.pullRequest.title ?? ''
+	}
+}
+
+/** The comment node IDs currently attached to a pending review, used to verify deletions before running them. */
+export async function reviewCommentIds(
+	pr: string,
+	reviewId: number
+): Promise<{ missing: true } | { missing: false; state: string; ids: Set<string> }> {
+	const path = reviewPath(pr, reviewId)
+	const result = await gh(['api', path])
+	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
+	if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
+	const { node_id } = JSON.parse(result.out) as { node_id: string }
+	const query = `query($id: ID!) { node(id: $id) { ... on PullRequestReview { state comments(first: 100) { nodes { id } } } } }`
+	const out = await must(['api', 'graphql', '-f', `id=${node_id}`, '-f', `query=${query}`])
+	const review = (JSON.parse(out) as { data: { node: { state: string; comments: { nodes: { id?: string | null }[] } } | null } }).data.node
+	if (!review) return { missing: true }
+	return {
+		missing: false,
+		state: review.state,
+		ids: new Set(review.comments.nodes.map((c) => c.id).filter((id): id is string => typeof id === 'string' && id.length > 0))
+	}
+}
+
+/** Deletes one inline comment from a pending review before submitting. */
+export async function deleteReviewComment(commentId: string) {
+	const query = 'mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { pullRequestReview { id } } }'
+	await must(['api', 'graphql', '-f', `id=${commentId}`, '-f', `query=${query}`])
+}
+
 export type ReviewState = {
 	state: 'OPEN' | 'CLOSED' | 'MERGED'
 	head: string
@@ -410,8 +554,18 @@ export async function onlyMergeCommits(pr: string, since: string, head: string) 
 
 // The CLI submits and deletes under the thread's login, which owns the pending review.
 
-export async function submitPendingReview(pr: string, reviewId: number, event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT') {
-	const out = await must(['api', '-X', 'POST', `${reviewPath(pr, reviewId)}/events`, '-f', `event=${event}`])
+/** Sends no body when omitted: GitHub keeps the pending review's summary and inline comments (tried on a real PR,
+ * 2026-12-01). When `body` is given, GitHub replaces the pending review's summary with it. */
+export async function submitPendingReview(
+	pr: string,
+	reviewId: number,
+	event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT',
+	body?: string
+) {
+	const out =
+		body === undefined
+			? await must(['api', '-X', 'POST', `${reviewPath(pr, reviewId)}/events`, '-f', `event=${event}`])
+			: await must(['api', '-X', 'POST', `${reviewPath(pr, reviewId)}/events`, '--input', '-'], JSON.stringify({ event, body }))
 	const review = JSON.parse(out) as { html_url: string; submitted_at: string }
 	return { url: review.html_url, submittedAt: review.submitted_at }
 }

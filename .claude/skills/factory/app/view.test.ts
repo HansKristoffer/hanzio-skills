@@ -191,7 +191,7 @@ describe('deriveStatus of a review issue', () => {
 		expect(status(round({}))).toMatchObject({
 			group: 'needs',
 			tone: 'warn',
-			label: 'Submit your review on GitHub',
+			label: 'Submit your review',
 			detail: 'Round 1 recommends request changes · 1 blocking · 3 comments',
 			alarm: null
 		})
@@ -241,7 +241,7 @@ describe('deriveStatus of a review issue', () => {
 		expect(pending).toMatchObject({
 			group: 'needs',
 			tone: 'warn',
-			label: 'Submit 2 reviews on GitHub',
+			label: 'Submit 2 reviews',
 			detail: '4 PR stack · 1 blocking · 5 comments',
 			alarm: 'New commits since a pending review'
 		})

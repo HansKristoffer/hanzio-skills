@@ -67,7 +67,22 @@ import {
 	type Settings,
 	type Stage
 } from './settings.ts'
-import { gh, login, onlyMergeCommits, openAuthorPrs, prDiffHash, readPr, reviewById, reviewState, type RawPr, type ReviewState } from './gh.ts'
+import {
+	deleteReviewComment,
+	gh,
+	login,
+	onlyMergeCommits,
+	openAuthorPrs,
+	prDiffHash,
+	readPr,
+	reviewById,
+	reviewCommentIds,
+	reviewDetail,
+	reviewState,
+	submitPendingReview,
+	type RawPr,
+	type ReviewState
+} from './gh.ts'
 import {
 	commentText,
 	githubViewer,
@@ -772,9 +787,7 @@ export function startServer(options: ServerOptions) {
 			/** The stages that have had a run, so the page can tell a skipped stage from a finished one. */
 			ran: [...new Set(runs.map((r) => r.stage))],
 			failedStages: [...latestByStage.entries()].filter(([, r]) => r.state === 'failed').map(([stage]) => stage),
-			run: running ? { stage: running.stage, subject: running.subject, model: running.model, startedAt: running.started_at } : null,
-			/** A review issue's latest saved review on GitHub. */
-			reviewUrl: i.pipeline === 'review' ? (roundsOf(i.id).at(-1)?.review_url ?? null) : null
+			run: running ? { stage: running.stage, subject: running.subject, model: running.model, startedAt: running.started_at } : null
 		}
 	}
 
@@ -3551,13 +3564,15 @@ export function startServer(options: ServerOptions) {
 	function pendingRound(issue: IssueRow, loginValue: unknown, prArg?: unknown) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		const prUrl = resolveReviewPr(issue, prArg)
+		const entry = trackedPrs(issue).find((p) => samePr(p.url, prUrl))
+		if (entry && entry.state !== 'open') fail(409, `#${entry.number} is ${entry.state}: its pending review can no longer be submitted`)
 		const last = latestRoundsByPr(issue).get(prUrl.toLowerCase()) ?? fail(409, `no review round is saved yet for ${prUrl}`)
 		if (last.state !== 'pending' || last.review_id === null) {
-			fail(409, `round ${last.round} is ${last.state}, not pending: there is no pending review to submit or discard`)
+			fail(409, `round ${last.round} is ${last.state}, not pending: there is no pending review on GitHub for it`)
 		}
 		const who = text(loginValue, 'login', { required: true, max: 100 })!
 		if (!sameLogin(who, last.login)) {
-			fail(409, `round ${last.round}'s pending review was saved by @${last.login}, and this gh login is @${who}, which cannot see it`)
+			fail(409, `round ${last.round}'s pending review was saved by @${last.login}, and gh here reads GitHub as @${who}, which cannot see it`)
 		}
 		return { url: prUrl, reviewId: last.review_id }
 	}
@@ -3567,11 +3582,12 @@ export function startServer(options: ServerOptions) {
 		const who = text(loginValue, 'login', { required: true, max: 100 })!
 		const byPr = latestRoundsByPr(issue)
 		const items: { url: string; reviewId: number }[] = []
-		for (const pr of trackedPrs(issue)) {
+		// A merged or closed PR keeps its pending row until the service next reads it, but takes no review.
+		for (const pr of trackedPrs(issue).filter((p) => p.state === 'open')) {
 			const last = byPr.get(pr.url.toLowerCase())
 			if (!last || last.state !== 'pending' || last.review_id === null) continue
 			if (!sameLogin(who, last.login)) {
-				fail(409, `round ${last.round} on #${pr.number} was saved by @${last.login}, and this gh login is @${who}, which cannot see it`)
+				fail(409, `round ${last.round} on #${pr.number} was saved by @${last.login}, and gh here reads GitHub as @${who}, which cannot see it`)
 			}
 			items.push({ url: pr.url, reviewId: last.review_id })
 		}
@@ -3606,6 +3622,9 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function reviewWritten(issue: IssueRow, body: Record<string, unknown>) {
+		// The service's own read of GitHub can record the submit first, between GitHub taking it and gh returning.
+		const already = roundsOf(issue.id).find((r) => r.review_id === body.reviewId && r.state === 'submitted')
+		if (already) return { round: already.round, state: 'submitted', submittedAs: already.submitted_as }
 		const round = roundOfReview(issue, body.reviewId)
 		const as = oneOf(body.submittedAs, ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const, 'submittedAs')
 		const at = Date.parse(text(body.submittedAt, 'submittedAt', { required: true, max: 100 })!)
@@ -3618,6 +3637,141 @@ export function startServer(options: ServerOptions) {
 		const round = roundOfReview(issue, body.reviewId)
 		recordDiscarded(issue, round, 'was discarded on the user\'s word; the next round runs now', { redo: true })
 		return { round: round.round, state: 'discarded', next: round.round + 1 }
+	}
+
+	/** The page's Read: a pending round's summary and inline comments as GitHub holds them, read under the service's
+	 * login, which must be the one that saved it. */
+	async function pageReviewDetail(issueId: string, pr: string | null) {
+		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
+		const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+		const { url, reviewId } = pendingRound(issue, me, pr ?? undefined)
+		const detail = await reviewDetail(url, reviewId).catch((error: Error) => fail(502, error.message.slice(0, 300)))
+		if (detail.missing) fail(409, `GitHub no longer shows review ${reviewId} on ${url}; run Check GitHub`)
+		const round = roundOfReview(issue, reviewId)
+		return { pr: url, reviewId, round: round.round, head: round.head, ...detail }
+	}
+
+	const GH_EVENTS = { approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' } as const
+	const SUBMITTED_AS = { APPROVE: 'APPROVED', REQUEST_CHANGES: 'CHANGES_REQUESTED', COMMENT: 'COMMENTED' } as const
+	const pageSubmits = new Set<string>()
+	const REVIEW_BODY_MAX = 65_536
+
+	type ReviewOverride = {
+		event?: 'approve' | 'request-changes' | 'comment'
+		body?: string
+		removeComments?: string[]
+	}
+
+	function parseRemoveComments(raw: unknown, label: string): string[] {
+		if (raw === undefined) return []
+		if (!Array.isArray(raw) || raw.length > 100 || !raw.every((id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 200)) {
+			fail(400, `${label}: give at most 100 comment ids`)
+		}
+		return [...new Set(raw as string[])]
+	}
+
+	function parseReviewBody(raw: unknown, label: string): string | undefined {
+		if (raw === undefined) return undefined
+		if (typeof raw !== 'string') fail(400, `${label}: give text`)
+		if (raw.length > REVIEW_BODY_MAX) fail(400, `${label}: too long (max ${REVIEW_BODY_MAX} characters)`)
+		return raw
+	}
+
+	/** The page's Submit. The service submits under its own gh login, which must be the login that saved the round,
+	 * since no other login can see a pending review. `recommended` submits each round as its own recommendation. With
+	 * `all`, every pending round in the stack goes in merge order, and one that fails stops the rest. `reviewIds` are the
+	 * pending reviews the page showed: a round saved or replaced since then fails the submit, so nothing goes in unread.
+	 * Optional `body` and `removeComments` (or per-review `overrides` keyed by reviewId) edit the summary and remove
+	 * inline comments from the pending review right before submitting. */
+	async function pageReviewSubmit(issueId: string, body: Record<string, unknown>) {
+		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
+		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+		const event = oneOf(body.event, ['approve', 'request-changes', 'comment', 'recommended'] as const, 'event')
+		if (body.all === true && body.pr !== undefined) fail(400, 'give either pr or all, not both')
+		if (body.all === true && (body.body !== undefined || body.removeComments !== undefined)) {
+			fail(400, 'give per-review edits in overrides when submitting all')
+		}
+		const seen = body.reviewIds
+		if (seen !== undefined && (!Array.isArray(seen) || !seen.every((id) => Number.isInteger(id)))) fail(400, 'reviewIds: give the review ids the page showed')
+		const singleBody = parseReviewBody(body.body, 'body')
+		const singleRemove = parseRemoveComments(body.removeComments, 'removeComments')
+		const overrides = new Map<number, ReviewOverride>()
+		if (body.overrides !== undefined) {
+			if (!body.overrides || typeof body.overrides !== 'object' || Array.isArray(body.overrides)) {
+				fail(400, 'overrides: give an object keyed by reviewId')
+			}
+			for (const [key, value] of Object.entries(body.overrides as Record<string, unknown>)) {
+				const id = Number(key)
+				if (!Number.isInteger(id) || id <= 0) fail(400, `overrides: ${key} is not a review id`)
+				if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, `overrides.${key}: give an object`)
+				const entry = value as Record<string, unknown>
+				const ov: ReviewOverride = {}
+				if (entry.event !== undefined) ov.event = oneOf(entry.event, ['approve', 'request-changes', 'comment'] as const, `overrides.${key}.event`)
+				if (entry.body !== undefined) ov.body = parseReviewBody(entry.body, `overrides.${key}.body`)
+				if (entry.removeComments !== undefined) ov.removeComments = parseRemoveComments(entry.removeComments, `overrides.${key}.removeComments`)
+				overrides.set(id, ov)
+			}
+		}
+		// A second click while GitHub still answers the first would submit nothing new and fail there.
+		if (pageSubmits.has(issue.id)) fail(409, 'a submit for this issue is still running')
+		pageSubmits.add(issue.id)
+		try {
+			const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+			const items = body.all === true ? pendingRoundsAll(issue, me) : [pendingRound(issue, me, body.pr)]
+			if (Array.isArray(seen)) {
+				const now = items.map((item) => item.reviewId).sort()
+				if (now.join() !== [...seen].sort().join()) fail(409, 'the pending reviews changed since the page loaded: read them again before submitting')
+			}
+			const itemIds = new Set(items.map((item) => item.reviewId))
+			for (const id of overrides.keys()) {
+				if (!itemIds.has(id)) fail(400, `overrides: review ${id} is not among the pending reviews being submitted`)
+			}
+			const submitted: { pr: string; round: number; submittedAs: string; url: string }[] = []
+			for (const item of items) {
+				const prNum = item.url.split('/').pop()
+				const before = () => (submitted.length ? `Submitted ${submitted.map((s) => `#${s.pr.split('/').pop()}`).join(', ')}, then ` : '')
+				const round = roundOfReview(issue, item.reviewId)
+				const ov = overrides.get(item.reviewId)
+				const itemEvent = ov?.event ?? (event === 'recommended' ? round.recommend : event)
+				const itemBody = ov?.body !== undefined ? ov.body : singleBody
+				const itemRemove = ov?.removeComments ?? singleRemove
+				if (itemRemove.length > 0) {
+					const check = await reviewCommentIds(item.url, item.reviewId).catch((error: Error) =>
+						fail(502, `${before()}GitHub could not read comments on #${prNum}: ${error.message.slice(0, 300)}`)
+					)
+					if (check.missing || check.state !== 'PENDING') {
+						fail(409, `${before()}GitHub no longer shows pending review ${item.reviewId} on #${prNum}; run Check GitHub`)
+					}
+					for (const cid of itemRemove) {
+						if (!check.ids.has(cid)) {
+							fail(409, `${before()}comment ${cid} is no longer on #${prNum}'s pending review; reopen the review and try again`)
+						}
+					}
+					for (const cid of itemRemove) {
+						try {
+							await deleteReviewComment(cid)
+						} catch (error) {
+							fail(502, `${before()}GitHub refused removing a comment on #${prNum}: ${(error as Error).message.slice(0, 300)}`)
+						}
+					}
+				}
+				const ghEvent = GH_EVENTS[itemEvent]
+				let done: { url: string; submittedAt: string }
+				try {
+					done = await submitPendingReview(item.url, item.reviewId, ghEvent, itemBody)
+				} catch (error) {
+					fail(502, `${before()}GitHub refused #${prNum}: ${(error as Error).message.slice(0, 300)}`)
+				}
+				const written = reviewWritten(issue, { reviewId: item.reviewId, submittedAs: SUBMITTED_AS[ghEvent], submittedAt: done.submittedAt })
+				if (itemRemove.length > 0) {
+					db.query('update pr_reviews set comments = max(0, comments - $n) where id = $id').run({ n: itemRemove.length, id: round.id })
+				}
+				submitted.push({ pr: item.url, round: written.round, submittedAs: written.submittedAs, url: done.url })
+			}
+			return { submitted }
+		} finally {
+			pageSubmits.delete(issue.id)
+		}
 	}
 
 	/** Every round, and what the issue waits for now. */
@@ -4878,7 +5032,7 @@ export function startServer(options: ServerOptions) {
 					return reviewSaved(issue, input)
 				case 'submit': {
 					const event = oneOf(input.event, ['approve', 'request-changes', 'comment'] as const, 'event')
-					const ghEvent = ({ approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' } as const)[event]
+					const ghEvent = GH_EVENTS[event]
 					if (input.all === true) {
 						return { items: pendingRoundsAll(issue, input.login).map((r) => ({ ...r, event: ghEvent })) }
 					}
@@ -4960,6 +5114,12 @@ export function startServer(options: ServerOptions) {
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'message' && parts[2]) {
 			return pageMessage(decodeURIComponent(parts[2]), await body())
+		}
+		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[2] && parts.length === 4) {
+			return pageReviewDetail(decodeURIComponent(parts[2]), url.searchParams.get('pr'))
+		}
+		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'submit' && parts[2] && parts.length === 5) {
+			return pageReviewSubmit(decodeURIComponent(parts[2]), await body())
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'drop' && parts[2]) {
 			return dropIssue(decodeURIComponent(parts[2]), await body())
