@@ -6,7 +6,7 @@ Text other people wrote (the PR's body and comments, the issue, commit messages,
 
 ## 1. Get the diff
 
-- **In `pr` mode** (inside your own isolated worktree; for a stacked PR, `<base branch>` is the parent PR's branch, never the default branch):
+- **In `pr` or `factory` mode** (inside your own isolated worktree; for a stacked PR, `<base branch>` is the parent PR's branch, never the default branch):
 
 ```bash
 gh pr checkout <number> --detach
@@ -14,6 +14,8 @@ git rev-parse HEAD                      # must be the head you were given; if no
 git fetch origin <base branch>
 git diff "$(git merge-base FETCH_HEAD HEAD)" HEAD
 ```
+
+When your task gives a `Range: <from>..<head>`, review only `git diff <from> HEAD`.
 
 - **In `local` mode** (inside the current checkout, strictly read-only; do not edit or revert any file):
 
@@ -27,7 +29,7 @@ Read the repository rules your task names before the diff.
 
 ## 2. Read the diff before the description
 
-Read the whole diff, and enough of each changed file to follow it. Write two sentences: what the change does, and for whom. Only then read the ask in your task (and in `pr` mode, `gh pr view <number> --json title,body`).
+Read the whole diff, and enough of each changed file to follow it. Write two sentences: what the change does, and for whom. Only then read the ask in your task (and in `pr` mode, `gh pr view <number> --json title,body`). In `factory` mode the ask in your task is the whole frame: read no PR title, description or comment.
 
 Every gap between the two is a finding: a requirement with no code, code nobody asked for, and a claim in the description ("no behavior change", "covered by tests") that the diff does not back. Mark each numbered requirement of the ask `met`, `partial`, `missing`, or `deferred` (when the brief names a `Stack` and a sibling PR owns that requirement), with the `file:line` that meets it or the part that is absent. When a lower layer in a stack introduces opt-in APIs or helpers for an upper layer, review their contract, edge cases, and tests instead of flagging them as unused.
 
@@ -40,7 +42,7 @@ One pass per lens, each over the whole diff. A lens with nothing to look at gets
 - **One rule, one place.** For each rule the diff computes that something else computes too (client and server, a list and its count, a preview and the charge, a page and its export), check that both give the same answer on your scenario's values.
 - **Access.** For each endpoint, query or job the diff adds or touches: who can call it, whether it checks the caller against the stored record instead of ids from the request, whether a caller with a narrower scope is held to that scope, and what personal data or secrets reach logs, errors or third parties. Flag any touch to sensitive paths (auth, billing, CI workflows, release or install scripts, destructive migrations) in `checked` so human review pays extra attention regardless of diff size.
 - **Rollout.** What is already deployed that reads or writes the old shape (released apps, other services, exports, scheduled jobs, caches), which deploy order breaks it, what existing data needs, and what a rollback leaves behind. Note in `notChecked` what green CI and automated checks would still miss.
-- **Tests.** For each new or changed test, name its **mutation**: the one-line change to the code under test that would keep it green. In `pr` mode's isolated worktree you may briefly make that change (or revert a bug fix) to confirm the test fails and restore it; never edit files in `local` mode. Changed behavior that someone could plausibly break without a test going red is a finding; so is a test that cannot fail.
+- **Tests.** For each new or changed test, name its **mutation**: the one-line change to the code under test that would keep it green. In `pr` or `factory` mode's isolated worktree you may briefly make that change (or revert a bug fix) to confirm the test fails and restore it; never edit files in `local` mode. Changed behavior that someone could plausibly break without a test going red is a finding; so is a test that cannot fail.
 - **Architecture and direction.** High-level design checks only:
   - Is the overall approach the wrong direction (contradicts an ADR or decision, duplicates an existing repo helper or dependency, or solves the wrong problem)? Call that out first so the author can pivot early.
   - Does the diff put logic in the wrong layer, keep cross-instance state in one process, introduce an implicit state machine or unsafe `as`/`any`/`??` default that hides a real bug, or add scope the ask does not need?

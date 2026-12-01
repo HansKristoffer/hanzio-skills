@@ -178,7 +178,7 @@ describe('on GitHub', () => {
 		await researched({ command: 'bun test src/export.test.ts', base: 'ba5e1234567890', observed: '1 fail' })
 		await built()
 		const review = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.run
-		const reviewed = { commit: 'abc1234', findings: [], reproductionOnHead: 'passes', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] } }
+		const reviewed = { commit: 'abc1234', findings: [], reproductionOnHead: 'passes', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] }, reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }] }
 		expect((await h.as('child2')('POST', `/api/runs/${review}/report`, { text: 'x', done: true, result: { outcome: 'done', result: reviewed } })).status).toBe(200)
 		expect(await sections()).toContain('1 fail\n\nThe review ran it again on [`abc1234`](https://github.com/acme/api/commit/abc1234): it passes.')
 	})

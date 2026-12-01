@@ -65,7 +65,8 @@ import {
 	type PartialSettings,
 	type ReviewIntake,
 	type Settings,
-	type Stage
+	type Stage,
+	type Target
 } from './settings.ts'
 import { gh, login, onlyMergeCommits, openAuthorPrs, prDiffHash, readPr, reviewById, reviewState, type RawPr, type ReviewState } from './gh.ts'
 import {
@@ -99,6 +100,7 @@ import {
 	type PrState
 } from './pr.ts'
 import { check, outcomeShape } from './results.ts'
+import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { pickToStart, readReviewRequests, resolveStackForPr, type ReviewItem, type ReviewStack } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
 import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
@@ -1464,6 +1466,18 @@ export function startServer(options: ServerOptions) {
 			)
 			const reproduction = research?.result.reproduction as { command?: string } | undefined
 			if (reproduction?.command) parts.push(json("Research's reproduction, red on the base", reproduction))
+			// The ask comes from the factory's own results, never from the PR, so the implementer's claims stay out.
+			const asked = {
+				...(research?.result.asked !== undefined && { asked: research.result.asked }),
+				...(plan?.result.planned !== undefined && { planned: plan.result.planned, criteria: plan.result.criteria })
+			}
+			if (Object.keys(asked).length) parts.push(json('What was asked, from research and the approved plan', asked))
+			parts.push(reviewersSection(issue, research?.result.size as string | undefined))
+			const app = previewOf(issue)
+			if (app?.state === 'up' && app.urls.length) {
+				const runs = app.head ? `, running ${app.head.slice(0, 9)}${head && !sameCommit(app.head, head) ? ', not the head under review: say so for each scenario you try there' : ''}` : ''
+				parts.push(`### The app\n\nApp: ${app.urls.map((u) => `${u.name} ${u.url}`).join(', ')}${runs}. The orchestrator started it and stops it: leave it running.`)
+			}
 			const earlier = findings.filter((f) => f.subject === 'pr')
 			const section = list(
 				'Findings of earlier rounds, with what became of them',
@@ -1473,6 +1487,30 @@ export function startServer(options: ServerOptions) {
 			if (section) parts.push(section)
 		}
 		return parts.join('\n\n')
+	}
+
+	/** The reviewers a review of the PR starts, picked from the settings: how many the issue's size asks for, and
+	 * the spares that stand in when one hits a usage limit. */
+	function reviewersSection(issue: IssueRow, size: string | undefined) {
+		const settings = parseResolved(issue).settings
+		const runs = runsOf(issue.id)
+		const built = runs.findLast((r) => r.stage === 'implement' && r.state === 'done' && r.provider)
+		const implementer = built ? { provider: built.provider!, model: built.model ?? undefined } : stageTarget(settings, 'implement')
+		const failed = new Set<string>()
+		for (const r of runs) {
+			const name = `${r.provider}/${r.model}`
+			if (r.state === 'failed') failed.add(name)
+			else if (r.state === 'done') failed.delete(name)
+		}
+		const { count, picked, spares } = pickReviewers(reviewerCandidates(settings), { size, implementer: implementer?.provider, failed })
+		const line = (t: Target) => `- ${targetName(t)}`
+		return [
+			'### Reviewers',
+			`Size ${size ?? 'unknown'}: start ${count === 1 ? 'one reviewer' : 'two reviewers'}. The implementer ran on ${implementer?.model ? targetName(implementer) : 'an unknown model'}.`,
+			picked.length ? `Start:\n${picked.map(line).join('\n')}` : 'Start: none, the settings name no review model.',
+			...(count === 2 && picked.length < 2 ? ['The settings offer no second provider: the review is single-model, and your result says so in `notChecked`.'] : []),
+			...(spares.length ? [`Spares, in order, for a reviewer that hits a usage limit or will not start:\n${spares.map(line).join('\n')}`] : [])
+		].join('\n\n')
 	}
 
 	/** What the overview's child takes from stored results, beside the PR's description: what was asked and built,
@@ -3265,6 +3303,16 @@ export function startServer(options: ServerOptions) {
 			return { names: names.join(' and '), runs: runs.length }
 		}
 		const review = by('review', 'pr')
+		// The models that read the diff, from each round's result; the run's own model confirmed their findings.
+		const readers = [
+			...new Set(
+				done
+					.filter((r) => r.stage === 'review' && r.subject === 'pr' && r.result)
+					.flatMap((r) => ((JSON.parse(r.result!).result?.reviewers ?? []) as { provider: string; model: string; stoodInFor?: string }[]))
+					.map((t) => `\`${t.model}\` (${t.provider})${t.stoodInFor ? `, standing in for \`${t.stoodInFor}\`` : ''}`)
+			)
+		]
+		const rounds = `over ${review.runs} round${review.runs === 1 ? '' : 's'}`
 		const orchestrator = parseResolved(issue).settings.orchestrator.model
 		const lines = [
 			...(['research', 'plan', 'implement'] as const).flatMap((stage) => {
@@ -3272,7 +3320,9 @@ export function startServer(options: ServerOptions) {
 				return names ? [`${{ research: 'Researched', plan: 'Planned', implement: 'Written' }[stage]} by ${names}`] : []
 			}),
 			review.names
-				? `Reviewed by ${review.names}, in a checkout of its own, over ${review.runs} round${review.runs === 1 ? '' : 's'}`
+				? readers.length
+					? `Reviewed by ${readers.join(' and ')}, each finding confirmed against the code by ${review.names}, in a checkout of its own, ${rounds}`
+					: `Reviewed by ${review.names}, in a checkout of its own, ${rounds}`
 				: 'No internal review ran',
 			`Run by the factory skill in T3 Code${orchestrator ? `, orchestrated by \`${orchestrator}\`` : ''}`
 		]

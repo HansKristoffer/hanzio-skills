@@ -100,7 +100,8 @@ test('pr review posts the last review as one comment, with a link to each line, 
 				],
 				reproductionOnHead: 'none',
 				testsFailWithoutFix: 'no-new-tests',
-				risk: { door: 'two-way', reach: 'module', unrelated: [], focus: ['The CSV writer'] }
+				risk: { door: 'two-way', reach: 'module', unrelated: [], focus: ['The CSV writer'] },
+				reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }]
 			}
 		}
 	})

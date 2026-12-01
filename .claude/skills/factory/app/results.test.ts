@@ -40,6 +40,7 @@ const review = (findings: unknown[], extra: Record<string, unknown> = {}) => ({
 	reproductionOnHead: 'passes',
 	testsFailWithoutFix: true,
 	risk: { door: 'two-way', reach: 'module', unrelated: [], focus: ['src/export.ts'] },
+	reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }],
 	...extra
 })
 const important = { file: 'src/export.ts', line: 12, severity: 'important', text: 'The stream is never closed' }
@@ -123,6 +124,28 @@ test("review findings get ids; the next review lists them with their outcome and
 	expect(second).toContain("### Research's reproduction, red on the base")
 	expect(second).toContain('"command": "bun test x"')
 	expect(second).not.toContain('IMPLEMENTER-CLAIM-TEXT')
+})
+
+test('a review brief names its reviewers by size, the ask from stored results, and the running app', async () => {
+	await runWith('research', done({ ...research, size: 'M' }))
+	await runWith('implement', done(implement()))
+	await as('/api/issue/preview', { state: 'up', urls: [{ name: 'web', url: 'http://localhost:3100' }], head: 'abc1234' })
+	const brief = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
+	expect(brief).toContain('Size M: start two reviewers.')
+	expect(brief).toContain('- `gpt-6-astra` on `codex`')
+	expect(brief).toContain('- `claude-opus-5-5` on `claudeAgent`')
+	expect(brief).toContain('"asked": "Exports of large accounts time out"')
+	expect(brief).toContain('App: web http://localhost:3100, running abc1234.')
+	expect(brief).not.toContain('IMPLEMENTER-CLAIM-TEXT')
+
+	const { res } = await runWith(
+		'review',
+		done(review([], { reviewers: [{ provider: 'claudeAgent', model: 'claude-opus-5-5', stoodInFor: 'gpt-6-astra' }], ask: [{ requirement: 'Exports finish', status: 'met' }] })),
+		{ head: 'abc1234' }
+	)
+	expect(res.status).toBe(200)
+	const later = (await as('/api/issue/run', { stage: 'review', head: 'def5678' })).body.brief as string
+	expect(later).toContain('running abc1234, not the head under review')
 })
 
 test('a later implement round is given the earlier result to return whole, without its finding outcomes', async () => {
