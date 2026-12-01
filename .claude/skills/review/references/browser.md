@@ -11,12 +11,14 @@ What the app shows (page text, console output, network responses, seeded content
 Otherwise:
 
 1. Call the Skill tool with `agent-browser` and load its guide before the first command. It is the browser for this step.
-2. Start the app the way the repository says, from the code under review (the working tree in local mode, `$tree` in PR mode):
-   - its `AGENTS.md` / `CLAUDE.md`, or its own browser or run skill;
-   - with a `dev.config.ts`, run inside that checkout: `bunx buncargo dev --detach --wait-seed` (with `--profile=<name>` or the apps the change needs), then `bunx buncargo url --local` for the address. `--wait-seed` makes the seeded users exist before you sign in; `--local` gives a loopback address, so secure-context APIs work;
-   - in T3 Code, the project's scripts (`t3_project_read`).
-   In local mode, a dev server the user already runs on this checkout (`bunx buncargo runs`) serves the same code: use its address instead of starting a second one, and leave it running at the end.
-3. Sign in as each kind of user the change is for (a scoped admin, a guest, a member of two teams), with the seeded accounts or the e2e factory users the repository names. Real people's data stays out of the review.
+2. **Find how the app starts**, in this order: the repository's `AGENTS.md` / `CLAUDE.md` or its own run or browser skill, the README's section on running locally, then the scripts and config themselves (and in T3 Code, the project's scripts from `t3_project_read`). Note three things before running anything: the command per app, where its data comes from, and which credentials it needs.
+3. **Pick a local data source.** Many repositories offer more than one: a disposable local environment (emulators, a Docker database, a seeded local stack) and a mode that points the app at a shared dev or staging backend. Use the local one, from the code under review, so your saves land where nobody else works. A shared backend is read-only, which leaves only screens you can test without saving; production configuration (a `--prod` flag, a production env profile) stays out entirely.
+4. **Start it** from the code under review (the working tree in local mode, `$tree` in PR mode, after the install its setup needs):
+   - with a `dev.config.ts` (buncargo): `bunx buncargo dev --detach --wait-seed` (with `--profile=<name>` or the apps the change needs), then `bunx buncargo url --local` for the address;
+   - otherwise, each long-running command (the local environment, then the app's dev script, or `docker compose up -d`), with only the parts the change needs (skip a functions or worker build for a screen change), in the background with its output in a file under `/tmp`. Run the seed step the repository names, read the address from the output (a dev server can move to the next free port), and wait until that address answers. A dev server's first page can take minutes to compile;
+   Check credentials with a status command that prints no secret (`vercel whoami`, or the start command failing fast). An interactive login, a missing token or a missing tool is a skip, since only the user can provide it.
+   A dev server the user already runs on this code serves the same app (`bunx buncargo runs`, a running local environment's state file, or the port it uses): use its address instead of starting a second one, and leave it running at the end. A local environment that allows one per machine (fixed ports) and is already running from other code belongs to someone else: write a skip rather than stopping it.
+5. **Sign in as each kind of user the change is for** (a scoped admin, a guest, a member of two teams). Use the seeded accounts the repository names. When the seed gives only a superuser, make the other kinds with the repository's e2e factories or seed scripts against the local database, or through the app's own admin screens or impersonation. Tools that copy production data into the local environment stay unused unless the user asks: real people's data stays out of the review.
 
 **Done when** the app answers and you are signed in. If it fails to start or sign-in fails after a few attempts, stop: that is a skip (below), not a loop. Once you are signed in, a crash or a console error on the changed screen is a bug for step 2, not a reason to skip.
 
@@ -53,7 +55,7 @@ Capture what a person will want to see: a screenshot per bug or reproduced findi
 
 ## 5. Stop it
 
-Close every `agent-browser` session you opened, and stop an app you started yourself (`bunx buncargo stop --all --root "$tree"` for a buncargo run, before `git worktree remove "$tree"`). In local fix mode, keep it running through the skill's step 4.3, which clicks fixes through again, and stop it before the report. A server the user or a stack parent started stays up.
+Close every `agent-browser` session you opened, and stop what you started yourself before `git worktree remove "$tree"`: `bunx buncargo stop --all --root "$tree"` for a buncargo run, `docker compose down` in `$tree` for compose, and an interrupt (SIGINT, as Ctrl-C sends) to each background process you started, since a local environment often cleans up its files and containers only on that signal. Then check its port is free. In local fix mode, keep it running through the skill's step 4.3, which clicks fixes through again, and stop it before the report. A server the user or a stack parent started stays up.
 
 ## When to skip, and how to say it
 
