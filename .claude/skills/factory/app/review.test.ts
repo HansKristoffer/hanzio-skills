@@ -366,6 +366,51 @@ test('a PR a person merged while the issue waited on a decision, not on GitHub, 
 	expect(sends()[0]!.stdin).toContain('the PR was merged')
 })
 
+test('a merged PR whose thread syncs after each wake is told once, not on every pass', async () => {
+	h.gh.pr(rawPr({ view: { state: 'MERGED', mergedBy: { login: 'anna' } } }))
+	h.replies({ showByThread: { t1: idle } })
+	for (let pass = 0; pass < 4; pass++) {
+		await h.server.reconcile()
+		await cli(['pr', 'sync'])
+	}
+	expect(sends()).toHaveLength(1)
+})
+
+test('a PR someone else merged while the thread waited on checks is told to it once', async () => {
+	h.gh.pr(rawPr({ required: [{ name: 'tests', bucket: 'pending' }] }))
+	await as('/api/issue/wait', { on: 'checks' })
+	h.replies({ showByThread: { t1: idle } })
+	await h.server.reconcile()
+	expect(sends()).toHaveLength(0)
+	h.gh.pr(rawPr({ view: { state: 'MERGED', mergedBy: { login: 'anna' } } }))
+	for (let pass = 0; pass < 3; pass++) {
+		await h.server.reconcile()
+		await cli(['pr', 'sync'])
+	}
+	expect(sends()).toHaveLength(1)
+	expect(sends()[0]!.stdin).toContain('the PR was merged')
+})
+
+test('a thread that merged its PR and waits on the deploy is not told of the merge, during the wait or after it', async () => {
+	h.gh.pr(rawPr({ view: { state: 'MERGED', mergedBy: { login: 'factory' } } }))
+	await as('/api/issue/wait', { on: 'deploy', until: new Date(Date.now() + 3_600_000).toISOString() })
+	h.replies({ showByThread: { t1: idle } })
+	await h.server.reconcile()
+	await as('/api/issue/wait', { clear: true })
+	await h.server.reconcile()
+	expect(sends()).toHaveLength(0)
+})
+
+test('a PR closed, reopened and closed again is told to the thread both times', async () => {
+	h.replies({ showByThread: { t1: idle } })
+	for (const state of ['CLOSED', 'OPEN', 'CLOSED']) {
+		h.gh.pr(rawPr({ view: { state } }))
+		await h.server.reconcile()
+		await cli(['pr', 'sync'])
+	}
+	expect(sends().map((s) => s.stdin).filter((text) => text?.includes('the PR was closed'))).toHaveLength(2)
+})
+
 test('a recorded nit fix commit keeps internalCovered true without a second review round', async () => {
 	const implement = (await as('/api/issue/run', { stage: 'implement' })).body.run
 	await h.as('c1')('POST', `/api/runs/${implement}/report`, {
