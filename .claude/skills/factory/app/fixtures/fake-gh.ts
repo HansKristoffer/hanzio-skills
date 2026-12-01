@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // A stand-in for GitHub's `gh` in tests. It records each call (arguments and stdin) as a JSON line in
 // FAKE_GH_LOG. Reads are answered from FAKE_GH_PR, a RawPr as `readPr` returns it (paged as `--paginate
-// --slurp` pages them); anything else from FAKE_GH_REPLY: { <key>: { code?, out? } }.
+// --slurp` pages them); anything else from FAKE_GH_REPLY: { <key>: { code?, out?, err? } }, err going to stderr.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
@@ -10,37 +10,34 @@ if (process.env.FAKE_GH_LOG) appendFileSync(process.env.FAKE_GH_LOG, `${JSON.str
 
 const read = (path?: string) => (path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
 const pr = read(process.env.FAKE_GH_PR) as Record<string, any> | null
-const replies = (read(process.env.FAKE_GH_REPLY) ?? {}) as Record<string, { code?: number; out?: unknown }>
+const replies = (read(process.env.FAKE_GH_REPLY) ?? {}) as Record<string, { code?: number; out?: unknown; err?: string }>
 
 const query = args.find((a) => a.startsWith('query=')) ?? ''
-const key =
-	args[0] === 'pr'
-		? args[1]!
-		: args[0] === 'issue'
-			? `issue-${args[1]}`
-			: query.includes('addPullRequestReviewThreadReply')
-			? 'reply'
-			: query.includes('resolveReviewThread')
-				? 'resolve'
-				: query.includes('reviewThreads(')
-					? 'threads'
-					: query.includes('reviews(')
-						? 'reviews'
-						: query.includes('comments(')
-							? 'comments'
-							: args[1] === 'user'
-								? 'user'
-								: args.some((a) => a.includes('/rules/branches/'))
-									? 'rules'
-									: args.some((a) => a.includes('/actions/workflows'))
-										? 'workflows'
-									: args.some((a) => a.includes('/compare/'))
-										? 'compare'
-										: args.some((a) => a.endsWith('/requested_reviewers'))
-											? 'rerequest'
-											: args[0] === 'api' && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? '')
-												? 'repo'
-												: 'other'
+const path = args[0] === 'api' ? (args.find((a) => a.startsWith('repos/')) ?? '') : ''
+const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
+// The first key whose test holds. The review keys come before `reviews` and `compare`, which match more broadly.
+const keys: [string, boolean][] = [
+	[args[1]!, args[0] === 'pr'],
+	[`issue-${args[1]}`, args[0] === 'issue'],
+	['search-reviews', query.includes('search(')],
+	['review-state', query.includes('timelineItems(')],
+	['review-compare', path.includes('/compare/') && args.includes('[.commits[].parents | length]')],
+	['review-events', method === 'POST' && /\/reviews\/\d+\/events$/.test(path)],
+	['review-delete', method === 'DELETE' && /\/reviews\/\d+$/.test(path)],
+	['review-by-id', /\/pulls\/\d+\/reviews\/\d+$/.test(path)],
+	['reply', query.includes('addPullRequestReviewThreadReply')],
+	['resolve', query.includes('resolveReviewThread')],
+	['threads', query.includes('reviewThreads(')],
+	['reviews', query.includes('reviews(')],
+	['comments', query.includes('comments(')],
+	['user', args[1] === 'user'],
+	['rules', args.some((a) => a.includes('/rules/branches/'))],
+	['workflows', args.some((a) => a.includes('/actions/workflows'))],
+	['compare', args.some((a) => a.includes('/compare/'))],
+	['rerequest', args.some((a) => a.endsWith('/requested_reviewers'))],
+	['repo', args[0] === 'api' && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? '')]
+]
+const key = keys.find(([, matches]) => matches)?.[0] ?? 'other'
 
 function pages(nodes: unknown[], size: number, connection: string) {
 	const out = []
@@ -72,6 +69,7 @@ const defaults: Record<string, unknown> = {
 const reply = replies[key]
 if (reply) {
 	if (reply.out !== undefined) console.log(typeof reply.out === 'string' ? reply.out : JSON.stringify(reply.out))
+	if (reply.err !== undefined) console.error(reply.err)
 	process.exit(reply.code ?? 0)
 }
 if (key === 'rules' && pr && pr.rules === null) {
