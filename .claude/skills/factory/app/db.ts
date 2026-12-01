@@ -229,7 +229,40 @@ export const MIGRATIONS = [
 		at integer not null,
 		payload text not null
 	);
-	create index notices_event on notices (event, id);`
+	create index notices_event on notices (event, id);`,
+	// The review pipeline: an issue that reviews someone else's PR, each round's saved review (counts only, the
+	// findings live on GitHub), and the PRs the user skipped until they are requested again.
+	`alter table issues add column pipeline text not null default 'build' check (pipeline in ('build', 'review'));
+	alter table issues add column round_started_at integer;
+	create table pr_reviews (
+		id text primary key,
+		issue_id text not null references issues(id) on delete cascade,
+		round integer not null,
+		head text not null,
+		since text,
+		review_id integer,
+		review_url text,
+		login text not null,
+		recommend text not null check (recommend in ('approve', 'request-changes', 'comment')),
+		blocking integer not null,
+		comments integer not null,
+		state text not null check (state in ('pending', 'submitted', 'discarded', 'chat')),
+		submitted_as text check (submitted_as in ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED')),
+		created_at integer not null,
+		submitted_at integer,
+		head_seen text,
+		head_seen_at integer,
+		told_head text,
+		woke_for text,
+		unique (issue_id, round)
+	);
+	create index pr_reviews_issue on pr_reviews (issue_id);
+	create table review_skips (
+		repo text not null,
+		pr integer not null,
+		at integer not null,
+		primary key (repo, pr)
+	);`
 ]
 
 export const MAX_EVENT = 2000
@@ -304,7 +337,84 @@ export type IssueRow = {
 	overview_at: number | null
 	/** The newest comment on the source item the thread has been given; null means none since the issue started. */
 	source_seen: number | null
+	pipeline: Pipeline
+	/** When the running review round started; null between rounds. */
+	round_started_at: number | null
 }
+
+export type Pipeline = 'build' | 'review'
+
+type Recommend = 'approve' | 'request-changes' | 'comment'
+type ReviewState = 'pending' | 'submitted' | 'discarded' | 'chat'
+type SubmittedAs = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED'
+
+/** One round of a review issue: the review it saved on GitHub, counted but not copied. */
+export type PrReviewRow = {
+	id: string
+	issue_id: string
+	round: number
+	/** The head the round's findings were confirmed against. */
+	head: string
+	/** The previous round's head; null for round 1 or after a force push. */
+	since: string | null
+	/** GitHub's REST review id; null for a round answered in chat. */
+	review_id: number | null
+	review_url: string | null
+	/** The thread's gh login that saved the review. */
+	login: string
+	recommend: Recommend
+	blocking: number
+	comments: number
+	state: ReviewState
+	submitted_as: SubmittedAs | null
+	created_at: number
+	/** GitHub's submit time, not when the service noticed. */
+	submitted_at: number | null
+	/** A newer head the service saw, and when it first saw it. */
+	head_seen: string | null
+	head_seen_at: number | null
+	/** The head the thread was last told about while this round was pending. */
+	told_head: string | null
+	/** The trigger that already woke the thread: `request:<ISO createdAt>` or `head:<sha>`. */
+	woke_for: string | null
+}
+
+export type PrReview = {
+	id: string
+	issueId: string
+	round: number
+	head: string
+	since: string | null
+	reviewId: number | null
+	reviewUrl: string | null
+	login: string
+	recommend: Recommend
+	blocking: number
+	comments: number
+	state: ReviewState
+	submittedAs: SubmittedAs | null
+	createdAt: number
+	submittedAt: number | null
+}
+
+/** A round as the page and API show it, without the service's own wake bookkeeping. */
+export const publicPrReview = (row: PrReviewRow): PrReview => ({
+	id: row.id,
+	issueId: row.issue_id,
+	round: row.round,
+	head: row.head,
+	since: row.since,
+	reviewId: row.review_id,
+	reviewUrl: row.review_url,
+	login: row.login,
+	recommend: row.recommend,
+	blocking: row.blocking,
+	comments: row.comments,
+	state: row.state,
+	submittedAs: row.submitted_as,
+	createdAt: row.created_at,
+	submittedAt: row.submitted_at
+})
 
 /** A message the service gave a thread, until it shows in the thread's messages. */
 export type SendRow = {
@@ -467,7 +577,8 @@ export function pruneOld(db: Database, now = Date.now()) {
 	deleteRows(db, 'events', `issue_id in (${old})`, { before })
 	deleteRows(db, 'notices', 'at < $at', { at: now - NOTICE_DAYS * DAY_MS })
 	db.query(`delete from decisions where issue_id in (${old})`).run({ before })
-	for (const table of ['pr_items', 'pr_written', 'pr_rounds', 'findings', 'evidence', 'sends']) {
+	// The issue row stays, so its foreign key cascade never fires: each table is cleared by hand.
+	for (const table of ['pr_items', 'pr_written', 'pr_rounds', 'pr_reviews', 'findings', 'evidence', 'sends']) {
 		db.query(`delete from ${table} where issue_id in (${old})`).run({ before })
 	}
 	db.query(`delete from runs where issue_id in (${old})`).run({ before })
