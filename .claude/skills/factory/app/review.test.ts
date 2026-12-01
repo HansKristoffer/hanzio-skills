@@ -75,7 +75,7 @@ async function storeResults() {
 		done: true,
 		result: {
 			outcome: 'done',
-			result: { commit: HEAD, findings: [], reproductionOnHead: 'passes', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'module', unrelated: [], focus: ['src/export.ts:40'] } }
+			result: { commit: HEAD, findings: [], reproductionOnHead: 'passes', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'module', unrelated: [], focus: ['src/export.ts:40'] }, reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }] }
 		}
 	})
 }
@@ -384,7 +384,8 @@ test('a recorded nit fix commit keeps internalCovered true without a second revi
 				findings: [{ file: 'src/a.ts', line: 1, severity: 'nit', text: 'Rename x' }],
 				reproductionOnHead: 'none',
 				testsFailWithoutFix: true,
-				risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] }
+				risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] },
+				reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }]
 			}
 		}
 	})
@@ -417,7 +418,8 @@ test('autoShip clears ask and planned risk when clean with nothing unrelated, ne
 				findings: [],
 				reproductionOnHead: 'passes',
 				testsFailWithoutFix: true,
-				risk: { door: 'two-way', reach: 'module', unrelated: ['Edited README unasked'], focus: [] }
+				risk: { door: 'two-way', reach: 'module', unrelated: ['Edited README unasked'], focus: [] },
+				reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }]
 			}
 		}
 	})
@@ -449,7 +451,7 @@ test('merge approval survives a clean, conflict-free base merge with no overlapp
 		done: true,
 		result: {
 			outcome: 'done',
-			result: { commit: h1, findings: [], reproductionOnHead: 'none', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] } }
+			result: { commit: h1, findings: [], reproductionOnHead: 'none', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] }, reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }] }
 		}
 	})
 	await h.as('t-merge')('POST', '/api/issue/risk', { head: h1, none: true })

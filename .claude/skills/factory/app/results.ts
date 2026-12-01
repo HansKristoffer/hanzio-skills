@@ -99,9 +99,16 @@ export const RESULT_SHAPES = {
 				unrelated: list(str),
 				focus: list(str)
 			}),
-			upheld: list(str)
+			upheld: list(str),
+			/** The models that read the diff. `stoodInFor` names the brief's reviewer a spare replaced. */
+			reviewers: list(obj({ provider: str, model: str, stoodInFor: str }, ['stoodInFor'])),
+			/** Each requirement of the ask, quoted, with how the head meets it. A `missing` one is also an `important` finding. */
+			ask: list(obj({ requirement: str, status: oneOf('met', 'partial', 'missing'), where: str }, ['where'])),
+			/** Questions only the user can settle; the orchestrator asks them. */
+			undecided,
+			notChecked: list(str)
 		},
-		['upheld']
+		['upheld', 'ask', 'undecided', 'notChecked']
 	)
 } as const satisfies Record<string, Shape>
 
