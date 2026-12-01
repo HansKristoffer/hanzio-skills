@@ -325,7 +325,9 @@ export const MIGRATIONS = [
 	from pr_reviews r;
 	drop table pr_reviews;
 	alter table pr_reviews_new rename to pr_reviews;
-	create index pr_reviews_issue on pr_reviews (issue_id);`
+	create index pr_reviews_issue on pr_reviews (issue_id);`,
+	// The merged or closed state the thread has seen, so the service tells it of each one once.
+	`alter table issues add column pr_end_known text;`
 ]
 
 export const MAX_EVENT = 2000
@@ -378,6 +380,7 @@ export type IssueRow = {
 	pr_synced_by_thread: number | null
 	pr_pokes: number
 	pr_poked_at: number | null
+	pr_end_known: 'merged' | 'closed' | null
 	waiting_on: 'checks' | 'bots' | 'review' | 'merge' | 'deploy' | null
 	waiting_note: string | null
 	waiting_since: number | null
