@@ -123,6 +123,7 @@ import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
 import { deriveBrief, deriveStatus, publicEvent, publicRound, type ReviewStatus, type StreamEvent } from './view.ts'
+import { createSelfUpdater, type SelfUpdateOptions } from './self-update.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
 
 export type Tailnet = { ip: string; name?: string }
@@ -142,6 +143,8 @@ export type ServerOptions = {
 	t3Events?: boolean
 	/** How long after a turn ends its issue is checked, so a parent T3 Code wakes is seen working by then. */
 	settleGraceMs?: number
+	/** Self-update and `.agentgate-rev` reload settings; false turns both off. */
+	selfUpdate?: Omit<SelfUpdateOptions, 'home' | 'port'> | false
 	onShutdown?: () => void
 }
 
@@ -312,6 +315,10 @@ export function startServer(options: ServerOptions) {
 	/** Each MCP events stream, woken when a timeline entry or a notice may have been added. */
 	const feedListeners = new Set<() => void>()
 	const webhook = createWebhook(db)
+	const selfUpdater =
+		options.selfUpdate === false
+			? null
+			: createSelfUpdater({ home: options.home, port: options.port, ...options.selfUpdate })
 	const settleGraceMs = options.settleGraceMs ?? SETTLE_GRACE_MS
 	/** Issues a quiet check is looking at now, so the sweep and a turn that ended never nudge one twice. */
 	const checking = new Set<string>()
@@ -5031,6 +5038,7 @@ export function startServer(options: ServerOptions) {
 		const method = req.method
 
 		if (method === 'GET' && url.pathname === '/health') {
+			selfUpdater?.onOpen()
 			return {
 				ok: true,
 				version,
@@ -5263,6 +5271,7 @@ export function startServer(options: ServerOptions) {
 		const loopback = isLoopback(server.requestIP(req)?.address)
 
 		if (req.method === 'GET' && url.pathname === '/') {
+			selfUpdater?.onOpen()
 			if (req.headers.get('if-none-match') === pageEtag) {
 				return new Response(null, { status: 304, headers: { etag: pageEtag, 'cache-control': 'no-cache', vary: 'accept-encoding' } })
 			}
@@ -5428,6 +5437,7 @@ export function startServer(options: ServerOptions) {
 
 	function stop() {
 		for (const timer of timers) clearInterval(timer)
+		selfUpdater?.stop()
 		t3events.stop()
 		for (const timer of settleTimers.values()) clearTimeout(timer)
 		settleTimers.clear()
@@ -5445,5 +5455,5 @@ export function startServer(options: ServerOptions) {
 		db.close()
 	}
 
-	return { stop, checkQuiet, reconcile, checkSources, db, webhook, t3events, version, port: options.port }
+	return { stop, checkQuiet, reconcile, checkSources, db, webhook, t3events, selfUpdater, version, port: options.port }
 }

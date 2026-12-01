@@ -6156,9 +6156,13 @@ function connectLongPoll() {
 	step()
 }
 
+function useLongPoll() {
+	return EMBED && location.protocol !== 'http:' && location.protocol !== 'https:'
+}
+
 function connect() {
-	if (EMBED) return connectLongPoll()
-	const set = (up) => { sseConnected = up; drawSidebar() }
+	if (useLongPoll()) return connectLongPoll()
+	const set = (up) => { sseConnected = up; drawSidebar(); notifyHostState() }
 	const source = new EventSource('/api/stream')
 	source.onopen = () => {
 		set(true)
