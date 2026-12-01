@@ -9,7 +9,7 @@ setDefaultTimeout(30_000)
 
 const REPO = 'acme/api'
 const ME = 'factory-user'
-const TEAM = 'admin-team'
+const TEAM = 'platform-team'
 const prUrl = (n: number) => `https://github.com/${REPO}/pull/${n}`
 let h: Harness
 let repo: ReturnType<typeof scratchRepo>
@@ -192,4 +192,35 @@ test('the machine intake applies to a project kept in its repository file, and n
 	const global = await h.call('PUT', '/api/settings/global', { reviewPipeline: { intake: { auto: 'direct' } } })
 	expect(global.status).toBe(400)
 	expect(global.body.error).toContain('kept on this machine only')
+})
+
+test('a PR whose earlier review issue was closed takes no auto-start slot', async () => {
+	const now = Date.now()
+	h.server.db
+		.query(
+			`insert into issues (id, title, repo, root, source, pr_url, settings, pipeline, state, outcome, created_at, updated_at, closed_at)
+			values ('dropped-1', 'Dropped review', $repo, $root, $pr, $pr, '{}', 'review', 'closed', 'dropped', $now, $now, $now)`
+		)
+		.run({ repo: REPO, root: repo.work, pr: prUrl(11), now })
+	github([hit(11, '@'), hit(12, '@')])
+	await setIntake({ auto: 'direct', cap: 1 })
+	await poll()
+	expect(started()).toEqual([12])
+})
+
+test('the YAML offered for factory.config.yaml leaves out the machine-only intake', async () => {
+	await h.call('PUT', `/api/settings/repo:${REPO}`, { reviewPipeline: { note: 'Check the deploy list', intake: { auto: 'direct' } } })
+	const { yaml } = (await h.call('GET', '/api/settings')).body.repos[REPO]
+	expect(yaml).toContain('Check the deploy list')
+	expect(yaml).not.toContain('intake')
+})
+
+test('changing the intake teams reads the project again on the next Intake view', async () => {
+	github([hit(11, '@')])
+	await setIntake({ auto: 'off' })
+	await h.call('GET', '/api/intake/reviews')
+	const before = searches().length
+	await setIntake({ auto: 'off', teams: [TEAM, 'other-team'] })
+	await h.call('GET', '/api/intake/reviews')
+	expect(searches().length).toBeGreaterThan(before)
 })

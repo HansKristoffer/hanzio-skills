@@ -323,8 +323,11 @@ export async function reviewState(pr: string): Promise<ReviewState> {
  */
 export async function onlyMergeCommits(pr: string, since: string, head: string) {
 	const ref = parsePrUrl(pr)
-	const out = await must(['api', `repos/${ref.owner}/${ref.name}/compare/${since}...${head}`, '--jq', '[.commits[].parents | length]'])
-	return (JSON.parse(out) as number[]).every((parents) => parents > 1)
+	const result = await gh(['api', `repos/${ref.owner}/${ref.name}/compare/${since}...${head}`, '--jq', '[.commits[].parents | length]'])
+	// A force push can leave GitHub without the old head: the push cannot be shown to be merges only, so it counts.
+	if (!result.ok && /HTTP 404/.test(result.err)) return false
+	if (!result.ok) throw new Error(`gh api compare: ${result.err || result.out || 'failed'}`)
+	return (JSON.parse(result.out) as number[]).every((parents) => parents > 1)
 }
 
 // The CLI submits and deletes under the thread's login, which owns the pending review.

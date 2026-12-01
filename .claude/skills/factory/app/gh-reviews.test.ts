@@ -37,10 +37,10 @@ const calls = () =>
 
 test('the searches parse PRs asking a user or a team, each sending its own qualifier', async () => {
 	// The direct search came back empty when recorded; one reply serves both queries anyway.
-	replies({ 'search-reviews': { out: fixture('reviews-search').teams['admin-team'] } })
+	replies({ 'search-reviews': { out: fixture('reviews-search').teams['team-1'] } })
 
 	const direct = await searchReviewRequests('Acme/API', 'person-2')
-	const team = await searchTeamReviewRequests('Acme/API', 'admin-team')
+	const team = await searchTeamReviewRequests('Acme/API', 'platform-team')
 
 	expect(direct).toEqual(team)
 	expect(direct).toHaveLength(26)
@@ -59,7 +59,7 @@ test('the searches parse PRs asking a user or a team, each sending its own quali
 	const queries = calls().map((args) => args.find((a) => a.startsWith('q=')))
 	expect(queries).toEqual([
 		'q=is:pr is:open draft:false repo:Acme/API user-review-requested:person-2',
-		'q=is:pr is:open draft:false repo:Acme/API team-review-requested:Acme/admin-team'
+		'q=is:pr is:open draft:false repo:Acme/API team-review-requested:Acme/platform-team'
 	])
 })
 

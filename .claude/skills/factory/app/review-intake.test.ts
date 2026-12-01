@@ -17,7 +17,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-const recorded = () => JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'gh', 'reviews-search.json'), 'utf8')).teams['admin-team']
+const recorded = () => JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'gh', 'reviews-search.json'), 'utf8')).teams['team-1']
 
 // A search node shaped as the recording's, for the cases the recording lacks.
 const node = (number: number, author: string, requested: string[], isDraft = false) => ({
@@ -73,10 +73,10 @@ test('the review list keeps PRs asking the login or a listed team, once each, ol
 
 // Only the fields pickToStart reads. The team request is the oldest, so a pick that ignored direct-first would take it.
 const item = (number: number, via: ReviewItem['via'], createdAt: number) => ({ number, via, createdAt, url: `https://github.com/acme/api/pull/${number}` }) as ReviewItem
-const ITEMS = [item(3, 'direct', 300), item(1, 'team:admin-team', 100), item(2, 'direct', 200)]
+const ITEMS = [item(3, 'direct', 300), item(1, 'team:platform-team', 100), item(2, 'direct', 200)]
 
 const pick = (intake: Partial<ReviewIntake>, rest: Partial<Omit<StartInput, 'intake'>> = {}) =>
-	pickToStart({ items: ITEMS, intake: { auto: 'all', teams: ['admin-team'], cap: 5, ...intake }, busy: 0, open: new Set(), skips: [], ...rest }).map(
+	pickToStart({ items: ITEMS, intake: { auto: 'all', teams: ['platform-team'], cap: 5, ...intake }, busy: 0, open: new Set(), skips: [], ...rest }).map(
 		(i) => i.number
 	)
 

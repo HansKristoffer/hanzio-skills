@@ -72,7 +72,7 @@ if (args[0] === '--reviews') {
 	const [owner, repo] = slug.split('/') as [string, string]
 	const direct = await reviewReads.search(`is:pr is:open draft:false repo:${slug} user-review-requested:${login}`)
 	const byTeam: Record<string, unknown> = {}
-	for (const t of teamSlugs) byTeam[t] = await reviewReads.search(`is:pr is:open draft:false repo:${slug} team-review-requested:${owner}/${t}`)
+	for (const t of teamSlugs) byTeam[team(t)] = await reviewReads.search(`is:pr is:open draft:false repo:${slug} team-review-requested:${owner}/${t}`)
 	const found = [direct, ...Object.values(byTeam)].flatMap((raw: any) => raw.data.search.nodes).find((node: any) => node.url)
 	console.log(`wrote ${write('reviews-search', { direct, teams: byTeam }, owner, repo)}`)
 	if (!found) console.log('no PR asks for this review: reviews-state.json was not written')

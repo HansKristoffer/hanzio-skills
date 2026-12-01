@@ -103,7 +103,8 @@ test('two saved rounds chain their heads, wait on the author, and the build loop
 
 	expect((await saved(NEXT, pending(12))).json).toEqual({ round: 2, since: HEAD })
 	const item = await boardItem()
-	expect(item.waiting).toMatchObject({ on: 'review', who: ['@someone-else'], overdue: false })
+	// A pending round waits on the user, not the author.
+	expect(item.waiting).toBeNull()
 	expect(item.derived).toMatchObject({ group: 'needs', label: 'Submit your review on GitHub' })
 
 	const prViews = () => h.gh.calls().filter((c) => c.args.slice(0, 2).join(' ') === 'pr view').length

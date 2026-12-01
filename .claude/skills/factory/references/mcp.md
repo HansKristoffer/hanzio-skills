@@ -61,14 +61,14 @@ The service listens to T3 Code's own MCP events for `thread.run_settled`, so it 
 
 | Event | When | Default |
 | --- | --- | --- |
-| `decision` | A decision now blocks an issue until a person answers it | on |
+| `decision` | A decision now blocks an issue until a person answers it, or a review issue's round is ready for the user to submit | on |
 | `stuck` | A thread stopped answering its nudges or its PR pokes, a message has not reached an idle thread, or T3 Code can no longer find the thread (`reason`: `quiet`, `pr-sync`, `queue`, `gone`) | on |
 | `question` | A provisional question: the thread went on with its recommendation | |
 | `started` | An issue started | |
 | `pr` | A PR was opened for an issue or taken in | |
 | `closed` | An issue shipped, was closed or was dropped | |
 
-`events: ["*"]` takes all of them. Each post holds `id`, `event`, `at`, a `text` line for chat-style receivers, `summary`, the `issue` (with its page `url` and `threadLink`), the `mcp` URL, and for `decision` and `question` the `decision` with its id, options and recommendation, plus `act`: the `answer_decision` call that answers it, with the options to choose from in `act.answer` (null when any words will do).
+`events: ["*"]` takes all of them. Each post holds `id`, `event`, `at`, a `text` line for chat-style receivers, `summary`, the `issue` (with its page `url` and `threadLink`), the `mcp` URL, and for `decision` and `question` the `decision` with its id, options and recommendation, plus `act`: the `answer_decision` call that answers it, with the options to choose from in `act.answer` (null when any words will do). A review issue's `decision` post instead holds `review` (`round`, `recommend`, `blocking`, `comments`, the pending review's `url` and the PR's `files` page) and no `decision` or `act`: the user submits it on GitHub, so there is nothing to answer.
 
 - **Signature:** `x-factory-signature-256: sha256=<hex HMAC-SHA256 of the raw body>`. `set_webhook` returns the secret only when it is new (first set, `rotateSecret`, or your own `secret` of 16 characters or more). `get_webhook` never returns it.
 - **Headers:** `headers: { "Authorization": "Bearer <key>" }` sends extra headers with every post, retries and tests included, for a receiver that wants a key, such as a Cursor automation webhook. Get the key from the user with `request_secret`. The values are kept like the secret and never shown: `get_webhook` and `set_webhook` give the names with masked values (`"Bearer ***"`). Leaving `headers` out keeps them, `{}` removes them. `Content-Type`, `Content-Length`, `Host`, `x-factory-*` and values with a line break are refused.

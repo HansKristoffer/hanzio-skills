@@ -65,9 +65,9 @@ describe('a re-request', () => {
 	})
 
 	test('counts a request to a team only when the project lists it', () => {
-		const team = { team: 'admin-team' }
+		const team = { team: 'platform-team' }
 		const pr = open({ requested: [team], requests: [{ at, reviewer: team }] })
-		expect(step({ pr, teams: ['admin-team'] })).toMatchObject({ action: 'wake-request', reviewer: team })
+		expect(step({ pr, teams: ['platform-team'] })).toMatchObject({ action: 'wake-request', reviewer: team })
 		expect(step({ pr, teams: ['web-team'] }).action).toBe('none')
 	})
 })

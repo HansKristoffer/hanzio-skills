@@ -71,7 +71,7 @@ The service wakes the thread with one of these, each starting with `Factory:`.
 | The message | Do |
 | --- | --- |
 | `@<author> asked for your review again on <pr url>` | Round N. |
-| `<n> new commit(s) on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
+| `New commits on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
 | `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head, and they can submit it as it is or say to redo it. Start no round, and end the turn. |
 | `<pr url> was merged` (or `closed`) | `factory review status`, then **Closing** below. |
 

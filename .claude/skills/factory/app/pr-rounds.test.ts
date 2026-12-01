@@ -40,7 +40,7 @@ const boardItem = async () => (await h.call('GET', '/api/board')).body.issues.fi
 
 type RawReviewer = { login: string } | { slug: string }
 const ME: RawReviewer = { login: 'factory-user' }
-const TEAM: RawReviewer = { slug: 'admin-team' }
+const TEAM: RawReviewer = { slug: 'platform-team' }
 
 /** The PR as `reviewState` reads it: who is asked now, and when each request was made. */
 function prState({ state = 'OPEN', head = HEAD, asked = [] as RawReviewer[] } = {}) {
@@ -95,7 +95,7 @@ test('a team request wakes the thread only once the project lists the team', asy
 	await h.server.reconcile()
 	expect(sends()).toHaveLength(0)
 
-	expect((await h.call('PUT', '/api/settings/repo:acme/api', { reviewPipeline: { intake: { teams: ['admin-team'] } } })).status).toBe(200)
+	expect((await h.call('PUT', '/api/settings/repo:acme/api', { reviewPipeline: { intake: { teams: ['platform-team'] } } })).status).toBe(200)
 	await h.server.reconcile()
 	expect(sent()).toEqual([`Factory: @someone-else asked for your review again on ${PR}. ${RUN_NEXT}`])
 })
@@ -183,4 +183,65 @@ test('a message that fails to send records no wake, so the next poll sends it ag
 	expect(sends()).toHaveLength(2)
 	expect(roundRow().woke_for).toBe(`request:${ASKED_AT}`)
 	expect(issueRow().round_started_at).not.toBeNull()
+})
+
+test('a report from the thread between rounds keeps the issue waiting on the author', async () => {
+	await roundOne('CHANGES_REQUESTED')
+	await h.as(THREAD)('POST', '/api/issue/report', { text: 'Told the user the review went in' })
+	const item = await boardItem()
+	expect(item.derived).toMatchObject({ group: 'waiting', label: 'Waiting on @someone-else' })
+	expect((await cli(['review', 'status'])).waitsFor).toStartWith('@someone-else:')
+})
+
+test('a round woken after a chat round is saved as a new round, not into the chat round', async () => {
+	const t0 = Date.now()
+	h.gh.replies({ view: { out: { title: 'Add CSV export', state: 'OPEN', isDraft: false, author: { login: 'someone-else' } } } })
+	await h.call('POST', '/api/threads', { cwd: work, pr: PR, review: true })
+	const taken = { url: PR, number: 7, title: 'Add CSV export', author: 'someone-else', headRef: 'feature-x', head: HEAD, crossRepository: false, canPush: true, mine: false }
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken, review: true })
+	await cli(['review', 'saved', '--head', HEAD, '--recommend', 'comment', '--blocking', '0', '--comments', '2', '--chat'])
+	h.gh.replies({ 'review-state': prState({ head: NEXT }), 'review-compare': { out: [1] } })
+	await h.server.reconcile(t0)
+	await h.server.reconcile(t0 + 31 * MINUTE)
+	expect(issueRow().round_started_at).toBe(t0 + 31 * MINUTE)
+
+	const saved = await cli(['review', 'saved', '--head', NEXT, '--recommend', 'approve', '--blocking', '0', '--comments', '0', '--review-id', '12', '--review-url', `${PR}#pullrequestreview-12`])
+	expect(saved).toEqual({ round: 2, since: HEAD })
+	expect(roundRow()).toMatchObject({ round: 2, state: 'pending' })
+})
+
+test('a PR merged before round 1 is saved still closes the issue', async () => {
+	h.gh.replies({ view: { out: { title: 'Add CSV export', state: 'OPEN', isDraft: false, author: { login: 'someone-else' } } } })
+	await h.call('POST', '/api/threads', { cwd: work, pr: PR, review: true })
+	const taken = { url: PR, number: 7, title: 'Add CSV export', author: 'someone-else', headRef: 'feature-x', head: HEAD, crossRepository: false, canPush: true, mine: false }
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken, review: true })
+	h.replies({ showByThread: { [THREAD]: ended } })
+	h.gh.replies({ 'review-state': prState({ state: 'MERGED' }) })
+	await h.server.reconcile()
+	await h.server.reconcile()
+	expect(sent()).toEqual([`Factory: ${PR} was merged. Run factory review status, then close the issue as references/review-pipeline.md says.`])
+
+	h.replies({})
+	await h.server.reconcile()
+	expect(issueRow()).toMatchObject({ state: 'closed', outcome: 'reviewed' })
+})
+
+test('a round redone after a discard is not woken again by a re-request while it runs', async () => {
+	await roundOne('PENDING')
+	h.gh.replies({ 'review-delete': { out: '' } })
+	await cli(['review', 'discard'])
+	expect(issueRow().round_started_at).not.toBeNull()
+
+	h.gh.replies({ 'review-state': prState({ asked: [ME] }) })
+	await h.server.reconcile()
+	expect(sends()).toHaveLength(0)
+})
+
+test('a force push that leaves GitHub without the old head counts as new commits', async () => {
+	const t0 = Date.now()
+	await roundOne('CHANGES_REQUESTED', t0)
+	h.gh.replies({ 'review-state': prState({ head: NEXT }), 'review-compare': { code: 1, err: 'HTTP 404: Not Found' } })
+	await h.server.reconcile(t0)
+	await h.server.reconcile(t0 + 31 * MINUTE)
+	expect(sent()).toEqual([`Factory: New commits on ${PR} since round 1, quiet for 30 minutes. ${RUN_NEXT}`])
 })

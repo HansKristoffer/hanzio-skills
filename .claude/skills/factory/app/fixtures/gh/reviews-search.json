@@ -7,7 +7,7 @@
 		}
 	},
 	"teams": {
-		"admin-team": {
+		"team-1": {
 			"data": {
 				"search": {
 					"nodes": [

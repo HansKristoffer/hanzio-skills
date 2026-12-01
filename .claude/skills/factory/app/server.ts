@@ -66,7 +66,7 @@ import {
 	type Settings,
 	type Stage
 } from './settings.ts'
-import { gh, login, onlyMergeCommits, readPr, reviewById, reviewState, type RawPr } from './gh.ts'
+import { gh, login, onlyMergeCommits, readPr, reviewById, reviewState, type RawPr, type ReviewState } from './gh.ts'
 import {
 	commentText,
 	githubViewer,
@@ -362,6 +362,8 @@ export function startServer(options: ServerOptions) {
 		db.query('select * from sends where issue_id = $id and arrived_at is null order by id').all({ id }) as SendRow[]
 	/** A message the service gave the thread that T3 Code has held for longer than a free thread would. */
 	const undelivered = (id: string) => openSends(id).some((row) => row.flagged_at !== null)
+	/** The author of the PR a review issue took in, as `@login`. */
+	const prAuthor = (issue: IssueRow) => (issue.pr_taken ? `@${(JSON.parse(issue.pr_taken) as TakenPr).author}` : 'the author')
 	/** A review issue between rounds whose latest round waits on the user: a pending review to submit, or one given in chat. */
 	const reviewAsks = (issue: IssueRow) => {
 		if (issue.pipeline !== 'review' || issue.round_started_at) return false
@@ -721,13 +723,15 @@ export function startServer(options: ServerOptions) {
 		if (i.wake_at && !i.waiting_on) {
 			return { on: 'limit' as const, note: i.limit_note, since: i.waiting_since, until: i.wake_at, who: [], overdue: false, safetyNet: 'on' }
 		}
-		if (!i.waiting_on || !i.waiting_since) return null
-		// A review issue waits on the PR's author, for as long as they take: it is never overdue.
+		// A review issue between rounds waits on the PR's author, for as long as they take: it is never overdue. Its
+		// rounds say so, not waiting_on, which any report from the thread clears.
 		if (i.pipeline === 'review') {
 			const last = roundsOf(i.id).at(-1)
-			const note = last && newCommitsSinceReview(last, last.head_seen ?? last.head) ? 'New commits since your review' : null
-			return { on: i.waiting_on, note, since: i.waiting_since, who: i.waiting_note ? [i.waiting_note] : [], until: i.wake_at, overdue: false, safetyNet: 'on' }
+			if (i.round_started_at || !last || (last.state !== 'submitted' && last.state !== 'discarded')) return null
+			const note = newCommitsSinceReview(last, last.head_seen ?? last.head) ? 'New commits since your review' : null
+			return { on: 'review' as const, note, since: last.submitted_at ?? last.created_at, who: [prAuthor(i)], until: null, overdue: false, safetyNet: 'on' }
 		}
+		if (!i.waiting_on || !i.waiting_since) return null
 		const hours = (parsedSettings ?? parseResolved(i).settings).reviewOverdueHours
 		const pr = parsedPr !== undefined ? parsedPr : i.pr_state ? (JSON.parse(i.pr_state) as PrState) : null
 		const who =
@@ -2001,7 +2005,7 @@ export function startServer(options: ServerOptions) {
 			open: issues.length,
 			needsYou: issues.filter((i) => i.needsYou).length,
 			needsByRepo,
-			repos: knownRepos(),
+			repos: [...checkouts().keys()],
 			/** Issues paused on a provider's usage limit: a new thread would most likely meet it too. */
 			limited: limited.map((i) => ({ issue: i.id, title: i.title, until: i.wake_at, note: i.limit_note })),
 			/** Stage runs that failed in the last hour, and in how many issues; two or more issues look like an outage. */
@@ -2028,6 +2032,14 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	/** This machine's settings as factory.config.yaml would hold them: without the review intake, which the file refuses. */
+	function fileYaml(page: PartialSettings) {
+		const { intake: _intake, ...pipeline } = page.reviewPipeline ?? {}
+		const { reviewPipeline: _pipeline, ...rest } = page
+		const file: PartialSettings = Object.keys(pipeline).length ? { ...rest, reviewPipeline: pipeline } : rest
+		return Object.keys(file).length ? Bun.YAML.stringify(file, null, 2) : ''
+	}
+
 	async function settingsView() {
 		const entries = await Promise.all(
 			[...checkouts()].map(async ([repo, root]) => {
@@ -2043,7 +2055,7 @@ export function startServer(options: ServerOptions) {
 						...(config.error && { fileError: config.error }),
 						page,
 						/** This machine's settings as the file would hold them, to commit when the project moves to its repository. */
-						yaml: Object.keys(page).length ? Bun.YAML.stringify(page, null, 2) : '',
+						yaml: fileYaml(page),
 						resolved: projectLayers(repo, store, config)
 					}
 				] as const
@@ -2093,6 +2105,8 @@ export function startServer(options: ServerOptions) {
 				})
 			}
 		})()
+		// The Intake page reads a project whose intake changed again, rather than show the old teams' requests.
+		if (scope.startsWith('repo:')) reviewReads.delete(scope.slice('repo:'.length).toLowerCase())
 		emit(null, { kind: 'settings' })
 		return { ok: true, ...(store && { store }) }
 	}
@@ -2477,10 +2491,10 @@ export function startServer(options: ServerOptions) {
 		}
 		if (intake.auto === 'off') return
 
-		const reviewing = db
-			.query(`select coalesce(pr_url, source) as pr from issues where repo = $repo and state = 'open' and pipeline = 'review'`)
-			.all({ repo }) as { pr: string | null }[]
-		const open = new Set(items.filter((item) => reviewing.some((r) => r.pr && samePr(r.pr, item.url))).map((item) => item.url))
+		// A PR with any issue, open or closed, in either pipeline is not the poll's to start: newThread refuses a closed one
+		// without `again`, which would cost a slot on every poll. Its Intake row offers Start again.
+		const issueOf = reviewIssuesOf(repo)
+		const open = new Set(items.filter((item) => issueOf(item.url)).map((item) => item.url))
 		for (const item of pickToStart({ items, intake, busy: busyReviews(repo), open, skips })) {
 			try {
 				await newThread({ repo, pr: item.url, title: item.title.slice(0, 300), review: true }, true)
@@ -3282,7 +3296,8 @@ export function startServer(options: ServerOptions) {
 		if (reviewId !== null && !reviewUrl) fail(400, `reviewUrl: give the pending review's URL with its reviewId`)
 
 		const last = roundsOf(issue.id).at(-1) ?? null
-		const fills = !chat && last?.state === 'chat'
+		// A pending save fills in the chat round it follows, unless the service woke the thread for a new round since.
+		const fills = !chat && last?.state === 'chat' && !issue.round_started_at
 		const round = fills ? last.round : (last?.round ?? 0) + 1
 		const since = fills ? last.since : (last?.head ?? null)
 		const fields = { head, login, recommend, blocking, comments, reviewId, reviewUrl, state: chat ? 'chat' : 'pending' }
@@ -3291,7 +3306,7 @@ export function startServer(options: ServerOptions) {
 			if (fills) {
 				db.query(
 					`update pr_reviews set head = $head, login = $login, recommend = $recommend, blocking = $blocking, comments = $comments,
-					review_id = $reviewId, review_url = $reviewUrl, state = $state where id = $id`
+					review_id = $reviewId, review_url = $reviewUrl, state = $state, head_seen = null, head_seen_at = null, told_head = null where id = $id`
 				).run({ ...fields, id: last.id })
 			} else {
 				db.query(
@@ -3372,7 +3387,7 @@ export function startServer(options: ServerOptions) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		const rounds = roundsOf(issue.id)
 		const last = rounds.at(-1) ?? null
-		const author = issue.waiting_note ?? 'the author'
+		const author = prAuthor(issue)
 		const waitsFor = (): string => {
 			if (issue.state !== 'open') return `nothing: the issue is ${issue.state}`
 			if (issue.round_started_at || !last) return `this thread: round ${(last?.round ?? 0) + 1} runs; record it with factory review saved`
@@ -3448,6 +3463,27 @@ export function startServer(options: ServerOptions) {
 		db.query('update issues set round_started_at = $now, waiting_on = null, waiting_note = null, waiting_since = null where id = $id').run({ now, id: issueId })
 	}
 
+	const closeMessage = (url: string, as: 'merged' | 'closed') =>
+		`Factory: ${url} was ${as}. Run factory review status, then close the issue as references/review-pipeline.md says.`
+
+	/** Round 1 has saved nothing yet, so the round rules have no round to read: only a merged or closed PR matters.
+	 * Without this the issue would stay open, and hold an intake slot, for good. */
+	async function closeBeforeFirstRound(issue: IssueRow) {
+		let state: ReviewState['state']
+		try {
+			state = (await reviewState(issue.pr_url!)).state
+		} catch {
+			return
+		}
+		if (state === 'OPEN') return
+		const as = state === 'MERGED' ? 'merged' : 'closed'
+		const show = gone(issue) ? null : await threadShow(issue.id)
+		if (!show) return closeFromOutside(issue, 'reviewed', `The PR was ${as} on GitHub before round 1 was saved, while T3 Code no longer had the thread`)
+		// Told once: a send of this kind is on record for a day.
+		if (db.query(`select 1 from sends where issue_id = $id and kind = 'close'`).get({ id: issue.id })) return
+		await sendTo(issue.id, 'close', closeMessage(issue.pr_url!, as)).catch(() => {})
+	}
+
 	/** Decision 10, run on each poll: applies the round rules in `rounds.ts` to every open review issue's latest round.
 	 * The marker that a trigger was acted on (`woke_for`, `told_head`) is written only once its message went out, so a
 	 * failed send is tried again on the next poll. While a round runs only a merged or closed PR is acted on: the thread
@@ -3456,7 +3492,10 @@ export function startServer(options: ServerOptions) {
 		const open = db.query(`select * from issues where state = 'open' and pipeline = 'review' and pr_url is not null`).all() as IssueRow[]
 		for (const issue of open) {
 			const last = roundsOf(issue.id).at(-1)
-			if (!last) continue
+			if (!last) {
+				await closeBeforeFirstRound(issue)
+				continue
+			}
 			const url = issue.pr_url!
 			let step: RoundStep
 			try {
@@ -3494,11 +3533,7 @@ export function startServer(options: ServerOptions) {
 					closeFromOutside(issue, 'reviewed', `The PR was ${step.as} on GitHub while T3 Code no longer had the thread`)
 				} else if (last.woke_for !== `close:${step.as}`) {
 					// The rules say close on every poll until the thread closes the issue: tell it once.
-					await told(
-						'close',
-						`Factory: ${url} was ${step.as}. Run factory review status, then close the issue as references/review-pipeline.md says.`,
-						{ woke_for: `close:${step.as}` }
-					)
+					await told('close', closeMessage(url, step.as), { woke_for: `close:${step.as}` })
 				}
 				continue
 			}
@@ -3508,8 +3543,7 @@ export function startServer(options: ServerOptions) {
 				const message = `Factory: the head of ${url} moved to ${step.head.slice(0, 7)} while round ${last.round} is still pending. Tell the user once; start no round until they submit or discard it.`
 				await told('head', message, { told_head })
 			} else if (step.action === 'wake-request') {
-				// A saved round means the PR was taken in. `waiting_note` holds the author too, but any report clears it.
-				const author = `@${(JSON.parse(issue.pr_taken!) as TakenPr).author}`
+				const author = prAuthor(issue)
 				await wake(`Factory: ${author} asked for your review again on ${url}.`, { woke_for }, `${author} asked for your review again`)
 			} else if (step.action === 'check-push') {
 				let merges: boolean
@@ -4061,7 +4095,7 @@ export function startServer(options: ServerOptions) {
 			open: counts.open,
 			needsYou: counts.needsYou,
 			/** Where create_issue takes a repo: the repositories the factory has worked in. */
-			repos: knownRepos(),
+			repos: [...checkouts().keys()],
 			webhook: webhook.config()?.url ?? null,
 			/** Whether the service hears T3 Code's turns end (live), or finds out on its 5-minute sweep. */
 			t3Events: t3EventsView()
@@ -4093,6 +4127,9 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	const CHECKOUT_TTL_MS = 5 * 60 * 1000
+	const checkoutCache = new Map<string, { at: number; repo: string | null; root: string | null }>()
+
 	/** Every repository the factory can start a thread in, with its checkout: the T3 Code projects that check one out,
 	 * and the repositories past issues worked in. A past issue's checkout wins, as it did before projects counted. */
 	function checkouts() {
@@ -4103,10 +4140,17 @@ export function startServer(options: ServerOptions) {
 		} catch {
 			// T3 Code keeps no projects on this machine; past issues still name their checkouts.
 		}
+		const now = Date.now()
 		for (const project of listed) {
 			if (project.archived) continue
-			const folder = checkout(project.root)
-			if (folder.repo && folder.root) roots.set(folder.repo, folder.root)
+			// Two git calls per project, and the board asks on every load: a folder's repository rarely changes.
+			let cached = checkoutCache.get(project.root)
+			if (!cached || now - cached.at > CHECKOUT_TTL_MS) {
+				const folder = checkout(project.root)
+				cached = { at: now, repo: folder.repo, root: folder.root }
+				checkoutCache.set(project.root, cached)
+			}
+			if (cached.repo && cached.root) roots.set(cached.repo, cached.root)
 		}
 		const seen = db.query('select repo, root, max(created_at) from issues group by repo').all() as { repo: string; root: string }[]
 		for (const { repo, root } of seen) roots.set(repo, root)
@@ -4188,9 +4232,10 @@ export function startServer(options: ServerOptions) {
 			note: 'A plain T3 Code thread, not a factory issue: the factory does not follow it. Open threadLink to watch it.'
 		}
 	}
-	/** A repository the factory has worked in, or an error that names the ones it has. */
+	/** A repository the factory can work in, or an error that names the ones it can. */
 	function knownRepo(repo: string) {
-		if (!knownRepos().includes(repo)) fail(404, `no repository ${repo}: the factory knows ${knownRepos().join(', ') || 'no repository yet'}`)
+		const known = [...checkouts().keys()]
+		if (!known.includes(repo)) fail(404, `no repository ${repo}: the factory knows ${known.join(', ') || 'no repository yet'}`)
 		return repo
 	}
 
@@ -4407,7 +4452,7 @@ export function startServer(options: ServerOptions) {
 			const before = storeChoice(name)
 			return { ...putStore(name, body), before: before ?? 'not chosen (the file when the default branch has one, else this machine)' }
 		},
-		repos: () => knownRepos(),
+		repos: () => [...checkouts().keys()],
 		projects,
 		startProjectThread,
 		history: (days, full, repo) => {

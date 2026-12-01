@@ -1951,13 +1951,15 @@ async function drawDashboard() {
 	const otherClosed = closed.filter((i) => i.outcome !== 'shipped')
 
 	const yours = open.filter((i) => i.needsYou)
-	const working = open.filter((i) => !!i.run)
-	const waiting = open.filter((i) => !i.needsYou && !i.run && !!i.waiting)
+	// A review issue has no runs: its board group says a round is running.
+	const working = open.filter((i) => !!i.run || i.derived?.group === 'working')
+	const waiting = open.filter((i) => !i.needsYou && !working.includes(i) && !!i.waiting)
 
 	// Breakdown of Needs you
 	const planNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
 	const questionNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'question') && !(i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
 	const mergeNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'merge'))
+	const reviewNeeds = yours.filter((i) => i.pipeline === 'review' && !(i.decisions || []).some(isOpenDec))
 	const attentionNeeds = open.filter((i) => i.derived?.attention)
 
 	const avgMin = shipped.length ? Math.round(shipped.reduce((s, i) => s + (i.minutes || 0), 0) / shipped.length) : null
@@ -1968,11 +1970,13 @@ async function drawDashboard() {
 	const needsBreakdown = [
 		planNeeds.length ? count(planNeeds.length, 'plan') : null,
 		questionNeeds.length ? count(questionNeeds.length, 'decision') : null,
-		mergeNeeds.length ? count(mergeNeeds.length, 'merge') : null
+		mergeNeeds.length ? count(mergeNeeds.length, 'merge') : null,
+		reviewNeeds.length ? count(reviewNeeds.length, 'review') : null
 	].filter(Boolean).join(', ') || 'All clear right now'
 
 	// Chart 1: Where issues are (by stage)
-	const stageCounts = STAGES.map((s) => ({ stage: s, n: open.filter((i) => i.stage === s).length }))
+	// Review issues have no build stages.
+	const stageCounts = STAGES.map((s) => ({ stage: s, n: open.filter((i) => i.pipeline !== 'review' && i.stage === s).length }))
 	const maxStage = Math.max(1, ...stageCounts.map((s) => s.n))
 	const stageCard = h('section', { class: 'card chart-card' },
 		h('div', { class: 'chart-top' },
@@ -4646,7 +4650,7 @@ function reviewIntakeEditor(scope, repo) {
 	const saved = repo.page.reviewPipeline?.intake
 	const error = h('span', { class: 'error' })
 	const auto = h('select', { 'aria-label': 'Auto-start' }, ...Object.entries(AUTO_LABELS).map(([v, label]) => h('option', { value: v, selected: (saved?.auto || 'off') === v }, label)))
-	const teams = h('input', { value: (saved?.teams || []).join(', '), placeholder: 'None, e.g. admin-team', 'aria-label': 'Review teams' })
+	const teams = h('input', { value: (saved?.teams || []).join(', '), placeholder: 'None, e.g. platform-team', 'aria-label': 'Review teams' })
 	const cap = h('input', { type: 'number', min: 1, max: 10, value: saved?.cap ?? '', placeholder: '3', 'aria-label': 'Busy reviews at once' })
 	const write = async (value) => {
 		error.textContent = ''
@@ -4692,7 +4696,9 @@ function projectSettings(scope, name, repo) {
 		catch (e) { error.textContent = e.message }
 	}
 	const option = (store, title, text) => h('button', { type: 'button', class: `opt${repo.store === store ? ' on' : ''}`, role: 'radio', 'aria-checked': repo.store === store ? 'true' : 'false', onclick: () => choose(store) }, h('i'), h('span', {}, h('strong', {}, title), h('span', {}, text)))
-	const local = Object.keys(repo.page).length > 0
+	// The review intake applies in either store, so on its own it is not machine settings the file leaves unused.
+	const { intake: _intake, ...pipeline } = repo.page.reviewPipeline || {}
+	const local = Object.keys(repo.page).some((k) => k !== 'reviewPipeline') || Object.keys(pipeline).length > 0
 	const copyIn = () => {
 		if (local && !confirm('Replace this machine\'s settings with values from factory.config.yaml?')) return
 		const intake = repo.page.reviewPipeline?.intake
@@ -4955,7 +4961,7 @@ async function buildNewIssueForm(onDone) {
 		const urlInput = newMode === 'pr' ? pr : source
 		const fetchBtn = h('button', { type: 'button', class: 'btn', onclick: () => fetchUrl(urlInput, fetchBtn) }, 'Fetch')
 		fill(wrap,
-			!repos.length ? h('p', { class: 'muted' }, 'Start one issue from a T3 Code thread in the repository first so the factory knows its checkout.') : [
+			!repos.length ? h('p', { class: 'muted' }, 'Add the repository\'s checkout as a project in T3 Code first, so the factory knows where it is.') : [
 				h('div', { class: 'seg', role: 'tablist' },
 					h('button', { type: 'button', role: 'tab', class: newMode === 'issue' ? 'on' : '', onclick: () => { newMode = 'issue'; rebuild() } }, 'Bug or feature'),
 					h('button', { type: 'button', role: 'tab', class: newMode === 'pr' ? 'on' : '', onclick: () => { newMode = 'pr'; rebuild() } }, 'Existing PR')
