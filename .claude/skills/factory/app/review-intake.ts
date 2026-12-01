@@ -83,6 +83,7 @@ export type StartInput = {
 export function pickToStart({ items, intake, busy, open, skips }: StartInput): ReviewItem[] {
 	const room = intake.cap - busy
 	if (intake.auto === 'off' || room <= 0) return []
+
 	// A new review request after a Skip asks for the review again, so the skip lapses.
 	const skipped = new Set(skips.filter((s) => s.lastRequestAt === null || s.lastRequestAt <= s.at).map((s) => s.pr))
 	const ready = oldestFirst(items.filter((item) => !open.has(item.url) && !skipped.has(item.number)))

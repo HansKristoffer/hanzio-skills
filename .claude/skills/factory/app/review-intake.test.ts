@@ -40,7 +40,7 @@ test('the review list keeps PRs asking the login or a listed team, once each, ol
 		node(20003, 'person-2', ['team-1', '@person-2'])
 	)
 	// The direct search came back empty when recorded; one reply serves the direct and the team query alike.
-	writeFileSync(process.env.FAKE_GH_REPLY!, JSON.stringify({ 'search-reviews': { out: search } }))
+	writeFileSync(join(dir, 'reply.json'), JSON.stringify({ 'search-reviews': { out: search } }))
 
 	const items = await readReviewRequests('acme/api', 'person-2', ['team-1'])
 
@@ -71,7 +71,7 @@ test('the review list keeps PRs asking the login or a listed team, once each, ol
 	})
 })
 
-// The team request is the oldest, so a pick that ignored direct-first would take it.
+// Only the fields pickToStart reads. The team request is the oldest, so a pick that ignored direct-first would take it.
 const item = (number: number, via: ReviewItem['via'], createdAt: number) => ({ number, via, createdAt, url: `https://github.com/acme/api/pull/${number}` }) as ReviewItem
 const ITEMS = [item(3, 'direct', 300), item(1, 'team:admin-team', 100), item(2, 'direct', 200)]
 
