@@ -48,7 +48,7 @@ git fetch origin "pull/$PR/head"
 tree=$(mktemp -d) && git worktree add --detach "$tree" FETCH_HEAD
 ```
 
-`$tree` is your reading copy of the head, where you confirm findings in step 3. The user's checkout stays on its branch with its changes. Remove the copy with `git worktree remove "$tree"` once the review is delivered.
+`$tree` is your reading copy of the head, where you confirm findings in step 3. The user's checkout stays on its branch with its changes. Once the review is delivered, stop any app you started in it, then remove the copy with `git worktree remove "$tree"`.
 
 Review a draft, closed or merged PR only when the user asked for that one, and say which it is in the summary. A failing check belongs to the author: name it in the summary and move on.
 
@@ -63,7 +63,7 @@ Write down what you hand the reviewers and build the summary from:
 - **Already raised** (PR mode only). One line per existing thread, bot or human. The review adds to these and repeats none.
 - **House style** (PR mode only). From the last command: the labels, language, directness, and tone this repository's human reviewers use.
 - **Earlier round** (PR mode only). A review by the user's login on an older commit makes this a re-review (last section).
-- **Browser.** Whether the browser rule (step 2) applies to the diff, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
+- **Browser.** Whether the diff touches UI or a user flow; if so, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
 
 For a standalone PR past roughly 1,000 changed lines outside generated files, still review, and make where the change could split into stacked PRs the first finding. Skip that split finding when the PR is already one focused layer in a stack.
 
@@ -114,15 +114,15 @@ While they run, read the whole diff yourself (`git diff "$BASE_SHA"` plus untrac
 
 ### Test the feature in the browser
 
-When the diff touches UI, a user flow, a form or a picker, also test the feature in the running app while the reviewers run: use it as each kind of user it is for and try to break it. What you find is part of the review. Leave the browser out for backend or library changes with good tests, docs, and config, unless a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"); then step 3 needs the app anyway. This is **the browser rule**. Follow [references/browser.md](references/browser.md): it starts the app, picks the accounts, says how to hunt for bugs, keeps the evidence, and says when to skip and how to write the skip.
+When the diff touches UI, a user flow, a form or a picker, also test the feature in the running app while the reviewers run: use it as each kind of user it is for and try to break it. What you find is part of the review. Leave the browser out for backend or library changes with good tests, docs, and config, unless a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"); then step 3 needs the app anyway. This is **the browser rule**. Follow [references/browser.md](references/browser.md).
 
 ## 3. Confirm the findings
 
-Each reviewer returns the JSON described in [references/reviewer.md](references/reviewer.md). Work through every finding:
+Each reviewer returns the JSON described in [references/reviewer.md](references/reviewer.md). Add the bugs your browser testing found, then work through every finding:
 
 1. **Merge** findings with one cause into one, keeping the sharper example. Two reviewers reporting it raises the odds; it still gets confirmed.
 2. **Confirm** it against the code (the working tree in local mode, or `$tree` in PR mode). Look first for the evidence that the code is fine: a guard upstream, a type that rules the input out, a test that covers it. Then trace the finding's example from an entry point to the line, and run a test or the typecheck when a command settles it faster than reading.
-3. **Try it in the browser** when its claim is about what a user sees or saves ([references/browser.md](references/browser.md) step 3). A reproduction confirms the finding; a browser that shows the right result drops or downgrades it. The bugs your own testing found go through this list too.
+3. **Try it in the browser** when its claim is about what a user sees or saves and the code check left it standing ([references/browser.md](references/browser.md) step 3). A reproduction confirms the finding; a browser that shows the right result drops or downgrades it.
 4. **Decide.** Confirmed: keep it. It hinges on intent or on a system outside the repository: mark it `question`. No path reaches it: drop it and note the reason in one line.
 5. Where the reviewers disagree, the code (or the running app) decides, never the count.
 
@@ -137,7 +137,7 @@ Then cut:
 
 Order what is left with direction/approach concerns first, then blocking findings. Collapse any repeating bug class, suggestion, or nitpick into one entry that names the class and lists every affected `file:line`, so all instances are fixed in one pass. Drop nitpicks on clean routine changes and on agent-authored PRs (where a nit triggers another commit and CI round); otherwise keep at most three nitpicks, and only when they prevent real confusion.
 
-Done when every surviving finding has a line you read, the path that reaches it, what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: what you tested and the bugs it found, with their captures, or a one-line skip under Not checked. Zero findings is a real result: report what was checked.
+Done when every surviving finding has a line you read, the path that reaches it, what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: not needed (no UI or user-flow change and no UI-shaped finding), tested (what you tried, the bugs it found, any captures), or skipped (one line under Not checked). Zero findings is a real result: report what was checked.
 
 ## 4. Act on the findings
 
@@ -203,25 +203,23 @@ The script checks every comment against the PR's diff and moves one that sits ou
 - `3`, the head moved: read `git diff <reviewed sha>..<new head>`, update the findings and the `head`, and run it again.
 - `4`, the user already has a pending review on this PR: leave it, because it can hold comments they wrote, and give the review in your reply.
 
-Reply with the recommendation and the link, each blocking finding in one line, how many comments were written and how many reviewer findings were dropped as unconfirmed, which reviewers ran, the browser captures' paths, and what was not checked.
+Reply with the recommendation and the link, each blocking finding in one line, how many comments were written and how many reviewer findings were dropped as unconfirmed, which reviewers ran, any browser capture paths, and what was not checked.
 
 ## A stack with one child per PR
 
 When a parent reviews a stack by giving each PR to a child running this skill (the factory's review pipeline does), the **parent runs the app**, once:
 
-1. Before starting the children, it decides from the stack's diffs whether any PR meets the browser rule. If none does, no app starts.
-2. If one does, it starts the app on the **top** PR's head, which holds every layer, as [references/browser.md](references/browser.md) says, and adds to each child's frame: `App: <address>, running <sha> (top of the stack), accounts: <the seeded users and what each can do>`.
-3. A child tests its own PR's feature and settles its findings in its own `agent-browser` session on that address, and never starts the app itself. Children running at the same time each work on records they create, so one child's save cannot change what another sees.
+1. Before starting the children, it decides from the stack's diffs whether any PR meets the browser rule. If none does, no app starts and the children get no `App:` line.
+2. If one does, it checks out the **top** PR's head, which holds every layer (`git fetch origin "pull/$TOP/head" && top=$(mktemp -d) && git worktree add --detach "$top" FETCH_HEAD`), and starts the app there as [references/browser.md](references/browser.md) step 1 says. Each child's frame gets `App: <address>, running <sha> (top of the stack), accounts: <the seeded users and what each can do>`, or `App: skipped (<reason>)` when the app would not start.
+3. A child applies the browser rule to its own PR and, when it applies, tests in its own session (`--session review-pr-<number>`) on that address. Children running at the same time each work on records they create, so one child's save cannot change what another sees.
 4. A finding reproduced on the top shows what users get once the stack lands. Whether this layer causes it is decided by the code; a layer that only breaks when merged alone gets a note saying so.
-5. The parent stops the app once every child has returned.
-
-A child with no `App:` line in its frame skips the browser and says under Not checked: "Browser: not run, the parent ran no app for this stack."
+5. Once every child has returned, the parent stops the app (`bunx buncargo stop --all --root "$top"` for buncargo) and removes `$top`.
 
 ## Re-review (GitHub PR mode)
 
 When the author pushed after an earlier round by the user's login:
 
-1. Review only `git diff <reviewed sha>..<head>`, where the reviewed sha is that review's `commit_id`. If a force push removed it (for example, after rebasing a stacked PR onto an updated parent), review the PR against its current `baseRefName`, focus on hunks that changed and earlier threads, and say so in the summary. When `git diff --quiet <reviewed sha> <head>` exits 0, only the threads changed: do step 2 and start no reviewers.
+1. Review only `git diff <reviewed sha>..<head>` (the reviewers diff with `git diff <reviewed sha> HEAD`), where the reviewed sha is that review's `commit_id`. If a force push removed it (for example, after rebasing a stacked PR onto an updated parent), review the PR against its current `baseRefName`, focus on hunks that changed and earlier threads, and say so in the summary. When `git diff --quiet <reviewed sha> <head>` exits 0, only the threads changed: do step 2 and start no reviewers.
 2. A thread marked resolved or answered "done" is a claim. For each thread of the earlier round, open the lines at the head and check that the code does what the reply says. One that does not goes in the summary under **Still open**, with its link.
 3. Give the reviewers the range instead of the PR, and the earlier findings under "Already raised". Apply the browser rule to the new range and to earlier threads whose claim is about what a user sees or saves: clicking through is how "fixed" gets checked for those.
 4. Code the earlier round already read gets a new comment only for a blocking finding. The author answered that round, and a second round that moves the bar costs their trust.

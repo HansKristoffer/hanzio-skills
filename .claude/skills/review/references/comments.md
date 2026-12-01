@@ -47,7 +47,6 @@ How the good ones read:
 - **Say what it is not.** "Not a regression: `main` does the same." "Not reachable today, since only the import writes this field; the trap is the next writer." "Not blocking."
 - **Say what you ran**, and what you did not.
 - **Give the reason in the same sentence as the request.** "Remove" gives the author nothing to weigh; "this has no caller since the list moved to the API, so it can go" does.
-- **Write about the code**, with "this" and "we".
 - **Name the bug class when it repeats.** Put every affected `file:line` in one comment so the author fixes the whole class in one pass instead of hitting it again on re-review.
 - **Offer the follow-up** when the fix is larger than the PR: "fine as a follow-up ticket".
 - **A `suggestion` block only when the fix replaces exactly the anchored lines** and you checked it against the code around them. It is applied with one click.
@@ -73,7 +72,7 @@ How the good ones read:
 
 **Checked**
 - <what was run or traced, with its result>
-- Browser: <what was tested as which user, the bugs found, and where the captures are>
+- Browser: <what was tested as which user, and the bugs found; on a posted review, a link to the captures comment>
 
 **Not checked / what CI could miss**
 - <what was out of reach, or what green automated checks still do not prove>
@@ -88,7 +87,7 @@ How the good ones read:
 - The recommendation comes first, with its reason. `<model>` is the model the harness reports, and `<login>` is `gh api user --jq .login`. If the PR is headed in the wrong direction (solves the wrong problem, contradicts a decision, or duplicates an existing system), call that out right after the recommendation before line-level details so the author can pivot early.
 - The second paragraph shows the author that the change was understood, in plain words. When it differs from the PR's description, that difference is the first finding.
 - Under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue, rather than pasting long verbatim blocks.
-- Keep the summary short and conversational so the author gets the verdict and key points in 20 seconds, not an audit report. Call out sensitive paths touched (auth, billing, CI or release workflows) clearly so a human reviewer notices them immediately. Leave out a section with nothing in it. **Checked** always has content: it is the whole value of a review with no findings.
+- Keep the summary short and conversational so the author gets the verdict and key points in 20 seconds, not an audit report. Leave out a section with nothing in it. **Checked** always has content: it is the whole value of a review with no findings.
 - **Still open** replaces **Blocking** in a re-review, with a link to each thread.
 - The footer names the reviewers that ran. A missing one is named as missing.
 
