@@ -13,7 +13,8 @@ const baseInput = () => ({
 	waiting: null,
 	runs: [] as RunRow[],
 	findings: [] as FindingRow[],
-	prChecks: null as string | null
+	prChecks: null as string | null,
+	reviewRound: null
 })
 
 const makeRun = (over: Partial<RunRow>): RunRow => ({

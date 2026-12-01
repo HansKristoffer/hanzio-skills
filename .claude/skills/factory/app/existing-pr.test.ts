@@ -131,3 +131,31 @@ test('new with a PR reads its title, starts the thread on a pr branch, and tells
 	const merged = await h.call('POST', '/api/threads', { repo: 'acme/api', pr: 'https://github.com/acme/api/pull/8' })
 	expect(merged.body.error).toContain('open PRs only')
 })
+
+test('new --review starts a review thread on the review orchestrator, and refuses a draft or a PR the login opened', async () => {
+	const view = (over: Record<string, unknown>) =>
+		h.gh.replies({ view: { out: { title: 'Add CSV export', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, ...over } } })
+	view({})
+	const res = await cli(['new', '--pr', PR, '--review'])
+	expect(res.err).toBe('')
+	const starts = () => h.calls().filter((c) => c.args[1] === 'start')
+	const start = starts()[0]!
+	expect(start.args[start.args.indexOf('--model') + 1]).toBe('claude-opus-5-5')
+	expect(start.stdin).toContain(`factory start --pr ${PR} --review`)
+	expect(start.stdin).toContain('references/review-pipeline.md')
+	const status = (await h.as(res.json.issue)('POST', '/api/issue/status', {})).body
+	expect(status.issue.pipeline).toBe('review')
+	expect(status.merge).toBe('never')
+	expect((await cli(['new', '--pr', PR, '--review'])).json.duplicateOf.id).toBe(res.json.issue)
+
+	const other = 'https://github.com/acme/api/pull/8'
+	view({ isDraft: true })
+	const draft = await cli(['new', '--pr', other, '--review', '--title', 'Review the export'])
+	expect(draft.code).toBe(1)
+	expect(draft.err).toContain('is a draft')
+	view({ author: { login: 'factory-user' } })
+	const own = await cli(['new', '--pr', other, '--review'])
+	expect(own.code).toBe(1)
+	expect(own.err).toContain('@factory-user opened')
+	expect(starts()).toHaveLength(1)
+})

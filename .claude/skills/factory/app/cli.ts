@@ -21,6 +21,8 @@ Issue commands (inside a T3 Code thread; the thread is the issue):
   start --pr <url> [--title <t>] [--body-file <path>] [--source <id>]
       Takes in an open PR: puts this worktree's branch on its head, with the PR's branch as its upstream.
       The title defaults to the PR's, the source to its URL, and the body is what to do with it.
+  start --pr <url> --review
+      Takes the PR in as above as a review issue: rounds of review, merge held at never, nothing pushed.
   status [--full]
   run --stage research|plan|implement|review|land [--on plan|pr] [--context-file <path>] [--head <sha>] [--fallback]
       Prints the run, its target, and the task to hand the child, which names the file the brief is in.
@@ -38,6 +40,11 @@ Issue commands (inside a T3 Code thread; the thread is the issue):
   answer <decision> <text | ->
   close --outcome shipped|reviewed|not-a-bug|duplicate|already-fixed|dropped [--deploy verified|unverified|none]
         [--report-file <path>] <summary | ->
+  review saved --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n>
+               (--review-id <n> --review-url <url> | --chat)
+      Records the round a review issue saved as a pending review (or gave in the thread with --chat), as this
+      thread's gh login, and waits on the PR's author. --review-id on a chat round turns that round pending.
+      Prints { round, since }: since is the previous round's head.
 
 The review on GitHub (gh runs here, as this thread's login):
   pr sync                        read the PR, store it, print what needs action and the gate
@@ -85,6 +92,8 @@ What the reviewer looks at (git, ffmpeg and buncargo run here, in this checkout)
 Anywhere:
   settings                       the settings an issue started here would get
   new --title <t> | --pr <url> [--body-file <path>] [--source <id>] [--merge ask|never] [--again]
+  new --pr <url> --review [--source <id>]
+      Starts a thread that reviews someone else's open, ready PR in rounds, on reviewPipeline.orchestrator.
   drop <issue> [<reason | ->]   close an open issue as dropped, from outside its thread
   board
   history [--days <n>]
@@ -93,7 +102,7 @@ Anywhere:
   serve                          run the server in the foreground
   service install|uninstall      keep the server up across reboots`
 
-const ISSUE_COMMANDS = new Set(['start', 'status', 'run', 'update', 'ask', 'answer', 'close', 'finding', 'pr', 'gate', 'risk', 'wait', 'evidence', 'preview', 'overview'])
+const ISSUE_COMMANDS = new Set(['start', 'status', 'run', 'update', 'ask', 'answer', 'close', 'finding', 'pr', 'gate', 'risk', 'wait', 'evidence', 'preview', 'overview', 'review'])
 
 class UsageError extends Error {}
 
@@ -337,8 +346,10 @@ async function main(argv: string[]) {
 				title: { type: 'string' },
 				'body-file': { type: 'string' },
 				source: { type: 'string' },
-				pr: { type: 'string' }
+				pr: { type: 'string' },
+				review: { type: 'boolean' }
 			})
+			if (values.review && !values.pr) throw new UsageError('start --review: give the PR to review with --pr <url>')
 			const body = readFile(str(values['body-file']), '--body-file')
 			let taken: TakenPr | undefined
 			if (values.pr) {
@@ -355,7 +366,8 @@ async function main(argv: string[]) {
 					title: values.title ?? taken?.title,
 					body,
 					source: values.source ?? taken?.url,
-					taken
+					taken,
+					review: values.review
 				})
 			)
 		}
@@ -447,8 +459,10 @@ async function main(argv: string[]) {
 				source: { type: 'string' },
 				merge: { type: 'string' },
 				again: { type: 'boolean' },
-				pr: { type: 'string' }
+				pr: { type: 'string' },
+				review: { type: 'boolean' }
 			})
+			if (values.review && !values.pr) throw new UsageError('new --review: give the PR to review with --pr <url>')
 			const body = readFile(str(values['body-file']), '--body-file')
 			await ensureServer()
 			return print(
@@ -459,10 +473,14 @@ async function main(argv: string[]) {
 					source: values.source,
 					merge: values.merge,
 					again: values.again,
-					pr: values.pr
+					pr: values.pr,
+					review: values.review
 				})
 			)
 		}
+		case 'review':
+			await ensureServer()
+			return print(await reviewCommand(rest))
 		case 'pr':
 			await ensureServer()
 			return print(await prCommand(rest))
@@ -532,6 +550,33 @@ async function main(argv: string[]) {
 		default:
 			throw new UsageError(`unknown command ${command}; run: bun ${join(APP_DIR, 'cli.ts')} help`)
 	}
+}
+
+/** The service checks the values: a missing or malformed number reaches it as null and is refused there. */
+async function reviewCommand(argv: string[]) {
+	const [sub, ...rest] = argv
+	if (sub !== 'saved') throw new UsageError('review: saved')
+	const { values } = args(rest, {
+		head: { type: 'string' },
+		recommend: { type: 'string' },
+		blocking: { type: 'string' },
+		comments: { type: 'string' },
+		'review-id': { type: 'string' },
+		'review-url': { type: 'string' },
+		chat: { type: 'boolean' }
+	})
+	const id = values['review-id']
+	return call('POST', '/api/issue/review/saved', {
+		head: values.head,
+		recommend: values.recommend,
+		blocking: Number(values.blocking),
+		comments: Number(values.comments),
+		// The login that saved the review, which the service checks before it treats a missing review as discarded.
+		login: await gh.login(),
+		reviewId: id === undefined ? undefined : Number(id),
+		reviewUrl: values['review-url'],
+		chat: values.chat
+	})
 }
 
 /** Reads the PR as this thread's login and hands it to the service, which answers with the sync result. */
