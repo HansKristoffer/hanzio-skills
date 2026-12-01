@@ -26,9 +26,9 @@ Reply with the new thread's link (and the PR numbers in merge order when it cove
    - `reviewPipeline.note`: the checks and the repositories it names, such as a command whose output the PR's deploy list must match, or a repository of decision records;
    - every bot comment under Already raised.
 5. **Save the pending review** with the review skill's `post-review.py` and `--json`, never `--submit`. The summary is never empty, even with no findings: it gives the recommendation and what was checked, since GitHub can refuse a later submit of an empty review. See **Saving a round** for each exit code.
-6. **Close the turn** with one message: the recommendation, the blocking and comment counts, that they can submit it from the factory page or on `<pr url>/files`, any browser capture paths, what was not checked, how many findings were dropped as unconfirmed, and any drafted replies. With drafted replies, add that submitting from the page or GitHub does not post them: they go out on the user's word here. End the turn; the service wakes you.
+6. **Close the turn** with one message: the recommendation, the blocking and comment counts, that they can submit it from the factory page or on `<pr url>/files`, any browser capture paths, what was not checked, how many findings were dropped as unconfirmed, and any drafted replies. With drafted replies, add that submitting from the page or GitHub does not post them: they go out on the user's word here. Then **settle and wait** (see **Waiting**).
 
-**Done when** `factory review status` shows round 1 as `pending` (or `chat`), and the closing message is sent.
+**Done when** `factory review status` shows round 1 as `pending` (or `chat`), the closing message is sent, and the settle is the turn's last call.
 
 ## Round N
 
@@ -49,7 +49,7 @@ A wake message, or the user's word after a discard, starts the next round.
 6. **Save the pending review** as in round 1. The summary still says what this round checked and where the earlier threads stand.
 7. **Close the turn** as in round 1, with each earlier thread's state.
 
-**Done when** `factory review status` shows this round as `pending` (or `chat`), and the closing message is sent.
+**Done when** `factory review status` shows this round as `pending` (or `chat`), the closing message is sent, and the settle is the turn's last call.
 
 ## Saving a round
 
@@ -65,6 +65,14 @@ A wake message, or the user's word after a discard, starts the next round.
 - **3, the head moved:** the review skill's exit 3 rule: review `<reviewed sha>..<new head>`, update the findings and the `head`, and save again.
 - **4, the user's own pending draft is on the PR:** leave it, since it can hold comments they wrote. Give the whole review in the closing message (the summary, then each comment under its `path:line`) and record it with `factory review saved --head <sha> --recommend <it> --blocking <n> --comments <n> --chat`. The round waits on the user. Once they say their draft is deleted or submitted, run `post-review.py --json` again and record it with `factory review saved ... --review-id <id> --review-url <url>`, which turns that same round pending.
 
+## Waiting
+
+Between rounds the thread waits on the user's submit or the author's next push, and nothing in it needs anyone. Every turn that ends in that wait **settles** the thread: call `t3_thread_organize` with `action: 'settle'` and no `threadId` as the turn's last call, after the round's closing message, a stack's summary, the head-moved notice, a submit, or posted replies. T3 Code applies it once the turn ends, the thread leaves the user's active list, and the next `Factory:` wake or user message makes it active again.
+
+- The service's `Factory:` messages are what wake a settled thread. T3 Code's PR watcher (`watch_pull_request`) skips settled threads, so this pipeline leaves it off.
+- A turn that ends on something the user must fix (a `blocked` decision, a failed save, a missing app) stays active, so it shows.
+- A refused settle means a child or a background command is still open: end it, then settle again.
+
 ## Wake messages
 
 The service wakes the thread with one of these, each starting with `Factory:`.
@@ -73,7 +81,7 @@ The service wakes the thread with one of these, each starting with `Factory:`.
 | --- | --- |
 | `@<author> asked for your review again on <pr url>` | Round N. |
 | `New commits on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
-| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff), and they can submit it as it is or say to redo it. Start no round, and end the turn. |
+| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff), and they can submit it as it is or say to redo it. Start no round; settle and wait. |
 | `<pr url> was merged` (or `closed`) | `factory review status`, then **Closing** below. |
 
 ## The user's word
@@ -99,7 +107,7 @@ When this thread reviews a stack (`factory start --pr <root> --review` or `facto
    factory review saved --pr <pr url or #n> --head <sha> --recommend <it> --blocking <n> --comments <n> --review-id <id> --review-url <url>
    ```
    (or `--chat` on exit 4). Once every open PR in the stack has a saved round, the factory clears the active round and marks the stack ready for the user.
-5. Close the turn with one grouped summary covering every PR in merge order: `#number`, recommendation, blocking/comment counts, link to `Files` / pending review (each can also be read and submitted from the factory page), any browser capture paths, and any cross-stack notes (shared contract issues, deferred requirements).
+5. Close the turn with one grouped summary covering every PR in merge order: `#number`, recommendation, blocking/comment counts, link to `Files` / pending review (each can also be read and submitted from the factory page), any browser capture paths, and any cross-stack notes (shared contract issues, deferred requirements). Then settle and wait.
 6. On a later wake for a specific PR (`@author asked for your review again on <pr url>`, `New commits on <pr url>`, or `head moved`), run Round N only for that PR and pass `--pr <url>` to `factory review saved`. When it needs the browser, start the app on that PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. Ignore wakes for other PRs unless they also changed.
 7. Close the issue only when the factory sends the wake that every PR in the stack is merged or closed.
 
@@ -109,5 +117,6 @@ Close only on the merged or closed wake (or, for a stack, when every PR in the s
 
 1. Stop anything this thread started, and remove the review skill's reading copy (`git worktree remove`).
 2. `factory close --outcome reviewed -` with one line on stdin: merged or closed, and any round still pending.
+3. Settle the thread, as in **Waiting**.
 
 **Done when** `factory status` shows the issue closed as `reviewed`.
