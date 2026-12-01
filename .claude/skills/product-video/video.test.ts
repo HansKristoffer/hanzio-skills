@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { beginFrameStart, buildStaticFrameSet, chooseCapture, chunkEncodeArgs, elevenLabsKey, frameWatchdog, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts } from './video.ts'
+import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, elevenLabsKey, estimateWords, frameWatchdog, frozenStretches, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from './video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -320,5 +320,65 @@ describe('elevenLabsKey', () => {
 
 	test('returns undefined when nothing has a key', async () => {
 		expect(await elevenLabsKey(envFile, await fakeAgentgate())).toBeUndefined()
+	})
+})
+
+describe('captions', () => {
+	/** ElevenLabs' character alignment for `text`, one character every 0.05 s. */
+	const alignment = (text: string) => ({
+		characters: [...text],
+		character_start_times_seconds: [...text].map((_, i) => i * 0.05),
+		character_end_times_seconds: [...text].map((_, i) => (i + 1) * 0.05)
+	})
+
+	test('reads words and their times from the character alignment', () => {
+		expect(wordsFromAlignment(alignment('Hi there.'))).toEqual([
+			{ text: 'Hi', start: 0, end: 0.1 },
+			{ text: 'there.', start: 0.15, end: 0.45 }
+		])
+	})
+
+	test('spreads estimated word times over the spoken length', () => {
+		const words = estimateWords('a bbb', 3)
+		expect(words.map((word) => word.text)).toEqual(['a', 'bbb'])
+		expect(words[0]).toEqual({ text: 'a', start: 0, end: 1 })
+		expect(words[1].end).toBe(3)
+	})
+
+	test('breaks lines after sentences, splits long clauses evenly, never across scenes', () => {
+		const one = wordsFromAlignment(alignment('Open the inbox. Pick any one of the eleven open threads today'))
+		const two = wordsFromAlignment(alignment('Done.'))
+		const cues = captionCues(
+			[
+				{ id: 'a', audio: '', dur: 4, words: one },
+				{ id: 'b', audio: '', dur: 2, words: two }
+			],
+			undefined,
+			{ maxWords: 7 }
+		)
+		expect(cues.map((cue) => cue.text)).toEqual(['Open the inbox.', 'Pick any one of the', 'eleven open threads today', 'Done.'])
+		// The second scene's words sit after the first scene's 4 s on the film clock.
+		expect(cues[3].start).toBe(4)
+		// A line stays until the next starts, or half a second past its last word.
+		expect(cues[0].end).toBe(cues[1].start)
+		expect(cues[3].end).toBe(4.25 + 0.5)
+	})
+
+	test('lays words over recorded scene lengths and drops words past a scene end', () => {
+		const words = wordsFromAlignment(alignment('One two three four'))
+		const cues = captionCues([{ id: 'a', audio: '', dur: 3, words }], [0.5])
+		expect(cues.map((cue) => cue.text)).toEqual(['One two three'])
+		expect(cues[0].words.at(-1)?.end).toBe(0.5)
+	})
+
+	test('writes WebVTT that reads back', () => {
+		const cues = [
+			{ start: 1.2, end: 3.456, text: 'First line' },
+			{ start: 3661.5, end: 3662, text: 'An hour in' }
+		]
+		const vtt = toVtt(cues)
+		expect(vtt).toStartWith('WEBVTT\n\n1\n00:00:01.200 --> 00:00:03.456\nFirst line\n')
+		expect(vtt).toContain('01:01:01.500 --> 01:01:02.000')
+		expect(parseVtt(vtt)).toEqual(cues)
 	})
 })

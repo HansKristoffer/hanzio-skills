@@ -66,3 +66,10 @@ effects (13), each with its level against the bed under it; a 0 dB cue is set to
 
 - Aim for loudness range around 3 LU or more on energetic films; a flat wall of sound reads as stock.
 - Measurements cannot judge taste. Offer the user a music-only alternative (`effectsGain: -60`) if they are unsure about the sound effects.
+
+## Captions
+
+`narrate` asks ElevenLabs for each word's time and writes `<part>/captions.vtt`: lines that break after sentences and split long clauses evenly, timed to the voice. `--say` gives no word times, so its captions are estimated from word length; say so when delivering. `live` rewrites the file over the recorded scene lengths, and `concat` joins the parts' files into `<out>.vtt`.
+
+- **Burned in:** `Film.captions(film.tl, Film.voiceCues(), '#captions', { words: true })` shows the same lines in a composition. Each word is a `.caption-word` whose `--spoken` turns from 0 to 1 as the voice says it; style it in the brand's type, for example `.caption-word { opacity: calc(0.45 + 0.55 * var(--spoken)) }`. Vertical social cuts get them burned in, since most play muted.
+- **Sidecar:** upload the `.vtt` with the video where the platform takes one (YouTube, LinkedIn, a site's `<track>`). Fix a misheard word in the `.vtt` itself; `concat` reads the file as it is.

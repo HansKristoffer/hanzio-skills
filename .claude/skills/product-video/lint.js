@@ -164,6 +164,9 @@
 		for (const video of document.querySelectorAll('video')) {
 			if (video.readyState < 2) findings.push(`unloaded video: ${video.getAttribute('src') || name(video)} did not load`)
 		}
+		for (const el of document.querySelectorAll('[data-lottie]')) {
+			if (el.dataset.lottieError || !el.lottie?.isLoaded) findings.push(`broken Lottie: ${el.dataset.lottie}: ${el.dataset.lottieError ?? 'did not load'}`)
+		}
 
 		// Text is anything with words of its own; SplitText pieces report as the block they came from.
 		const blockOf = (el) => (el.getAttribute('aria-hidden') === 'true' && el.closest('[aria-label]')) || el

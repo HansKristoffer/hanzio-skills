@@ -9,7 +9,7 @@ Read the target repository's `AGENTS.md` or `CLAUDE.md` first and let it win ove
 
 Every video is one or more **parts** joined in order:
 
-- **Composition**: an HTML page animated with GSAP on one timeline and rendered frame by frame, so every frame is exact. It can be music-led (a launch film) or timed to narration (an explainer), and it can embed real screenshots and recorded clips.
+- **Composition**: an HTML page animated with GSAP on one timeline and rendered frame by frame, so every frame is exact. It can be music-led (a launch film) or timed to narration (an explainer), and it can embed real screenshots, recorded clips and the brand's own Lottie animations.
 - **Live**: a scripted Chrome session on the real product, recorded while the narration plays (`references/walkthrough.md`).
 
 `SKILL` below means the absolute path of the folder holding this file, for example `~/.claude/skills/product-video`. Every command is `bun $SKILL/video.ts <command>`.
@@ -99,19 +99,19 @@ Never repeat the key in a reply, write it into a repository or print it to a log
 6. **Draft.** `render <part>.html --draft`, then `check`. Fix pacing holds over 2.5 s, judder and any cue the effects table calls buried or standing out, redrawing only touched beats (`--from`, `--to`). Done when `check` meets the quality bar in `references/review.md`.
 7. **Final render and critic loop.** Run a whole full-quality `render <part>.html` and `check`, then run the independent critic (`references/review.md`). Fix the largest defects and verify with a fresh critic until SHIP.
 8. **Human review with markers (optional).** Run `review <video.mp4|part.html>` to launch the local review studio so the user can watch the video and drop spatial + time markers directly on any frame. When the user asks to fix the markers, run `markers <target>` to inspect the annotated sheet, crops, coordinates and matched DOM elements, fix every marked issue, verify on stills or a re-render, and remove each fixed marker with `markers remove <target> <id...>` (which clears it live in the browser).
-9. **Join and deliver.** `concat` parts into `<repo>/<slug>.mp4` when there is more than one, run `check` once more, and report the path, duration, size, metrics, critic changes and that audio was verified by measurement rather than listening.
+9. **Join and deliver.** `concat` parts into `<repo>/<slug>.mp4` when there is more than one, run `check` once more, and report the path, duration, size, metrics, critic changes and that audio was verified by measurement rather than listening. A narrated film ships with its captions file: `<repo>/<slug>.vtt` from `concat`, or a copy of `<part>/captions.vtt` for a single part.
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
 | `init <slug> [--narrated] [--vertical] [--dark]` | Creates the git-excluded build folder from the clean launch or explainer template (optional 9:16 vertical and dark mode). |
-| `narrate <part>.json [--say]` | Voices each scene into `<part>/timing.json` and reports words per minute. `--say` uses macOS `say` or Linux `espeak-ng`. Env: `SPEED`, `VOICE`, `MODEL`, `LANGUAGE`. |
+| `narrate <part>.json [--say]` | Voices each scene into `<part>/timing.json` with each word's time, writes `<part>/captions.vtt`, and reports words per minute. `--say` uses macOS `say` or Linux `espeak-ng`. Env: `SPEED`, `VOICE`, `MODEL`, `LANGUAGE`. |
 | `music <out.mp3> --seconds N --prompt "..."` | Generates a music bed with ElevenLabs Music, trims any quiet start, measures beats into `<out.mp3>.beats.json`, and prints loudness per second and BPM. |
 | `beats <audio-file> [--json]` | Measures BPM, beat grid, 4-beat bars and confidence of any audio file into `<file>.beats.json` so `film.beat(n)` and `film.bar(n)` snap to the track. |
 | `sfx --kit <dir>` | Synthesizes the local effect kit (`click`, `tick`, `pop`, `whoosh`, `swipe`, `hit`, `shimmer`): no key, deterministic, levelled to sit in the mix. |
 | `sfx <out.wav> "<description>" [--seconds 0.6]` | Generates one custom effect with ElevenLabs, trims silence, removes rumble and levels it like the kit. |
-| `site <url> [--out dir] [--headed]` | Reads a website or signed-in app: brand colors, type, logo, downloadable web fonts with `fonts.css`, `brand.json`, and 2x section screenshots. |
+| `site <url> [--out dir] [--headed]` | Reads a website or signed-in app: brand colors, type, logo, downloadable web fonts with `fonts.css`, `brand.json`, 2x section screenshots, and the Lottie animations the page loads in `lottie/`. |
 | `stills <part>.html\|<video>.mp4 [--review \| --every 0.5 \| --at 1,2.5 \| --around 2.3] [--safe tiktok\|reels\|shorts\|title]` | Captures labelled contact sheets in parallel (`--review` outputs beat, seam and 360 px phone sheets) plus `lint` on HTML compositions. |
 | `lint <part>.html [--safe tiktok\|reels\|shorts\|title]` | Checks layout, overlaps, readability, WCAG contrast, safe zones, overflow, broken media, holds, fighting tweens and slow filters without rendering frames. |
 | `preview <part>.html [--out path.html]` | Builds a self-contained 60 fps browser player beside the composition with scrubbing, frame stepping, section jumps and safe-zone overlays. |
@@ -123,7 +123,7 @@ Never repeat the key in a reply, write it into a repository or print it to a log
 | `live <part>.json` | Reassembles a recorded part from its frames. |
 | `crop <part>.json <mark\|W:H:X:Y> <out.mp4> [--pad 8] [--at 1]` | Crops a recorded part to a mark or box with updated `.marks.json` and a preview PNG. |
 | `card <out.mp4> <title> [--eyebrow x] [--style <part>.html]` | Renders a chapter title card in the brand's style. |
-| `concat <out.mp4> <part.mp4>...` | Joins parts, embeds chapter markers from cards and prints YouTube chapters. |
+| `concat <out.mp4> <part.mp4>...` | Joins parts, embeds chapter markers from cards, prints YouTube chapters, and joins the parts' `captions.vtt` into `<out>.vtt`. |
 | `check <video.mp4>` | Runs contact sheet, hold scan, judder scan and EBU R128 loudness in parallel. `check <sound.wav>` measures one audio file. |
 | `doctor [--fix]` | Checks bun, ffmpeg, hardware encoder, browser codecs, fonts, display, key and sign-ins; `--fix` installs missing system packages. |
 

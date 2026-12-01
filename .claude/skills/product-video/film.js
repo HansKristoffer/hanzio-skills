@@ -33,6 +33,50 @@
 
 	const resolveEl = (target) => (typeof target === 'string' ? document.querySelector(target) : target)
 
+	// Where a clip or Lottie is on its own clock at film time `t`, from its data attributes:
+	// `data-start` (film time it starts), `data-from` (its own time then), `data-rate`, and
+	// `data-until` (its own time it holds from).
+	const localTime = (el, t) => {
+		const { start = 0, from = 0, rate = 1, until = Infinity } = el.dataset
+		return { time: (t - Number(start)) * Number(rate) + Number(from), until: Number(until) }
+	}
+
+	/**
+	 * Builds the Lottie for `<div data-lottie="assets/logo.json">` from the JSON `video.ts`
+	 * injects, as SVG (a canvas would turn off static-frame reuse), stopped on its first frame.
+	 * The lottie-web animation is `el.lottie`; a failure is left in `data-lottie-error` for lint.
+	 */
+	const loadLottie = (el) =>
+		new Promise((resolve) => {
+			const data = window.LOTTIES?.[el.dataset.lottie]
+			if (!window.lottie || !data) {
+				el.dataset.lottieError = data ? 'the Lottie player did not load' : 'the file is missing or is not Lottie JSON'
+				return resolve()
+			}
+			const anim = window.lottie.loadAnimation({
+				container: el,
+				renderer: 'svg',
+				loop: false,
+				autoplay: false,
+				animationData: structuredClone(data),
+				rendererSettings: { preserveAspectRatio: el.dataset.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet' }
+			})
+			el.lottie = anim
+			const timer = setTimeout(() => {
+				el.dataset.lottieError = 'did not finish loading in 10 s'
+				resolve()
+			}, 10_000)
+			const done = () => {
+				clearTimeout(timer)
+				anim.goToAndStop(0, true)
+				resolve()
+			}
+			// The SVG renderer calls itself loaded before embedded images decode; wait for those too.
+			const images = () => (anim.imagePreloader?.loadedImages?.() === false ? anim.addEventListener('loaded_images', done) : done())
+			if (anim.isLoaded) images()
+			else anim.addEventListener('DOMLoaded', images)
+		})
+
 	const Film = {
 		/**
 		 * Starts the film. `duration` in seconds; a narrated film can leave it out and use
@@ -93,11 +137,20 @@
 					// 3.2 s on the film clock, playing the clip from 1.5 s in at double speed, and
 					// holds its 9 s frame from then on (a beat that ends on its payoff).
 					const videos = clips ? [...document.querySelectorAll('video[data-start]')] : []
+					// A Lottie draws synchronously, so it follows even a pass that only reads the layout.
+					// `data-loop` repeats it from `data-start` on.
+					for (const el of document.querySelectorAll('[data-lottie]')) {
+						const anim = el.lottie
+						if (!anim?.isLoaded) continue
+						let { time, until } = localTime(el, t)
+						if ('loop' in el.dataset && time > 0) time %= anim.totalFrames / anim.frameRate
+						const frame = Math.min(time, until) * anim.frameRate
+						anim.goToAndStop(Math.min(Math.max(frame, 0), anim.totalFrames - 1), true)
+					}
 					await Promise.all(
 						videos.map((video) => {
-							const { start, from = 0, rate = 1, until = Infinity } = video.dataset
-							const clipTime = (t - Number(start)) * Number(rate) + Number(from)
-							return seekVideo(video, Math.min(clipTime, Number(until)))
+							const { time, until } = localTime(video, t)
+							return seekVideo(video, Math.min(time, until))
 						})
 					)
 				}
@@ -114,7 +167,8 @@
 						else video.addEventListener('loadeddata', resolve, { once: true })
 					})
 			)
-			Promise.all([document.fonts.ready, ...images, ...videos]).then(async () => {
+			const lotties = [...document.querySelectorAll('[data-lottie]')].map(loadLottie)
+			Promise.all([document.fonts.ready, ...images, ...videos, ...lotties]).then(async () => {
 				await build?.(film)
 				film.duration = duration ?? Math.max(Film.scenes().total, tl.duration())
 				await film.seek(0)
@@ -134,8 +188,9 @@
 		},
 
 		/**
-		 * The film time at which a `<video data-start data-from data-rate>` reaches `clipTime`,
-		 * so captions and cues follow the clip's marks (`live` prints them) instead of guesses.
+		 * The film time at which a `<video data-start data-from data-rate>` (or a `data-lottie`)
+		 * reaches `clipTime`, so captions and cues follow the clip's marks (`live` prints them)
+		 * instead of guesses.
 		 */
 		clipAt(video, clipTime) {
 			const el = resolveEl(video)
@@ -425,16 +480,36 @@
 		},
 
 		/**
-		 * Timed captions in one container: `cues` is `[{ start, end, text }]`, shown one group at a
-		 * time with a clean scrim and a hard kill at `end` so captions never collide or linger.
+		 * The narration as caption cues on the film clock, `[{ start, end, text, words }]`, timed to
+		 * the voice from `narrate`'s word times; the same cues `narrate` writes to `captions.vtt`.
 		 */
-		captions(tl, cues, container) {
+		voiceCues() {
+			return window.CAPTIONS ?? []
+		},
+
+		/**
+		 * Timed captions in one container: `cues` is `[{ start, end, text }]` (or `Film.voiceCues()`),
+		 * shown one group at a time with a clean scrim and a hard kill at `end` so captions never
+		 * collide or linger. `words: true` wraps each word of a cue that has `words` in a
+		 * `.caption-word` whose `--spoken` turns from 0 to 1 as the voice says it: style the spoken
+		 * word with it, for example `opacity: calc(0.45 + 0.55 * var(--spoken))`.
+		 */
+		captions(tl, cues, container, { words = false } = {}) {
 			const host = resolveEl(container)
 			if (!host) return
 			for (const cue of cues) {
 				const line = document.createElement('div')
 				line.className = 'caption-line'
-				line.textContent = cue.text
+				if (words && cue.words?.length) {
+					for (const [index, word] of cue.words.entries()) {
+						const span = document.createElement('span')
+						span.className = 'caption-word'
+						span.textContent = word.text
+						line.append(...(index ? [' ', span] : [span]))
+						tl.set(span, { '--spoken': 0 }, 0)
+						tl.set(span, { '--spoken': 1 }, word.start)
+					}
+				} else line.textContent = cue.text
 				host.appendChild(line)
 				tl.set(line, { autoAlpha: 0 }, 0)
 				tl.fromTo(line, { y: 12, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.16, ease: 'snappy', immediateRender: false }, cue.start)
@@ -578,6 +653,17 @@
 				const rate = Number(video.dataset.rate ?? 1)
 				const until = Math.min(Number(video.dataset.until ?? Infinity), video.duration || Infinity)
 				const end = Number.isFinite(until) && rate > 0 ? start + Math.max(0, (until - from) / rate) : film.duration
+				spans.push([Math.max(0, start), Math.min(film.duration, end)])
+			}
+			// A Lottie changes pixels while it plays, and to the film's end when it loops.
+			for (const el of document.querySelectorAll('[data-lottie]')) {
+				const anim = el.lottie
+				if (!anim?.isLoaded) continue
+				const start = Number(el.dataset.start ?? 0)
+				const from = Number(el.dataset.from ?? 0)
+				const rate = Number(el.dataset.rate ?? 1)
+				const until = Math.min(Number(el.dataset.until ?? Infinity), anim.totalFrames / anim.frameRate)
+				const end = 'loop' in el.dataset || rate <= 0 ? film.duration : start + Math.max(0, (until - from) / rate)
 				spans.push([Math.max(0, start), Math.min(film.duration, end)])
 			}
 			return { eligible: true, spans, cuts }

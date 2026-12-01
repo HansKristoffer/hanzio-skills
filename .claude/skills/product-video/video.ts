@@ -54,7 +54,12 @@ const BEGINFRAME_ARGS = [
 
 /** A scene without text is silent and lasts `dur` seconds (1.5 by default), e.g. a pause. */
 type Scene = { id: string; text?: string; dur?: number }
-type Timing = { id: string; audio: string; dur: number }[]
+/** A spoken word, in seconds from the start of its scene's audio (or the film's, in a caption). */
+type Word = { text: string; start: number; end: number }
+/** `words` come from ElevenLabs' character alignment, or are estimated from word length with `--say`. */
+type Timing = { id: string; audio: string; dur: number; words?: Word[] }[]
+/** One caption on the film clock, with its words for a spoken-word highlight. */
+type Caption = { start: number; end: number; text: string; words: Word[] }
 type Box = { x: number; y: number; width: number; height: number }
 type Recording = {
 	frames: { file: string; t: number }[]
@@ -175,20 +180,124 @@ async function narrate(partFile: string, flag?: string) {
 			continue
 		}
 
-		const audio = key
+		const voiced = key
 			? await speakElevenLabs(scene.text, join(audioDir, `${name}.mp3`), key)
-			: await speakSay(scene.text, join(audioDir, name))
-		const spoken = await duration(audio)
+			: { audio: await speakSay(scene.text, join(audioDir, name)), words: undefined }
+		const spoken = await duration(voiced.audio)
 		words += scene.text.trim().split(/\s+/).length
 		speaking += spoken
 
-		timing.push({ id: scene.id, audio, dur: round(spoken + PAD_SECONDS) })
+		timing.push({ id: scene.id, audio: voiced.audio, dur: round(spoken + PAD_SECONDS), words: voiced.words ?? estimateWords(scene.text, spoken) })
 		console.log(`narrated ${scene.id} (${timing.at(-1)?.dur}s)`)
 	}
 
 	await writeFile(join(dir, 'timing.json'), JSON.stringify(timing, null, 1))
 	const pace = speaking > 0 ? `, ${Math.round((words / speaking) * 60)} words per minute` : ''
 	console.log(`total ${round(timing.reduce((sum, scene) => sum + scene.dur, 0))}s${pace}`)
+	if (speaks) await writeCaptions(dir, timing, timing.map((scene) => scene.dur), key ? 'timed to the voice' : 'estimated from word length, as --say gives no word times')
+}
+
+/**
+ * Writes `<part>/captions.vtt` from the narration's word times, laid out over the part's real
+ * scene lengths: `dur` for a composition, the recorded lengths for a live part.
+ */
+async function writeCaptions(dir: string, timing: Timing, durations: number[], how: string) {
+	const cues = captionCues(timing, durations)
+	if (cues.length === 0) return
+	const file = join(dir, 'captions.vtt')
+	await writeFile(file, toVtt(cues))
+	console.log(`captions: ${file} (${cues.length} cues, ${how})`)
+}
+
+/** Words with their times from ElevenLabs' character alignment: each runs from its first character's start to its last one's end. */
+function wordsFromAlignment(alignment: { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] }) {
+	const words: Word[] = []
+	let current: Word | undefined
+	for (const [index, char] of alignment.characters.entries()) {
+		if (/\s/.test(char)) {
+			current = undefined
+			continue
+		}
+		if (!current) {
+			current = { text: '', start: round(alignment.character_start_times_seconds[index]), end: 0 }
+			words.push(current)
+		}
+		current.text += char
+		current.end = round(alignment.character_end_times_seconds[index])
+	}
+	return words
+}
+
+/** Word times spread over `seconds` by word length, for a voice that reports none (`say`, espeak-ng). */
+function estimateWords(text: string, seconds: number) {
+	const words = text.trim().split(/\s+/).filter(Boolean)
+	const weights = words.map((word) => word.length + 1)
+	const total = weights.reduce((sum, weight) => sum + weight, 0)
+	let at = 0
+	return words.map((word, index) => {
+		const start = at
+		at += (seconds * weights[index]) / total
+		return { text: word, start: round(start), end: round(at) }
+	})
+}
+
+/**
+ * The narration as captions on the film clock. A clause ends after a sentence, or after a comma
+ * once it holds 4 words; a clause longer than `maxWords` or `maxChars` splits into even lines,
+ * so no word is left alone on one. Lines never cross scenes. Each stays up until the next
+ * starts, or half a second past its last word. Words past a scene's end are dropped, as the
+ * narration track cuts them too.
+ */
+function captionCues(timing: Timing, durations = timing.map((scene) => scene.dur), { maxWords = 7, maxChars = 42 } = {}) {
+	const cues: Caption[] = []
+	const say = (words: Word[]) => words.map((word) => word.text).join(' ')
+	let offset = 0
+	for (const [index, scene] of timing.entries()) {
+		const length = durations[index] ?? scene.dur
+		const clauses: Word[][] = [[]]
+		for (const word of scene.words ?? []) {
+			if (word.start >= length) break
+			const clause = clauses[clauses.length - 1]
+			clause.push({ text: word.text, start: round(offset + word.start), end: round(offset + Math.min(word.end, length)) })
+			if (/[.!?…:;]["'”’)\]]*$/.test(word.text) || (/,$/.test(word.text) && clause.length >= 4)) clauses.push([])
+		}
+		for (const clause of clauses.filter((words) => words.length)) {
+			const lines = Math.max(Math.ceil(clause.length / maxWords), Math.ceil(say(clause).length / maxChars))
+			const size = Math.ceil(clause.length / lines)
+			for (let at = 0; at < clause.length; at += size) {
+				const words = clause.slice(at, at + size)
+				cues.push({ start: words[0].start, end: words[words.length - 1].end, text: say(words), words })
+			}
+		}
+		offset += length
+	}
+	return cues.map((cue, index) => ({ ...cue, end: round(Math.min(cues[index + 1]?.start ?? Number.POSITIVE_INFINITY, cue.end + 0.5)) }))
+}
+
+function vttTime(seconds: number) {
+	const ms = Math.round(seconds * 1000)
+	const pad = (value: number, size = 2) => String(value).padStart(size, '0')
+	return `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`
+}
+
+function toVtt(cues: { start: number; end: number; text: string }[]) {
+	return `WEBVTT\n\n${cues.map((cue, index) => `${index + 1}\n${vttTime(cue.start)} --> ${vttTime(cue.end)}\n${cue.text}\n`).join('\n')}`
+}
+
+/** Reads the cues of a WebVTT file, such as a part's `captions.vtt` after a hand fix. */
+function parseVtt(text: string) {
+	const seconds = (stamp: string) => stamp.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+	return text
+		.replace(/\r/g, '')
+		.split(/\n{2,}/)
+		.flatMap((block) => {
+			const lines = block.split('\n')
+			const at = lines.findIndex((line) => line.includes('-->'))
+			if (at === -1) return []
+			const [start, end] = lines[at].split('-->').map((stamp) => seconds(stamp.trim().split(/\s+/)[0]))
+			return [{ start, end, text: lines.slice(at + 1).join('\n').trim() }]
+		})
+		.filter((cue) => cue.text)
 }
 
 /**
@@ -1118,6 +1227,7 @@ async function live(partFile: string) {
 	const durations = kept.map((intervals) => intervals.reduce((sum, [from, to]) => sum + to - from, 0))
 
 	const narration = await buildNarration(dir, timing, durations)
+	if (timing.some((scene) => scene.words?.length)) await writeCaptions(dir, timing, durations, 'over the recorded scene lengths')
 	const out = join(dir, 'video.mp4')
 	const total = durations.reduce((sum, seconds) => sum + seconds, 0)
 	// The video keeps the recorded density (3840x2160 at scale 2), so crops stay sharp;
@@ -1265,13 +1375,17 @@ async function concat(output: string, ...parts: string[]) {
 	const joined = parts.map((_, index) => `[v${index}][a${index}]`).join('')
 	filters.push(`${joined}concat=n=${parts.length}:v=1:a=1[v][a]`)
 
-	// Title cards made by `card` carry their title; each one starts a chapter.
+	// Title cards made by `card` carry their title; each one starts a chapter. A part's
+	// `captions.vtt` beside its video moves to where the part starts in the joined film.
 	const chapters: { title: string; start: number }[] = []
+	const captions: { start: number; end: number; text: string }[] = []
 	let at = 0
 	for (const part of parts) {
 		const title = (await $`ffprobe -v error -show_entries format_tags=title -of csv=p=0 ${part}`.text()).trim()
 		if (title) chapters.push({ title, start: at })
 		else if (at === 0) chapters.push({ title: 'Intro', start: 0 })
+		const vtt = join(dirname(part), 'captions.vtt')
+		if (existsSync(vtt)) captions.push(...parseVtt(await readFile(vtt, 'utf8')).map((cue) => ({ ...cue, start: round(cue.start + at), end: round(cue.end + at) })))
 		at += await duration(part)
 	}
 
@@ -1289,6 +1403,11 @@ async function concat(output: string, ...parts: string[]) {
 
 	await $`ffmpeg -v error -y ${inputs} ${chapterArgs.slice(0, 4)} -filter_complex ${filters.join(';')} -map ${'[v]'} -map ${'[a]'} ${chapterArgs.slice(4)} ${ENCODE} -c:a aac -b:a 160k -movflags +faststart ${output}`
 	console.log(`${output} (${round(await duration(output))}s)`)
+	if (captions.length) {
+		const vtt = output.replace(/\.mp4$/, '.vtt')
+		await writeFile(vtt, toVtt(captions))
+		console.log(`captions: ${vtt} (${captions.length} cues)`)
+	}
 
 	if (chapters.length > 1) {
 		console.log('\nYouTube chapters:')
@@ -1515,10 +1634,23 @@ async function prepareComposition(htmlFile: string, options: { safe?: string } =
 		if (existsSync(beatsFile)) beatData = await Bun.file(beatsFile).json().catch(() => null)
 	}
 
+	// Lottie animations (`<div data-lottie="assets/logo.json">`) go in as data: a file:// page
+	// cannot fetch them, and the player loads only where one is used.
+	const lotties: Record<string, unknown> = {}
+	for (const [, src] of html.matchAll(/\sdata-lottie="([^"]+)"/g)) {
+		const file = join(dirname(source), src)
+		if (!src.endsWith('.json')) console.warn(`Lottie ${src}: only Lottie JSON plays; unzip a .lottie file and use the animation JSON inside it`)
+		else if (!existsSync(file)) console.warn(`Lottie ${src} is missing`)
+		else lotties[src] = await Bun.file(file).json()
+	}
+
+	// JSON inside a <script>: a `</script>` in a caption or a Lottie text layer must not end it.
+	const data = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
 	const gsapDir = join(SKILL_DIR, 'node_modules/gsap/dist')
 	const head = [
-		`<script>window.TIMING = ${JSON.stringify(timing.map(({ id, dur }) => ({ id, dur })))}; window.CLIPS = ${JSON.stringify(clips)}; window.BEATS = ${JSON.stringify(beatData)}; window.LINT_SAFE = ${JSON.stringify(options.safe ?? null)}</script>`,
+		`<script>window.TIMING = ${data(timing.map(({ id, dur }) => ({ id, dur })))}; window.CAPTIONS = ${data(captionCues(timing))}; window.CLIPS = ${data(clips)}; window.BEATS = ${data(beatData)}; window.LOTTIES = ${data(lotties)}; window.LINT_SAFE = ${data(options.safe ?? null)}</script>`,
 		...['gsap.min.js', 'SplitText.min.js', 'CustomEase.min.js'].map((file) => `<script src="file://${join(gsapDir, file)}"></script>`),
+		...(Object.keys(lotties).length ? [`<script src="file://${join(SKILL_DIR, 'node_modules/lottie-web/build/player/lottie_svg.min.js')}"></script>`] : []),
 		...['film.js', 'lint.js'].map((file) => `<script src="file://${join(SKILL_DIR, file)}"></script>`),
 		`<style>html, body { width: ${size.width}px; height: ${size.height}px; margin: 0; overflow: hidden; }</style>`
 	].join('\n')
@@ -1903,7 +2035,7 @@ async function buildNarration(dir: string, timing: Timing, durations: number[]) 
 }
 
 async function chromium() {
-	const installed = ['playwright-core', 'gsap'].every((name) => existsSync(join(SKILL_DIR, 'node_modules', name)))
+	const installed = ['playwright-core', 'gsap', 'lottie-web'].every((name) => existsSync(join(SKILL_DIR, 'node_modules', name)))
 	if (!installed) await $`bun install`.cwd(SKILL_DIR).quiet()
 	return (await import(join(SKILL_DIR, 'node_modules/playwright-core/index.mjs'))).chromium
 }
@@ -1984,6 +2116,14 @@ async function site(url: string, ...rest: string[]) {
 	await rm(out, { recursive: true, force: true })
 	await mkdir(out, { recursive: true })
 	const { context, page } = await openProfile({ headless: !values.headed, viewport: SIZE, scale: 2 })
+	// Lottie animations the page loads, as JSON or a .lottie zip: the brand's own motion.
+	const animations = new Map<string, Promise<Buffer | null>>()
+	page.on('response', (response: { url(): string; headers(): Record<string, string>; body(): Promise<Buffer> }) => {
+		const address = response.url()
+		const json = /json/.test(response.headers()['content-type'] ?? '') || /\.json(\?|$)/.test(address)
+		if (animations.has(address) || !(json || /\.lottie(\?|$)/.test(address))) return
+		animations.set(address, response.body().catch(() => null))
+	})
 	try {
 		await page.goto(url, { waitUntil: 'networkidle', timeout: 45_000 }).catch(() => page.waitForLoadState('load'))
 		// A consent banner would sit on every screenshot.
@@ -2092,6 +2232,9 @@ async function site(url: string, ...rest: string[]) {
 			lines.push(`${file}  ${Math.round(box.height)} px tall${heading ? `  "${heading}"` : ''}`)
 		}
 
+		// After the scroll through every section, so animations that load on view are in.
+		lines.push(...(await saveLotties(animations, join(out, 'lottie'))))
+
 		console.log(
 			[
 				`${brand.title} (${brand.lang || 'no lang'})`,
@@ -2104,6 +2247,40 @@ async function site(url: string, ...rest: string[]) {
 	} finally {
 		await context.close()
 	}
+}
+
+type Lottie = { v: string; fr: number; ip: number; op: number; w: number; h: number; layers: unknown[] }
+const isLottie = (data: unknown): data is Lottie =>
+	typeof data === 'object' && data !== null && ['v', 'fr', 'ip', 'op', 'w', 'h'].every((key) => key in data) && Array.isArray((data as Lottie).layers)
+
+/**
+ * Saves the Lottie animations among the page's responses into `dir`, as JSON a composition plays
+ * with `data-lottie`; a .lottie file is unzipped to the animation inside. Returns a line per file.
+ */
+async function saveLotties(responses: Map<string, Promise<Buffer | null>>, dir: string) {
+	const lines: string[] = []
+	for (const [address, pending] of responses) {
+		const body = await pending
+		if (!body || lines.length >= 12) continue
+		let data: unknown = null
+		if (/\.lottie(\?|$)/.test(address)) {
+			// A dotLottie is a zip with the animation under animations/ (v1) or a/ (v2).
+			const zip = join(tmpdir(), `pv-${Bun.hash(address).toString(36)}.lottie`)
+			await writeFile(zip, body)
+			const inside = await $`unzip -Z1 ${zip}`.nothrow().quiet().text()
+			const entry = inside.split('\n').find((name) => /^(animations|a)\/[^/]+\.json$/.test(name))
+			if (entry) data = await $`unzip -p ${zip} ${entry}`.nothrow().quiet().json().catch(() => null)
+			await rm(zip, { force: true })
+		} else data = (() => { try { return JSON.parse(body.toString('utf8')) } catch { return null } })()
+		if (!isLottie(data)) continue
+		await mkdir(dir, { recursive: true })
+		const stem = basename(new URL(address).pathname).replace(/\.(json|lottie)$/, '').replace(/[^\w-]+/g, '-').slice(0, 40) || 'animation'
+		const file = `${String(lines.length + 1).padStart(2, '0')}-${stem}.json`
+		await writeFile(join(dir, file), JSON.stringify(data))
+		const seconds = round((data.op - data.ip) / data.fr)
+		lines.push(`lottie: lottie/${file}  ${data.w}x${data.h}, ${seconds}s at ${data.fr} fps (${address})`)
+	}
+	return lines
 }
 
 /**
@@ -2398,7 +2575,8 @@ async function agentgate(bin: string, args: string[], input?: string) {
 
 async function speakElevenLabs(text: string, path: string, key: string) {
 	const voice = process.env.VOICE ?? 'EXAVITQu4vr4xnSDxMaL' // Sarah, a premade voice every account has
-	const url = `https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`
+	// With timestamps, so captions follow the voice word by word.
+	const url = `https://api.elevenlabs.io/v1/text-to-speech/${voice}/with-timestamps?output_format=mp3_44100_128`
 	const body = {
 		text,
 		// v4 Turbo ignores speed; Multilingual v2 honours 0.7-1.2, so SPEED picks it.
@@ -2418,8 +2596,10 @@ async function speakElevenLabs(text: string, path: string, key: string) {
 	}
 	if (!response.ok) throw new Error(`ElevenLabs ${response.status}: ${await response.text()}`)
 
-	await Bun.write(path, await response.arrayBuffer())
-	return path
+	const { audio_base64, alignment, normalized_alignment } = await response.json()
+	await Bun.write(path, Buffer.from(audio_base64, 'base64'))
+	const timed = alignment ?? normalized_alignment
+	return { audio: path, words: timed ? wordsFromAlignment(timed) : undefined }
 }
 
 /** A local voice without a key: macOS `say`, or `espeak-ng` on Linux. Writes `<base>.aiff` or `.wav`. */
@@ -2766,7 +2946,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { beginFrameStart, buildStaticFrameSet, chooseCapture, chunkEncodeArgs, elevenLabsKey, frameWatchdog, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts }
+export { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, elevenLabsKey, estimateWords, frameWatchdog, frozenStretches, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,

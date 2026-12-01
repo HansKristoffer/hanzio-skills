@@ -81,6 +81,6 @@ bun $SKILL/video.ts review <video.mp4|part.html> [--port 4173] [--open]
 
 ## Delivering
 
-Tell the user the output path, length and size. Summarize what the critic found and what changed, the `check` numbers, and anything unverified (for example: "nobody listened to the mix; measured only"). Mention `<part>.preview.html` or the `review` website command if helpful for scrubbing and marking tweaks, and repeat when a concept film is unofficial.
+Tell the user the output path, length and size. For a narrated film, give the captions file beside it (`.vtt`, see `audio.md`). Summarize what the critic found and what changed, the `check` numbers, and anything unverified (for example: "nobody listened to the mix; measured only"). Mention `<part>.preview.html` or the `review` website command if helpful for scrubbing and marking tweaks, and repeat when a concept film is unofficial.
 
 For a pull request, attach the mp4 with `gh pr edit <PR> --attach <video.mp4>` (`gh` 2.99 or later). It appends a bare `https://github.com/user-attachments/assets/<id>` URL to the body; move that URL onto its own line where the body should show the video, because only that upload plays inline (a `<video>` tag or a link to an mp4 elsewhere shows no player). GitHub takes videos up to 10 MB, or 100 MB when the repository owner pays.
