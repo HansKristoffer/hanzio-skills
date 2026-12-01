@@ -746,20 +746,42 @@
 	.gate-blockers ul { margin: 0; padding-left: 16px; font-size: 12.5px; color: var(--fg-muted); display: grid; gap: 3px; }
 
 	/* About / In brief card */
-	.brief-body { padding: 15px 16px; display: flex; flex-direction: column; gap: 14px; }
+	.brief-body { padding: 15px 16px; display: flex; flex-direction: column; gap: 12px; }
 	.brief-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 4px 14px; }
 	.brief-lbl { font-size: 12.5px; font-weight: 500; color: var(--fg-subtle); padding-top: 2px; }
 	.brief-txt { font-size: 14px; line-height: 1.55; color: var(--fg); white-space: pre-line; overflow-wrap: anywhere; }
+	.brief-list { margin: 0; padding-left: 16px; font-size: 13px; line-height: 1.5; color: var(--fg-muted); display: grid; gap: 3px; }
+	.brief-list li { min-width: 0; overflow-wrap: anywhere; }
 	.clamp { max-height: 140px; overflow: hidden; }
 	.clamp.cut { -webkit-mask-image: linear-gradient(#000 calc(100% - 44px), transparent); mask-image: linear-gradient(#000 calc(100% - 44px), transparent); }
 	@container (max-width: 560px) { .brief-row { grid-template-columns: minmax(0, 1fr); } }
 
 	/* Heads up & Live activity */
-	.headsup { padding: 14px 16px; border: 1px solid var(--warn-line); background: color-mix(in oklab, var(--warn-soft) 55%, var(--panel)); }
-	.headsup h3 { font-size: 13px; font-weight: 600; color: var(--warn); display: flex; align-items: center; gap: 6px; }
-	.headsup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 18px; margin-top: 10px; }
-	.headsup-col h4 { font-size: 12px; font-weight: 600; color: var(--fg-muted); margin-bottom: 4px; }
-	.headsup-col ul { margin: 0; padding-left: 16px; font-size: 12.5px; color: var(--fg); display: grid; gap: 2px; }
+	.headsup { border: 1px solid var(--warn-line); background: color-mix(in oklab, var(--warn-soft) 48%, var(--panel)); overflow: hidden; }
+	.headsup-head {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+		padding: 11px 16px; border-bottom: 1px solid color-mix(in oklab, var(--warn-line) 65%, transparent);
+	}
+	.headsup-head h3 { font-size: 13px; font-weight: 600; color: var(--warn); display: flex; align-items: center; gap: 6px; }
+	.headsup-rows { display: flex; flex-direction: column; }
+	.headsup-row {
+		display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 4px 16px;
+		padding: 10px 16px; border-top: 1px solid color-mix(in oklab, var(--warn-line) 42%, transparent);
+	}
+	.headsup-row:first-child { border-top: 0; }
+	.headsup-lbl { font-size: 12px; font-weight: 600; color: var(--fg-muted); padding-top: 1px; }
+	.headsup-body { min-width: 0; overflow-wrap: anywhere; }
+	.headsup-body ul { margin: 0; padding-left: 16px; font-size: 13px; line-height: 1.5; color: var(--fg); display: grid; gap: 4px; }
+	.headsup-body li { min-width: 0; overflow-wrap: anywhere; }
+	.headsup-body code { padding: 0 4px; border-radius: 4px; border: 1px solid var(--border); background: var(--panel); font: 11.5px/1.35 var(--mono); overflow-wrap: anywhere; }
+	.headsup-more { margin-top: 6px; font-size: 12.5px; color: var(--fg-muted); }
+	.headsup-more > summary { cursor: pointer; font-weight: 500; color: var(--warn); }
+	.headsup-more ul { margin-top: 5px; }
+	@container (max-width: 600px) { .headsup-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+
+	.proof-none { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 11px 16px; font-size: 13px; color: var(--fg-muted); }
+	.proof-none strong { font-size: 12.5px; font-weight: 600; color: var(--fg-subtle); flex: none; }
+	.proof-none span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 
 	.live-feed { padding: 14px 16px; }
 	.live-feed-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-size: 13px; }
@@ -866,8 +888,21 @@
 	.sev-bar { height: 10px; border-radius: 4px; background: var(--chart-empty); display: flex; overflow: hidden; }
 	.finding-item { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; }
 	.finding-item:last-child { border-bottom: 0; }
-	.finding-code { padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--fg-muted); }
-	.finding-path { font: 500 11.5px/1.3 var(--mono); color: var(--fg-subtle); margin-bottom: 4px; }
+	.finding-code { padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--fg-muted); overflow-wrap: anywhere; }
+	.finding-path { font: 500 11.5px/1.3 var(--mono); color: var(--fg-subtle); margin-bottom: 4px; overflow-wrap: anywhere; }
+	.finding-fold { border-bottom: 1px solid var(--border); }
+	.finding-fold:last-child { border-bottom: 0; }
+	.finding-fold > summary {
+		display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+		padding: 11px 16px; cursor: pointer; list-style: none; font-size: 13px;
+		transition: background-color .13s var(--ease);
+	}
+	.finding-fold > summary::-webkit-details-marker { display: none; }
+	.finding-fold > summary:hover { background: var(--hover); }
+	.finding-fold > summary .finding-title { font-weight: 500; color: var(--fg); min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
+	.finding-fold > summary .finding-chev { color: var(--fg-subtle); transition: transform .15s var(--ease); }
+	.finding-fold[open] > summary .finding-chev { transform: rotate(90deg); }
+	.finding-fold-body { padding: 0 16px 13px 37px; display: flex; flex-direction: column; gap: 7px; }
 
 	/* Steer / message box */
 	.steer { padding: 12px 14px; }
@@ -1049,6 +1084,7 @@
 	}
 	.in-row:last-child { border-bottom: 0; }
 	.in-row:hover { background: color-mix(in oklab, var(--hover) 55%, transparent); }
+	.in-row.stack-child { padding-left: 34px; box-shadow: inset 3px 0 0 color-mix(in oklab, var(--accent) 42%, transparent); }
 	.in-row input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 	.in-ref { display: inline-flex; align-items: center; gap: 5px; font: 500 12px/1 var(--mono); color: var(--fg-subtle); white-space: nowrap; }
 	.in-title { font-size: 13.5px; font-weight: 500; color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
@@ -1318,7 +1354,7 @@ const boardFilter = { quick: '', stage: '', sort: 'priority', query: '' }
 const doneFilter = { outcome: '', sort: 'recent', query: '' }
 let newMode = 'issue'
 // A pasted PR is reviewed unless the user opened it: most PRs pasted here are someone else's to review.
-const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '', review: true }
+const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '', review: true, stack: true }
 
 // ---- DOM & formatting helpers ----
 
@@ -2923,25 +2959,35 @@ function mergeGateBox(data, status, pending, activeRun) {
 	}
 
 	const rows = []
+	const openPlan = openDecs.some((d) => d.kind === 'plan')
+	const openQuestions = openDecs.filter((d) => d.kind === 'question').length
+	const openDecText = openPlan && openQuestions
+		? `${count(openQuestions, 'choice')} + plan approval`
+		: openPlan
+			? 'Plan approval waiting'
+			: `${openDecs.length} waiting on you`
 	// 1. Decisions gate
 	rows.push({
 		state: openDecs.length ? (openDecs.some((d) => !d.provisional) ? 'warn' : 'live') : 'ok',
 		label: 'Decisions',
-		val: openDecs.length ? `${count(openDecs.length, 'open')} waiting on you` : (data.decisions.length ? `${data.decisions.length} settled` : 'None open'),
+		val: openDecs.length ? openDecText : (data.decisions.length ? `${data.decisions.length} settled` : 'None open'),
 		req: true
 	})
-	// 2. Internal review gate
-	if (reviews.length || prFindings.length) {
-		const repro = reviews.findLast((r) => r.reproductionOnHead !== 'none')?.reproductionOnHead
-		const st = openImportant.length || repro === 'fails' ? 'bad' : openFindings.length ? 'warn' : 'ok'
-		const detail = [
-			`${count(reviews.length, 'round')}`,
-			prFindings.length ? `${openFindings.length} of ${prFindings.length} open` : 'clean',
-			repro === 'passes' ? 'repro passes' : repro === 'fails' ? 'repro fails' : null
-		].filter(Boolean).join(' · ')
-		rows.push({ state: st, label: 'Internal review', val: detail, req: true })
-	} else {
-		rows.push({ state: i.stage === 'review' && activeRun ? 'live' : 'muted', label: 'Internal review', val: i.stage === 'review' && activeRun ? 'Reviewing now' : 'Not run yet', req: true })
+	// 2. Internal review gate (only relevant once a PR or PR review exists)
+	const hasPrReviewPhase = !!(pr || reviews.length || prFindings.length || (i.stage === 'review' && activeRun && activeRun.subject !== 'plan'))
+	if (hasPrReviewPhase) {
+		if (reviews.length || prFindings.length) {
+			const repro = reviews.findLast((r) => r.reproductionOnHead !== 'none')?.reproductionOnHead
+			const st = openImportant.length || repro === 'fails' ? 'bad' : openFindings.length ? 'warn' : 'ok'
+			const detail = [
+				`${count(reviews.length, 'round')}`,
+				prFindings.length ? `${openFindings.length} of ${prFindings.length} open` : 'clean',
+				repro === 'passes' ? 'repro passes' : repro === 'fails' ? 'repro fails' : null
+			].filter(Boolean).join(' · ')
+			rows.push({ state: st, label: 'Internal review', val: detail, req: true })
+		} else {
+			rows.push({ state: i.stage === 'review' && activeRun ? 'live' : 'muted', label: 'Internal review', val: i.stage === 'review' && activeRun ? 'Reviewing now' : 'Not run yet', req: true })
+		}
 	}
 	// 3. GitHub checks
 	if (pr) {
@@ -2993,7 +3039,7 @@ function mergeGateBox(data, status, pending, activeRun) {
 			h('div', {},
 				h('h2', { class: headTone }, headTitle),
 				h('div', { class: 'gate-box-detail' }, headDetail),
-				h('div', { class: 'gate-box-sum' }, `${passedReq} of ${reqRows.length} checks clear`)
+				pr ? h('div', { class: 'gate-box-sum' }, `${passedReq} of ${reqRows.length} checks clear`) : null
 			),
 			primaryAction
 		),
@@ -3090,10 +3136,16 @@ function iterationsCard(data, compact = false) {
 	)
 }
 
-/** Relay-style Findings card with severity bar filter + structured cards. */
-function findingsCard(issueId, findings, compact = false) {
+function findingHeadline(f) {
+	if (f.title) return f.title
+	const first = String(f.text || '').split(/(?<=[.!?])\s+|\n/)[0] || ''
+	return first.length > 110 ? `${first.slice(0, 107)}…` : first
+}
+
+/** Relay-style Findings card: compact collapsible rows on Overview, full filterable list on Reviews. */
+function findingsCard(issueId, findings, compact = false, { expandImportant = false } = {}) {
 	if (!findings.length) return null
-	const activeSev = findingSevFilter.get(issueId) || ''
+	const activeSev = compact ? '' : (findingSevFilter.get(issueId) || '')
 	const sevs = [
 		{ key: 'important', label: 'Important', color: 'var(--bad)' },
 		{ key: 'nit', label: 'Nit', color: 'var(--warn-dot)' },
@@ -3106,13 +3158,50 @@ function findingsCard(issueId, findings, compact = false) {
 		.slice()
 		.sort((a, b) => Number(isOpenFinding(b)) - Number(isOpenFinding(a)) || order[a.severity] - order[b.severity])
 	const openCnt = findings.filter(isOpenFinding).length
+	const impOpen = findings.filter((f) => f.severity === 'important' && isOpenFinding(f)).length
+	const nitOpen = findings.filter((f) => f.severity === 'nit' && isOpenFinding(f)).length
+
+	if (compact) {
+		const shown = filtered.slice(0, 6)
+		return h('section', { class: 'card', 'aria-label': 'Open review findings' },
+			h('div', { class: 'card-head' },
+				h('h2', {},
+					'Open findings',
+					impOpen ? chip(`${impOpen} important`, 'bad') : null,
+					nitOpen ? chip(count(nitOpen, 'nit'), 'warn') : null
+				),
+				h('a', { class: 'sec-link', style: 'font-size:12px', href: issueHref({ id: issueId }, 'reviews') }, 'Reviews tab', icon('arrowR', 'sm'))
+			),
+			...shown.map((f) => {
+				const key = `ov-finding:${f.id}`
+				const startOpen = opened.has(key) || (expandImportant && f.severity === 'important')
+				const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : (f.subject === 'plan' ? 'plan' : null)
+				return h('details', {
+					class: 'finding-fold',
+					open: startOpen,
+					ontoggle: (e) => (e.target.open ? opened.add(key) : opened.delete(key))
+				},
+					h('summary', {},
+						h('span', { class: 'finding-chev' }, icon('chevR', 'sm')),
+						chip(f.severity, f.severity === 'important' ? 'bad' : f.severity === 'nit' ? 'warn' : ''),
+						h('span', { class: 'finding-title' }, findingHeadline(f)),
+						loc ? h('span', { class: 'mono subtle', style: 'font-size:11.5px' }, loc) : null
+					),
+					h('div', { class: 'finding-fold-body' },
+						h('div', { class: 'finding-code' }, f.file ? h('div', { class: 'finding-path' }, `${f.file}${f.line ? `:${f.line}` : ''}`) : null, f.text),
+						f.outcomeNote ? h('div', { class: 'muted', style: 'font-size:12.5px' }, `Outcome: ${f.outcomeNote}`) : null
+					)
+				)
+			})
+		)
+	}
 
 	return h('section', { class: 'card', 'aria-label': 'Internal review findings' },
 		h('div', { class: 'card-head' },
 			h('h2', {}, 'Findings', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, `${openCnt} open of ${findings.length}`)),
 			activeSev ? h('button', { type: 'button', class: 'btn xs', onclick: () => { findingSevFilter.delete(issueId); draw() } }, `Showing ${activeSev} · Clear`) : null
 		),
-		findings.length > 1 ? h('div', { class: 'sev-chart' },
+		findings.length >= 4 ? h('div', { class: 'sev-chart' },
 			...sevs.map((s) => {
 				const mine = findings.filter((f) => f.severity === s.key)
 				if (!mine.length) return null
@@ -3133,7 +3222,7 @@ function findingsCard(issueId, findings, compact = false) {
 				)
 			}).filter(Boolean)
 		) : null,
-		...(compact ? filtered.slice(0, 6) : filtered).map((f) => h('div', { class: 'finding-item' },
+		...filtered.map((f) => h('div', { class: 'finding-item' },
 			h('div', { class: 'row', style: 'gap:6px' },
 				chip(f.severity, f.severity === 'important' ? 'bad' : f.severity === 'nit' ? 'warn' : ''),
 				chip(f.outcome || 'open', f.outcome === 'fixed' ? 'ok' : f.outcome === 'upheld' ? 'bad' : ''),
@@ -3187,43 +3276,75 @@ function githubItemsCard(items) {
 
 const REACH = { local: 'reaches one place', module: 'reaches one module', app: 'reaches the whole app', data: 'reaches stored data' }
 
-function briefCard(data) {
+function briefCard(data, { hasOpenPlan = false } = {}) {
 	const b = data.brief || {}
 	const risk = data.reviewRisk
-	const row = (label, ...body) => h('div', { class: 'brief-row' }, h('div', { class: 'brief-lbl' }, label), h('div', {}, ...body))
+	const left = [...(b.leftOut || []), ...(b.later || []).map((s) => `${s.title} (deferred slice)`)]
+	const row = (label, ...body) => h('div', { class: 'brief-row' }, h('div', { class: 'brief-lbl' }, label), h('div', { style: 'min-width:0' }, ...body))
 	const text = (w) => h('p', { class: 'brief-txt' }, w)
+	const leftNode = (items) => {
+		const head = items.slice(0, 3)
+		const rest = items.slice(3)
+		return h('div', {},
+			h('ul', { class: 'brief-list' }, ...head.map((r) => h('li', {}, mdInline(r)))),
+			rest.length ? fold(`left:${data.issue.id}`, `Show ${rest.length} more`, h('ul', { class: 'brief-list', style: 'margin-top:4px' }, ...rest.map((r) => h('li', {}, mdInline(r))))) : null
+		)
+	}
 	return h('section', { class: 'card', 'aria-label': 'What this issue does' },
 		h('div', { class: 'card-head' },
 			h('h2', {}, 'What this issue does'),
 			h('div', { class: 'row', style: 'gap:6px' },
 				risk ? chip(`${risk.door} door`, risk.door === 'one-way' ? 'warn' : '') : null,
 				risk ? chip(REACH[risk.reach], risk.reach === 'data' || risk.reach === 'app' ? 'warn' : '') : null,
-				b.plan ? h('button', { type: 'button', class: 'btn xs', onclick: () => openPlanSheet(`Plan: ${data.issue.title}`, b.plan) }, icon('doc', 'sm'), 'Full plan') : null
+				b.plan && !hasOpenPlan ? h('button', { type: 'button', class: 'btn xs', onclick: () => openPlanSheet(`Plan: ${data.issue.title}`, b.plan) }, icon('doc', 'sm'), 'Full plan') : null
 			)
 		),
 		h('div', { class: 'brief-body' },
 			row('Asked', b.asked ? text(b.asked) : data.body ? h('div', { class: 'md clamp' }, md(data.body)) : h('p', { class: 'brief-txt muted' }, '(no description)')),
 			b.built ? row('Built', text(b.built)) : b.planned ? row('Planned', text(b.planned)) : null,
-			!b.built && b.outline?.length ? row('Outline', h('ul', { class: 'outline', style: 'margin-top:0' }, ...b.outline.map((pt) => h('li', {}, mdInline(pt))))) : null
+			!b.built && !hasOpenPlan && b.outline?.length ? row('Outline', h('ul', { class: 'outline', style: 'margin-top:0' }, ...b.outline.map((pt) => h('li', {}, mdInline(pt))))) : null,
+			left.length ? row('Left out', leftNode(left)) : null
 		)
 	)
 }
 
-function headsupCard(brief, risk) {
+function headsupCard(brief, risk, issueId = '') {
 	const low = (brief?.decisions || []).filter((d) => d.confidence === 'low').map((d) => d.decision)
-	const left = [...(brief?.leftOut || []), ...(brief?.later || []).map((s) => `${s.title} (deferred slice)`)]
-	const cols = [
+	// Only real caveats and review hotspots belong in the warning card; deferred/left-out scope sits quietly in Brief.
+	const groups = [
 		['Changed beyond ask', risk?.unrelated],
-		['Where to look first', risk?.focus],
-		['Not checked', brief?.notChecked],
 		['Low-confidence choices', low],
-		['Left out', left.length ? left : null]
+		['Not checked', brief?.notChecked],
+		['Where to look first', risk?.focus]
 	].filter(([, rows]) => rows && rows.length)
-	if (!cols.length) return null
+	if (!groups.length) return null
+	const total = groups.reduce((n, [, rows]) => n + rows.length, 0)
+	const renderList = (title, rows) => {
+		const head = rows.slice(0, 3)
+		const rest = rows.slice(3)
+		const key = `headsup:${issueId}:${title}`
+		return h('div', { class: 'headsup-body' },
+			h('ul', {}, ...head.map((r) => h('li', {}, mdInline(r)))),
+			rest.length ? h('details', {
+				class: 'headsup-more',
+				open: opened.has(key),
+				ontoggle: (e) => (e.target.open ? opened.add(key) : opened.delete(key))
+			},
+				h('summary', {}, `Show ${rest.length} more`),
+				h('ul', {}, ...rest.map((r) => h('li', {}, mdInline(r))))
+			) : null
+		)
+	}
 	return h('section', { class: 'card headsup', 'aria-label': 'Heads up' },
-		h('h3', {}, icon('alert', 'sm'), 'Heads up & caveats'),
-		h('div', { class: 'headsup-grid' }, ...cols.map(([title, rows]) =>
-			h('div', { class: 'headsup-col' }, h('h4', {}, title), h('ul', {}, ...rows.map((r) => h('li', {}, r))))
+		h('div', { class: 'headsup-head' },
+			h('h3', {}, icon('alert', 'sm'), 'Heads up & caveats'),
+			h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, count(total, 'note'))
+		),
+		h('div', { class: 'headsup-rows' }, ...groups.map(([title, rows]) =>
+			h('div', { class: 'headsup-row' },
+				h('div', { class: 'headsup-lbl' }, title),
+				renderList(title, rows)
+			)
 		))
 	)
 }
@@ -3286,6 +3407,7 @@ function roundChip(r) {
  * which reads the pending round now instead of at the service's next 10-minute read. */
 function reviewView(data, status) {
 	const i = data.issue
+	const stack = Array.isArray(data.stack) && data.stack.length > 1 ? data.stack : null
 	const rounds = (data.reviews || []).slice().reverse()
 	const error = h('div', { class: 'error' })
 	const btn = h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub')
@@ -3301,6 +3423,47 @@ function reviewView(data, status) {
 		} catch (e) { error.textContent = e.message }
 		btn.disabled = false
 	}
+
+	if (stack) {
+		const latestByPr = new Map()
+		for (const r of data.reviews || []) {
+			const key = (r.prUrl || '').toLowerCase()
+			if (!key) continue
+			const prev = latestByPr.get(key)
+			if (!prev || r.round >= prev.round) latestByPr.set(key, r)
+		}
+		const hasPending = stack.some((s) => latestByPr.get(s.url.toLowerCase())?.state === 'pending')
+		return h('section', { class: 'card review-view', 'aria-label': 'Stack review' },
+			h('div', { class: 'card-head' },
+				h('h2', {}, 'Stack review', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, `${stack.length} PRs`)),
+				h('div', { class: 'row', style: 'gap:6px' },
+					out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
+					i.state === 'open' && hasPending ? btn : null
+				)
+			),
+			h('div', {}, ...stack.map((s, idx) => {
+				const r = latestByPr.get(s.url.toLowerCase()) || null
+				const stChip = s.state !== 'open'
+					? chip(cap(s.state), s.state === 'merged' ? 'ok' : '')
+					: r
+						? roundChip(r)
+						: chip(status?.running ? 'Queued' : 'Not reviewed')
+				return h('div', { class: 'rv-round' },
+					h('span', { class: 'rv-n mono' }, `${idx + 1}/${stack.length}`),
+					out(s.url, `#${s.number}`, 'pr', 'alink'),
+					stChip,
+					h('span', { style: 'min-width:0;flex:1 1 200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', title: s.title }, s.title),
+					r ? h('span', { class: 'subtle' }, `R${r.round} · ${RECOMMEND_NAMES[r.recommend]} · ${r.blocking} blocking · ${count(r.comments, 'comment')}`) : null,
+					h('div', { class: 'row', style: 'gap:10px;margin-left:auto' },
+						out(`${s.url}/files`, 'Files', 'out', 'alink'),
+						r?.reviewUrl ? out(r.reviewUrl, 'Review', 'out', 'alink') : null
+					)
+				)
+			})),
+			error
+		)
+	}
+
 	return h('section', { class: 'card review-view', 'aria-label': 'Review rounds' },
 		h('div', { class: 'card-head' },
 			h('h2', {}, 'Review rounds', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, rounds.length)),
@@ -3427,6 +3590,12 @@ function openViewer(items, at) {
 
 function galleryCard(shots, why) {
 	if (!shots.length && !why) return null
+	if (!shots.length) {
+		return h('section', { class: 'card proof-none', 'aria-label': 'Visual proof' },
+			h('strong', {}, 'Visual proof'),
+			h('span', {}, why)
+		)
+	}
 	const rank = { before: 0, after: 1 }
 	const titles = [...new Set(shots.map((s) => s.title))]
 	const ordered = titles.flatMap((t) => shots.filter((s) => s.title === t).sort((a, b) => (rank[a.label] ?? 2) - (rank[b.label] ?? 2)))
@@ -3440,15 +3609,13 @@ function galleryCard(shots, why) {
 		)
 	}
 	return h('section', { class: 'card' },
-		h('div', { class: 'card-head' }, h('h2', {}, 'Visual proof', shots.length ? h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, count(shots.length, 'capture')) : null)),
-		!shots.length
-			? h('div', { style: 'padding:16px' }, h('p', { class: 'tryit' }, why))
-			: h('div', { class: 'shots' }, ...titles.map((title) => {
-				const mine = ordered.filter((s) => s.title === title)
-				const notes = [...new Set(mine.map((s) => s.note).filter(Boolean))]
-				const pair = mine.length === 2 && mine[0].label === 'before' && mine[1].label === 'after'
-				return h('div', {}, h('h3', {}, title), notes.length ? h('p', {}, notes.join(' ')) : null, h('div', { class: `shot-row${pair ? ' pair' : ''}` }, ...mine.map(tile)))
-			}))
+		h('div', { class: 'card-head' }, h('h2', {}, 'Visual proof', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, count(shots.length, 'capture')))),
+		h('div', { class: 'shots' }, ...titles.map((title) => {
+			const mine = ordered.filter((s) => s.title === title)
+			const notes = [...new Set(mine.map((s) => s.note).filter(Boolean))]
+			const pair = mine.length === 2 && mine[0].label === 'before' && mine[1].label === 'after'
+			return h('div', {}, h('h3', {}, title), notes.length ? h('p', {}, notes.join(' ')) : null, h('div', { class: `shot-row${pair ? ' pair' : ''}` }, ...mine.map(tile)))
+		}))
 	)
 }
 
@@ -3692,9 +3859,11 @@ function renderIssueData(data, tab = 'overview') {
 	else probes.delete(id)
 
 	const reviewCount = findings.length + items.length
-	const openFindings = findings.filter(isOpenFinding)
+	const openFindings = findings.filter((f) => isOpenFinding(f) && f.severity !== 'pre-existing')
 	const openReviewCount = openFindings.length + items.filter((x) => x.needsAction).length
+	const hasOpenPlan = pending.some((d) => isOpenDec(d) && d.kind === 'plan')
 	const hasOpenMerge = pending.some((d) => isOpenDec(d) && d.kind === 'merge')
+	const hasOpenBlocked = pending.some((d) => isOpenDec(d) && d.kind === 'blocked')
 	const hasTryIt = (i.state === 'open' && (brief.built || brief.tryIt || data.preview)) || data.preview?.state === 'up'
 
 	// A review issue reviews someone else's PR: it has no stages, findings or merge gate of its own.
@@ -3732,20 +3901,22 @@ function renderIssueData(data, tab = 'overview') {
 			const decisionBlocks = pending.length ? decisionWorkbench(data, pending, brief) : []
 			const visualBlocks = [
 				(shots.length || brief.media) ? galleryCard(shots, brief.media) : null,
-				measuredCard(brief.measured, data.pr?.head),
-				hasOpenMerge ? headsupCard(brief, data.reviewRisk) : null
+				measuredCard(brief.measured, data.pr?.head)
 			].filter(Boolean)
+			const headsupBlock = headsupCard(brief, data.reviewRisk, i.id)
+			const contextBlock = data.report
+				? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report))))
+				: briefCard(data, { hasOpenPlan })
+			const findingsBlock = openFindings.length
+				? findingsCard(i.id, openFindings, true, { expandImportant: hasOpenMerge || hasOpenBlocked })
+				: null
 
 			tabBody = h('div', { class: 'trail-grid page-enter', id: 'issue-tab-body' },
 				h('div', { class: 'trail-main' },
-					...(hasOpenMerge ? [...visualBlocks, ...decisionBlocks] : [...decisionBlocks]),
-					data.report
-						? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report))))
-						: briefCard(data),
-					status.running && activeRun && !pending.length ? liveActivityCard(activeRun, data.events) : null,
-					!hasOpenMerge ? visualBlocks : null,
-					!hasOpenMerge ? headsupCard(brief, data.reviewRisk) : null,
-					openFindings.length ? findingsCard(i.id, openFindings, true) : null,
+					contextBlock,
+					...(hasOpenMerge
+						? [...visualBlocks, headsupBlock, ...decisionBlocks, findingsBlock]
+						: [...decisionBlocks, status.running && activeRun && !pending.length ? liveActivityCard(activeRun, data.events) : null, ...visualBlocks, headsupBlock, findingsBlock]),
 					i.state === 'open' && !i.threadGone ? steerCard(i) : null
 				),
 				h('aside', { class: 'trail-side' },
@@ -4049,6 +4220,34 @@ async function startReview(project, item, again) {
 	intake.starting.delete(item.url); intake.ver++; drawIntake()
 }
 
+async function startReviewStack(project, stackItems) {
+	const root = stackItems[0]
+	if (!root) return
+	for (const it of stackItems) { intake.starting.add(it.url); intake.notes.delete(it.url) }
+	intake.ver++; drawIntake()
+	try {
+		const res = await api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: root.url, stack: true })
+		if (res.duplicateOf) {
+			if (res.duplicateOf.id) for (const it of stackItems) it.issue = { id: res.duplicateOf.id, state: 'open' }
+			else intake.notes.set(root.url, { text: 'A thread for this stack is starting now' })
+		} else if (res.closed) {
+			const last = res.closed[res.closed.length - 1]
+			root.issue = { id: last.id, state: 'closed' }
+		} else {
+			const startedUrls = new Set((res.prs || [{ url: root.url }]).map((p) => p.url.toLowerCase()))
+			for (const it of stackItems) {
+				if (startedUrls.has(it.url.toLowerCase())) it.issue = { id: res.issue, state: 'open' }
+			}
+			toast(res.prs?.length > 1 ? `Started stack review (${res.prs.length} PRs in 1 thread)` : `Started the review of ${root.ref}`)
+			refreshBoard()
+		}
+	} catch (e) {
+		intake.notes.set(root.url, { text: e.message, bad: true })
+	}
+	for (const it of stackItems) intake.starting.delete(it.url)
+	intake.ver++; drawIntake()
+}
+
 async function skipReview(project, item, skip) {
 	try {
 		await api('POST', '/api/intake/reviews/skip', { repo: project.repo, pr: item.number, skip })
@@ -4283,22 +4482,41 @@ const AUTO_LABELS = { off: 'Off', direct: 'Requests to me', all: 'Requests to me
 function reviewRow(project, item) {
 	const f = item.issue
 	const note = intake.notes.get(item.url)
+	const st = item.stack
+	const stackUnstarted = st && !st.parent
+		? project.items.filter((x) => x.stack?.root === st.root && !x.issue)
+		: []
+	const stackStarting = stackUnstarted.some((x) => intake.starting.has(x.url))
 	let act
 	if (intake.starting.has(item.url)) act = h('button', { type: 'button', class: 'btn sm primary', disabled: true }, 'Starting...')
-	else if (f && f.state === 'open') act = [chip('In factory', 'ok'), h('a', { class: 'btn sm', href: issueHref(f) }, 'Open')]
+	else if (f && f.state === 'open') act = [
+		stackUnstarted.length > 1 ? h('button', { type: 'button', class: 'btn sm', disabled: stackStarting, onclick: () => startReviewStack(project, stackUnstarted) }, icon('play', 'sm'), `Start rest (${stackUnstarted.length})`) : null,
+		chip('In factory', 'ok'),
+		h('a', { class: 'btn sm', href: issueHref(f) }, 'Open')
+	]
 	else if (f) act = [chip('Reviewed before'), h('a', { class: 'btn quiet sm', href: issueHref(f) }, 'Record'), h('button', { type: 'button', class: 'btn sm', onclick: () => startReview(project, item, true) }, 'Start again')]
 	else act = [
 		h('button', { type: 'button', class: 'btn quiet sm', title: item.skipped ? 'Auto-start may take it again' : 'Auto-start leaves it until a new review request', onclick: () => skipReview(project, item, !item.skipped) }, item.skipped ? 'Unskip' : 'Skip'),
-		h('button', { type: 'button', class: 'btn primary sm', onclick: () => startReview(project, item) }, icon('play', 'sm'), 'Start')
+		stackUnstarted.length > 1
+			? [
+				h('button', { type: 'button', class: 'btn sm', onclick: () => startReview(project, item) }, `Start #${item.number}`),
+				h('button', { type: 'button', class: 'btn primary sm', disabled: stackStarting, onclick: () => startReviewStack(project, stackUnstarted) }, icon('play', 'sm'), `Start stack (${stackUnstarted.length})`)
+			]
+			: h('button', { type: 'button', class: 'btn primary sm', onclick: () => startReview(project, item) }, icon('play', 'sm'), 'Start')
 	]
 
+	const stackChip = st
+		? (st.parent ? chip(`Stack ${st.index}/${st.total} · on #${st.parent}`) : chip(`Stack ${st.index}/${st.total}`, 'accent'))
+		: null
+
 	// The title is the PR author's text: it goes in as text, never as HTML.
-	return h('div', { class: 'in-row', 'data-list-row': '' },
+	return h('div', { class: `in-row${st?.parent ? ' stack-child' : ''}`, 'data-list-row': '' },
 		h('span', {}),
 		h('div', { class: 'in-ref', title: 'GitHub pull request' }, icon('github', 'sm'), h('span', {}, `#${item.number}`)),
 		h('div', { class: 'in-main' },
 			isUrl(item.url) ? h('a', { class: 'in-title', href: item.url, target: '_blank', rel: 'noreferrer', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
 			h('div', { class: 'in-meta' },
+				stackChip,
 				item.via === 'direct' ? chip('Asks you', 'warn') : chip(`Asks ${item.via.slice('team:'.length)}`),
 				h('span', {}, `@${item.author}`),
 				item.skipped ? chip('Skipped') : null
@@ -4944,15 +5162,26 @@ async function buildNewIssueForm(onDone) {
 		const start = async (e) => {
 			e.target.disabled = true; error.textContent = ''
 			try {
-				const payload = { repo: repo.value, title: title.value.trim() || undefined, body: body.value, source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined, pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined, merge: reviewing ? undefined : (merge.value || undefined), review: reviewing || undefined }
+				const payload = {
+					repo: repo.value,
+					title: title.value.trim() || undefined,
+					body: body.value,
+					source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined,
+					pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined,
+					merge: reviewing ? undefined : (merge.value || undefined),
+					review: reviewing || undefined,
+					stack: reviewing && newDraft.stack ? true : undefined
+				}
 				const res = await api('POST', '/api/threads', payload)
-				if (res.duplicateOf) error.textContent = `Already open: ${res.duplicateOf.title}`
-				else if (res.closed) error.textContent = 'The factory already closed this item. Start it from a thread with --again.'
+				if (res.duplicateOf && !res.issue) error.textContent = `Already open: ${res.duplicateOf.title}`
+				else if (res.closed && !res.issue) error.textContent = 'The factory already closed this item. Start it from a thread with --again.'
 				else {
-					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '', review: true })
+					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '', review: true, stack: true })
 					fetchNote = ''
 					onDone && onDone()
-					toast('Started factory issue')
+					const stackCount = Array.isArray(res.prs) ? res.prs.length : 0
+					toast(stackCount > 1 ? `Started stack review (${stackCount} PRs in 1 thread)` : 'Started factory issue')
+					refreshBoard()
 					location.hash = `#/issue/${encodeURIComponent(res.issue)}`
 				}
 			} catch (err) { error.textContent = err.message }
@@ -4978,7 +5207,13 @@ async function buildNewIssueForm(onDone) {
 								onclick: () => { newDraft.review = review; rebuild() }
 							}, label))
 						),
-						h('span', { class: 'fhint' }, reviewing ? 'Saves a pending review for you to submit; never pushes or merges' : 'Builds on the PR and pushes to its branch')
+						h('span', { class: 'fhint' }, reviewing ? 'Saves a pending review for you to submit; never pushes or merges' : 'Builds on the PR and pushes to its branch'),
+						reviewing
+							? h('label', { class: 'wb-auto', style: 'margin-top:8px' },
+								h('input', { type: 'checkbox', checked: !!newDraft.stack, onchange: (e) => { newDraft.stack = e.target.checked } }),
+								'Review the whole stack if this PR is part of one'
+							)
+							: null
 					)
 					: null,
 				h('div', { class: 'fields' }, field('Repository', repo), reviewing ? null : field('Who merges', merge)),

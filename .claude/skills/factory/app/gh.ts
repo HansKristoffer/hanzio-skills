@@ -213,6 +213,10 @@ export type ReviewRequestHit = {
 	isDraft: boolean
 	/** headRefOid */
 	head: string
+	/** Base branch name (e.g. `main` or a parent PR's branch for a stacked PR). */
+	baseRef?: string
+	/** Head branch name of this PR. */
+	headRef?: string
 	author: string
 	/** Who is asked right now */
 	requested: Reviewer[]
@@ -221,10 +225,10 @@ export type ReviewRequestHit = {
 const REVIEWER = 'requestedReviewer { ... on User { login } ... on Team { slug } }'
 const REQUESTS = `reviewRequests(first: 20) { nodes { ${REVIEWER} } }`
 const SEARCH = `query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on PullRequest {
-  number title url createdAt updatedAt isDraft headRefOid author { login } ${REQUESTS}
+  number title url createdAt updatedAt isDraft headRefOid baseRefName headRefName author { login } ${REQUESTS}
 } } } }`
 const STATE = `query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
-  state headRefOid ${REQUESTS}
+  state headRefOid baseRefName ${REQUESTS}
   timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt ${REVIEWER} } } }
 } } }`
 
@@ -257,6 +261,8 @@ async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequest
 		updatedAt: node.updatedAt,
 		isDraft: node.isDraft,
 		head: node.headRefOid,
+		...(node.baseRefName && { baseRef: String(node.baseRefName) }),
+		...(node.headRefName && { headRef: String(node.headRefName) }),
 		// A deleted author comes back as null; GitHub shows it as ghost.
 		author: node.author?.login ?? 'ghost',
 		requested: reviewers(node.reviewRequests.nodes)
@@ -301,6 +307,7 @@ export async function reviewById(pr: string, reviewId: number): Promise<ReviewBy
 export type ReviewState = {
 	state: 'OPEN' | 'CLOSED' | 'MERGED'
 	head: string
+	baseRef?: string
 	requested: Reviewer[]
 	/** Every time a review was asked for, of the last 30, oldest first */
 	requests: { at: string; reviewer: Reviewer }[]
@@ -312,9 +319,80 @@ export async function reviewState(pr: string): Promise<ReviewState> {
 	return {
 		state: pull.state,
 		head: pull.headRefOid,
+		...(pull.baseRefName && { baseRef: String(pull.baseRefName) }),
 		requested: reviewers(pull.reviewRequests.nodes),
 		requests: events.flatMap((event) => reviewers([event]).map((reviewer) => ({ at: event.createdAt, reviewer })))
 	}
+}
+
+/**
+ * Deterministic fingerprint of a unified PR diff that ignores blob index hashes and hunk line numbers,
+ * while keeping file headers, changed lines, and surrounding hunk context. Identical across a clean rebase
+ * or stack retarget onto an updated base, and different whenever the PR's edits or adjacent context change.
+ */
+export function diffFingerprint(diff: string): string {
+	const sections: string[] = []
+	let current: string[] = []
+	for (const line of diff.replace(/\r\n/g, '\n').split('\n')) {
+		if (line.startsWith('diff --git ')) {
+			if (current.length) sections.push(current.join('\n'))
+			current = [line]
+			continue
+		}
+		if (line.startsWith('index ') || line.startsWith('@@ ')) continue
+		current.push(line)
+	}
+	if (current.length) sections.push(current.join('\n'))
+	sections.sort()
+	return new Bun.CryptoHasher('sha256').update(sections.join('\n')).digest('hex').slice(0, 32)
+}
+
+/** Fingerprint of a PR's current GitHub diff against its base branch; null when unavailable or empty. */
+export async function prDiffHash(pr: string): Promise<string | null> {
+	const result = await gh(['pr', 'diff', pr])
+	if (!result.ok || !result.out.trim()) return null
+	return diffFingerprint(result.out)
+}
+
+export type StackPr = {
+	number: number
+	title: string
+	url: string
+	isDraft: boolean
+	baseRef: string
+	headRef: string
+	createdAt: number
+	head: string
+}
+
+/** Open PRs by `author` in `repo`, used to resolve the full stack chained from any PR in it. */
+export async function openAuthorPrs(repo: string, author: string): Promise<StackPr[]> {
+	const result = await gh([
+		'pr',
+		'list',
+		'--repo',
+		repo,
+		'--state',
+		'open',
+		'--author',
+		author,
+		'--limit',
+		'100',
+		'--json',
+		'number,title,url,isDraft,baseRefName,headRefName,createdAt,headRefOid'
+	])
+	if (!result.ok || !result.out.trim()) return []
+	const rows = JSON.parse(result.out) as Record<string, any>[]
+	return rows.map((r) => ({
+		number: Number(r.number),
+		title: String(r.title ?? ''),
+		url: String(r.url ?? ''),
+		isDraft: r.isDraft === true,
+		baseRef: String(r.baseRefName ?? ''),
+		headRef: String(r.headRefName ?? ''),
+		createdAt: Date.parse(String(r.createdAt ?? '')) || 0,
+		head: String(r.headRefOid ?? '')
+	}))
 }
 
 /**

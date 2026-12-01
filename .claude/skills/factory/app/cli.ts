@@ -99,8 +99,9 @@ What the reviewer looks at (git, ffmpeg and buncargo run here, in this checkout)
 Anywhere:
   settings                       the settings an issue started here would get
   new --title <t> | --pr <url> [--body-file <path>] [--source <id>] [--merge ask|never] [--again]
-  new --pr <url> --review [--source <id>]
+  new --pr <url> --review [--stack] [--source <id>]
       Starts a thread that reviews someone else's open, ready PR in rounds, on reviewPipeline.orchestrator.
+      With --stack, resolves the full stack chained from that PR and tracks all ready PRs in one thread.
   drop <issue> [<reason | ->]   close an open issue as dropped, from outside its thread
   board
   history [--days <n>]
@@ -467,9 +468,11 @@ async function main(argv: string[]) {
 				merge: { type: 'string' },
 				again: { type: 'boolean' },
 				pr: { type: 'string' },
-				review: { type: 'boolean' }
+				review: { type: 'boolean' },
+				stack: { type: 'boolean' }
 			})
 			if (values.review && !values.pr) throw new UsageError('new --review: give the PR to review with --pr <url>')
+			if (values.stack && !values.review) throw new UsageError('new --stack: --stack goes with --review --pr <url>')
 			const body = readFile(str(values['body-file']), '--body-file')
 			await ensureServer()
 			return print(
@@ -481,7 +484,8 @@ async function main(argv: string[]) {
 					merge: values.merge,
 					again: values.again,
 					pr: values.pr,
-					review: values.review
+					review: values.review,
+					stack: values.stack
 				})
 			)
 		}
@@ -571,29 +575,47 @@ async function reviewCommand(argv: string[]) {
 		return call('POST', '/api/issue/review/status', {})
 	}
 	if (sub === 'submit') {
-		const [event, ...extra] = args(rest, {}).positionals
+		const parsed = args(rest, { pr: { type: 'string' }, all: { type: 'boolean' } })
+		const [event, ...extra] = parsed.positionals
 		if (!event || extra.length) throw new UsageError('review submit: give one of approve, request-changes, comment')
-		const round = (await call('POST', '/api/issue/review/submit', { event, login: await gh.login() })) as {
-			url: string
-			reviewId: number
-			event: keyof typeof SUBMITTED_AS
+		const planned = (await call('POST', '/api/issue/review/submit', {
+			event,
+			login: await gh.login(),
+			pr: parsed.values.pr,
+			all: parsed.values.all
+		})) as
+			| { url: string; reviewId: number; event: keyof typeof SUBMITTED_AS }
+			| { items: { url: string; reviewId: number; event: keyof typeof SUBMITTED_AS }[] }
+		if ('items' in planned) {
+			const submitted = []
+			for (const round of planned.items) {
+				const done = await gh.submitPendingReview(round.url, round.reviewId, round.event)
+				const written = await call('POST', '/api/issue/review/written', {
+					reviewId: round.reviewId,
+					submittedAs: SUBMITTED_AS[round.event],
+					submittedAt: done.submittedAt
+				})
+				submitted.push({ ...written, pr: round.url, url: done.url })
+			}
+			return { submitted }
 		}
-		const done = await gh.submitPendingReview(round.url, round.reviewId, round.event)
+		const done = await gh.submitPendingReview(planned.url, planned.reviewId, planned.event)
 		const written = await call('POST', '/api/issue/review/written', {
-			reviewId: round.reviewId,
-			submittedAs: SUBMITTED_AS[round.event],
+			reviewId: planned.reviewId,
+			submittedAs: SUBMITTED_AS[planned.event],
 			submittedAt: done.submittedAt
 		})
 		return { ...written, url: done.url }
 	}
 	if (sub === 'discard') {
-		args(rest, {})
-		const round = (await call('POST', '/api/issue/review/discard', { login: await gh.login() })) as { url: string; reviewId: number }
+		const parsed = args(rest, { pr: { type: 'string' } })
+		const round = (await call('POST', '/api/issue/review/discard', { login: await gh.login(), pr: parsed.values.pr })) as { url: string; reviewId: number }
 		await gh.deletePendingReview(round.url, round.reviewId)
 		return call('POST', '/api/issue/review/discarded', { reviewId: round.reviewId })
 	}
 	if (sub !== 'saved') throw new UsageError('review: saved, submit, discard or status')
 	const { values } = args(rest, {
+		pr: { type: 'string' },
 		head: { type: 'string' },
 		recommend: { type: 'string' },
 		blocking: { type: 'string' },
@@ -604,6 +626,7 @@ async function reviewCommand(argv: string[]) {
 	})
 	const id = values['review-id']
 	return call('POST', '/api/issue/review/saved', {
+		pr: values.pr,
 		head: values.head,
 		recommend: values.recommend,
 		blocking: Number(values.blocking),

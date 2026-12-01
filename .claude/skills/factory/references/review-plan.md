@@ -11,4 +11,4 @@ Report, each finding confirmed in the code or the docs you read, with the file o
 - claims about libraries or tooling the plan did not verify;
 - constraints the goal does not need, and the simplest plan that reaches the same outcome.
 
-Tag each finding `important` (the plan would fail or build the wrong thing) or `nit`. Report none you could not confirm.
+Tag each finding `important` (the plan would fail or build the wrong thing) or `nit`. Give each finding a short imperative `title` (under 10 words) and keep `text` to two or three direct sentences: what contradicts the code or fails, where, and the simplest fix. Report none you could not confirm.

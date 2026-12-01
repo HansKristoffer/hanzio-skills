@@ -11,6 +11,7 @@ export type TakenPr = {
 	title: string
 	author: string
 	headRef: string
+	baseRef?: string
 	head: string
 	crossRepository: boolean
 	/** Whether this thread's login can push to the PR's branch. */
@@ -19,7 +20,7 @@ export type TakenPr = {
 	mine: boolean
 }
 
-const FIELDS = 'number,url,title,state,author,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify'
+const FIELDS = 'number,url,title,state,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify'
 
 const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd })
 
@@ -52,6 +53,7 @@ export async function readTaken(url: string): Promise<Omit<TakenPr, 'head'> & { 
 		title: String(pr.title),
 		author,
 		headRef: String(pr.headRefName),
+		...(pr.baseRefName && { baseRef: String(pr.baseRefName) }),
 		head: String(pr.headRefOid),
 		headOwner: String(pr.headRepositoryOwner?.login ?? ''),
 		headName: String(pr.headRepository?.name ?? ''),

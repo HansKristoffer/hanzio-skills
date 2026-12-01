@@ -23,7 +23,7 @@ beforeEach(() => {
 afterEach(() => h.close())
 
 /** A search hit as GitHub's GraphQL search returns it, asking the login (`@`) or a team. Lower numbers are older. */
-const hit = (number: number, asks: string) => ({
+const hit = (number: number, asks: string, branches?: { baseRefName: string; headRefName: string }) => ({
 	number,
 	title: `PR ${number}`,
 	url: prUrl(number),
@@ -31,6 +31,7 @@ const hit = (number: number, asks: string) => ({
 	updatedAt: '2026-12-01T12:00:00Z',
 	isDraft: false,
 	headRefOid: 'd'.repeat(40),
+	...branches,
 	author: { login: 'someone-else' },
 	reviewRequests: { nodes: [{ requestedReviewer: asks === '@' ? { login: ME } : { slug: asks } }] }
 })
@@ -83,10 +84,10 @@ function reviewIssue(busy: boolean) {
 	if (busy) return
 	h.server.db
 		.query(
-			`insert into pr_reviews (id, issue_id, round, head, login, recommend, blocking, comments, state, submitted_as, created_at)
-			values ('round-1', 'review-1', 1, $head, $me, 'comment', 0, 1, 'submitted', 'COMMENTED', $now)`
+			`insert into pr_reviews (id, issue_id, pr_url, round, head, login, recommend, blocking, comments, state, submitted_as, created_at)
+			values ('round-1', 'review-1', $pr, 1, $head, $me, 'comment', 0, 1, 'submitted', 'COMMENTED', $now)`
 		)
-		.run({ head: 'e'.repeat(40), me: ME, now })
+		.run({ pr: prUrl(50), head: 'e'.repeat(40), me: ME, now })
 }
 
 test('a project without review intake is never polled', async () => {
@@ -223,4 +224,83 @@ test('changing the intake teams reads the project again on the next Intake view'
 	await setIntake({ auto: 'off', teams: [TEAM, 'other-team'] })
 	await h.call('GET', '/api/intake/reviews')
 	expect(searches().length).toBeGreaterThan(before)
+})
+
+test('stacked PRs start as a single stack thread bottom-up even when the child PR is older, taking one cap slot', async () => {
+	// PR 10 is older, but stacked on PR 20's branch.
+	github([
+		hit(10, '@', { baseRefName: 'feat/base', headRefName: 'feat/child' }),
+		hit(20, '@', { baseRefName: 'main', headRefName: 'feat/base' })
+	])
+	await setIntake({ auto: 'direct', cap: 1 })
+	const view = await poll()
+	expect(
+		view.body.projects[0].items.map((i: { number: number; issue?: { id: string } | null; stack?: { index: number; total: number; parent: number | null } }) => [
+			i.number,
+			i.stack?.index,
+			i.stack?.total,
+			i.stack?.parent,
+			i.issue?.id ?? null
+		])
+	).toEqual([
+		[20, 1, 2, null, 'thread-new-1'],
+		[10, 2, 2, 20, 'thread-new-1']
+	])
+	// One thread covers both PRs in the stack.
+	expect(started()).toEqual([20])
+	const prompt = h.calls().find((c) => c.args[1] === 'start')!.stdin!
+	expect(prompt).toContain('review all 2 stacked pull requests in this single thread')
+	expect(prompt).toContain('#20')
+	expect(prompt).toContain('#10')
+	const row = h.server.db.query('select pr_stack from issues where id = $id').get({ id: 'thread-new-1' }) as { pr_stack: string }
+	expect(JSON.parse(row.pr_stack).map((s: { number: number }) => s.number)).toEqual([20, 10])
+})
+
+test('POST /api/threads with review and stack creates one thread for all ready PRs, skips drafts, and deduplicates any PR in the stack', async () => {
+	const stackPr = (number: number, baseRefName: string, headRefName: string, isDraft = false) => ({
+		number,
+		title: `Layer ${number}`,
+		url: prUrl(number),
+		isDraft,
+		baseRefName,
+		headRefName,
+		createdAt: `2026-11-0${number % 9}T10:00:00Z`,
+		headRefOid: 'a'.repeat(40)
+	})
+	h.gh.replies({
+		view: { out: { number: 10965, title: 'Layer 10965', state: 'OPEN', isDraft: false, author: { login: 'igor' }, baseRefName: 'main', headRefName: 'b1' } },
+		list: {
+			out: [
+				stackPr(10050, 'b1', 'b2'),
+				stackPr(10965, 'main', 'b1'),
+				stackPr(10966, 'b2', 'b3', true),
+				stackPr(10782, 'b3', 'b4'),
+				stackPr(99999, 'main', 'unrelated')
+			]
+		}
+	})
+
+	// Paste just the base PR (#10965) with stack: true -> ONE thread covering #10965, #10050, #10782 (skipping draft #10966).
+	const res = await h.call('POST', '/api/threads', { repo: REPO, pr: prUrl(10965), review: true, stack: true })
+	expect(res.status).toBe(200)
+	expect(res.body.stack).toBe(true)
+	expect(res.body.issue).toBe('thread-new-1')
+	expect(res.body.prs.map((p: { number: number }) => p.number)).toEqual([10965, 10050, 10782])
+	expect(res.body.skippedDrafts).toEqual([10966])
+	expect(started()).toEqual([10965])
+	const prompts = h.calls().filter((c) => c.args[1] === 'start').map((c) => c.stdin!)
+	expect(prompts).toHaveLength(1)
+	expect(prompts[0]).toContain('review all 3 stacked pull requests in this single thread')
+	expect(prompts[0]).toContain('1. #10965')
+	expect(prompts[0]).toContain('2. #10050')
+	expect(prompts[0]).toContain('3. #10782')
+
+	// Pasting a sibling PR (#10050) from the same stack deduplicates to the existing stack thread.
+	h.gh.replies({
+		view: { out: { number: 10050, title: 'Layer 10050', state: 'OPEN', isDraft: false, author: { login: 'igor' }, baseRefName: 'b1', headRefName: 'b2' } }
+	})
+	const dup = await h.call('POST', '/api/threads', { repo: REPO, pr: prUrl(10050), review: true })
+	expect(dup.status).toBe(200)
+	expect(dup.body.duplicateOf?.id).toBe('thread-new-1')
+	expect(started()).toEqual([10965])
 })

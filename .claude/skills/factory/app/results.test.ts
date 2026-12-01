@@ -244,3 +244,33 @@ test('a feature research result may omit reproduction, and compact status trims 
 	const full = (await as('/api/issue/status', { full: true })).body.runs as { stage: string; result: Record<string, any> }[]
 	expect(full.filter((r) => r.stage === 'plan')[1]!.result.result.plan).toContain('final plan')
 })
+
+test('a revised plan closes earlier open plan findings, a follow-up plan review can uphold one, and board findings ignore plan findings', async () => {
+	const planPayload = (body: string) => ({
+		planned: 'Adds battery fallback.',
+		outline: ['Use previous session drain'],
+		plan: body,
+		criteria: ['Matches existing 30-day query'],
+		proof: 'unit test',
+		undecided: [],
+		later: []
+	})
+	await runWith('plan', done(planPayload('v1')))
+	const rev = await runWith('review', done({ findings: [{ severity: 'important', title: 'Preserve raw 30-day cutoff', text: 'Filter before truncating.' }] }), { on: 'plan' })
+	const [planFinding] = rev.res.body.findings as string[]
+
+	// Plan findings never leak into the board's PR finding counts, and stage stays 'plan' during plan review.
+	const boardBefore = (await h.call('GET', '/api/board')).body.issues[0]
+	expect(boardBefore.stage).toBe('plan')
+	expect(boardBefore.findings).toEqual({ total: 0, open: 0, important: 0 })
+
+	// Completing the revised plan marks prior open plan findings as fixed.
+	await runWith('plan', done(planPayload('v2')))
+	let findings = (await as('/api/issue/status')).body.findings as { id: string; outcome: string | null; outcomeNote: string | null }[]
+	expect(findings.find((f) => f.id === planFinding)).toMatchObject({ outcome: 'fixed', outcomeNote: 'Addressed in revised plan' })
+
+	// A follow-up plan review can still uphold a fixed plan finding if the fix was insufficient.
+	await runWith('review', done({ findings: [], upheld: [planFinding] }), { on: 'plan' })
+	findings = (await as('/api/issue/status')).body.findings as { id: string; outcome: string | null; outcomeNote: string | null }[]
+	expect(findings.find((f) => f.id === planFinding)?.outcome).toBe('upheld')
+})

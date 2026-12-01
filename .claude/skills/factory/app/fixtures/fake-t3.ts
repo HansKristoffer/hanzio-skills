@@ -14,10 +14,20 @@ const path = process.env.FAKE_T3_REPLY ?? ''
 const replies: Record<string, unknown> = path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}
 const sub = args[1] ?? ''
 const byThread = (replies.showByThread ?? {}) as Record<string, Reply>
+const startSeq =
+	sub === 'start' && process.env.FAKE_T3_LOG && existsSync(process.env.FAKE_T3_LOG)
+		? readFileSync(process.env.FAKE_T3_LOG, 'utf8')
+				.split('\n')
+				.filter(Boolean)
+				.filter((line) => JSON.parse(line).args?.[1] === 'start').length
+		: 1
 const fallback: Record<string, Reply> = {
 	send: { code: 0, out: 'sent' },
 	show: { code: 1, out: '' },
-	start: { code: 0, out: JSON.stringify({ threadId: 'thread-new-1', link: 'https://app.t3.codes/threads/env/thread-new-1' }) },
+	start: {
+		code: 0,
+		out: JSON.stringify({ threadId: `thread-new-${startSeq}`, link: `https://app.t3.codes/threads/env/thread-new-${startSeq}` })
+	},
 	// `t3 auth pairing create --json`
 	pairing: { code: 0, out: JSON.stringify({ id: 'pair-1', credential: 'PAIRCODE2345', scopes: ['orchestration:read'], expiresAt: '2099-01-01T00:00:00Z' }) }
 }
