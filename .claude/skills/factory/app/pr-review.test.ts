@@ -473,7 +473,7 @@ test('Check GitHub reads the pending round at once and takes a submitted one out
 	expect(page.reviews).toMatchObject([{ round: 1, state: 'pending', reviewUrl: `${PR}#pullrequestreview-11` }])
 
 	h.gh.replies({ 'review-by-id': reviewOut('APPROVED', SUBMITTED_AT) })
-	const checked = await h.call('POST', '/api/issue/review/check', { id: THREAD })
+	const checked = await h.call('POST', `/api/issues/${encodeURIComponent(THREAD)}/review/check`, {})
 	expect(checked.body.reviews).toMatchObject([{ round: 1, state: 'submitted', submittedAs: 'APPROVED' }])
 	const item = await boardItem()
 	expect(item.needsYou).toBe(false)

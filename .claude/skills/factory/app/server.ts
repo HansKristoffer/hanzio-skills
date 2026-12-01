@@ -3911,8 +3911,8 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** The Issue page's Check GitHub: reads the issue's pending round now rather than at the next reconcile. */
-	async function reviewCheck(id: unknown) {
-		const issue = getIssue(text(id, 'id', { required: true, max: 100 })!) ?? fail(404, `no issue ${String(id)}`)
+	async function reviewCheck(id: string) {
+		const issue = getIssue(id) ?? fail(404, `no issue ${id}`)
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		await readPendingRounds([issue])
 		return { reviews: roundsOf(issue.id).map(publicPrReview) }
@@ -5070,8 +5070,6 @@ export function startServer(options: ServerOptions) {
 					return prWritten(issue, input)
 			}
 		}
-		// The page's Check GitHub, so it is not for the CLI alone.
-		if (method === 'POST' && url.pathname === '/api/issue/review/check') return reviewCheck((await body()).id)
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts[2] === 'review' && parts.length === 4) {
 			local()
 			const input = await body()
@@ -5170,6 +5168,10 @@ export function startServer(options: ServerOptions) {
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'submit' && parts[2] && parts.length === 5) {
 			return pageReviewSubmit(decodeURIComponent(parts[2]), await body())
+		}
+		// Under /api/issues/, not the CLI's /api/issue/, so agentgate's proxy can let the embedded page reach it.
+		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'check' && parts[2] && parts.length === 5) {
+			return reviewCheck(decodeURIComponent(parts[2]))
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'drop' && parts[2]) {
 			return dropIssue(decodeURIComponent(parts[2]), await body())
