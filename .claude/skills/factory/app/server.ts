@@ -401,10 +401,12 @@ export function startServer(options: ServerOptions) {
 		return row ? (JSON.parse(row.value) as PartialSettings) : undefined
 	}
 
-	/** The newest run that still runs, else the newest run: a fix run that ended inside land shows land again. */
+	/** The newest run that still runs, else the run that ended last: a fix run that ended inside land shows land
+	 * again, also once the land run itself has ended, though it started before the fix. */
 	const runStage = (r: RunRow): Stage => (r.stage === 'review' && r.subject === 'plan' ? 'plan' : r.stage)
+	const lastEnded = (runs: RunRow[]) => runs.reduce<RunRow | null>((last, r) => (last && (last.ended_at ?? 0) > (r.ended_at ?? 0) ? last : r), null)
 	const stageFrom = (runs: RunRow[]): Stage => {
-		const r = runs.filter((x) => x.state === 'running').at(-1) ?? runs.at(-1)
+		const r = runs.filter((x) => x.state === 'running').at(-1) ?? lastEnded(runs)
 		return r ? runStage(r) : 'research'
 	}
 	const stageOf = (id: string): Stage => stageFrom(runsOf(id))
