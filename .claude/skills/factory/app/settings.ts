@@ -15,8 +15,23 @@ export type Stage = (typeof STAGES)[number]
 export const DELEGATED = ['research', 'plan', 'implement', 'review'] as const
 export type DelegatedStage = (typeof DELEGATED)[number]
 
+/** Which review requests start a review issue by themselves. `all` adds requests to one of `teams` to the
+ * user's direct requests. */
+export type ReviewIntake = {
+	auto: 'off' | 'direct' | 'all'
+	/** Team slugs, the part after `org/`. */
+	teams: string[]
+	/** The most review issues auto-start keeps open at once. */
+	cap: number
+}
+
+export const INTAKE_DEFAULTS: ReviewIntake = { auto: 'off', teams: [], cap: 3 }
+
 export type Settings = {
 	orchestrator: Target
+	/** The pipeline that reviews other people's PRs. `intake` describes the user's own review requests, so only
+	 * the page's settings for one repository hold it. */
+	reviewPipeline: { orchestrator: Target; note?: string; intake?: ReviewIntake }
 	stages: Record<DelegatedStage, StageSettings> & { land: { note?: string } }
 	planApproval: 'auto' | 'always' | 'never'
 	reviewRounds: number
@@ -46,10 +61,12 @@ const CHECKOUT = ['setup', 'previewProfile'] as const
 export type PartialSettings = {
 	orchestrator?: Target
 	stages?: { [S in Stage]?: Settings['stages'][S] }
+	reviewPipeline?: { orchestrator?: Target; note?: string; intake?: Partial<ReviewIntake> }
 } & Partial<Pick<Settings, (typeof LISTS)[number] | (typeof SCALARS)[number] | (typeof CHECKOUT)[number]>>
 
 export type Source = 'default' | 'global' | 'file' | 'repo'
 export type Resolved = { settings: Settings; sources: Record<string, Source> }
+export type Layer = 'global' | 'file' | 'repo'
 export type Layers = { global?: PartialSettings; file?: PartialSettings | null; repo?: PartialSettings }
 
 export const defaults: Settings = {
@@ -61,6 +78,7 @@ export const defaults: Settings = {
 		review: { provider: 'codex', model: 'gpt-6-astra', options: { reasoningEffort: 'high' } },
 		land: {}
 	},
+	reviewPipeline: { orchestrator: { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } } },
 	planApproval: 'auto',
 	reviewRounds: 2,
 	rulings: '',
@@ -113,11 +131,50 @@ function checkTarget(value: Record<string, unknown>, path: string, extra: string
 	}
 }
 
-/** Checks one layer and returns it typed. The message names the key's path, such as `stages.reviw: unknown key`. */
-export function validate(value: unknown, where = 'settings'): PartialSettings {
+function checkReviewPipeline(value: unknown, layer: Layer | undefined) {
+	if (!isObject(value)) throw new Error('reviewPipeline: must be a mapping')
+	checkKeys(value, ['orchestrator', 'note', 'intake'], 'reviewPipeline.')
+	if (value.orchestrator !== undefined) {
+		if (!isObject(value.orchestrator)) throw new Error('reviewPipeline.orchestrator: must be a mapping')
+		checkTarget(value.orchestrator, 'reviewPipeline.orchestrator')
+	}
+	if (value.note !== undefined) checkString(value.note, 'reviewPipeline.note')
+
+	const intake = value.intake
+	if (intake === undefined) return
+	// A shared config file or the all-projects layer would turn one person's review requests into everyone's.
+	if (layer === 'global' || layer === 'file') {
+		throw new Error(`reviewPipeline.intake: kept on this machine only; set it in the page's Settings`)
+	}
+
+	if (!isObject(intake)) throw new Error('reviewPipeline.intake: must be a mapping')
+	checkKeys(intake, ['auto', 'teams', 'cap'], 'reviewPipeline.intake.')
+	const autos = ['off', 'direct', 'all']
+	if (intake.auto !== undefined && !autos.includes(intake.auto as string)) {
+		throw new Error(`reviewPipeline.intake.auto: must be one of ${autos.join(', ')}`)
+	}
+	if (intake.teams !== undefined) {
+		if (!Array.isArray(intake.teams)) throw new Error('reviewPipeline.intake.teams: must be a list of team slugs')
+		intake.teams.forEach((team, i) => {
+			if (typeof team !== 'string' || !/^[a-z0-9-]+$/.test(team)) {
+				throw new Error(`reviewPipeline.intake.teams[${i}]: ${String(team)} is not a team slug`)
+			}
+		})
+	}
+	checkWhole(intake.cap, 'reviewPipeline.intake.cap', 1, 10)
+	// With no team listed, `all` would start no more than `direct` does, which reads as a mistake.
+	if (intake.auto === 'all' && !(Array.isArray(intake.teams) && intake.teams.length)) {
+		throw new Error('reviewPipeline.intake.teams: auto all needs at least one team')
+	}
+}
+
+/** Checks one layer and returns it typed. The message names the key's path, such as `stages.reviw: unknown key`.
+ * `layer` is where the value will be stored, which decides the keys it may hold. */
+export function validate(value: unknown, where = 'settings', layer?: Layer): PartialSettings {
 	if (value === null || value === undefined) return {}
 	if (!isObject(value)) throw new Error(`${where}: must be a mapping`)
-	checkKeys(value, ['orchestrator', 'stages', ...LISTS, ...SCALARS, ...CHECKOUT], '')
+	checkKeys(value, ['orchestrator', 'stages', 'reviewPipeline', ...LISTS, ...SCALARS, ...CHECKOUT], '')
+	if (value.reviewPipeline !== undefined) checkReviewPipeline(value.reviewPipeline, layer)
 	if (value.orchestrator !== undefined) {
 		if (!isObject(value.orchestrator)) throw new Error('orchestrator: must be a mapping')
 		checkTarget(value.orchestrator, 'orchestrator')
@@ -209,6 +266,7 @@ export function resolve(layers: Layers): Resolved {
 		if (stage !== 'land') mark(`stages.${stage}.fallback`, 'default')
 		mark(`stages.${stage}.note`, 'default')
 	}
+	for (const key of ['orchestrator', 'note', 'intake']) mark(`reviewPipeline.${key}`, 'default')
 	for (const key of [...SCALARS, ...LISTS, ...CHECKOUT]) mark(key, 'default')
 
 	const ordered: [Source, PartialSettings | null | undefined][] = [
@@ -246,6 +304,19 @@ export function resolve(layers: Layers): Resolved {
 				settings.stages[stage].note = given.note
 				mark(`stages.${stage}.note`, source)
 			}
+		}
+		const review = layer.reviewPipeline
+		if (review?.orchestrator?.model) {
+			settings.reviewPipeline.orchestrator = targetOf(review.orchestrator)
+			mark('reviewPipeline.orchestrator', source)
+		}
+		if (review?.note !== undefined) {
+			settings.reviewPipeline.note = review.note
+			mark('reviewPipeline.note', source)
+		}
+		if (review?.intake) {
+			settings.reviewPipeline.intake = { ...structuredClone(INTAKE_DEFAULTS), ...review.intake }
+			mark('reviewPipeline.intake', source)
 		}
 		// A list replaces the list below it, like any other value.
 		for (const key of [...SCALARS, ...LISTS, ...CHECKOUT]) {

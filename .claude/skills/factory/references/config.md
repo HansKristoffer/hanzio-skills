@@ -80,6 +80,21 @@ The review on GitHub (see `review-loop.md`):
 - `ignore`: logins never acted on, such as a noisy bot.
 - `reviewOverdueHours`: hours a wait for a review lasts before the page marks it overdue, 1 to 720, default 24. Nobody is pinged.
 
+The review pipeline, which reviews other people's PRs (see `review-pipeline.md`):
+
+```yaml
+reviewPipeline:
+  orchestrator: { provider: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
+  note: Read the linked ticket first; the ADRs live in docs/adr.
+```
+
+- `reviewPipeline.orchestrator`: the target a review issue's thread runs on. Default `claudeAgent` / `claude-opus-5-5` with `effort: high`.
+- `reviewPipeline.note`: added to the review thread's brief, like a stage's `note`.
+- `reviewPipeline.intake`: which review requests the project reads. It describes the user's own requests, so it is **machine-only**: this file and the page's settings for all projects refuse it, and the page's Settings edits it per project even when the project's store is the file, where it still applies. A project without it is never polled, though `factory new --pr <url> --review` works there. The service polls each T3 Code project that checks out a repository and sets it, every 10 minutes, and the Intake page lists the open PRs that ask the user or a listed team, whatever `auto` says.
+  - `auto`: `off` (the default) only lists them; `direct` also starts a review thread by itself for each request that names the user; `all` adds requests to a listed team. Direct requests start first, then the oldest. A Skip on the Intake page holds a PR back from auto-start until it gets a newer review request.
+  - `teams`: team slugs in the repository's organization, such as `[platform-team]`. `all` needs at least one.
+  - `cap`: 1 to 10, default 3. Auto-start waits while the project has this many busy review issues: a round runs, or the latest round waits on the user to submit it.
+
 A list replaces the list of the layer below it.
 
 ## Who can change settings

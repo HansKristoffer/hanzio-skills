@@ -1,0 +1,755 @@
+{
+	"direct": {
+		"data": {
+			"search": {
+				"nodes": []
+			}
+		}
+	},
+	"teams": {
+		"team-1": {
+			"data": {
+				"search": {
+					"nodes": [
+						{
+							"number": 11019,
+							"title": "title ID_1",
+							"url": "https://github.com/acme/api/pull/11019",
+							"createdAt": "2026-12-01T11:35:10Z",
+							"updatedAt": "2026-12-01T11:50:06Z",
+							"isDraft": false,
+							"headRefOid": "ccccccccccccccccccccccccccccccccccccccc2",
+							"author": {
+								"login": "person-1"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-4"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11018,
+							"title": "title ID_3",
+							"url": "https://github.com/acme/api/pull/11018",
+							"createdAt": "2026-12-01T10:52:37Z",
+							"updatedAt": "2026-12-01T11:43:13Z",
+							"isDraft": false,
+							"headRefOid": "ccccccccccccccccccccccccccccccccccccccc4",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11017,
+							"title": "title ID_5",
+							"url": "https://github.com/acme/api/pull/11017",
+							"createdAt": "2026-12-01T10:52:21Z",
+							"updatedAt": "2026-12-01T11:33:30Z",
+							"isDraft": false,
+							"headRefOid": "ccccccccccccccccccccccccccccccccccccccc6",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11012,
+							"title": "title ID_7",
+							"url": "https://github.com/acme/api/pull/11012",
+							"createdAt": "2026-12-01T10:23:05Z",
+							"updatedAt": "2026-12-01T11:38:59Z",
+							"isDraft": false,
+							"headRefOid": "ccccccccccccccccccccccccccccccccccccccc8",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11011,
+							"title": "title ID_9",
+							"url": "https://github.com/acme/api/pull/11011",
+							"createdAt": "2026-12-01T10:20:27Z",
+							"updatedAt": "2026-12-01T10:54:58Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc10",
+							"author": {
+								"login": "person-1"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-6"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11007,
+							"title": "title ID_11",
+							"url": "https://github.com/acme/api/pull/11007",
+							"createdAt": "2026-12-01T08:40:04Z",
+							"updatedAt": "2026-12-01T09:28:13Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc12",
+							"author": {
+								"login": "person-7"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 11006,
+							"title": "title ID_13",
+							"url": "https://github.com/acme/api/pull/11006",
+							"createdAt": "2026-12-01T08:40:00Z",
+							"updatedAt": "2026-12-01T09:27:50Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc14",
+							"author": {
+								"login": "person-7"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10992,
+							"title": "title ID_15",
+							"url": "https://github.com/acme/api/pull/10992",
+							"createdAt": "2026-11-30T14:10:42Z",
+							"updatedAt": "2026-12-01T08:34:46Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc16",
+							"author": {
+								"login": "person-8"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10991,
+							"title": "title ID_17",
+							"url": "https://github.com/acme/api/pull/10991",
+							"createdAt": "2026-11-30T14:07:59Z",
+							"updatedAt": "2026-12-01T08:34:44Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc18",
+							"author": {
+								"login": "person-8"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10990,
+							"title": "title ID_19",
+							"url": "https://github.com/acme/api/pull/10990",
+							"createdAt": "2026-11-30T14:04:40Z",
+							"updatedAt": "2026-12-01T08:33:56Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc20",
+							"author": {
+								"login": "person-8"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10957,
+							"title": "title ID_21",
+							"url": "https://github.com/acme/api/pull/10957",
+							"createdAt": "2026-11-27T19:32:01Z",
+							"updatedAt": "2026-12-01T09:10:47Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc22",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-9"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-3"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10928,
+							"title": "title ID_23",
+							"url": "https://github.com/acme/api/pull/10928",
+							"createdAt": "2026-11-26T14:07:57Z",
+							"updatedAt": "2026-11-30T17:01:39Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc24",
+							"author": {
+								"login": "person-9"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10913,
+							"title": "title ID_25",
+							"url": "https://github.com/acme/api/pull/10913",
+							"createdAt": "2026-11-26T11:22:13Z",
+							"updatedAt": "2026-12-01T10:01:55Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc26",
+							"author": {
+								"login": "person-10"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-11"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-12"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-13"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10861,
+							"title": "title ID_27",
+							"url": "https://github.com/acme/api/pull/10861",
+							"createdAt": "2026-11-24T14:17:13Z",
+							"updatedAt": "2026-11-25T08:01:51Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc28",
+							"author": {
+								"login": "person-13"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10844,
+							"title": "title ID_29",
+							"url": "https://github.com/acme/api/pull/10844",
+							"createdAt": "2026-11-24T09:02:37Z",
+							"updatedAt": "2026-12-01T10:22:41Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc30",
+							"author": {
+								"login": "person-7"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10793,
+							"title": "title ID_31",
+							"url": "https://github.com/acme/api/pull/10793",
+							"createdAt": "2026-11-20T10:26:34Z",
+							"updatedAt": "2026-11-27T16:43:45Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc32",
+							"author": {
+								"login": "person-14"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-6"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-9"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10790,
+							"title": "title ID_33",
+							"url": "https://github.com/acme/api/pull/10790",
+							"createdAt": "2026-11-20T09:12:45Z",
+							"updatedAt": "2026-11-30T12:48:01Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc34",
+							"author": {
+								"login": "person-15"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-16"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10741,
+							"title": "title ID_35",
+							"url": "https://github.com/acme/api/pull/10741",
+							"createdAt": "2026-11-18T16:02:11Z",
+							"updatedAt": "2026-11-26T14:08:11Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc36",
+							"author": {
+								"login": "person-17"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10686,
+							"title": "title ID_37",
+							"url": "https://github.com/acme/api/pull/10686",
+							"createdAt": "2026-11-17T13:57:34Z",
+							"updatedAt": "2026-12-01T09:59:48Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc38",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-2"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-6"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-18"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-19"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10685,
+							"title": "title ID_39",
+							"url": "https://github.com/acme/api/pull/10685",
+							"createdAt": "2026-11-17T13:48:13Z",
+							"updatedAt": "2026-11-26T15:22:46Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc40",
+							"author": {
+								"login": "person-5"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-19"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10668,
+							"title": "title ID_41",
+							"url": "https://github.com/acme/api/pull/10668",
+							"createdAt": "2026-11-17T11:18:01Z",
+							"updatedAt": "2026-11-30T09:35:30Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc42",
+							"author": {
+								"login": "person-1"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"login": "person-6"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-19"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-16"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10563,
+							"title": "title ID_43",
+							"url": "https://github.com/acme/api/pull/10563",
+							"createdAt": "2026-11-13T06:31:54Z",
+							"updatedAt": "2026-11-27T03:02:12Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc44",
+							"author": {
+								"login": "person-9"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10420,
+							"title": "title ID_45",
+							"url": "https://github.com/acme/api/pull/10420",
+							"createdAt": "2026-11-06T05:21:39Z",
+							"updatedAt": "2026-11-23T15:01:49Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc46",
+							"author": {
+								"login": "person-9"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10415,
+							"title": "title ID_47",
+							"url": "https://github.com/acme/api/pull/10415",
+							"createdAt": "2026-11-05T21:29:10Z",
+							"updatedAt": "2026-11-23T13:30:14Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc48",
+							"author": {
+								"login": "person-9"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10413,
+							"title": "title ID_49",
+							"url": "https://github.com/acme/api/pull/10413",
+							"createdAt": "2026-11-05T15:29:24Z",
+							"updatedAt": "2026-12-01T07:42:02Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc50",
+							"author": {
+								"login": "person-9"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									}
+								]
+							}
+						},
+						{
+							"number": 10046,
+							"title": "title ID_51",
+							"url": "https://github.com/acme/api/pull/10046",
+							"createdAt": "2026-10-14T14:52:04Z",
+							"updatedAt": "2026-11-25T08:55:16Z",
+							"isDraft": false,
+							"headRefOid": "cccccccccccccccccccccccccccccccccccccc52",
+							"author": {
+								"login": "person-19"
+							},
+							"reviewRequests": {
+								"nodes": [
+									{
+										"requestedReviewer": {
+											"login": "person-16"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-1"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"slug": "team-3"
+										}
+									},
+									{
+										"requestedReviewer": {
+											"login": "person-6"
+										}
+									}
+								]
+							}
+						}
+					]
+				}
+			}
+		}
+	}
+}

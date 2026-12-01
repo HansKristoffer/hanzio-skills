@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { parseConfig } from './git.ts'
 import { defaults, resolve, stageFallbacks, stageTarget, validate } from './settings.ts'
 
 describe('resolve', () => {
@@ -178,4 +179,43 @@ test('setup and previewProfile validate, and resolve by layer with a setup list 
 	expect(() => validate({ setup: 'pnpm install' })).toThrow('setup: must be a list of commands')
 	expect(() => validate({ setup: ['pnpm install', ' '] })).toThrow('setup[1]: must be a command')
 	expect(() => validate({ previewProfile: 'lite --apps=x' })).toThrow('previewProfile: lite --apps=x is not a profile name')
+})
+
+test('reviewPipeline resolves per field, with its orchestrator defaulting to Opus on high effort', () => {
+	expect(resolve({}).settings.reviewPipeline.orchestrator).toEqual({ provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } })
+
+	const { settings, sources } = resolve({ repo: validate({ reviewPipeline: { note: 'Check the RLS policies.' } }) })
+	expect(settings.reviewPipeline).toEqual({ orchestrator: defaults.reviewPipeline.orchestrator, note: 'Check the RLS policies.' })
+	expect(sources).toMatchObject({ 'reviewPipeline.orchestrator': 'default', 'reviewPipeline.note': 'repo', 'reviewPipeline.intake': 'default' })
+
+	expect(() => validate({ reviewPipeline: { rounds: 2 } })).toThrow('reviewPipeline.rounds: unknown key')
+	expect(() => validate({ reviewPipeline: { orchestrator: { model: 'x' } } })).toThrow('reviewPipeline.orchestrator: provider and model must be given together')
+})
+
+test('review intake fills its missing fields, and refuses auto all without teams, a cap outside 1-10 and a bad team slug', () => {
+	const repo = validate({ reviewPipeline: { intake: { auto: 'direct' } } }, 'settings', 'repo')
+	const { settings, sources } = resolve({ repo })
+	expect(settings.reviewPipeline.intake).toEqual({ auto: 'direct', teams: [], cap: 3 })
+	expect(sources['reviewPipeline.intake']).toBe('repo')
+
+	const intake = (value: Record<string, unknown>) => () => validate({ reviewPipeline: { intake: value } }, 'settings', 'repo')
+	expect(intake({ auto: 'all' })).toThrow('reviewPipeline.intake.teams: auto all needs at least one team')
+	expect(intake({ auto: 'all', teams: [] })).toThrow('reviewPipeline.intake.teams: auto all needs at least one team')
+	expect(intake({ cap: 0 })).toThrow('reviewPipeline.intake.cap: must be a whole number from 1 to 10')
+	expect(intake({ cap: 11 })).toThrow('reviewPipeline.intake.cap')
+	expect(intake({ teams: ['Backend'] })).toThrow('reviewPipeline.intake.teams[0]: Backend is not a team slug')
+	expect(intake({ auto: 'mention' })).toThrow('reviewPipeline.intake.auto: must be one of off, direct, all')
+	expect(intake({ auto: 'all', teams: ['backend-core'], cap: 10 })).not.toThrow()
+})
+
+test('review intake is kept on this machine: a config file or the all-projects layer refuses it', () => {
+	const layer = { reviewPipeline: { intake: { auto: 'direct' } } }
+	const message = "reviewPipeline.intake: kept on this machine only; set it in the page's Settings"
+	expect(() => validate(layer, 'factory.config.yaml', 'file')).toThrow(message)
+	expect(() => validate(layer, 'settings', 'global')).toThrow(message)
+	expect(() => validate(layer, 'settings', 'repo')).not.toThrow()
+	expect(() => validate(layer)).not.toThrow()
+
+	expect(parseConfig('reviewPipeline:\n  intake:\n    auto: direct\n').error).toBe(`factory.config.yaml: ${message}`)
+	expect(parseConfig('reviewPipeline:\n  note: Check the RLS policies.\n').file).toEqual({ reviewPipeline: { note: 'Check the RLS policies.' } })
 })

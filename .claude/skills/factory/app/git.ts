@@ -155,7 +155,7 @@ export function parseConfig(text: string): ConfigRead {
 		return { file: null, error: `${CONFIG_FILE}: must be a mapping` }
 	}
 	try {
-		return { file: validate(parsed, CONFIG_FILE) }
+		return { file: validate(parsed, CONFIG_FILE, 'file') }
 	} catch (error) {
 		return { file: null, error: `${CONFIG_FILE}: ${(error as Error).message}` }
 	}

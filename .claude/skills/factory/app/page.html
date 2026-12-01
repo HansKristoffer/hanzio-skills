@@ -656,6 +656,18 @@
 	.issue-links a.alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; }
 	.issue-links a.alink:hover { text-decoration: underline; text-underline-offset: 3px; }
 
+	/* A review issue's rounds, in place of the stage rail */
+	.review-view { margin-top: 14px; }
+	.rv-round {
+		display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+		padding: 10px 16px; border-top: 1px solid var(--border); font-size: 13px;
+	}
+	.rv-round:first-child { border-top: 0; }
+	.rv-n { min-width: 28px; font-weight: 600; color: var(--fg-muted); }
+	.rv-round .alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; margin-left: auto; }
+	.rv-round .alink:hover { text-decoration: underline; text-underline-offset: 3px; }
+	.review-view .empty, .review-view .error:not(:empty) { padding: 12px 16px; }
+
 	/* Interactive 5-stage rail */
 	.rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 14px; padding: 8px 6px; }
 	.stn {
@@ -1305,7 +1317,8 @@ let justSubmitted = null
 const boardFilter = { quick: '', stage: '', sort: 'priority', query: '' }
 const doneFilter = { outcome: '', sort: 'recent', query: '' }
 let newMode = 'issue'
-const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '' }
+// A pasted PR is reviewed unless the user opened it: most PRs pasted here are someone else's to review.
+const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '', review: true }
 
 // ---- DOM & formatting helpers ----
 
@@ -1938,13 +1951,15 @@ async function drawDashboard() {
 	const otherClosed = closed.filter((i) => i.outcome !== 'shipped')
 
 	const yours = open.filter((i) => i.needsYou)
-	const working = open.filter((i) => !!i.run)
-	const waiting = open.filter((i) => !i.needsYou && !i.run && !!i.waiting)
+	// A review issue has no runs: its board group says a round is running.
+	const working = open.filter((i) => !!i.run || i.derived?.group === 'working')
+	const waiting = open.filter((i) => !i.needsYou && !working.includes(i) && !!i.waiting)
 
 	// Breakdown of Needs you
 	const planNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
 	const questionNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'question') && !(i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
 	const mergeNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'merge'))
+	const reviewNeeds = yours.filter((i) => i.pipeline === 'review' && !(i.decisions || []).some(isOpenDec))
 	const attentionNeeds = open.filter((i) => i.derived?.attention)
 
 	const avgMin = shipped.length ? Math.round(shipped.reduce((s, i) => s + (i.minutes || 0), 0) / shipped.length) : null
@@ -1955,11 +1970,13 @@ async function drawDashboard() {
 	const needsBreakdown = [
 		planNeeds.length ? count(planNeeds.length, 'plan') : null,
 		questionNeeds.length ? count(questionNeeds.length, 'decision') : null,
-		mergeNeeds.length ? count(mergeNeeds.length, 'merge') : null
+		mergeNeeds.length ? count(mergeNeeds.length, 'merge') : null,
+		reviewNeeds.length ? count(reviewNeeds.length, 'review') : null
 	].filter(Boolean).join(', ') || 'All clear right now'
 
 	// Chart 1: Where issues are (by stage)
-	const stageCounts = STAGES.map((s) => ({ stage: s, n: open.filter((i) => i.stage === s).length }))
+	// Review issues have no build stages.
+	const stageCounts = STAGES.map((s) => ({ stage: s, n: open.filter((i) => i.pipeline !== 'review' && i.stage === s).length }))
 	const maxStage = Math.max(1, ...stageCounts.map((s) => s.n))
 	const stageCard = h('section', { class: 'card chart-card' },
 		h('div', { class: 'chart-top' },
@@ -2187,10 +2204,11 @@ function queueRow(i) {
 				diffstat(i.size),
 				ciBadge(i.prChecks),
 				i.autoShip ? chip('auto-ship', 'accent') : null,
+				i.pipeline === 'review' && s.alarm ? chip(s.alarm, 'warn') : null,
 				h('span', { class: 'subtle' }, when(i.updatedAt || i.createdAt))
 			)
 		),
-		laneStrip(i),
+		i.pipeline === 'review' ? h('div', { class: 'lanes', 'aria-hidden': 'true' }) : laneStrip(i),
 		h('div', { class: 'q-next' },
 			h('div', { class: `q-next-title ${s.tone}` },
 				h('span', { class: 'dot', style: `background:${dotColor}` }),
@@ -2210,7 +2228,9 @@ function queueRow(i) {
 				'aria-label': `Copy ${i.title}`,
 				onclick: (e) => { e.stopPropagation(); copyText(issueCopyLine(i), 'Copied issue link') }
 			}, icon('copy', 'sm')),
-			i.needsYou
+			i.reviewUrl && s.label === 'Submit your review on GitHub'
+				? out(i.reviewUrl, 'Open review', 'github', 'btn primary sm')
+				: i.needsYou
 				? h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)
 				: [out(i.prUrl, 'PR', 'pr', 'btn sm'), out(i.threadLink, 'Thread', 'thread', 'btn sm', 'Open in T3 Code')]
 		)
@@ -3252,6 +3272,59 @@ function steerCard(issue) {
 	)
 }
 
+const RECOMMEND_NAMES = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
+const SUBMITTED_NAMES = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', COMMENTED: 'Commented' }
+
+function roundChip(r) {
+	if (r.state === 'pending') return chip('Pending: submit it', 'warn', true)
+	if (r.state === 'chat') return chip('In the thread', 'warn', true)
+	if (r.state === 'discarded') return chip('Discarded')
+	return chip(SUBMITTED_NAMES[r.submittedAs] || 'Submitted', r.submittedAs === 'APPROVED' ? 'ok' : '')
+}
+
+/** A review issue's view in place of the stage rail: each round, the PR's files, the thread, and Check GitHub,
+ * which reads the pending round now instead of at the service's next 10-minute read. */
+function reviewView(data, status) {
+	const i = data.issue
+	const rounds = (data.reviews || []).slice().reverse()
+	const error = h('div', { class: 'error' })
+	const btn = h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub')
+	const check = async () => {
+		btn.disabled = true; error.textContent = ''
+		try {
+			await api('POST', '/api/issue/review/check', { id: i.id })
+			markIssueDirty(i.id)
+			toast('Read the review on GitHub')
+			// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
+			await refreshBoard()
+			drawIssue(i.id, route().tab, { force: true })
+		} catch (e) { error.textContent = e.message }
+		btn.disabled = false
+	}
+	return h('section', { class: 'card review-view', 'aria-label': 'Review rounds' },
+		h('div', { class: 'card-head' },
+			h('h2', {}, 'Review rounds', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, rounds.length)),
+			h('div', { class: 'row', style: 'gap:6px' },
+				out(i.prUrl && `${i.prUrl}/files`, 'Files on GitHub', 'github', 'btn sm'),
+				out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
+				i.state === 'open' && rounds[0]?.state === 'pending' ? btn : null
+			)
+		),
+		rounds.length
+			? h('div', {}, ...rounds.map((r) => h('div', { class: 'rv-round' },
+				h('span', { class: 'rv-n mono' }, `R${r.round}`),
+				roundChip(r),
+				h('span', {}, `Recommends ${RECOMMEND_NAMES[r.recommend]}`),
+				h('span', { class: 'subtle' }, `${r.blocking} blocking · ${count(r.comments, 'comment')}`),
+				h('span', { class: 'mono subtle', title: r.head }, shortSha(r.head)),
+				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
+				out(r.reviewUrl, 'Review', 'out', 'alink')
+			)))
+			: h('div', { class: 'empty' }, h('p', { class: 'muted' }, status?.running ? 'Round 1 runs in the thread.' : 'No round saved yet.')),
+		error
+	)
+}
+
 function stationRail(issue, status, onPickStage) {
 	return h('section', { class: 'card rail', 'aria-label': 'Pipeline stages' }, ...(status?.stages || []).map((st) => {
 		const isNow = st.state === 'running' || st.state === 'current' || (st.state === 'findings' && st.stage === issue.stage && issue.state === 'open')
@@ -3600,7 +3673,7 @@ function renderIssueShellFromBoard(i) {
 				h('span', { class: 'subtle' }, 'started ', when(i.createdAt))
 			)
 		),
-		status ? stationRail(i, status, null) : null
+		status && i.pipeline !== 'review' ? stationRail(i, status, null) : null
 	)
 }
 
@@ -3624,12 +3697,14 @@ function renderIssueData(data, tab = 'overview') {
 	const hasOpenMerge = pending.some((d) => isOpenDec(d) && d.kind === 'merge')
 	const hasTryIt = (i.state === 'open' && (brief.built || brief.tryIt || data.preview)) || data.preview?.state === 'up'
 
+	// A review issue reviews someone else's PR: it has no stages, findings or merge gate of its own.
+	const review = i.pipeline === 'review'
 	const TABS = [
 		{ id: 'overview', label: 'Overview', cnt: 0 },
-		{ id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
+		review ? null : { id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
 		{ id: 'activity', label: 'Activity', cnt: data.runs.length },
 		{ id: 'issue', label: 'Issue', cnt: 0 }
-	]
+	].filter(Boolean)
 	const tabAlias = { decisions: 'activity', runs: 'activity', proof: 'overview', source: 'issue' }[tab] || tab
 	const activeTab = TABS.some((t) => t.id === tabAlias) ? tabAlias : 'overview'
 	const dataSeq = data._seq || (data._seq = ++issueDataSeq)
@@ -3647,7 +3722,13 @@ function renderIssueData(data, tab = 'overview') {
 	let tabBody = getCachedView(tabSlot, tabSig)
 	let tabFromCache = !!tabBody
 	if (!tabBody) {
-		if (activeTab === 'overview') {
+		if (activeTab === 'overview' && review) {
+			tabBody = h('div', { class: 'stack page-enter', id: 'issue-tab-body', style: 'max-width:960px' },
+				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
+				data.report ? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report)))) : null,
+				i.state === 'open' && !i.threadGone ? steerCard(i) : null
+			)
+		} else if (activeTab === 'overview') {
 			const decisionBlocks = pending.length ? decisionWorkbench(data, pending, brief) : []
 			const visualBlocks = [
 				(shots.length || brief.media) ? galleryCard(shots, brief.media) : null,
@@ -3814,7 +3895,7 @@ function renderIssueData(data, tab = 'overview') {
 				)
 			)
 		),
-		stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
+		review ? reviewView(data, status) : stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
 		i.configError ? h('p', { class: 'notice bad' }, i.configError) : null,
 		i.threadGone ? h('p', { class: 'notice bad' }, 'T3 Code cannot find this thread any more.') : null,
 		status.alarm ? h('p', { class: 'notice bad' }, status.alarm) : null,
@@ -3878,7 +3959,11 @@ const intake = {
 	starting: new Set(),
 	notes: new Map(),
 	linearKey: '',
-	linearFormOpen: false
+	linearFormOpen: false,
+	// GET /api/intake/reviews: each project that reads review requests, with its last read.
+	reviews: null,
+	reviewsError: null,
+	reviewsLoading: false
 }
 const sourceSheet = { el: null }
 
@@ -3914,6 +3999,7 @@ async function loadIntake(force = false) {
 			try { await req } finally { if (intake.viewInflight === req) intake.viewInflight = null }
 		}
 	}
+	if (fetchedView) loadReviews(force)
 	const ids = new Set(intake.view.sources.map((s) => s.id))
 	for (const id of intake.lists.keys()) if (!ids.has(id)) intake.lists.delete(id)
 	if (intake.filter.source && !ids.has(intake.filter.source)) intake.filter.source = ''
@@ -3930,6 +4016,48 @@ async function loadIntake(force = false) {
 	// Avoid double-rendering Intake when draw() just painted fresh cached data.
 	if (route().page === 'intake' && (fetchedView || !startedAny)) drawIntake()
 	if (sourceSheet.el?.open && intake.form) drawSourceSheet()
+}
+
+/** `force` polls GitHub now, which also auto-starts what a project's intake allows, as the service's 10-minute poll does. */
+async function loadReviews(force = false) {
+	intake.reviewsLoading = true; intake.ver++
+	try {
+		intake.reviews = await api('GET', `/api/intake/reviews${force ? '?refresh=1' : ''}`)
+		intake.reviewsError = null
+	} catch (e) { intake.reviewsError = e.message }
+	intake.reviewsLoading = false; intake.ver++
+	if (route().page === 'intake') drawIntake()
+}
+
+async function startReview(project, item, again) {
+	intake.starting.add(item.url); intake.notes.delete(item.url); intake.ver++; drawIntake()
+	try {
+		const res = await api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: item.url, again: again || undefined })
+		if (res.duplicateOf) {
+			if (res.duplicateOf.id) item.issue = { id: res.duplicateOf.id, state: 'open' }
+			else intake.notes.set(item.url, { text: 'A thread for it is starting now' })
+		} else if (res.closed) {
+			item.issue = { id: res.closed[res.closed.length - 1].id, state: 'closed' }
+		} else {
+			item.issue = { id: res.issue, state: 'open' }
+			toast(`Started the review of ${item.ref}`)
+			refreshBoard()
+		}
+	} catch (e) {
+		intake.notes.set(item.url, { text: e.message, bad: true })
+	}
+	intake.starting.delete(item.url); intake.ver++; drawIntake()
+}
+
+async function skipReview(project, item, skip) {
+	try {
+		await api('POST', '/api/intake/reviews/skip', { repo: project.repo, pr: item.number, skip })
+		item.skipped = skip
+		intake.notes.delete(item.url)
+	} catch (e) {
+		intake.notes.set(item.url, { text: e.message, bad: true })
+	}
+	intake.ver++; drawIntake()
 }
 
 async function loadItems(id, force = false) {
@@ -4150,6 +4278,58 @@ function intakeRow(source, item, showSource) {
 	)
 }
 
+const AUTO_LABELS = { off: 'Off', direct: 'Requests to me', all: 'Requests to me and my teams' }
+
+function reviewRow(project, item) {
+	const f = item.issue
+	const note = intake.notes.get(item.url)
+	let act
+	if (intake.starting.has(item.url)) act = h('button', { type: 'button', class: 'btn sm primary', disabled: true }, 'Starting...')
+	else if (f && f.state === 'open') act = [chip('In factory', 'ok'), h('a', { class: 'btn sm', href: issueHref(f) }, 'Open')]
+	else if (f) act = [chip('Reviewed before'), h('a', { class: 'btn quiet sm', href: issueHref(f) }, 'Record'), h('button', { type: 'button', class: 'btn sm', onclick: () => startReview(project, item, true) }, 'Start again')]
+	else act = [
+		h('button', { type: 'button', class: 'btn quiet sm', title: item.skipped ? 'Auto-start may take it again' : 'Auto-start leaves it until a new review request', onclick: () => skipReview(project, item, !item.skipped) }, item.skipped ? 'Unskip' : 'Skip'),
+		h('button', { type: 'button', class: 'btn primary sm', onclick: () => startReview(project, item) }, icon('play', 'sm'), 'Start')
+	]
+
+	// The title is the PR author's text: it goes in as text, never as HTML.
+	return h('div', { class: 'in-row', 'data-list-row': '' },
+		h('span', {}),
+		h('div', { class: 'in-ref', title: 'GitHub pull request' }, icon('github', 'sm'), h('span', {}, `#${item.number}`)),
+		h('div', { class: 'in-main' },
+			isUrl(item.url) ? h('a', { class: 'in-title', href: item.url, target: '_blank', rel: 'noreferrer', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
+			h('div', { class: 'in-meta' },
+				item.via === 'direct' ? chip('Asks you', 'warn') : chip(`Asks ${item.via.slice('team:'.length)}`),
+				h('span', {}, `@${item.author}`),
+				item.skipped ? chip('Skipped') : null
+			),
+			note ? h('div', { class: note.bad ? 'error' : 'muted', style: 'margin-top:4px;font-size:12px' }, note.text) : null
+		),
+		h('div', { class: 'in-end' },
+			item.createdAt ? h('span', { class: 'mono subtle' }, when(item.createdAt)) : null,
+			h('div', { class: 'row' }, act)
+		)
+	)
+}
+
+/** One card per project that reads review requests. Shown whether or not any issue source is set up. */
+function reviewSections() {
+	if (intake.reviewsError) return [h('p', { class: 'notice bad', style: 'margin:0 0 12px' }, `Review requests: ${intake.reviewsError}`)]
+	return (intake.reviews?.projects || []).map((p) => h('section', { class: 'card', style: 'margin-bottom:14px', 'aria-label': `Review requests in ${p.repo}` },
+		h('div', { class: 'card-head' },
+			h('div', {},
+				h('h2', {}, 'Review requests', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, p.items.length)),
+				h('p', { class: 'muted', style: 'font-size:12px;margin-top:2px' }, ...dotted(p.repo, `Auto-start: ${AUTO_LABELS[p.intake.auto]}`, p.readAt ? ['read ', when(p.readAt)] : 'not read yet'))
+			),
+			h('button', { type: 'button', class: 'btn sm', disabled: intake.reviewsLoading, onclick: () => loadReviews(true) }, icon('refresh', 'sm'), intake.reviewsLoading ? 'Reading...' : 'Check GitHub')
+		),
+		p.error ? h('p', { class: 'notice bad', style: 'margin:0 14px 10px' }, p.error) : null,
+		p.items.length
+			? p.items.map((item) => reviewRow(p, item))
+			: h('div', { class: 'empty' }, h('h3', {}, 'No review requests'), h('p', { class: 'muted' }, p.intake.teams.length ? `Open PRs that ask you or ${p.intake.teams.join(', ')} show up here.` : 'Open PRs that ask you show up here.'))
+	))
+}
+
 function drawIntake() {
 	drawBreadcrumb([])
 	const v = intake.view
@@ -4160,6 +4340,7 @@ function drawIntake() {
 		return render(h('div', { class: 'in-setup page-enter' },
 			h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Intake'), h('p', { class: 'sub' }, 'Connect GitHub or Linear, pick a repository or team, and start open issues in one click.'))),
 			v.error ? h('p', { class: 'error' }, v.error) : null,
+			...reviewSections(),
 			h('div', { class: 'in-setup-cards' },
 				h('section', { class: 'card in-setup-card' },
 					h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { class: 'row' }, icon('github'), 'GitHub'), gh.ok ? chip(`@${gh.login}`, 'ok') : chip('Not signed in', 'bad')),
@@ -4174,7 +4355,7 @@ function drawIntake() {
 				)
 			),
 			h('section', { class: 'card in-setup-next' },
-				h('div', {}, h('h3', { style: 'font-size:14.5px;font-weight:600' }, 'Add your first source'), h('p', { class: 'muted', style: 'font-size:13px;margin-top:2px' }, v.repos.length ? 'Choose a GitHub repository or Linear team to populate this queue.' : 'Start one issue from a T3 Code thread in the repository first so the factory knows its checkout.')),
+				h('div', {}, h('h3', { style: 'font-size:14.5px;font-weight:600' }, 'Add your first source'), h('p', { class: 'muted', style: 'font-size:13px;margin-top:2px' }, v.repos.length ? 'Choose a GitHub repository or Linear team to populate this queue.' : 'Add the repository\'s checkout as a project in T3 Code first, so the factory knows where it is.')),
 				v.repos.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => openSourceSheet(null) }, icon('plus', 'sm'), 'Add source') : null
 			)
 		))
@@ -4256,6 +4437,7 @@ function drawIntake() {
 			),
 			v.error ? h('p', { class: 'notice bad', style: 'margin:0 0 12px' }, v.error) : null,
 			...errors.map(([s, e]) => h('p', { class: 'notice bad', style: 'margin:0 0 10px' }, `${s.name}: ${e}`)),
+			...reviewSections(),
 			h('section', { class: 'card' },
 				h('div', { class: 'in-bar' },
 					h('div', { class: 'seg', role: 'tablist' },
@@ -4462,6 +4644,49 @@ function settingsEditor(scope, layer, resolved, locked) {
 	return form
 }
 
+/** `reviewPipeline.intake`, kept on this machine whatever the project's store: it describes the user's own review
+ * requests. Saving merges it into the machine row, so the machine's other settings stay as they are. */
+function reviewIntakeEditor(scope, repo) {
+	const saved = repo.page.reviewPipeline?.intake
+	const error = h('span', { class: 'error' })
+	const auto = h('select', { 'aria-label': 'Auto-start' }, ...Object.entries(AUTO_LABELS).map(([v, label]) => h('option', { value: v, selected: (saved?.auto || 'off') === v }, label)))
+	const teams = h('input', { value: (saved?.teams || []).join(', '), placeholder: 'None, e.g. platform-team', 'aria-label': 'Review teams' })
+	const cap = h('input', { type: 'number', min: 1, max: 10, value: saved?.cap ?? '', placeholder: '3', 'aria-label': 'Busy reviews at once' })
+	const write = async (value) => {
+		error.textContent = ''
+		const { intake: _old, ...pipeline } = repo.page.reviewPipeline || {}
+		const reviewPipeline = value ? { ...pipeline, intake: value } : pipeline
+		const { reviewPipeline: _before, ...rest } = repo.page
+		try {
+			await api('PUT', `/api/settings/${encodeURIComponent(scope)}`, { ...rest, ...(Object.keys(reviewPipeline).length && { reviewPipeline }) })
+			settingsCache.dirty = true; intake.fetchedAt = 0; toast(value ? 'Review requests saved' : 'Stopped reading review requests'); drawSettings({ force: true })
+		} catch (e) { error.textContent = e.message }
+	}
+	const save = () => {
+		const next = { auto: auto.value, teams: teams.value.split(',').map((t) => t.trim()).filter(Boolean) }
+		if (cap.value !== '') next.cap = Number(cap.value)
+		write(next)
+	}
+	return h('section', { class: 'card', style: 'margin-top:14px', 'aria-label': 'Review requests' },
+		h('div', { class: 'part' },
+			h('h3', {}, 'Review requests'),
+			h('p', {}, saved
+				? 'Open PRs that ask you or one of these teams to review are listed on Intake. Kept on this machine, whichever store the project uses.'
+				: 'Not read. Save to list open PRs that ask you or one of your teams to review on Intake. Kept on this machine, whichever store the project uses.'),
+			h('div', { class: 'fields', style: 'margin-top:12px' },
+				field('Auto-start', auto, 'Off lists them only. The others start a review thread by themselves'),
+				field('Teams', teams, 'Team slugs in the repository\'s organization. Comma-separated'),
+				field('Busy reviews at once', cap, 'Auto-start waits while this many reviews run or wait on you')
+			)
+		),
+		h('div', { class: 'savebar' },
+			h('button', { type: 'button', class: 'btn primary', onclick: save }, 'Save'),
+			saved ? h('button', { type: 'button', class: 'btn quiet danger', onclick: () => write(null) }, 'Stop reading') : null,
+			error
+		)
+	)
+}
+
 function projectSettings(scope, name, repo) {
 	const ref = repo.branch || 'the default branch'
 	const error = h('p', { class: 'error', style: 'margin-top:10px' })
@@ -4471,10 +4696,13 @@ function projectSettings(scope, name, repo) {
 		catch (e) { error.textContent = e.message }
 	}
 	const option = (store, title, text) => h('button', { type: 'button', class: `opt${repo.store === store ? ' on' : ''}`, role: 'radio', 'aria-checked': repo.store === store ? 'true' : 'false', onclick: () => choose(store) }, h('i'), h('span', {}, h('strong', {}, title), h('span', {}, text)))
-	const local = Object.keys(repo.page).length > 0
+	// The review intake applies in either store, so on its own it is not machine settings the file leaves unused.
+	const { intake: _intake, ...pipeline } = repo.page.reviewPipeline || {}
+	const local = Object.keys(repo.page).some((k) => k !== 'reviewPipeline') || Object.keys(pipeline).length > 0
 	const copyIn = () => {
 		if (local && !confirm('Replace this machine\'s settings with values from factory.config.yaml?')) return
-		settingsSeed = { scope, layer: repo.file }; drawSettings()
+		const intake = repo.page.reviewPipeline?.intake
+		settingsSeed = { scope, layer: intake ? { ...repo.file, reviewPipeline: { ...repo.file.reviewPipeline, intake } } : repo.file }; drawSettings()
 	}
 	const body = repo.store === 'machine'
 		? [
@@ -4493,7 +4721,8 @@ function projectSettings(scope, name, repo) {
 			option('machine', 'On this machine', 'Kept by the factory here. Nothing goes into the repository.'),
 			option('file', 'In the repository', `Read from factory.config.yaml on ${ref}. Changes apply once merged.`)
 		),
-		error, body
+		error, body,
+		reviewIntakeEditor(scope, repo)
 	]
 }
 
@@ -4636,7 +4865,7 @@ function renderSettingsView() {
 				navItem('global', 'All projects'),
 				navItem('appearance', 'Appearance'),
 				navItem('integrations', 'MCP & Webhooks'),
-				h('div', { class: 'snav-h' }, projects.length ? 'Projects' : 'Projects appear once worked'),
+				h('div', { class: 'snav-h' }, projects.length ? 'Projects' : 'Projects appear once added to T3 Code'),
 				...projects.map(([repo, r]) => navItem(`repo:${repo}`, repo, r.store === 'file' ? 'repo' : 'local'))
 			),
 			h('div', { id: 'settings-pane' }, rightPane),
@@ -4678,9 +4907,12 @@ async function buildNewIssueForm(onDone) {
 		newDraft.repo = (repoScope && repos.includes(repoScope)) ? repoScope : repos[0]
 	}
 	const wrap = h('div', { class: 'stack' })
+	// Kept across a rebuild, which a fetched PR's author can cause.
+	let fetchNote = ''
 	const rebuild = () => {
+		const reviewing = newMode === 'pr' && newDraft.review
 		const error = h('span', { class: 'error' })
-		const fetchStatus = h('span', { class: 'fhint' })
+		const fetchStatus = h('span', { class: 'fhint' }, fetchNote)
 		const repo = h('select', { onchange: (e) => { newDraft.repo = e.target.value } }, ...repos.map((r) => h('option', { value: r, selected: r === newDraft.repo }, r)))
 		const title = h('input', { value: newDraft.title, placeholder: newMode === 'pr' ? 'Leave empty to use the PR title' : 'What should be fixed or built', oninput: (e) => { newDraft.title = e.target.value } })
 		const pr = h('input', { value: newDraft.pr, placeholder: 'https://github.com/owner/repo/pull/34', oninput: (e) => { newDraft.pr = e.target.value } })
@@ -4690,7 +4922,7 @@ async function buildNewIssueForm(onDone) {
 			h('option', { value: 'ask', selected: newDraft.merge === 'ask' }, 'Ask before merging'),
 			h('option', { value: 'never', selected: newDraft.merge === 'never' }, 'Never merge (a person merges)')
 		)
-		const body = h('textarea', { style: 'min-height:130px', placeholder: newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
+		const body = h('textarea', { style: 'min-height:130px', placeholder: reviewing ? 'What the review should look at (optional)' : newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
 		const fetchUrl = async (urlInput, btn) => {
 			const url = urlInput.value.trim(); if (!url) return
 			btn.disabled = true; error.textContent = ''; fetchStatus.textContent = 'Reading from GitHub...'
@@ -4699,21 +4931,26 @@ async function buildNewIssueForm(onDone) {
 				if (repos.includes(item.repo)) { newDraft.repo = item.repo; repo.value = item.repo }
 				if (item.title && !newDraft.title.trim()) { newDraft.title = item.title; title.value = item.title }
 				if (item.body && !newDraft.body.trim()) { newDraft.body = item.body; body.value = item.body }
-				if (item.kind === 'pr') { newDraft.pr = item.url; pr.value = item.url; if (newMode !== 'pr') { newMode = 'pr'; rebuild(); return } }
-				else { newDraft.source = item.url; source.value = item.url }
-				fetchStatus.textContent = `Loaded ${item.repo} #${item.number}${item.state ? ` (${item.state.toLowerCase()})` : ''}`
+				fetchNote = `Loaded ${item.repo} #${item.number}${item.state ? ` (${item.state.toLowerCase()})` : ''}${item.author ? ` by @${item.author}` : ''}`
+				if (item.kind === 'pr') {
+					Object.assign(newDraft, { pr: item.url, review: !item.mine })
+					newMode = 'pr'; rebuild(); return
+				}
+				newDraft.source = item.url; source.value = item.url
+				fetchStatus.textContent = fetchNote
 			} catch (err) { fetchStatus.textContent = ''; error.textContent = err.message }
 			btn.disabled = false
 		}
 		const start = async (e) => {
 			e.target.disabled = true; error.textContent = ''
 			try {
-				const payload = { repo: repo.value, title: title.value.trim() || undefined, body: body.value, source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined, pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined, merge: merge.value || undefined }
+				const payload = { repo: repo.value, title: title.value.trim() || undefined, body: body.value, source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined, pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined, merge: reviewing ? undefined : (merge.value || undefined), review: reviewing || undefined }
 				const res = await api('POST', '/api/threads', payload)
 				if (res.duplicateOf) error.textContent = `Already open: ${res.duplicateOf.title}`
 				else if (res.closed) error.textContent = 'The factory already closed this item. Start it from a thread with --again.'
 				else {
-					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '' })
+					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '', review: true })
+					fetchNote = ''
 					onDone && onDone()
 					toast('Started factory issue')
 					location.hash = `#/issue/${encodeURIComponent(res.issue)}`
@@ -4724,18 +4961,31 @@ async function buildNewIssueForm(onDone) {
 		const urlInput = newMode === 'pr' ? pr : source
 		const fetchBtn = h('button', { type: 'button', class: 'btn', onclick: () => fetchUrl(urlInput, fetchBtn) }, 'Fetch')
 		fill(wrap,
-			!repos.length ? h('p', { class: 'muted' }, 'Start one issue from a T3 Code thread in the repository first so the factory knows its checkout.') : [
+			!repos.length ? h('p', { class: 'muted' }, 'Add the repository\'s checkout as a project in T3 Code first, so the factory knows where it is.') : [
 				h('div', { class: 'seg', role: 'tablist' },
 					h('button', { type: 'button', role: 'tab', class: newMode === 'issue' ? 'on' : '', onclick: () => { newMode = 'issue'; rebuild() } }, 'Bug or feature'),
 					h('button', { type: 'button', role: 'tab', class: newMode === 'pr' ? 'on' : '', onclick: () => { newMode = 'pr'; rebuild() } }, 'Existing PR')
 				),
-				h('div', { class: 'fields' }, field('Repository', repo), field('Who merges', merge)),
 				newMode === 'pr'
 					? field('Pull request URL', h('div', { style: 'display:flex;gap:8px' }, pr, fetchBtn), fetchStatus)
-					: field('GitHub issue or source URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
+					: null,
+				newMode === 'pr'
+					// A div, not field's label: a label names its first button after all of its text.
+					? h('div', { class: 'field' }, h('span', { class: 'flabel' }, 'What to do with it'),
+						h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'What to do with the PR' },
+							...[[true, 'Review it'], [false, 'Take it over']].map(([review, label]) => h('button', {
+								type: 'button', role: 'radio', 'aria-checked': String(newDraft.review === review), class: newDraft.review === review ? 'on' : '',
+								onclick: () => { newDraft.review = review; rebuild() }
+							}, label))
+						),
+						h('span', { class: 'fhint' }, reviewing ? 'Saves a pending review for you to submit; never pushes or merges' : 'Builds on the PR and pushes to its branch')
+					)
+					: null,
+				h('div', { class: 'fields' }, field('Repository', repo), reviewing ? null : field('Who merges', merge)),
+				newMode === 'pr' ? null : field('GitHub issue or source URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
 				field('Title', title, newMode === 'pr' ? 'Optional: defaults to the PR title' : null),
-				field(newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
-				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
+				field(reviewing ? 'Notes for the review' : newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
+				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, reviewing ? 'Start review' : newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
 			]
 		)
 	}
@@ -5031,7 +5281,11 @@ async function flushLiveUpdate(forceAll = false) {
 		markIssueDirty(id)
 		return drawIssue(id, tab, { force: true })
 	}
-	if (page === 'intake') { syncIntakeFromBoard(); return drawIntake() }
+	if (page === 'intake') {
+		syncIntakeFromBoard()
+		if (!intake.fetchedAt) return loadIntake(false)
+		return drawIntake()
+	}
 	if (page === 'settings' && hadGlobal && !settingsDirty) return drawSettings({ force: true })
 }
 

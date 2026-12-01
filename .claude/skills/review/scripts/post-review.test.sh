@@ -100,9 +100,9 @@ case "$*" in
   "api --method POST repos/o/r/pulls/7/reviews --input "*)
     cp "${!#}" "$STUB/posted.json"
     if grep -q '"event"' "$STUB/posted.json"; then
-      echo '{"state":"COMMENTED","html_url":"https://example.test/review/1"}'
+      echo '{"id":101,"state":"COMMENTED","html_url":"https://example.test/review/101"}'
     else
-      echo '{"state":"PENDING","html_url":"https://example.test/review/1"}'
+      echo '{"id":101,"state":"PENDING","html_url":"https://example.test/review/101"}'
     fi
     ;;
   *)
@@ -185,6 +185,16 @@ expect_exit 0
 expect_has "src/keep.ts:3-36 leaves its hunk"
 expect_json "$STUB/posted.json" '"start_line" in p["comments"][0]' False
 expect_json "$STUB/posted.json" 'p["comments"][0]["line"]' 36
+
+start "--json prints only the saved review, as one line on stdout"
+write_review '[{"path": "src/keep.ts", "line": 3, "body": "one"}, {"path": "src/keep.ts", "line": 20, "body": "far"}]'
+out=$(STUB="$STUB" PATH="$bin:$PATH" python3 -I "$script" "$review" --repo o/r --json 2> "$STUB/stderr")
+code=$?
+expect_exit 0
+printf '%s\n' "$out" > "$STUB/stdout.json"
+[ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || fail "expected one line on stdout"
+expect_json "$STUB/stdout.json" 'p' "{'state': 'PENDING', 'id': 101, 'url': 'https://example.test/review/101', 'inline': 1, 'summary': 1}"
+grep -qF "src/keep.ts:20 is outside the diff" "$STUB/stderr" || fail "expected the note on stderr"
 
 start "--submit sets the event"
 write_review '[{"path": "src/keep.ts", "line": 3, "body": "one"}]'
