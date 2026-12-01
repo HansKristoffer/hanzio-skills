@@ -764,14 +764,86 @@ async function probeBeginFrame(
 }
 
 /**
+ * Picks the capture mode and the first browser to draw with. BeginFrame is used only when the
+ * first browser was started with `BEGINFRAME_ARGS` and the probe gets a picture back. Otherwise
+ * that browser is closed and opened again without them: its compositor draws only when sent a
+ * BeginFrame, so `Page.captureScreenshot` on it never returns.
+ */
+async function chooseCapture<T extends { beginFrame: boolean; browser: { close(): Promise<void> } }>(first: T, probe: (opened: T) => Promise<boolean>, reopen: () => Promise<T>) {
+	if (!first.beginFrame) return { first, useBeginFrame: false }
+	if (await probe(first)) return { first, useBeginFrame: true }
+	await first.browser.close()
+	return { first: await reopen(), useBeginFrame: false }
+}
+
+/** How long one render browser may go without finishing a frame before the render fails. */
+const FRAME_TIMEOUT_MS = 60_000
+
+/**
+ * Fails a render whose browsers stop drawing. Each worker sets `doing` before a step and calls
+ * `progress` after each frame; `stalled` rejects once a worker that has not `finish`ed goes
+ * `limitMs` without progress, naming what it was doing. A capture call that never returns then
+ * ends the render with a reason instead of leaving it idle until something kills it.
+ */
+function frameWatchdog(workers: number, limitMs = FRAME_TIMEOUT_MS, checkEvery = Math.min(5000, limitMs / 4)) {
+	const status = Array.from({ length: workers }, () => ({ last: Date.now(), doing: 'opening its browser', finished: false }))
+	let timer: ReturnType<typeof setInterval> | undefined
+	const stalled = new Promise<never>((_, reject) => {
+		timer = setInterval(() => {
+			const stuck = status.findIndex((worker) => !worker.finished && Date.now() - worker.last > limitMs)
+			if (stuck < 0) return
+			clearInterval(timer)
+			const { doing } = status[stuck]
+			const hint = doing.includes('BeginFrame') ? '; render with --no-beginframe (or PV_BEGINFRAME=0) to capture with screenshots instead' : ''
+			reject(new Error(`no frame finished in ${round(limitMs / 1000)}s: browser ${stuck + 1} is stuck on ${doing}${hint}`))
+		}, checkEvery)
+	})
+	stalled.catch(() => {})
+	return {
+		stalled,
+		doing: (worker: number, what: string) => void (status[worker].doing = what),
+		progress: (worker: number) => void (status[worker].last = Date.now()),
+		finish: (worker: number) => void (status[worker].finished = true),
+		stop: () => clearInterval(timer)
+	}
+}
+
+/** Settles as `promise` does, or rejects with `error()` once it has taken `ms`. */
+async function within<T>(promise: Promise<T>, ms: number, error: () => Error) {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	try {
+		return await Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(error()), ms)))])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+/** How long one `HeadlessExperimental.beginFrame` call may take before the frame is redrawn with screenshots. */
+const BEGINFRAME_TIMEOUT_MS = 10_000
+
+/**
+ * `HeadlessExperimental.beginFrame` drew nothing or never answered, which some Chromium builds
+ * do once a `<video>` is on screen, though the probe passed.
+ */
+class BeginFrameFailed extends Error {
+	constructor(readonly frame: number, what: string) {
+		super(`BeginFrame ${what} on frame ${frame}`)
+	}
+}
+
+/**
  * Renders a composition frame by frame into `<part>/video.mp4` with its audio: narration
  * from `<part>.json`, the music and sound cues it declares. `render <part>.html [--draft]
- * [--from 9 --to 12.5] [--fps 60] [--scale 2] [--workers N] [--preset fast] [--hw] [--audio-only]`.
+ * [--from 9 --to 12.5] [--fps 60] [--scale 2] [--workers N] [--preset fast] [--hw] [--audio-only]
+ * [--no-beginframe]`.
  * Frames are drawn at `--scale` times the pixels and scaled down, so text and footage stay
  * crisp and a large clip shown small does not shimmer. `--draft` is 30 fps at scale 1 with
  * ultrafast encoding for quick pacing checks. The film is drawn in half-second chunks kept in
  * `<part>/chunks/`, by several browsers at once, while audio mixes in parallel; static hold
- * frames reuse the previous JPEG directly without re-rasterizing Chrome.
+ * frames reuse the previous JPEG directly without re-rasterizing Chrome. Frames are captured
+ * with BeginFrame when it works and with screenshots otherwise; `--no-beginframe` or
+ * `PV_BEGINFRAME=0` skips BeginFrame, and a chunk where it draws nothing or stops answering
+ * is redrawn with screenshots. A browser that finishes no frame for a minute fails the render.
  */
 async function render(htmlFile: string, ...rest: string[]) {
 	const { values } = parseArgs({
@@ -785,7 +857,8 @@ async function render(htmlFile: string, ...rest: string[]) {
 			draft: { type: 'boolean' },
 			from: { type: 'string' },
 			to: { type: 'string' },
-			'audio-only': { type: 'boolean' }
+			'audio-only': { type: 'boolean' },
+			'no-beginframe': { type: 'boolean' }
 		}
 	})
 	const draft = Boolean(values.draft)
@@ -796,8 +869,9 @@ async function render(htmlFile: string, ...rest: string[]) {
 	await mkdir(dir, { recursive: true })
 
 	const prep = await prepareComposition(htmlFile)
-	const first = await openPrepared(prep, scale, { beginFrame: true })
-	const { film, size } = first
+	const wantBeginFrame = !values['no-beginframe'] && process.env.PV_BEGINFRAME !== '0'
+	const opened = await openPrepared(prep, scale, { beginFrame: wantBeginFrame })
+	const { film, size } = opened
 	const silent = join(dir, 'frames.mp4')
 	const chunkDir = join(dir, 'chunks')
 	const manifestFile = join(chunkDir, 'manifest.json')
@@ -806,7 +880,7 @@ async function render(htmlFile: string, ...rest: string[]) {
 	const mixedNote = (sources: string[]) => (new Set(sources).size > 1 ? 'mixed: some chunks were drawn from an earlier version of the composition' : '')
 
 	if (values['audio-only']) {
-		await first.browser.close()
+		await opened.browser.close()
 		if (!existsSync(silent)) throw new Error(`${silent} is missing: render once without --audio-only`)
 		return mux(silent, await mixAudio(htmlFile, film), join(dir, 'video.mp4'), mixedNote(previous?.sources ?? []))
 	}
@@ -817,7 +891,7 @@ async function render(htmlFile: string, ...rest: string[]) {
 	const shape = JSON.stringify({ fps, scale, ...size, frames, chunkFrames })
 	const ranged = values.from !== undefined || values.to !== undefined
 	if (ranged && previous?.shape !== shape) {
-		await first.browser.close()
+		await opened.browser.close()
 		throw new Error('--from and --to redraw part of the last render, and there is none with this length, --fps and --scale: render the film whole once, with the same flags')
 	}
 	const from = Math.max(0, Math.floor((Number(values.from ?? 0) * fps) / chunkFrames))
@@ -829,7 +903,7 @@ async function render(htmlFile: string, ...rest: string[]) {
 	const chunkFile = (index: number) => join(chunkDir, `${String(index).padStart(4, '0')}.mp4`)
 
 	const [activity, gpu] = await Promise.all([
-		first.page.evaluate(() => (window as unknown as { Film?: { activeSpans?(): { eligible: boolean; spans: [number, number][]; cuts: number[] } } }).Film?.activeSpans?.() ?? { eligible: false, spans: [], cuts: [] }),
+		opened.page.evaluate(() => (window as unknown as { Film?: { activeSpans?(): { eligible: boolean; spans: [number, number][]; cuts: number[] } } }).Film?.activeSpans?.() ?? { eligible: false, spans: [], cuts: [] }),
 		values.hw || draft ? detectGpuEncoder() : Promise.resolve(null)
 	])
 	const staticFrames = buildStaticFrameSet(activity, fps, frames)
@@ -841,10 +915,17 @@ async function render(htmlFile: string, ...rest: string[]) {
 
 	// Check once whether atomic BeginFrame capture works on this Playwright Chromium build;
 	// otherwise fall back to Page.captureScreenshot with a calibrated device clip.
-	const firstCdp = await first.page.context().newCDPSession(first.page)
 	const frameStart = beginFrameStart()
-	const useBeginFrame = first.beginFrame && (await probeBeginFrame(firstCdp, size, scale, quality, frameStart))
-	const clip = useBeginFrame ? undefined : await deviceClip(first.page, size, scale)
+	const { first, useBeginFrame } = await chooseCapture(
+		opened,
+		async ({ page }) => probeBeginFrame(await page.context().newCDPSession(page), size, scale, quality, frameStart),
+		() => openPrepared(prep, scale)
+	)
+	if (wantBeginFrame && !useBeginFrame) console.warn('BeginFrame capture does not work in this browser; capturing with screenshots')
+	const firstCdp = await first.page.context().newCDPSession(first.page)
+	// Measured once, from the first browser drawing without BeginFrame.
+	let clip = useBeginFrame ? undefined : deviceClip(first.page, size, scale)
+	await clip
 
 	const workers = Math.max(1, Math.min(Number(values.workers ?? defaultWorkers()), wanted.length))
 	const threads = Math.max(1, Math.min(4, Math.floor(availableParallelism() / workers)))
@@ -857,63 +938,121 @@ async function render(htmlFile: string, ...rest: string[]) {
 	const total = wanted.reduce((sum, index) => sum + Math.min(chunkFrames, frames - index * chunkFrames), 0)
 	let done = 0
 	let reused = 0
+	let beginFrameFailed = false
+	const browsers = pages.map(({ browser }) => browser)
+	const watchdog = frameWatchdog(workers)
+	// A page stuck in a capture call may never answer a polite close, so each browser gets a few seconds.
+	const close = (browser: { close(): Promise<void> }) => Promise.race([browser.close().catch(() => {}), Bun.sleep(5000)])
 	// Each browser takes the next chunk until none is left, so a heavy stretch never holds one back.
 	const queue = [...wanted]
-	await Promise.all(
-		pages.map(async ({ browser, page }, workerIndex) => {
-			const cdp = workerIndex === 0 ? firstCdp : await page.context().newCDPSession(page)
+	const drawing = Promise.all(
+		pages.map(async ({ page: firstPage }, workerIndex) => {
+			let page = firstPage
+			let cdp = workerIndex === 0 ? firstCdp : await page.context().newCDPSession(page)
+			let beginFrame = useBeginFrame
+			// Once BeginFrame draws nothing or stops answering, this browser is swapped for one without it, where screenshots work.
+			const leaveBeginFrame = async () => {
+				beginFrame = false
+				watchdog.doing(workerIndex, 'opening a browser without BeginFrame')
+				await close(browsers[workerIndex])
+				const reopened = await openPrepared(prep, scale)
+				browsers[workerIndex] = reopened.browser
+				page = reopened.page
+				clip ??= deviceClip(page, size, scale)
+				cdp = await page.context().newCDPSession(page)
+				watchdog.progress(workerIndex)
+			}
 			// The first frame is later than the probe, or Chrome keeps answering with the picture it drew then.
 			let beginTime = frameStart
 			for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
+				if (beginFrame && beginFrameFailed) await leaveBeginFrame()
 				const draftFile = `${chunkFile(index)}.part`
 				const encoder = Bun.spawn(
 					['ffmpeg', '-v', 'error', '-y', ...encode.pre, '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-', '-vf', encode.vf, ...encode.codec, '-r', String(fps), '-f', 'mp4', draftFile],
 					{ stdin: 'pipe' }
 				)
 				let lastJpeg: Buffer | null = null
+				let drawnHere = 0
+				let reusedHere = 0
 				const startFrame = index * chunkFrames
 				const endFrame = Math.min((index + 1) * chunkFrames, frames)
-				for (let frame = startFrame; frame < endFrame; frame++) {
-					let jpeg: Buffer
-					if (lastJpeg && staticFrames[frame]) {
-						jpeg = lastJpeg
-						reused++
-					} else {
-						await seekFast(page, frame / fps)
-						if (useBeginFrame) {
-							beginTime += 1000 / fps
-							const res = (await cdp.send('HeadlessExperimental.beginFrame', {
-								frameTimeTicks: beginTime,
-								interval: 1000 / fps,
-								screenshot: { format: 'jpeg', quality, optimizeForSpeed: true }
-							})) as { screenshotData?: string }
-							if (!res.screenshotData) throw new Error(`empty BeginFrame screenshot on frame ${frame}`)
-							jpeg = Buffer.from(res.screenshotData, 'base64')
+				try {
+					for (let frame = startFrame; frame < endFrame; frame++) {
+						let jpeg: Buffer
+						if (lastJpeg && staticFrames[frame]) {
+							jpeg = lastJpeg
+							reusedHere++
 						} else {
-							const { data } = await cdp.send('Page.captureScreenshot', {
-								format: 'jpeg',
-								quality,
-								optimizeForSpeed: true,
-								fromSurface: true,
-								captureBeyondViewport: false,
-								...(clip && { clip })
-							})
-							jpeg = Buffer.from(data, 'base64')
+							const mode = beginFrame ? 'BeginFrame' : 'Page.captureScreenshot'
+							watchdog.doing(workerIndex, `frame ${frame} of chunk ${index}, seeking the film (capture mode ${mode})`)
+							await seekFast(page, frame / fps)
+							watchdog.doing(workerIndex, `frame ${frame} of chunk ${index}, capturing with ${mode}`)
+							if (beginFrame) {
+								beginTime += 1000 / fps
+								const res = (await within(
+									cdp.send('HeadlessExperimental.beginFrame', {
+										frameTimeTicks: beginTime,
+										interval: 1000 / fps,
+										screenshot: { format: 'jpeg', quality, optimizeForSpeed: true }
+									}),
+									BEGINFRAME_TIMEOUT_MS,
+									() => new BeginFrameFailed(frame, `did not answer in ${BEGINFRAME_TIMEOUT_MS / 1000}s`)
+								)) as { screenshotData?: string }
+								if (!res.screenshotData) throw new BeginFrameFailed(frame, 'drew nothing')
+								jpeg = Buffer.from(res.screenshotData, 'base64')
+							} else {
+								const region = await clip
+								const { data } = await cdp.send('Page.captureScreenshot', {
+									format: 'jpeg',
+									quality,
+									optimizeForSpeed: true,
+									fromSurface: true,
+									captureBeyondViewport: false,
+									...(region && { clip: region })
+								})
+								jpeg = Buffer.from(data, 'base64')
+							}
+							lastJpeg = jpeg
 						}
-						lastJpeg = jpeg
+						encoder.stdin.write(jpeg)
+						await encoder.stdin.flush()
+						drawnHere++
+						watchdog.progress(workerIndex)
+						if (++done % (fps * 5) === 0) console.log(`frame ${done}/${total}`)
 					}
-					encoder.stdin.write(jpeg)
-					await encoder.stdin.flush()
-					if (++done % (fps * 5) === 0) console.log(`frame ${done}/${total}`)
+				} catch (error) {
+					if (!(error instanceof BeginFrameFailed)) throw error
+					// SIGKILL: an ffmpeg still waiting for its first picture ignores SIGTERM, and this part is thrown away.
+					encoder.kill('SIGKILL')
+					await encoder.exited
+					await rm(draftFile, { force: true })
+					done -= drawnHere
+					reusedHere = 0
+					if (!beginFrameFailed) console.warn(`${error.message} (chunk ${index}); redrawing that chunk and the rest with screenshots`)
+					beginFrameFailed = true
+					await leaveBeginFrame()
+					queue.unshift(index)
+					continue
+				} finally {
+					reused += reusedHere
 				}
 				encoder.stdin.end()
 				if ((await encoder.exited) !== 0) throw new Error(`encoding chunk ${index} failed`)
 				await rename(draftFile, chunkFile(index))
 				sources[index] = film.source
 			}
-			await browser.close()
+			watchdog.finish(workerIndex)
+			await browsers[workerIndex].close()
 		})
 	)
+	try {
+		await Promise.race([drawing, watchdog.stalled])
+	} catch (error) {
+		await Promise.all(browsers.map(close))
+		throw error
+	} finally {
+		watchdog.stop()
+	}
 	await writeFile(manifestFile, JSON.stringify({ shape, sources } satisfies Manifest))
 
 	const list = join(chunkDir, 'chunks.txt')
@@ -921,7 +1060,7 @@ async function render(htmlFile: string, ...rest: string[]) {
 	await $`ffmpeg -v error -y -f concat -safe 0 -i ${list} -c copy ${silent}`
 	const stretch = ranged ? ` for ${round((from * chunkFrames) / fps)}-${round(Math.min(to * chunkFrames, frames) / fps)}s` : ''
 	const dedup = reused > 0 ? `, ${reused} static frames reused` : ''
-	const mode = useBeginFrame ? ', beginFrame' : ''
+	const mode = useBeginFrame ? (beginFrameFailed ? ', beginFrame until it failed, then screenshots' : ', beginFrame') : ''
 	console.log(`rendered ${total} frames${stretch} in ${round((Date.now() - started) / 1000)}s with ${workers} ${workers === 1 ? 'browser' : 'browsers'}${mode}${dedup}, ${size.width * scale}x${size.height * scale} scaled to ${size.width}x${size.height} at ${fps} fps`)
 	const mixed = mixedNote(sources)
 	if (mixed) console.warn('this render mixes chunks from more than one version of the composition: render it whole (no --from/--to) before delivering')
@@ -2627,7 +2766,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { beginFrameStart, buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts }
+export { beginFrameStart, buildStaticFrameSet, chooseCapture, chunkEncodeArgs, elevenLabsKey, frameWatchdog, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,
