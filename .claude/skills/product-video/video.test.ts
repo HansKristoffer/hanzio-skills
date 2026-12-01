@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { beginFrameStart, buildStaticFrameSet, chunkEncodeArgs, elevenLabsKey, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts } from './video.ts'
+import { beginFrameStart, buildStaticFrameSet, chooseCapture, chunkEncodeArgs, elevenLabsKey, frameWatchdog, frozenStretches, judderStretches, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, waitForFilm, withoutCuts } from './video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -173,6 +173,71 @@ describe('BeginFrame capture', () => {
 		const cdp = { send: async (_method: string, params: Record<string, unknown> = {}) => (sent.push(params), { screenshotData: jpeg(100) }) }
 		expect(await probeBeginFrame(cdp, { width: 50, height: 50 }, 2, 90, 123_456)).toBe(true)
 		expect(sent[0].frameTimeTicks).toBe(123_456)
+	})
+})
+
+describe('chooseCapture', () => {
+	/** A render browser, started with BeginFrame flags or without, that records being closed. */
+	const browser = (beginFrame: boolean, log: string[]) => ({ beginFrame, browser: { close: async () => void log.push(`closed ${beginFrame ? 'beginFrame' : 'plain'}`) } })
+
+	test('keeps a BeginFrame browser whose probe gets a picture', async () => {
+		const log: string[] = []
+		const first = browser(true, log)
+		const chosen = await chooseCapture(first, async () => true, async () => browser(false, log))
+		expect(chosen).toEqual({ first, useBeginFrame: true })
+		expect(log).toEqual([])
+	})
+
+	test('opens the first browser again without BeginFrame flags when the probe fails', async () => {
+		// Page.captureScreenshot never returns on a page started with --enable-begin-frame-control.
+		const log: string[] = []
+		const chosen = await chooseCapture(browser(true, log), async () => false, async () => (log.push('opened plain'), browser(false, log)))
+		expect(chosen.useBeginFrame).toBe(false)
+		expect(chosen.first.beginFrame).toBe(false)
+		expect(log).toEqual(['closed beginFrame', 'opened plain'])
+	})
+
+	test('neither probes nor reopens a browser started without BeginFrame flags', async () => {
+		const log: string[] = []
+		const first = browser(false, log)
+		const chosen = await chooseCapture(first, async () => (log.push('probed'), true), async () => (log.push('opened'), browser(false, log)))
+		expect(chosen).toEqual({ first, useBeginFrame: false })
+		expect(log).toEqual([])
+	})
+})
+
+describe('frameWatchdog', () => {
+	test('fails naming the frame, chunk and capture mode of a browser that stops finishing frames', async () => {
+		const watchdog = frameWatchdog(2, 100, 10)
+		watchdog.doing(1, 'frame 60 of chunk 4, capturing with Page.captureScreenshot')
+		const ticking = setInterval(() => watchdog.progress(0), 20)
+		const started = Date.now()
+		try {
+			await expect(watchdog.stalled).rejects.toThrow('no frame finished in 0.1s: browser 2 is stuck on frame 60 of chunk 4, capturing with Page.captureScreenshot')
+		} finally {
+			clearInterval(ticking)
+			watchdog.stop()
+		}
+		expect(Date.now() - started).toBeLessThan(1000)
+	})
+
+	test('points a stuck BeginFrame capture at --no-beginframe', async () => {
+		const watchdog = frameWatchdog(1, 50, 10)
+		watchdog.doing(0, 'frame 3 of chunk 0, capturing with BeginFrame')
+		await expect(watchdog.stalled).rejects.toThrow('--no-beginframe')
+		watchdog.stop()
+	})
+
+	test('stays quiet while every browser makes progress or has finished', async () => {
+		const watchdog = frameWatchdog(2, 60, 10)
+		watchdog.finish(1)
+		const ticking = setInterval(() => watchdog.progress(0), 15)
+		let failed = false
+		watchdog.stalled.catch(() => (failed = true))
+		await Bun.sleep(250)
+		clearInterval(ticking)
+		watchdog.stop()
+		expect(failed).toBe(false)
 	})
 })
 
