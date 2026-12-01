@@ -45,6 +45,13 @@ Issue commands (inside a T3 Code thread; the thread is the issue):
       Records the round a review issue saved as a pending review (or gave in the thread with --chat), as this
       thread's gh login, and waits on the PR's author. --review-id on a chat round turns that round pending.
       Prints { round, since }: since is the previous round's head.
+  review submit approve|request-changes|comment
+      Only on the user's word in this thread: submits the latest round's pending review as this gh login.
+      Refused unless that round is pending and this login saved it.
+  review discard
+      Only on the user's word in this thread: deletes the latest round's pending review, under the same rule,
+      so the next round runs now.
+  review status                  every round with its state, and what the issue waits for
 
 The review on GitHub (gh runs here, as this thread's login):
   pr sync                        read the PR, store it, print what needs action and the gate
@@ -552,10 +559,40 @@ async function main(argv: string[]) {
 	}
 }
 
-/** The service checks the values: a missing or malformed number reaches it as null and is refused there. */
+const SUBMITTED_AS = { APPROVE: 'APPROVED', REQUEST_CHANGES: 'CHANGES_REQUESTED', COMMENT: 'COMMENTED' } as const
+
+/** The service checks the values: a missing or malformed number reaches it as null and is refused there. Submit and
+ * discard run gh as this thread's login, which owns the pending review, after the service agrees the latest round
+ * is that login's pending review. */
 async function reviewCommand(argv: string[]) {
 	const [sub, ...rest] = argv
-	if (sub !== 'saved') throw new UsageError('review: saved')
+	if (sub === 'status') {
+		args(rest, {})
+		return call('POST', '/api/issue/review/status', {})
+	}
+	if (sub === 'submit') {
+		const [event, ...extra] = args(rest, {}).positionals
+		if (!event || extra.length) throw new UsageError('review submit: give one of approve, request-changes, comment')
+		const round = (await call('POST', '/api/issue/review/submit', { event, login: await gh.login() })) as {
+			url: string
+			reviewId: number
+			event: keyof typeof SUBMITTED_AS
+		}
+		const done = await gh.submitPendingReview(round.url, round.reviewId, round.event)
+		const written = await call('POST', '/api/issue/review/written', {
+			reviewId: round.reviewId,
+			submittedAs: SUBMITTED_AS[round.event],
+			submittedAt: done.submittedAt
+		})
+		return { ...written, url: done.url }
+	}
+	if (sub === 'discard') {
+		args(rest, {})
+		const round = (await call('POST', '/api/issue/review/discard', { login: await gh.login() })) as { url: string; reviewId: number }
+		await gh.deletePendingReview(round.url, round.reviewId)
+		return call('POST', '/api/issue/review/discarded', { reviewId: round.reviewId })
+	}
+	if (sub !== 'saved') throw new UsageError('review: saved, submit, discard or status')
 	const { values } = args(rest, {
 		head: { type: 'string' },
 		recommend: { type: 'string' },

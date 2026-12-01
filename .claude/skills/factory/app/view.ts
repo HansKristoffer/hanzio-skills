@@ -1,5 +1,5 @@
 // Derived view models and normalized API shapes shared by the web page and native clients.
-import type { DecisionRow, EventRow, FindingRow, RoundRow, RunRow } from './db.ts'
+import type { DecisionRow, EventRow, FindingRow, PrReviewRow, RoundRow, RunRow } from './db.ts'
 import type { Measured } from './evidence.ts'
 import { STAGES, type Stage } from './settings.ts'
 
@@ -201,13 +201,27 @@ export type DeriveStatusInput = {
 	runs: RunRow[]
 	findings: FindingRow[]
 	prChecks: string | null
-	/** The review round a review issue's thread runs now, and since when; null between rounds and for a build issue. */
-	reviewRound: { n: number; since: number } | null
+	/** A review issue's rounds; null for a build issue. */
+	review: ReviewStatus | null
 }
+
+/** What the board needs of a review issue's rounds. */
+export type ReviewStatus = {
+	/** The round the thread runs now, and since when; null between rounds. */
+	running: { n: number; since: number } | null
+	/** The latest saved round. */
+	last: Pick<PrReviewRow, 'round' | 'state' | 'head' | 'told_head' | 'recommend' | 'blocking' | 'comments' | 'submitted_as' | 'created_at'> | null
+	/** Why the service cannot see the pending review on GitHub; null when it can. */
+	unseen: string | null
+}
+
+const RECOMMENDS = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
+const SUBMITTED = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'commented' }
 
 /** Single source of truth for issue grouping, status tone, next-step label, CTA label, and stage strip. */
 export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
-	const { state, outcome, stage, threadGone, undelivered, stuck, decisions, waiting, runs, findings, prChecks, reviewRound } = input
+	const { state, outcome, stage, threadGone, undelivered, stuck, decisions, waiting, runs, findings, prChecks, review } = input
+	const lastReview = review?.last ?? null
 	const openDecisions = decisions.filter((d) => d.answer === null && d.superseded_by === null)
 	const pendingDelivery = decisions.filter((d) => d.answered_via === 'page' && d.delivery !== 'sent')
 	const activeRun = runs.filter((r) => r.state === 'running').at(-1) ?? null
@@ -279,13 +293,39 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		label = 'Usage limit'
 		detail = dotted(waiting.note, 'Resumes automatically')
 		until = waiting.until
-	} else if (reviewRound) {
+	} else if (review?.running) {
 		// A review issue has no runs: its thread does the round itself.
 		group = 'working'
 		tone = 'live'
 		running = true
-		label = `Review round ${reviewRound.n} running`
-		since = reviewRound.since
+		label = `Review round ${review.running.n} running`
+		since = review.running.since
+	} else if (lastReview?.state === 'pending') {
+		group = 'needs'
+		tone = 'warn'
+		label = 'Submit your review on GitHub'
+		detail = dotted(
+			`Round ${lastReview.round} recommends ${RECOMMENDS[lastReview.recommend]}`,
+			`${lastReview.blocking} blocking`,
+			plural(lastReview.comments, 'comment')
+		)
+		since = lastReview.created_at
+		alarm = dotted(lastReview.told_head && lastReview.told_head !== lastReview.head && 'New commits since this review', review?.unseen)
+	} else if (lastReview?.state === 'chat') {
+		group = 'needs'
+		tone = 'warn'
+		label = 'Review is in the thread'
+		detail = 'Your pending draft on GitHub blocked saving it'
+		since = lastReview.created_at
+	} else if (waiting && review) {
+		// A review issue waits on the PR's author for as long as they take.
+		group = 'waiting'
+		tone = 'idle'
+		label = `Waiting on ${waiting.who.join(', ') || 'the author'}`
+		detail = lastReview
+			? `Round ${lastReview.round} ${lastReview.state === 'discarded' ? 'discarded' : lastReview.submitted_as ? SUBMITTED[lastReview.submitted_as] : 'submitted'}`
+			: null
+		since = waiting.since
 	} else if (waiting) {
 		group = 'waiting'
 		tone = waiting.overdue ? 'warn' : 'idle'

@@ -656,6 +656,18 @@
 	.issue-links a.alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; }
 	.issue-links a.alink:hover { text-decoration: underline; text-underline-offset: 3px; }
 
+	/* A review issue's rounds, in place of the stage rail */
+	.review-view { margin-top: 14px; }
+	.rv-round {
+		display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+		padding: 10px 16px; border-top: 1px solid var(--border); font-size: 13px;
+	}
+	.rv-round:first-child { border-top: 0; }
+	.rv-n { min-width: 28px; font-weight: 600; color: var(--fg-muted); }
+	.rv-round .alink { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); text-decoration: none; font-weight: 500; margin-left: auto; }
+	.rv-round .alink:hover { text-decoration: underline; text-underline-offset: 3px; }
+	.review-view .empty, .review-view .error:not(:empty) { padding: 12px 16px; }
+
 	/* Interactive 5-stage rail */
 	.rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 14px; padding: 8px 6px; }
 	.stn {
@@ -2188,10 +2200,11 @@ function queueRow(i) {
 				diffstat(i.size),
 				ciBadge(i.prChecks),
 				i.autoShip ? chip('auto-ship', 'accent') : null,
+				i.pipeline === 'review' && s.alarm ? chip(s.alarm, 'warn') : null,
 				h('span', { class: 'subtle' }, when(i.updatedAt || i.createdAt))
 			)
 		),
-		laneStrip(i),
+		i.pipeline === 'review' ? h('div', { class: 'lanes', 'aria-hidden': 'true' }) : laneStrip(i),
 		h('div', { class: 'q-next' },
 			h('div', { class: `q-next-title ${s.tone}` },
 				h('span', { class: 'dot', style: `background:${dotColor}` }),
@@ -2211,7 +2224,9 @@ function queueRow(i) {
 				'aria-label': `Copy ${i.title}`,
 				onclick: (e) => { e.stopPropagation(); copyText(issueCopyLine(i), 'Copied issue link') }
 			}, icon('copy', 'sm')),
-			i.needsYou
+			i.reviewUrl && s.label === 'Submit your review on GitHub'
+				? out(i.reviewUrl, 'Open review', 'github', 'btn primary sm')
+				: i.needsYou
 				? h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)
 				: [out(i.prUrl, 'PR', 'pr', 'btn sm'), out(i.threadLink, 'Thread', 'thread', 'btn sm', 'Open in T3 Code')]
 		)
@@ -3253,6 +3268,57 @@ function steerCard(issue) {
 	)
 }
 
+const RECOMMEND_NAMES = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
+const SUBMITTED_NAMES = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', COMMENTED: 'Commented' }
+
+function roundChip(r) {
+	if (r.state === 'pending') return chip('Pending: submit it', 'warn', true)
+	if (r.state === 'chat') return chip('In the thread', 'warn', true)
+	if (r.state === 'discarded') return chip('Discarded')
+	return chip(SUBMITTED_NAMES[r.submittedAs] || 'Submitted', r.submittedAs === 'APPROVED' ? 'ok' : '')
+}
+
+/** A review issue's view in place of the stage rail: each round, the PR's files, the thread, and Check GitHub,
+ * which reads the pending round now instead of at the service's next 10-minute read. */
+function reviewView(data, status) {
+	const i = data.issue
+	const rounds = (data.reviews || []).slice().reverse()
+	const error = h('div', { class: 'error' })
+	const btn = h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub')
+	const check = async () => {
+		btn.disabled = true; error.textContent = ''
+		try {
+			await api('POST', '/api/issue/review/check', { id: i.id })
+			markIssueDirty(i.id)
+			toast('Read the review on GitHub')
+			drawIssue(i.id, route().tab, { force: true })
+		} catch (e) { error.textContent = e.message }
+		btn.disabled = false
+	}
+	return h('section', { class: 'card review-view', 'aria-label': 'Review rounds' },
+		h('div', { class: 'card-head' },
+			h('h2', {}, 'Review rounds', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, rounds.length)),
+			h('div', { class: 'row', style: 'gap:6px' },
+				out(i.prUrl && `${i.prUrl}/files`, 'Files on GitHub', 'github', 'btn sm'),
+				out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
+				i.state === 'open' && rounds[0]?.state === 'pending' ? btn : null
+			)
+		),
+		rounds.length
+			? h('div', {}, ...rounds.map((r) => h('div', { class: 'rv-round' },
+				h('span', { class: 'rv-n mono' }, `R${r.round}`),
+				roundChip(r),
+				h('span', {}, `Recommends ${RECOMMEND_NAMES[r.recommend]}`),
+				h('span', { class: 'subtle' }, `${r.blocking} blocking · ${count(r.comments, 'comment')}`),
+				h('span', { class: 'mono subtle', title: r.head }, shortSha(r.head)),
+				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
+				out(r.reviewUrl, 'Review', 'out', 'alink')
+			)))
+			: h('div', { class: 'empty' }, h('p', { class: 'muted' }, status?.running ? 'Round 1 runs in the thread.' : 'No round saved yet.')),
+		error
+	)
+}
+
 function stationRail(issue, status, onPickStage) {
 	return h('section', { class: 'card rail', 'aria-label': 'Pipeline stages' }, ...(status?.stages || []).map((st) => {
 		const isNow = st.state === 'running' || st.state === 'current' || (st.state === 'findings' && st.stage === issue.stage && issue.state === 'open')
@@ -3601,7 +3667,7 @@ function renderIssueShellFromBoard(i) {
 				h('span', { class: 'subtle' }, 'started ', when(i.createdAt))
 			)
 		),
-		status ? stationRail(i, status, null) : null
+		status && i.pipeline !== 'review' ? stationRail(i, status, null) : null
 	)
 }
 
@@ -3625,12 +3691,14 @@ function renderIssueData(data, tab = 'overview') {
 	const hasOpenMerge = pending.some((d) => isOpenDec(d) && d.kind === 'merge')
 	const hasTryIt = (i.state === 'open' && (brief.built || brief.tryIt || data.preview)) || data.preview?.state === 'up'
 
+	// A review issue reviews someone else's PR: it has no stages, findings or merge gate of its own.
+	const review = i.pipeline === 'review'
 	const TABS = [
 		{ id: 'overview', label: 'Overview', cnt: 0 },
-		{ id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
+		review ? null : { id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
 		{ id: 'activity', label: 'Activity', cnt: data.runs.length },
 		{ id: 'issue', label: 'Issue', cnt: 0 }
-	]
+	].filter(Boolean)
 	const tabAlias = { decisions: 'activity', runs: 'activity', proof: 'overview', source: 'issue' }[tab] || tab
 	const activeTab = TABS.some((t) => t.id === tabAlias) ? tabAlias : 'overview'
 	const dataSeq = data._seq || (data._seq = ++issueDataSeq)
@@ -3648,7 +3716,13 @@ function renderIssueData(data, tab = 'overview') {
 	let tabBody = getCachedView(tabSlot, tabSig)
 	let tabFromCache = !!tabBody
 	if (!tabBody) {
-		if (activeTab === 'overview') {
+		if (activeTab === 'overview' && review) {
+			tabBody = h('div', { class: 'stack page-enter', id: 'issue-tab-body', style: 'max-width:960px' },
+				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
+				data.report ? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report)))) : null,
+				i.state === 'open' && !i.threadGone ? steerCard(i) : null
+			)
+		} else if (activeTab === 'overview') {
 			const decisionBlocks = pending.length ? decisionWorkbench(data, pending, brief) : []
 			const visualBlocks = [
 				(shots.length || brief.media) ? galleryCard(shots, brief.media) : null,
@@ -3815,7 +3889,7 @@ function renderIssueData(data, tab = 'overview') {
 				)
 			)
 		),
-		stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
+		review ? reviewView(data, status) : stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
 		i.configError ? h('p', { class: 'notice bad' }, i.configError) : null,
 		i.threadGone ? h('p', { class: 'notice bad' }, 'T3 Code cannot find this thread any more.') : null,
 		status.alarm ? h('p', { class: 'notice bad' }, status.alarm) : null,

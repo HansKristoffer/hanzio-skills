@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { DecisionRow, FindingRow, RunRow } from './db.ts'
-import { deriveBrief, deriveStatus } from './view.ts'
+import { deriveBrief, deriveStatus, type ReviewStatus, type WaitingInfo } from './view.ts'
 
 const baseInput = () => ({
 	state: 'open',
@@ -14,7 +14,7 @@ const baseInput = () => ({
 	runs: [] as RunRow[],
 	findings: [] as FindingRow[],
 	prChecks: null as string | null,
-	reviewRound: null
+	review: null as ReviewStatus | null
 })
 
 const makeRun = (over: Partial<RunRow>): RunRow => ({
@@ -133,6 +133,58 @@ describe('deriveStatus', () => {
 		expect(wait.label).toBe('Waiting on review (overdue)')
 		expect(wait.detail).toBe('@anna')
 		expect(wait.alarm).toBe('Safety net off: gh error')
+	})
+})
+
+describe('deriveStatus of a review issue', () => {
+	const HEAD = 'a'.repeat(40)
+	const round = (over: Partial<NonNullable<ReviewStatus['last']>>): NonNullable<ReviewStatus['last']> => ({
+		round: 1,
+		state: 'pending',
+		head: HEAD,
+		told_head: null,
+		recommend: 'request-changes',
+		blocking: 1,
+		comments: 3,
+		submitted_as: null,
+		created_at: 3000,
+		...over
+	})
+	// What `review saved` leaves: waiting on the PR's author, and long past any overdue limit.
+	const onAuthor: WaitingInfo = { on: 'review', note: null, since: 3000, until: null, who: ['@someone-else'], overdue: false, safetyNet: 'on' }
+	const status = (last: ReviewStatus['last']) => deriveStatus({ ...baseInput(), waiting: onAuthor, review: { running: null, last, unseen: null } })
+
+	test('a pending round asks the user to submit it, with what it recommends', () => {
+		expect(status(round({}))).toMatchObject({
+			group: 'needs',
+			tone: 'warn',
+			label: 'Submit your review on GitHub',
+			detail: 'Round 1 recommends request changes · 1 blocking · 3 comments',
+			alarm: null
+		})
+	})
+
+	test('a pending round flags a head that moved after it', () => {
+		expect(status(round({ told_head: 'b'.repeat(40) })).alarm).toBe('New commits since this review')
+		expect(status(round({ told_head: HEAD })).alarm).toBeNull()
+	})
+
+	test('a chat round waits on the user, not the author', () => {
+		expect(status(round({ state: 'chat' }))).toMatchObject({
+			group: 'needs',
+			label: 'Review is in the thread',
+			detail: 'Your pending draft on GitHub blocked saving it'
+		})
+	})
+
+	test('a submitted or discarded round waits on the author by name', () => {
+		expect(status(round({ state: 'submitted', submitted_as: 'CHANGES_REQUESTED' }))).toMatchObject({
+			group: 'waiting',
+			tone: 'idle',
+			label: 'Waiting on @someone-else',
+			detail: 'Round 1 requested changes'
+		})
+		expect(status(round({ state: 'discarded' })).detail).toBe('Round 1 discarded')
 	})
 })
 
