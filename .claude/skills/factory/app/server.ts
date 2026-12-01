@@ -65,7 +65,7 @@ import {
 	type Settings,
 	type Stage
 } from './settings.ts'
-import { gh, login, readPr, reviewById, reviewState, type RawPr } from './gh.ts'
+import { gh, login, onlyMergeCommits, readPr, reviewById, reviewState, type RawPr } from './gh.ts'
 import {
 	commentText,
 	githubViewer,
@@ -97,6 +97,7 @@ import {
 	type PrState
 } from './pr.ts'
 import { check, outcomeShape } from './results.ts'
+import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
 import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
@@ -721,7 +722,9 @@ export function startServer(options: ServerOptions) {
 		if (!i.waiting_on || !i.waiting_since) return null
 		// A review issue waits on the PR's author, for as long as they take: it is never overdue.
 		if (i.pipeline === 'review') {
-			return { on: i.waiting_on, note: null, since: i.waiting_since, who: i.waiting_note ? [i.waiting_note] : [], until: i.wake_at, overdue: false, safetyNet: 'on' }
+			const last = roundsOf(i.id).at(-1)
+			const note = last && newCommitsSinceReview(last, last.head_seen ?? last.head) ? 'New commits since your review' : null
+			return { on: i.waiting_on, note, since: i.waiting_since, who: i.waiting_note ? [i.waiting_note] : [], until: i.wake_at, overdue: false, safetyNet: 'on' }
 		}
 		const hours = (parsedSettings ?? parseResolved(i).settings).reviewOverdueHours
 		const pr = parsedPr !== undefined ? parsedPr : i.pr_state ? (JSON.parse(i.pr_state) as PrState) : null
@@ -3174,12 +3177,7 @@ export function startServer(options: ServerOptions) {
 		db.transaction(() => {
 			db.query(`update pr_reviews set state = 'discarded' where id = $id`).run({ id: round.id })
 			db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
-			if (redo) {
-				db.query('update issues set round_started_at = $now, waiting_on = null, waiting_note = null, waiting_since = null where id = $id').run({
-					now: Date.now(),
-					id: issue.id
-				})
-			}
+			if (redo) startRound(issue.id)
 		})()
 		addEvent(issue.id, 'review', `Round ${round.round}'s pending review ${why}`)
 	}
@@ -3268,6 +3266,96 @@ export function startServer(options: ServerOptions) {
 		return { reviews: roundsOf(issue.id).map(publicPrReview) }
 	}
 
+	// The column names come from `RoundPatch`'s keys, never from outside input.
+	function patchRound(id: string, patch: RoundPatch) {
+		const keys = Object.keys(patch)
+		if (!keys.length) return
+		db.query(`update pr_reviews set ${keys.map((k) => `${k} = $${k}`).join(', ')} where id = $id`).run({ ...patch, id })
+	}
+
+	/** The thread runs the next round from here and waits on nobody until `factory review saved` ends it. */
+	function startRound(issueId: string, now = Date.now()) {
+		db.query('update issues set round_started_at = $now, waiting_on = null, waiting_note = null, waiting_since = null where id = $id').run({ now, id: issueId })
+	}
+
+	/** Decision 10, run on each poll: applies the round rules in `rounds.ts` to every open review issue's latest round.
+	 * The marker that a trigger was acted on (`woke_for`, `told_head`) is written only once its message went out, so a
+	 * failed send is tried again on the next poll. While a round runs only a merged or closed PR is acted on: the thread
+	 * reviews the newest head when it saves. */
+	async function advanceRounds(now: number) {
+		const open = db.query(`select * from issues where state = 'open' and pipeline = 'review' and pr_url is not null`).all() as IssueRow[]
+		for (const issue of open) {
+			const last = roundsOf(issue.id).at(-1)
+			if (!last) continue
+			const url = issue.pr_url!
+			let step: RoundStep
+			try {
+				const pr = await reviewState(url)
+				const teams = resolveFor(issue.root, issue.repo, false).resolved.settings.reviewPipeline.intake?.teams ?? []
+				step = nextStep({ last, pr, login: last.login, teams, now })
+			} catch {
+				// A PR that does not read this poll is read again on the next; the issue's read error belongs to its pending review.
+				continue
+			}
+
+			// Which head was seen when is written now; the markers wait for the message they record.
+			const { woke_for, told_head, ...seen } = step.patch
+			patchRound(last.id, seen)
+
+			const told = async (kind: string, message: string, marks: RoundPatch) => {
+				try {
+					await sendTo(issue.id, kind, message)
+				} catch {
+					return false
+				}
+				patchRound(last.id, marks)
+				return true
+			}
+			const wake = async (message: string, marks: RoundPatch, why: string) => {
+				if (!(await told('round', `${message} Run factory review status, then run the next round as references/review-pipeline.md says.`, marks))) return
+				startRound(issue.id, now)
+				serviceEvent(issue.id, 'review', `Round ${last.round + 1} started: ${why}`, now)
+				emit(issue.id)
+			}
+
+			if (step.action === 'close') {
+				const show = gone(issue) ? null : await threadShow(issue.id)
+				if (!show) {
+					closeFromOutside(issue, 'reviewed', `The PR was ${step.as} on GitHub while T3 Code no longer had the thread`)
+				} else if (last.woke_for !== `close:${step.as}`) {
+					// The rules say close on every poll until the thread closes the issue: tell it once.
+					await told(
+						'close',
+						`Factory: ${url} was ${step.as}. Run factory review status, then close the issue as references/review-pipeline.md says.`,
+						{ woke_for: `close:${step.as}` }
+					)
+				}
+				continue
+			}
+			if (issue.round_started_at) continue
+
+			if (step.action === 'tell-pending') {
+				const message = `Factory: the head of ${url} moved to ${step.head.slice(0, 7)} while round ${last.round} is still pending. Tell the user once; start no round until they submit or discard it.`
+				await told('head', message, { told_head })
+			} else if (step.action === 'wake-request') {
+				// A saved round means the PR was taken in. `waiting_note` holds the author too, but any report clears it.
+				const author = `@${(JSON.parse(issue.pr_taken!) as TakenPr).author}`
+				await wake(`Factory: ${author} asked for your review again on ${url}.`, { woke_for }, `${author} asked for your review again`)
+			} else if (step.action === 'check-push') {
+				let merges: boolean
+				try {
+					merges = await onlyMergeCommits(url, step.since, step.head)
+				} catch {
+					// Not marked, so the next poll compares again.
+					continue
+				}
+				const marks = { woke_for: `head:${step.head}` }
+				if (merges) patchRound(last.id, marks)
+				else await wake(`Factory: New commits on ${url} since round ${last.round}, quiet for 30 minutes.`, marks, 'new commits on the PR, quiet for 30 minutes')
+			}
+		}
+	}
+
 	function issueWait(issue: IssueRow, body: Record<string, unknown>) {
 		if (body.clear) {
 			clearWaiting(issue.id)
@@ -3327,6 +3415,7 @@ export function startServer(options: ServerOptions) {
 	 * only that its PR was merged or closed, which a person can do at any moment and nothing else would report. */
 	async function reconcile(now = Date.now()) {
 		await readPendingRounds()
+		await advanceRounds(now)
 		// A review issue's PR is someone else's: its rounds have their own loop above, and nothing below applies to it.
 		const withPr = db.query(`select * from issues where state = 'open' and pr_url is not null and pipeline = 'build'`).all() as IssueRow[]
 		for (const issue of withPr) {
@@ -3419,8 +3508,8 @@ export function startServer(options: ServerOptions) {
 		return reasons
 	}
 
-	function closeFromOutside(issue: IssueRow, outcome: 'shipped' | 'dropped', summary: string) {
-		for (const run of runsOf(issue.id).filter((r) => r.state === 'running')) endRun(run, outcome === 'shipped' ? 'done' : 'failed', summary)
+	function closeFromOutside(issue: IssueRow, outcome: 'shipped' | 'dropped' | 'reviewed', summary: string) {
+		for (const run of runsOf(issue.id).filter((r) => r.state === 'running')) endRun(run, outcome === 'dropped' ? 'failed' : 'done', summary)
 		db.query(
 			`update issues set state = $state, outcome = $outcome, deploy = $deploy, summary = $summary, waiting_on = null, closed_at = $now where id = $id`
 		).run({
