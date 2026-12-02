@@ -27,7 +27,8 @@ export type RoundStep =
 	| { action: 'close'; as: 'merged' | 'closed'; patch: RoundPatch }
 	| { action: 'tell-pending'; head: string; patch: RoundPatch }
 	/** New commits stood for `SETTLE_MS` while the round was pending. The caller redoes the round when the diff changed
-	 * and nobody edited the pending review, and sets `woke_for = 'head:<head>'` either way. */
+	 * and nobody edited the pending review. It marks `woke_for` as `head:<head>` when the diff did not change and
+	 * `kept:<head>` when the round stays; a failed read marks nothing, so the next poll tries again. */
 	| { action: 'redo-pending'; since: string; head: string; patch: RoundPatch }
 	| { action: 'wake-request'; at: string; reviewer: Reviewer; patch: RoundPatch }
 	/** The caller sets `woke_for = 'head:<head>'` after acting, whether it woke the thread or found only merges. */
@@ -54,7 +55,9 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 
 	if (last.state === 'pending') {
 		if (moved && last.told_head !== pr.head) return { action: 'tell-pending', head: pr.head, patch: { ...patch, told_head: pr.head } }
-		if (settled) return { action: 'redo-pending', since: last.head, head: pr.head, patch }
+		// `kept:` marks a round the service chose to keep on this head; it stays apart from `head:` so a later submit of
+		// that round still counts the push.
+		if (settled && last.woke_for !== `kept:${pr.head}`) return { action: 'redo-pending', since: last.head, head: pr.head, patch }
 		return { action: 'none', patch }
 	}
 

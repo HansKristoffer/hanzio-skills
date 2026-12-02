@@ -147,6 +147,7 @@ describe('a pending round', () => {
 		expect(poll(told.last, pushed('bbb'), T + SETTLE_MS).result).toEqual({ action: 'redo-pending', since: 'aaa', head: 'bbb', patch: {} })
 		// The caller marks the head it acted on, so the redo is asked for once.
 		expect(poll({ ...told.last, woke_for: 'head:bbb' }, pushed('bbb'), T + 2 * SETTLE_MS).result.action).toBe('none')
+		expect(poll({ ...told.last, woke_for: 'kept:bbb' }, pushed('bbb'), T + 2 * SETTLE_MS).result.action).toBe('none')
 		expect(poll(told.last, pushed('ccc'), T + 2 * SETTLE_MS).result).toMatchObject({ action: 'tell-pending', head: 'ccc' })
 	})
 

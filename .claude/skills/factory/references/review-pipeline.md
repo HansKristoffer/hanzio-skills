@@ -81,7 +81,7 @@ The service wakes the thread with one of these, each starting with `Factory:`.
 | --- | --- |
 | `@<author> asked for your review again on <pr url>` | Round N. |
 | `New commits on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
-| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff). They can submit it as it is, or say to redo it. Otherwise the service redoes it once the head stands for 30 minutes, unless the user edited the pending review on GitHub. Start no round; settle and wait. |
+| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff). They can submit it as it is, or redo it (Redo on the factory page). When the wake says the service redoes it on the new head, say that too. Start no round; settle and wait. |
 | `New commits on <pr url> while round <r> was pending, quiet for 30 minutes. The service discarded round <r>'s pending review` | Round N. The service already deleted the old pending review; do not run `factory review discard`. |
 | `the user discarded round <r>'s pending review on <pr url> from the factory page` | Round N, as for the line above. |
 | `<pr url> was merged` (or `closed`) | `factory review status`, then **Closing** below. |
@@ -111,7 +111,7 @@ When this thread reviews a stack (`factory start --pr <root> --review` or `facto
    ```
    (or `--chat` on exit 4). Once every open PR in the stack has a saved round, the factory clears the active round and marks the stack ready for the user.
 5. Close the turn with one grouped summary covering every PR in merge order: `#number`, recommendation, blocking/comment counts, link to `Files` / pending review (each can also be read and submitted from the factory page), any browser capture paths, and any cross-stack notes (shared contract issues, deferred requirements). Then settle and wait.
-6. On a later wake for a specific PR (`@author asked for your review again on <pr url>`, `New commits on <pr url>`, or `head moved`), run Round N only for that PR and pass `--pr <url>` to `factory review saved`. When it needs the browser, start the app on that PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. Ignore wakes for other PRs unless they also changed.
+6. On a later wake for a specific PR that the **Closing** table answers with Round N (a re-request, new commits, or a discarded pending round), run Round N only for that PR and pass `--pr <url>` to `factory review saved`. When it needs the browser, start the app on that PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. Ignore wakes for other PRs unless they also changed.
 7. Close the issue only when the factory sends the wake that every PR in the stack is merged or closed.
 
 ## Closing

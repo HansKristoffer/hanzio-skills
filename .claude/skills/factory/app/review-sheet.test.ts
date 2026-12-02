@@ -146,7 +146,7 @@ const detail = (reviewId: number, n: number) => ({
 	files: []
 })
 
-function loadSheet({ prHead = 'aaaaaaa' } = {}) {
+function loadSheet({ prHead = 'aaaaaaa', failPr = 0 } = {}) {
 	body.replaceChildren()
 	const apiCalls: string[] = []
 	const submits: unknown[] = []
@@ -159,6 +159,7 @@ function loadSheet({ prHead = 'aaaaaaa' } = {}) {
 		api: async (method: string, path: string) => {
 			apiCalls.push(`${method} ${path}`)
 			const n = Number(decodeURIComponent(path).match(/pull\/(\d+)/)?.[1])
+			if (n === failPr) throw new Error(`GitHub could not read #${n}`)
 			return { ...detail(n * 10, n), prHead }
 		},
 		icon: () => new FakeElement('svg'),
@@ -218,7 +219,7 @@ describe('review drawer', () => {
 	test('a PR that moved on offers Redo on new head, which closes the drawer once the redo went in', async () => {
 		const h = loadSheet({ prHead: 'bbbbbbb' })
 		const redone: unknown[] = []
-		h.open({ id: 'i_3' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async (e: unknown) => { redone.push(e); return true } })
+		h.open({ id: 'i_3' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async (e: unknown) => { redone.push(e); return { ok: true } } })
 		await settle()
 		const button = byText(dialog(), 'Redo on new head')!
 		expect(button.parentNode?.textContent).toContain('The PR has new commits since this review')
@@ -230,12 +231,36 @@ describe('review drawer', () => {
 
 	test('a PR that has not moved, or a drawer without redo, shows no Redo', async () => {
 		const h = loadSheet()
-		h.open({ id: 'i_4' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async () => true })
+		h.open({ id: 'i_4' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async () => ({ ok: true }) })
 		await settle()
 		expect(byText(dialog(), 'Redo on new head')).toBeNull()
 		const moved = loadSheet({ prHead: 'bbbbbbb' })
 		moved.open({ id: 'i_5' }, [entry(1, 10)], { multi: false, submit: moved.submit })
 		await settle()
 		expect(byText(dialog(), 'Redo on new head')).toBeNull()
+	})
+
+	test('a Redo GitHub refuses keeps the drawer open with the error, and holds Submit while it runs', async () => {
+		const h = loadSheet({ prHead: 'bbbbbbb' })
+		let finish: (v: unknown) => void = () => {}
+		h.open({ id: 'i_6' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: () => new Promise((r) => { finish = r }) })
+		await settle()
+		byText(dialog(), 'Redo on new head')!.click()
+		expect(submitButton().disabled).toBe(true)
+		expect(byText(dialog(), 'Redoing...')!.disabled).toBe(true)
+		finish({ ok: false, error: 'GitHub refused deleting the pending review on #1' })
+		await settle()
+		expect(dialog().open).toBe(true)
+		expect(dialog().querySelector('error')!.textContent).toBe('GitHub refused deleting the pending review on #1')
+		expect(submitButton().disabled).toBe(false)
+	})
+
+	test('a stack tab that failed to read says Error, since it holds Submit all back', async () => {
+		const h = loadSheet({ failPr: 2 })
+		h.open({ id: 'i_7' }, [entry(1, 10), entry(2, 20)], { multi: true, submit: h.submit })
+		await settle()
+		const badges = dialog().querySelectorAll('rv-pr-tabs rv-tab-verdict').map((b) => b.textContent)
+		expect(badges).toEqual(['Approve', 'Error'])
+		expect(submitButton().disabled).toBe(true)
 	})
 })

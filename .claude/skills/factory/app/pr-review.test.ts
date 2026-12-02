@@ -472,6 +472,9 @@ test("the page's Redo deletes the pending review under the service's login and h
 	await saved(HEAD, pending(11))
 	const redo = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/redo`, body)
 
+	// With no thread to run the next round, the pending review stays.
+	expect((await redo({ reviewId: 11 })).body.error).toContain("T3 Code cannot find this issue's thread")
+	h.replies({ showByThread: { [THREAD]: ended } })
 	// A page that read an older round redoes nothing.
 	expect((await redo({ reviewId: 10 })).status).toBe(409)
 	h.gh.replies({ user: { out: 'another-login' } })

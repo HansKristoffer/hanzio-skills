@@ -140,7 +140,7 @@ test('after an approval a push wakes nothing, and the waiting detail shows the n
 test('a head that moves under a pending round is told once per head, and starts no round while the service cannot tell whether it was edited', async () => {
 	await roundOne('PENDING')
 	const pendingMessage = (head: string) =>
-		`Factory: the head of ${PR} moved to ${head.slice(0, 7)} while round 1 is still pending. Tell the user once; start no round. Unless they edit it on GitHub, the service redoes it on the new head once the PR stands for 30 minutes.`
+		`Factory: the head of ${PR} moved to ${head.slice(0, 7)} while round 1 is still pending. Tell the user once; start no round.`
 	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: ME } }, 'review-state': prState({ head: NEXT, asked: [ME] }) })
 	await h.server.reconcile()
 	await h.server.reconcile(Date.now() + 31 * MINUTE)
@@ -153,58 +153,98 @@ test('a head that moves under a pending round is told once per head, and starts 
 	expect(issueRow().round_started_at).toBeNull()
 })
 
-/** The pending review as GitHub returns it by id and over GraphQL, holding `body` and one inline comment. */
+/** The pending review as GitHub returns it by id and over GraphQL, holding `body` and one inline comment of
+ * `totalCount` on GitHub. */
 const PENDING_BY_ID = { out: { node_id: 'PRR_11', state: 'PENDING', submitted_at: null, user: ME } }
-function pendingDetail(body: string) {
+function pendingDetail(body: string, totalCount = 1) {
 	const comment = { id: 'PRRC_1', path: 'a.txt', line: 1, startLine: null, originalLine: 1, originalStartLine: null, outdated: false, diffHunk: '@@ -1 +1 @@', body: 'Rename this.' }
-	const node = { state: 'PENDING', body, pullRequest: { state: 'OPEN', headRefOid: HEAD, title: 'Add CSV export', changedFiles: 1 }, comments: { totalCount: 1, nodes: [comment] } }
+	const node = { state: 'PENDING', body, pullRequest: { state: 'OPEN', headRefOid: HEAD, title: 'Add CSV export', changedFiles: 1 }, comments: { totalCount, nodes: [comment] } }
 	return { out: { data: { node } } }
 }
 const diffOf = (line: string) => ({ out: `diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+${line}\n` })
 const deletes = () => h.gh.calls().filter((c) => c.args.includes('DELETE'))
 
 /** Round 1 saved as a pending review the service read at save time, so it can tell later whether anyone edited it. */
-async function pendingRoundOne() {
+async function pendingRoundOne({ comments = 1 } = {}) {
 	h.gh.replies({ view: { out: { title: 'Add CSV export', state: 'OPEN', isDraft: false, author: { login: 'someone-else' } } } })
 	await h.call('POST', '/api/threads', { cwd: work, pr: PR, review: true })
 	const taken = { url: PR, number: 7, title: 'Add CSV export', author: 'someone-else', headRef: 'feature-x', head: HEAD, crossRepository: false, canPush: true, mine: false }
 	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken, review: true })
-	h.gh.replies({ 'review-by-id': PENDING_BY_ID, 'review-detail': pendingDetail('Two things to fix.'), diff: diffOf('b') })
+	h.gh.replies({ 'review-by-id': PENDING_BY_ID, 'review-detail': pendingDetail('Two things to fix.', comments), diff: diffOf('b') })
 	await cli(['review', 'saved', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '1', '--comments', '2', '--review-id', '11', '--review-url', `${PR}#pullrequestreview-11`])
 	const row = h.server.db.query('select review_hash, diff_hash from pr_reviews').get() as { review_hash: string | null; diff_hash: string | null }
 	expect(row.review_hash).toBeString()
 	expect(row.diff_hash).toBeString()
 }
 
-/** The author pushes NEXT: the first poll sees it, the second comes after it stood for the settle time. */
-async function pushAndSettle(replies: Record<string, unknown>) {
+/** The author pushes NEXT: the first poll sees it, the later ones come after it stood for the settle time. The thread
+ * is there and idle, since the service redoes a round only for a thread that can run it. */
+async function pushAndSettle(replies: Record<string, unknown>, t0 = Date.now()) {
+	h.replies({ showByThread: { [THREAD]: ended } })
 	h.gh.replies({ 'review-by-id': PENDING_BY_ID, 'review-detail': pendingDetail('Two things to fix.'), 'review-state': prState({ head: NEXT }), ...replies })
-	const t0 = Date.now()
 	await h.server.reconcile(t0)
 	await h.server.reconcile(t0 + 31 * MINUTE)
 	await h.server.reconcile(t0 + 62 * MINUTE)
 }
+const roundSends = () => sends().filter((c) => c.stdin.includes('discarded round'))
+const events = async () => (await h.call('GET', `/api/issues/${THREAD}`)).body.events.map((e: { text: string }) => e.text) as string[]
 
 test('new commits that stand for 30 minutes under an untouched pending round discard it and start the next round once', async () => {
 	await pendingRoundOne()
 	await pushAndSettle({ diff: diffOf('c'), 'review-compare': { out: [1] } })
 	expect(deletes().map((c) => c.args.find((a) => a.startsWith('repos/')))).toEqual(['repos/acme/api/pulls/7/reviews/11'])
-	expect(roundRow()).toMatchObject({ round: 1, state: 'discarded', woke_for: `head:${NEXT}` })
+	expect(roundRow()).toMatchObject({ round: 1, state: 'discarded' })
 	expect(issueRow().round_started_at).toBeNumber()
 	expect(sent().at(-1)).toBe(
 		`Factory: New commits on ${PR} while round 1 was pending, quiet for 30 minutes. The service discarded round 1's pending review, which nobody had edited, to redo it on the new head. ${RUN_NEXT}`
 	)
-	expect(sends()).toHaveLength(2)
+	expect(roundSends()).toHaveLength(1)
 })
 
 test('a pending round edited on GitHub after it was saved is kept on the old head', async () => {
 	await pendingRoundOne()
 	await pushAndSettle({ 'review-detail': pendingDetail('Two things to fix. Also see my note.'), diff: diffOf('c'), 'review-compare': { out: [1] } })
 	expect(deletes()).toHaveLength(0)
-	expect(roundRow()).toMatchObject({ state: 'pending', woke_for: `head:${NEXT}` })
+	expect(roundRow()).toMatchObject({ state: 'pending', woke_for: `kept:${NEXT}` })
 	expect(issueRow().round_started_at).toBeNull()
-	const events = (await h.call('GET', `/api/issues/${THREAD}`)).body.events.map((e: { text: string }) => e.text)
-	expect(events).toContain("Kept round 1's pending review on the old head: it was edited on GitHub after the thread saved it. Redo on the page replaces it")
+	expect(await events()).toContain("Kept round 1's pending review on the old head: it was edited on GitHub after the thread saved it. Redo on the page replaces it")
+
+	// Submitting the kept round on the old head still counts the push, as it would have before the service looked.
+	h.gh.replies({ 'review-by-id': { out: { state: 'CHANGES_REQUESTED', submitted_at: SUBMITTED_AT, user: ME } }, 'review-state': prState({ head: NEXT }), 'review-compare': { out: [1] }, diff: diffOf('c') })
+	await h.server.reconcile(Date.now() + 93 * MINUTE)
+	expect(roundRow().state).toBe('submitted')
+	await h.server.reconcile(Date.now() + 94 * MINUTE)
+	expect(sent().at(-1)).toBe(`Factory: New commits on ${PR} since round 1, quiet for 30 minutes. ${RUN_NEXT}`)
+})
+
+test('a pending review with more inline comments than the service reads is kept', async () => {
+	await pendingRoundOne({ comments: 150 })
+	await pushAndSettle({ 'review-detail': pendingDetail('Two things to fix.', 150), diff: diffOf('c'), 'review-compare': { out: [1] } })
+	expect(deletes()).toHaveLength(0)
+	expect(roundRow()).toMatchObject({ state: 'pending', woke_for: `kept:${NEXT}` })
+})
+
+test('a GitHub read that fails marks nothing, so a later poll still redoes the round', async () => {
+	await pendingRoundOne()
+	await pushAndSettle({ 'review-detail': { code: 1, err: 'HTTP 502: Bad Gateway' }, diff: diffOf('c'), 'review-compare': { out: [1] } })
+	expect(deletes()).toHaveLength(0)
+	expect(roundRow()).toMatchObject({ state: 'pending', woke_for: null })
+	expect((await events()).some((e) => e.startsWith('Kept round'))).toBe(false)
+
+	h.gh.replies({ 'review-by-id': PENDING_BY_ID, 'review-detail': pendingDetail('Two things to fix.'), 'review-state': prState({ head: NEXT }), diff: diffOf('c'), 'review-compare': { out: [1] } })
+	await h.server.reconcile(Date.now() + 93 * MINUTE)
+	expect(deletes()).toHaveLength(1)
+	expect(roundRow().state).toBe('discarded')
+})
+
+test('a thread T3 Code no longer shows keeps its pending round', async () => {
+	await pendingRoundOne()
+	h.gh.replies({ 'review-by-id': PENDING_BY_ID, 'review-detail': pendingDetail('Two things to fix.'), 'review-state': prState({ head: NEXT }), diff: diffOf('c'), 'review-compare': { out: [1] } })
+	const t0 = Date.now()
+	await h.server.reconcile(t0)
+	await h.server.reconcile(t0 + 31 * MINUTE)
+	expect(deletes()).toHaveLength(0)
+	expect(roundRow()).toMatchObject({ state: 'pending', woke_for: null })
 })
 
 test('a restack that leaves the diff unchanged keeps the pending round', async () => {

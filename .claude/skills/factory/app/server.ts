@@ -3877,15 +3877,20 @@ export function startServer(options: ServerOptions) {
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
 	}
 
-	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */
-	function recordDiscarded(issue: IssueRow, round: PrReviewRow, why: string, { redo = false } = {}) {
-		db.transaction(() => {
-			db.query(`update pr_reviews set state = 'discarded' where id = $id`).run({ id: round.id })
+	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now.
+	 * False when the round was no longer pending, so a second caller racing the first records and starts nothing. */
+	function recordDiscarded(issue: IssueRow, round: PrReviewRow, why: string, { redo = false, now = Date.now() } = {}) {
+		const changed = db.transaction(() => {
+			const { changes } = db.query(`update pr_reviews set state = 'discarded' where id = $id and state = 'pending'`).run({ id: round.id })
+			if (!changes) return false
 			db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
-			if (redo) startRound(issue.id)
+			if (redo) startRound(issue.id, now)
+			return true
 		})()
+		if (!changed) return false
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag}'s pending review ${why}`)
+		return true
 	}
 
 	function reviewWritten(issue: IssueRow, body: Record<string, unknown>) {
@@ -3921,6 +3926,7 @@ export function startServer(options: ServerOptions) {
 	const GH_EVENTS = { approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' } as const
 	const SUBMITTED_AS = { APPROVE: 'APPROVED', REQUEST_CHANGES: 'CHANGES_REQUESTED', COMMENT: 'COMMENTED' } as const
 	const pageSubmits = new Set<string>()
+	const BUSY = 'a submit or redo for this issue is still running'
 	const REVIEW_BODY_MAX = 65_536
 
 	type ReviewOverride = {
@@ -3944,12 +3950,6 @@ export function startServer(options: ServerOptions) {
 		return raw
 	}
 
-	/** The page's Submit. The service submits under its own gh login, which must be the login that saved the round,
-	 * since no other login can see a pending review. `recommended` submits each round as its own recommendation. With
-	 * `all`, every pending round in the stack goes in merge order, and one that fails stops the rest. `reviewIds` are the
-	 * pending reviews the page showed: a round saved or replaced since then fails the submit, so nothing goes in unread.
-	 * Optional `body` and `removeComments` (or per-review `overrides` keyed by reviewId) edit the summary and remove
-	 * inline comments from the pending review right before submitting. */
 	/** True when the PR's diff is the one `round` reviewed: the commits since are only merges, or a restack left the
 	 * diff against the base unchanged. Throws when GitHub cannot say. */
 	async function sameDiffSince(url: string, round: PrReviewRow, head: string) {
@@ -3957,30 +3957,75 @@ export function startServer(options: ServerOptions) {
 		return onlyMergeCommits(url, round.head, head)
 	}
 
-	/** Why the service must keep a pending round instead of redoing it on its own, or null when nobody touched it. */
+	/** Why the service must keep a pending round instead of redoing it on its own, or null when nobody touched it.
+	 * Throws when gh or GitHub fails, so the caller tries again on a later poll instead of keeping the round for good. */
 	async function keepPending(url: string, round: PrReviewRow): Promise<string | null> {
 		if (!round.review_hash || round.review_id === null) return 'the service could not read it when it was saved, so it cannot tell whether you edited it'
-		const me = await login().catch(() => null)
-		if (!me || !sameLogin(me, round.login)) return `it was saved by @${round.login}, which the service's gh login cannot see`
-		const detail = await reviewDetail(url, round.review_id).catch(() => null)
-		if (!detail || detail.missing || detail.state !== 'PENDING') return 'GitHub could not show it as pending'
+		if (!sameLogin(await login(), round.login)) return `it was saved by @${round.login}, which the service's gh login cannot see`
+		const detail = await reviewDetail(url, round.review_id)
+		if (detail.missing || detail.state !== 'PENDING') return 'GitHub no longer shows it as pending'
+		// The fingerprint covers only the comments GitHub returned, so an edit past them would go unseen.
+		if (detail.more > 0) return 'it has more inline comments than the service reads, so it cannot tell whether you edited it'
 		if (reviewFingerprint(detail) !== round.review_hash) return 'it was edited on GitHub after the thread saved it'
 		return null
 	}
 
 	/** Deletes a pending round's review on GitHub under the service's login and starts the next round on the PR's new
 	 * head. The round is recorded as discarded before the thread hears, so a failed send still leaves a running round
-	 * that the quiet-thread nudge picks up. */
-	async function redoPending(issue: IssueRow, round: PrReviewRow, why: string, message: string) {
+	 * that the quiet-thread nudge picks up. The caller holds `pageSubmits` for the issue. */
+	async function redoPending(issue: IssueRow, round: PrReviewRow, why: string, message: string, now = Date.now()) {
 		try {
 			await deletePendingReview(round.pr_url || issue.pr_url!, round.review_id!)
 		} catch (error) {
 			// Already gone is what a delete wants.
 			if (!/HTTP 404/.test((error as Error).message)) throw error
 		}
-		recordDiscarded(issue, round, why, { redo: true })
-		await sendTo(issue.id, 'round', `${message} Run factory review status, then run the next round as references/review-pipeline.md says.`).catch(() => {})
+		if (!recordDiscarded(issue, round, why, { redo: true, now })) return
+		try {
+			await sendTo(issue.id, 'round', `${message} Run factory review status, then run the next round as references/review-pipeline.md says.`)
+		} catch (error) {
+			serviceEvent(issue.id, 'review', `The thread did not get the redo message (${(error as Error).message.slice(0, 200)}); the quiet-thread nudge follows up`, now)
+		}
 		emit(issue.id)
+	}
+
+	/** The service's own redo of a pending round whose PR moved on and stood for 30 minutes. It marks the round with
+	 * `woke_for` only on an answer that holds for this head: `head:` when the diff did not change, `kept:` when the round
+	 * must stay. A gh or GitHub failure marks nothing, so the next poll tries again. */
+	async function autoRedo(issue: IssueRow, round: PrReviewRow, url: string, head: string, prTag: string, now: number) {
+		// Another poll, a page Submit or a page Redo may have moved on while this one read GitHub.
+		const fresh = getIssue(issue.id)
+		const latest = db.query('select * from pr_reviews where id = $id').get({ id: round.id }) as PrReviewRow | null
+		if (fresh?.state !== 'open' || fresh.round_started_at || latest?.state !== 'pending' || latest.woke_for === `head:${head}` || latest.woke_for === `kept:${head}`) return false
+		if (gone(fresh) || !(await threadShow(issue.id))) return false
+		const keep = (why: string) => {
+			patchRound(round.id, { woke_for: `kept:${head}` })
+			serviceEvent(issue.id, 'review', `Kept round ${round.round}${prTag}'s pending review on the old head: ${why}. Redo on the page replaces it`, now)
+			emit(issue.id)
+			return false
+		}
+		try {
+			if (await sameDiffSince(url, latest, head)) {
+				patchRound(round.id, { woke_for: `head:${head}` })
+				return false
+			}
+			const kept = await keepPending(url, latest)
+			if (kept) return keep(kept)
+			await redoPending(
+				fresh,
+				latest,
+				`was discarded by the service: the PR moved to ${head.slice(0, 7)} and stood for 30 minutes`,
+				`Factory: New commits on ${url} while round ${round.round} was pending, quiet for 30 minutes. The service discarded round ${round.round}'s pending review, which nobody had edited, to redo it on the new head.`,
+				now
+			)
+			return true
+		} catch (error) {
+			const message = (error as Error).message
+			// GitHub refusing the delete outright will not change by asking again; a rate limit or anything else is tried
+			// on the next poll.
+			if (/HTTP 4(?!29)\d\d/.test(message)) return keep(`GitHub refused deleting it (${message.slice(0, 200)})`)
+			return false
+		}
 	}
 
 	/** The page's Redo: discards a pending round whose PR moved on and has the thread review the new head. */
@@ -3988,10 +4033,13 @@ export function startServer(options: ServerOptions) {
 		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
 		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
 		if (issue.round_started_at) fail(409, 'a round is already running on this issue: redo once it is saved')
-		if (pageSubmits.has(issue.id)) fail(409, 'a submit for this issue is still running')
+		if (pageSubmits.has(issue.id)) fail(409, BUSY)
 		pageSubmits.add(issue.id)
 		try {
+			if (gone(issue) || !(await threadShow(issue.id))) fail(409, "T3 Code cannot find this issue's thread, so nothing would redo the round")
 			const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+			// A round may have started while gh answered.
+			if (getIssue(issue.id)?.round_started_at) fail(409, 'a round is already running on this issue: redo once it is saved')
 			const { url, reviewId } = pendingRound(issue, me, body.pr)
 			if (body.reviewId !== reviewId) fail(409, 'the pending review changed since the page loaded: read it again before redoing it')
 			const round = roundOfReview(issue, reviewId)
@@ -4008,6 +4056,12 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	/** The page's Submit. The service submits under its own gh login, which must be the login that saved the round,
+	 * since no other login can see a pending review. `recommended` submits each round as its own recommendation. With
+	 * `all`, every pending round in the stack goes in merge order, and one that fails stops the rest. `reviewIds` are the
+	 * pending reviews the page showed: a round saved or replaced since then fails the submit, so nothing goes in unread.
+	 * Optional `body` and `removeComments` (or per-review `overrides` keyed by reviewId) edit the summary and remove
+	 * inline comments from the pending review right before submitting. */
 	async function pageReviewSubmit(issueId: string, body: Record<string, unknown>) {
 		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
 		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
@@ -4038,7 +4092,7 @@ export function startServer(options: ServerOptions) {
 			}
 		}
 		// A second click while GitHub still answers the first would submit nothing new and fail there.
-		if (pageSubmits.has(issue.id)) fail(409, 'a submit for this issue is still running')
+		if (pageSubmits.has(issue.id)) fail(409, BUSY)
 		pageSubmits.add(issue.id)
 		try {
 			const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
@@ -4315,53 +4369,27 @@ export function startServer(options: ServerOptions) {
 				if (step.action === 'tell-pending') {
 					const sameDiff = last.diff_hash ? (await prDiffHash(url).catch(() => null)) === last.diff_hash : false
 					const note = sameDiff ? ' (restack only: the PR diff is unchanged)' : ''
-					const message = `Factory: the head of ${url} moved to ${step.head.slice(0, 7)} while round ${last.round} is still pending${note}. Tell the user once; start no round. Unless they edit it on GitHub, the service redoes it on the new head once the PR stands for 30 minutes.`
+					const redoes = !sameDiff && last.review_hash ? ' Unless they edit it on GitHub, the service redoes it on the new head once the PR stands for 30 minutes.' : ''
+					const message = `Factory: the head of ${url} moved to ${step.head.slice(0, 7)} while round ${last.round} is still pending${note}. Tell the user once; start no round.${redoes}`
 					await told('head', message, { told_head })
 				} else if (step.action === 'redo-pending') {
-					// The user is submitting this round from the page right now: the next poll looks again.
+					// A page Submit or Redo, or another poll, holds the issue: the next poll looks again.
 					if (pageSubmits.has(issue.id)) continue
-					const marks = { woke_for: `head:${step.head}` }
-					let unchanged: boolean
+					pageSubmits.add(issue.id)
 					try {
-						unchanged = await sameDiffSince(url, last, step.head)
-					} catch {
-						continue
+						if (await autoRedo(issue, last, url, step.head, stack.length ? ` on #${entry.number}` : '', now)) roundStartedAt = now
+					} finally {
+						pageSubmits.delete(issue.id)
 					}
-					patchRound(last.id, marks)
-					if (unchanged) continue
-					const prTag = stack.length ? ` on #${entry.number}` : ''
-					const kept = await keepPending(url, last)
-					if (kept) {
-						serviceEvent(issue.id, 'review', `Kept round ${last.round}${prTag}'s pending review on the old head: ${kept}. Redo on the page replaces it`, now)
-						emit(issue.id)
-						continue
-					}
-					try {
-						await redoPending(
-							issue,
-							last,
-							`was discarded by the service: the PR moved to ${step.head.slice(0, 7)} and stood for 30 minutes`,
-							`Factory: New commits on ${url} while round ${last.round} was pending, quiet for 30 minutes. The service discarded round ${last.round}'s pending review, which nobody had edited, to redo it on the new head.`
-						)
-					} catch (error) {
-						serviceEvent(issue.id, 'review', `Could not discard round ${last.round}${prTag}'s pending review to redo it: ${(error as Error).message.slice(0, 200)}`, now)
-						emit(issue.id)
-						continue
-					}
-					roundStartedAt = now
 				} else if (step.action === 'wake-request') {
 					const author = prAuthor(issue)
 					await wake(`Factory: ${author} asked for your review again on ${url}.`, { woke_for }, `${author} asked for your review again`)
 				} else if (step.action === 'check-push') {
 					let unchanged: boolean
 					try {
-						unchanged = await onlyMergeCommits(url, step.since, step.head)
+						unchanged = await sameDiffSince(url, last, step.head)
 					} catch {
 						continue
-					}
-					if (!unchanged && last.diff_hash) {
-						const currentHash = await prDiffHash(url).catch(() => null)
-						if (currentHash && currentHash === last.diff_hash) unchanged = true
 					}
 					const marks = { woke_for: `head:${step.head}` }
 					if (unchanged) patchRound(last.id, marks)

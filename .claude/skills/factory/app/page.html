@@ -3544,6 +3544,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 	}))
 	let activeIdx = 0
 	let submitting = false
+	// A Redo on new head in flight: every control waits on it like on a submit.
+	let redoing = false
 	let submitError = ''
 
 	const isDirty = (st) => st.loaded && (st.body !== st.originalBody || st.removed.size > 0)
@@ -3601,7 +3603,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 
 	async function doSubmit() {
 		const remaining = states.filter((s) => !s.submitted)
-		if (!remaining.length || submitting) return
+		if (!remaining.length || submitting || redoing) return
 		submitting = true
 		submitError = ''
 		draw()
@@ -3656,6 +3658,23 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 		draw()
 	}
 
+	async function doRedo(st) {
+		if (submitting || redoing) return
+		redoing = true
+		submitError = ''
+		draw()
+		const res = await redo(st.entry)
+		redoing = false
+		// Esc during the request may have opened another issue's drawer in this same dialog.
+		if (!current()) return
+		if (res.ok) {
+			el.close()
+			return
+		}
+		submitError = res.error || ''
+		draw()
+	}
+
 	function draw({ resetScroll = false } = {}) {
 		const st = states[activeIdx]
 		const remaining = states.filter((s) => !s.submitted)
@@ -3668,8 +3687,9 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 			? h('div', { class: 'rv-pr-tabs', role: 'tablist', 'aria-label': 'Pending PRs in stack' },
 				...states.map((s, idx) => {
 					const sBlocked = s.loaded && blockersOf(s).length > 0
-					const badgeCls = s.submitted ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
-					const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
+					// A tab that failed to read holds Submit all back, so it says so without being opened.
+					const badgeCls = s.submitted ? 'v-done' : sBlocked || s.error ? 'v-blocked' : `v-${s.verdict}`
+					const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : s.error ? 'Error' : s.loading ? 'Reading' : VERDICT_SHORT[s.verdict]
 					return h('button', {
 						type: 'button',
 						role: 'tab',
@@ -3750,7 +3770,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 						rows: Math.min(12, Math.max(4, (st.body || '').split('\n').length + 1)),
 						'aria-label': `Review comment for ${st.entry.name}`,
 						placeholder: 'Add a review summary (optional)',
-						disabled: submitting,
+						disabled: submitting || redoing,
 						oninput: (e) => {
 							st.body = e.target.value
 							const changed = st.body !== st.originalBody
@@ -3788,7 +3808,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 						)
 					),
 					!blocked && st.removed.size > 0
-						? h('button', { type: 'button', class: 'btn sm quiet', disabled: submitting, onclick: () => { st.removed.clear(); draw() } }, 'Restore all')
+						? h('button', { type: 'button', class: 'btn sm quiet', disabled: submitting || redoing, onclick: () => { st.removed.clear(); draw() } }, 'Restore all')
 						: null
 				),
 				d.comments.length
@@ -3803,8 +3823,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 								!blocked && c.id
 									? h('div', { class: 'rv-comment-actions' },
 										removed
-											? h('button', { type: 'button', class: 'btn sm', disabled: submitting, 'aria-label': `Undo remove comment on ${loc}`, onclick: () => { st.removed.delete(c.id); draw() } }, 'Undo')
-											: h('button', { type: 'button', class: 'btn sm quiet danger', disabled: submitting, 'aria-label': `Remove comment on ${loc}`, onclick: () => { st.removed.add(c.id); draw() } }, icon('trash', 'sm'), 'Remove')
+											? h('button', { type: 'button', class: 'btn sm', disabled: submitting || redoing, 'aria-label': `Undo remove comment on ${loc}`, onclick: () => { st.removed.delete(c.id); draw() } }, 'Undo')
+											: h('button', { type: 'button', class: 'btn sm quiet danger', disabled: submitting || redoing, 'aria-label': `Remove comment on ${loc}`, onclick: () => { st.removed.add(c.id); draw() } }, icon('trash', 'sm'), 'Remove')
 									)
 									: null
 							),
@@ -3884,9 +3904,9 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 				moved ? notice(moved, redo && !st.submitted ? h('button', {
 					type: 'button',
 					class: 'btn sm',
-					disabled: submitting,
-					onclick: async () => { if (await redo(st.entry)) el.close() }
-				}, 'Redo on new head') : null) : null,
+					disabled: submitting || redoing,
+					onclick: () => doRedo(st)
+				}, redoing ? 'Redoing...' : 'Redo on new head') : null) : null,
 				summarySection,
 				commentsSection,
 				filesSection
@@ -3903,14 +3923,14 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo
 					role: 'radio',
 					'aria-checked': String(st.verdict === value),
 					class: st.verdict === value ? `on v-${value}` : '',
-					disabled: submitting || blocked,
+					disabled: submitting || redoing || blocked,
 					onclick: () => { st.verdict = value; draw() }
 				}, cap(label)))
 			)
 			: null
 		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
 		const anyNotLoaded = remaining.some((s) => s.loading || !!s.error || !s.loaded)
-		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
+		const submitDisabled = submitting || redoing || !remaining.length || anyBlocked || anyNotLoaded
 		const submitLabel = submitting
 			? 'Submitting...'
 			: multi && remaining.length > 1
@@ -4004,17 +4024,20 @@ function reviewView(data, status) {
 	// Discards the pending review on GitHub and has the thread review the PR's new head.
 	const redo = async (entry) => {
 		const on = entry.number ? ` on #${entry.number}` : ''
-		if (!(await ask(`Discard round ${entry.r.round}'s pending review${on} and review the new head? GitHub deletes its comments.`, { action: 'Redo', danger: true }))) return false
+		if (!(await ask(`Discard round ${entry.r.round}'s pending review${on} and review the new head? GitHub deletes its comments.`, { action: 'Redo', danger: true }))) return { ok: false }
 		setBusy(true); showError('')
 		try {
 			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/redo`, { pr: entry.r.prUrl, reviewId: entry.r.reviewId })
 			toast(`Round ${out.next}${on} started on the new head`)
 			setBusy(false)
 			await reload()
-			return true
-		} catch (e) { showError(e.message) }
-		setBusy(false)
-		return false
+			return { ok: true }
+		} catch (e) {
+			// The drawer shows its own error; the card behind it shows it for a row's Redo.
+			showError(e.message)
+			setBusy(false)
+			return { ok: false, error: e.message }
+		}
 	}
 	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
 		multi,
