@@ -93,6 +93,12 @@ echo "PRs that the description links to:"
 	echo "$line"
 done | tee "$out/linked-prs.txt"
 
+# Ensure the PR head commit and base ref exist locally so `git show <head>:<path>` and `check.mjs` work on fresh or fork clones.
+base_ref=$(jq -r .baseRefName "$out/pr.json")
+if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null || ! git rev-parse --verify -q "refs/remotes/origin/$base_ref" >/dev/null 2>&1; then
+	git fetch -q origin "pull/$number/head" "$base_ref" 2>/dev/null || true
+fi
+
 # Chart and test links point to line numbers in the head commit, so read the code there.
 if [ "$(git rev-parse HEAD)" != "$head_sha" ]; then
 	echo "warning: the local HEAD is not the PR head $head_sha. Read line numbers with: git show $head_sha:<path>"

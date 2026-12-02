@@ -13,11 +13,11 @@ Link: <url of the item>
 
 Branch kind: <error | feedback | request>, so the branch is <kind>/<id>.
 Tracker: <the MCP server or CLI that reads and updates the item, and its status names: in progress, review, resolved>.
-Investigate with: <the tools and skills for this project, for example "the posthog MCP: load investigating-error-issue and follow it">.
+Investigate with: <the tools and skills for this project, for example "the error-tracking MCP and the repo's debugging skill">.
 
 Also stop when: <stop rules beyond the skill's, for example "it only happened in a preview environment">.
 Merge rules: <"Never merge: a developer reviews every PR." | "Merge a small fix when none of the skill's leave-open rules hold, then mark the item resolved.">
-Leave open as well when: <project rules beyond the skill's, for example "it touches e-conomic, HubSpot or Shipmondo calls">.
+Leave open as well when: <project rules beyond the skill's, for example "it touches external billing, CRM, or shipping integrations">.
 Checks: <the commands to run for what changed, for example "bun run check">.
 Write back: <what the tracker gets at the end, if it differs from the skill>.
 
@@ -40,11 +40,11 @@ Link: <PostHog url>
 
 Branch kind: error, so the branch is error/<issue id>.
 Tracker: the posthog MCP. Resolved = error-tracking-issues-partial-update with status resolved; it has no in-progress or review status, so skip the claim and comment steps.
-Investigate with: the posthog MCP, loading investigating-error-issue with learn.
+Investigate with: the posthog MCP and the debug skill.
 
 Merge rules: merge a small fix when none of the skill's leave-open rules hold, then mark the error resolved.
-Leave open as well when: it touches orders, fulfilment, shipments, invoicing or the unit lifecycle.
-Checks: the backend-unit-tests skill for the test, and the typecheck for the app you touched.
+Leave open as well when: it touches orders, fulfillment, shipments, or invoicing.
+Checks: the repository's focused unit tests and typecheck for the touched package.
 
 End with the skill's overview.
 ```

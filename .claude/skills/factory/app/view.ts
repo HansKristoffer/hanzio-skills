@@ -141,11 +141,12 @@ function latestDoneResult(runs: RunRow[], stage: Stage, subject: 'plan' | 'pr' |
 const strOrNull = (v: unknown) => (typeof v === 'string' && v.length > 0 ? v : null)
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
-/** Flat summary extracted from the latest completed research, plan, and implement results. */
+/** Flat summary extracted from the latest completed research, plan, implement, and review results. */
 export function deriveBrief(runs: RunRow[]): IssueBrief {
 	const research = latestDoneResult(runs, 'research')
 	const plan = latestDoneResult(runs, 'plan')
 	const impl = latestDoneResult(runs, 'implement')
+	const review = latestDoneResult(runs, 'review', 'pr')
 	const later = Array.isArray(plan?.later)
 		? (plan.later as unknown[])
 				.filter((x): x is { title: string; body?: string; after?: unknown } => !!x && typeof x === 'object' && typeof (x as { title?: unknown }).title === 'string')
@@ -171,6 +172,7 @@ export function deriveBrief(runs: RunRow[]): IssueBrief {
 				)
 				.map((x) => ({ decision: x.decision, confidence: x.confidence }))
 		: []
+	const notChecked = [...new Set([...strList(impl?.notChecked), ...strList(review?.notChecked)])]
 	return {
 		asked: strOrNull(research?.asked),
 		planned: strOrNull(plan?.planned),
@@ -183,7 +185,7 @@ export function deriveBrief(runs: RunRow[]): IssueBrief {
 		measured: impl?.measured && typeof impl.measured === 'object' ? (impl.measured as Measured) : null,
 		media: strOrNull(impl?.media),
 		tryIt: strOrNull(impl?.tryIt),
-		notChecked: strList(impl?.notChecked),
+		notChecked,
 		leftOut: strList(impl?.leftOut),
 		decisions
 	}

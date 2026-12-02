@@ -1,6 +1,6 @@
 ---
 name: our-libs
-description: Adopt our npm packages (hanzio, orpc-fn, better-mastra, better-graphile-worker, measurr, buncargo, expo-release, hono-webhooks, tanstack-router-sfc, website-to-markdown, decision-api, plantr, taurio). Use on new repos, upgrades, replacing local code, or backend/AI/queue/dev/Expo setup.
+description: Adopt or upgrade our npm packages (hanzio, orpc-fn, better-mastra, better-graphile-worker, measurr, buncargo, expo-release, and others). Use on new repos, upgrades, or replacing local utilities.
 ---
 
 # Our libraries
@@ -75,11 +75,13 @@ Grep for these when looking for adoption candidates.
 
 ## Where the apps and libraries live
 
-Every repository, libraries included, is checked out at `/home/dev/Documents/GitHub/<repo>` on the worker, hundreds of commits behind its remote. Read a sibling repository from `origin/main`, not from its working tree:
+If a sibling repository is checked out locally, it may be behind its remote; always fetch and read from `origin/main` rather than its working tree, or read straight from GitHub with `gh api`:
 
 ```bash
-git -C /home/dev/Documents/GitHub/<repo> fetch -q origin
-git -C /home/dev/Documents/GitHub/<repo> show origin/main:<path>
+# With a local sibling checkout:
+git -C "$SIBLING_REPO" fetch -q origin && git -C "$SIBLING_REPO" show origin/main:<path>
+# Or directly from GitHub:
+gh api "repos/HansKristoffer/<repo>/contents/<path>" --jq '.content' | base64 -d
 ```
 
 | App | Repo | Uses |
@@ -90,11 +92,11 @@ git -C /home/dev/Documents/GitHub/<repo> show origin/main:<path>
 | Feedreply | `feedloop` | hanzio, buncargo, plantr, orpc-fn, better-graphile-worker, hono-webhooks, better-mastra, decision-api, tanstack-router-sfc |
 | Bliss | `budget-app` | hanzio, buncargo, better-mastra, decision-api |
 
-Recheck a row with `git -C <repo> grep -l '"<pkg>"' origin/main -- '*package.json'`.
+Recheck a row with `git -C "$SIBLING_REPO" grep -l '"<pkg>"' origin/main -- '*package.json'`.
 
 ## Upgrading a package
 
-1. Read the changelog from the installed version to the target before any installed source. `node_modules/<pkg>/CHANGELOG.md` exists only from the release that started shipping it; without it, read `git -C /home/dev/Documents/GitHub/<library repo> show origin/main:CHANGELOG.md` after a fetch, or one release with `gh release view v<version> --repo HansKristoffer/<library repo>`.
+1. Read the changelog from the installed version to the target before any installed source. `node_modules/<pkg>/CHANGELOG.md` exists only from the release that started shipping it; without it, read `CHANGELOG.md` from `origin/main` of `HansKristoffer/<library repo>` or inspect a release with `gh release view v<version> --repo HansKristoffer/<library repo>`.
 2. The installed copy is at `readlink -f apps/backend/node_modules/<pkg>`. Read its `.d.ts` only for what the changelog leaves open.
 3. For the same upgrade in several repositories, call the Skill tool with `across-repos`, so what the first repository learns reaches the rest.
 

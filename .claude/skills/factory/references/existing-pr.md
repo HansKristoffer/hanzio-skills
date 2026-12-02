@@ -29,10 +29,10 @@ The starting message names the PR (a link, or a `PR:` line), and its text, if an
 Unless the starting message already said what to do with the findings, ask:
 
 ```bash
-factory ask --kind question --question "What should happen with the review of <PR>?" --recommend "<option>" --option "Post the review" --option "Fix them" --option "Leave it" --body-file /tmp/<findings>
+factory ask --kind question --question "What should happen with the review of <PR>?" --recommend "<recommended>" --option "<other option 1>" --option "<other option 2>" --body-file /tmp/<findings>
 ```
 
-Recommend **Fix them** when `takenPr.mine` is true, and **Post the review** otherwise. Leave out **Fix them** when `canPush` is false. End the turn.
+Choose from **Post the review**, **Fix them**, and **Leave it**: recommend **Fix them** when `takenPr.mine` is true and **Post the review** otherwise, passing only the remaining alternatives in `--option`. Leave out **Fix them** when `canPush` is false. End the turn.
 
 - **Post the review:** `factory pr review` posts the last review's findings as one comment review, each with a link to its line, never an approval or a request for changes. Then close: `factory close --outcome reviewed -` with one line on stdin, and do steps 9.1 and 9.6 of `SKILL.md`.
 - **Fix them:** go on from step 7.3 of `SKILL.md`: the implement runs fix the findings on the PR's branch, then the review on GitHub and land as usual.

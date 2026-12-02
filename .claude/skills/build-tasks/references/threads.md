@@ -55,7 +55,7 @@ Schedule a check every 30 minutes with `schedule_task`, bound to your thread. Ea
 - launches every task that has become ready;
 - ends silently when nothing changed.
 
-Pause it (`schedule_task` with its `scheduledTaskId` and `enabled: false`) whenever no task thread is running, and enable it again when you launch one.
+Pause it (`update_scheduled_task` with its `scheduledTaskId` and `enabled: false`) whenever no task thread is running, and enable it again when you launch one.
 
 ## Where the state lives
 

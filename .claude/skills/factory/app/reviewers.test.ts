@@ -19,7 +19,9 @@ test('size S gets one reviewer off the implementer provider; larger sizes get tw
 	expect(models(small.picked)).toEqual(['gpt-6-astra'])
 	expect(models(small.spares)).toEqual(['claude-opus-5-5', 'gemini-4-neon'])
 	const large = pickReviewers([opus, astra, neon], { size: 'M', implementer: 'claudeAgent' })
-	expect(models(large.picked)).toEqual(['gpt-6-astra', 'claude-opus-5-5'])
+	expect(models(large.picked)).toEqual(['gpt-6-astra', 'gemini-4-neon'])
+	const twoProviders = pickReviewers([opus, astra], { size: 'M', implementer: 'claudeAgent' })
+	expect(models(twoProviders.picked)).toEqual(['gpt-6-astra', 'claude-opus-5-5'])
 	expect(pickReviewers([opus, astra], { size: null, implementer: 'codex' }).count).toBe(2)
 })
 

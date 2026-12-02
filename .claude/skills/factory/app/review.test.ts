@@ -442,6 +442,62 @@ test('a recorded nit fix commit keeps internalCovered true without a second revi
 	expect((await cli(['gate'])).json.ready).toBe(true)
 })
 
+test('fixing an important finding alongside a nit in one commit does not bypass the second review round', async () => {
+	const impl1 = (await as('/api/issue/run', { stage: 'implement' })).body.run
+	await h.as('c1')('POST', `/api/runs/${impl1}/report`, {
+		text: 'done',
+		done: true,
+		result: { outcome: 'done', result: { built: 'Fixed', prUrl: PR, commit: HEAD, claims: [], notChecked: [], leftOut: [], decisions: [] } }
+	})
+	const rev = (await as('/api/issue/run', { stage: 'review', head: HEAD })).body.run
+	const revRes = await h.as('c2')('POST', `/api/runs/${rev}/report`, {
+		text: 'one important and one nit',
+		done: true,
+		result: {
+			outcome: 'done',
+			result: {
+				commit: HEAD,
+				findings: [
+					{ file: 'src/a.ts', line: 10, severity: 'important', text: 'Null crash' },
+					{ file: 'src/a.ts', line: 1, severity: 'nit', text: 'Rename x' }
+				],
+				reproductionOnHead: 'none',
+				testsFailWithoutFix: true,
+				risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] },
+				reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }]
+			}
+		}
+	})
+	const [impId, nitId] = revRes.body.findings as [string, string]
+	const fixCommit = 'd'.repeat(40)
+	const impl2 = (await as('/api/issue/run', { stage: 'implement' })).body.run
+	await h.as('c3')('POST', `/api/runs/${impl2}/report`, {
+		text: 'fixed both',
+		done: true,
+		result: {
+			outcome: 'done',
+			result: {
+				built: 'Fixed both',
+				prUrl: PR,
+				commit: fixCommit,
+				claims: [],
+				notChecked: [],
+				leftOut: [],
+				decisions: [],
+				findings: [
+					{ id: impId, outcome: 'fixed', commit: fixCommit },
+					{ id: nitId, outcome: 'fixed', commit: fixCommit }
+				]
+			}
+		}
+	})
+	await as('/api/issue/risk', { head: fixCommit, none: true })
+	h.gh.pr(rawPr({ view: { headRefOid: fixCommit } }))
+	const gate = (await cli(['gate'])).json
+	expect(gate.ready).toBe(false)
+	expect(gate.blockers.map((b: { code: string }) => b.code)).toContain('internal-review')
+})
+
 test('autoShip clears ask and planned risk when clean with nothing unrelated, never clearing merge never or unrelated changes', async () => {
 	await storeResults()
 	await as('/api/issue/update', { merge: 'ask' })

@@ -597,14 +597,14 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 		[8, 12]
 	])
 
-	// Discard #8 with --pr, then save round 2 on #8.
+	// Discard #8 with --pr, then save round 2 on #8. Because round 1 was never submitted, `since` stays null (full review).
 	h.gh.replies({ 'review-delete': { out: {} } })
 	const disc = await cli(['review', 'discard', '--pr', '#8'])
 	expect(disc.code).toBe(0)
 	expect(disc.json).toEqual({ round: 1, state: 'discarded', next: 2 })
 	const secondRound = await cli(['review', 'saved', '--pr', '#8', '--head', NEXT, '--recommend', 'approve', '--blocking', '0', '--comments', '1', '--review-id', '13', '--review-url', `${PR2}#pullrequestreview-13`])
 	expect(secondRound.code).toBe(0)
-	expect(secondRound.json).toEqual({ pr: PR2, round: 2, since: NEXT })
+	expect(secondRound.json).toEqual({ pr: PR2, round: 2, since: null })
 
 	// Submit all pending reviews in the stack with --all.
 	h.gh.replies({
@@ -631,4 +631,32 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	await h.server.reconcile(Date.now())
 	expect(sends()).toHaveLength(beforeCloseSends + 1)
 	expect(sends().at(-1)?.stdin).toContain('every PR in the stack is done')
+})
+
+test('Check GitHub wakes a re-requested round without waiting for the background timer', async () => {
+	await startReview()
+	await cli(['review', 'saved', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '1', '--comments', '1', '--review-id', '11', '--review-url', `${PR}#pullrequestreview-11`])
+	h.gh.replies({
+		'review-by-id': reviewOut('CHANGES_REQUESTED', SUBMITTED_AT),
+		'review-state': {
+			out: {
+				data: {
+					repository: {
+						pullRequest: {
+							state: 'OPEN',
+							headRefOid: NEXT,
+							reviewRequests: { nodes: [{ requestedReviewer: { login: 'factory-user' } }] },
+							timelineItems: { nodes: [{ createdAt: '2026-12-01T10:15:00Z', requestedReviewer: { login: 'factory-user' } }] }
+						}
+					}
+				}
+			}
+		}
+	})
+	h.replies({ showByThread: { [THREAD]: ended } })
+	const before = sends().length
+	const checked = await h.call('POST', `/api/issues/${THREAD}/review/check`, {})
+	expect(checked.status).toBe(200)
+	expect(sends()).toHaveLength(before + 1)
+	expect(sends().at(-1)?.stdin).toContain('asked for your review again')
 })

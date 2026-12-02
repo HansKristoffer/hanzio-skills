@@ -10,7 +10,7 @@ Look back over a session and suggest changes to the agent's **environment**, so 
 
 ## Steps
 
-1. Call the Skill tool with `writing-for-agents` for how to write steering text.
+1. Call the Skill tool with `writing-for-agents` if installed for how to write steering text (otherwise keep rules short, concrete, and scoped to repeated mistakes, and turn mechanical rules into automated checks rather than prose).
 2. **Read the session**: this one unless the user names another, whose transcript you then find on this machine. When the user names a window instead ("the last two weeks", "across sessions"), read the typed messages of every session in that window for this repository, as **Across sessions** describes. Redact secrets when you quote it.
 3. **Read the environment** before proposing anything new: the repository's and the global `AGENTS.md` / `CLAUDE.md`, its lint, typecheck and test commands, pre-commit hooks and CI workflows, and the skills the session used. A check that exists but is unwired or broken is the finding, not a new check.
 4. **Find candidates** in every category below. Done when each category has a candidate or "nothing found".

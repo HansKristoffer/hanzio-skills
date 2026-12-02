@@ -1,4 +1,4 @@
 interface:
   display_name: "Land PR"
-  short_description: "Write the PR body, resolve conflicts, fix failing CI and review findings, merge when asked, and ship release-please releases"
-  default_prompt: "Use $land-pr to write or update this PR's body, resolve this PR's merge conflicts and fix failing CI checks, automatically verify, commit, push, and repeat until green. If you cannot safely fix something or need my input, stop and ask me; otherwise finish with a brief chat message saying what changed, if anything. While CI runs, ask me whether to leave the PR open, merge it, or, if the repository uses release-please, merge it and ship the release."
+  short_description: "Open, describe and land PRs (including stacks), fix conflicts, CI and reviews, check deploys, and ship release-please PRs"
+  default_prompt: "Use $land-pr to open or describe this PR, resolve conflicts, fix failing CI checks and review comments, verify, commit, push, and watch until green. Ask once while CI runs whether to leave it open, merge it, check the deploy, or ship the release."

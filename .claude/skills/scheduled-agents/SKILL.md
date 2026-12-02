@@ -1,6 +1,6 @@
 ---
 name: scheduled-agents
-description: Set up, write or review unattended scheduled agents (T3 tasks, cron, CI) for fuzzy chores like prod checks, flaky tests, error/feedback triage and stale docs. Use to automate a recurring chore, write or fix a scheduled prompt, or audit scheduled agents.
+description: Set up, write, or audit unattended scheduled agents (T3 tasks, cron, CI) for recurring chores like prod checks, flaky tests, triage, and stale docs. Use to automate or fix a scheduled prompt.
 ---
 
 # Scheduled agents
@@ -62,7 +62,7 @@ Prompts drift away from what people want, and a scheduled agent keeps repeating 
 
 - **Check merged PRs in production.** Did the fix hold, and did anything that does not throw get quieter: a job, a webhook, an integration's call volume.
 - **Flaky tests.** CI retries hide them. Read the test runner's flaky summary from CI logs and keep one diagnosed issue per test.
-- **Error triage.** On a new or reopened error tracking issue: find the root cause and open a fix, merging only under explicit rules. Build the prompt on the `dispatched-run` skill, which holds the branch, stop, merge and write-back rules such runs share; the same goes for feedback and user requests pushed by a webhook.
+- **Error triage.** On a new or reopened error tracking issue: find the root cause and open a fix, merging only under explicit rules. Use `factory-intake` + `factory` when the repository uses the factory service, or `dispatched-run` for a lightweight standalone webhook thread without the factory; the same goes for feedback and user requests.
 - **Frustration signals.** Rage clicks or dead clicks from product analytics, checked against the code before anything is filed.
 - **Docs drift.** Docs that newly merged code made wrong: removed or renamed features, changed defaults, stale beta labels.
 - **Repro gate.** On a new bug issue: write the smallest test that asserts the reported behavior and run it on the default branch. Label the issue reproduced only when that test fails for the reported reason (not an import error, a missing fixture or a timeout), and push the test to a `repro/<issue>` branch; otherwise comment what was tried and what detail is missing.

@@ -35,20 +35,20 @@ A before picture, a baseline number and a base transcript all need the code as i
 
 ## Captures
 
-1. **Start the app** as the repository's `AGENTS.md` says. With buncargo: `bunx buncargo dev --detach` (with the profile the project's note names), then `bunx buncargo url` for the address. Sign in with the seeded or demo account the project's note or seed files name. A capture is pushed to the repository and shown in the PR, so it shows only seeded or made-up data.
+1. **Start the app** as the repository's `AGENTS.md` says. With buncargo: `bunx buncargo dev --detach --wait-seed` (with `--profile=<name>` from the project's note when set), then `bunx buncargo url --local` for the address. Sign in with the seeded or demo account the project's note or seed files name. A capture is pushed to the repository and shown in the PR, so it shows only seeded or made-up data.
 2. **Stills.** Call the Skill tool with `agent-browser` and drive the app with it, then save a PNG of the viewport at 1280 by 800 or wider. Frame what changed: scroll it into view, and open the dialog or the menu the change lives in. Use the same viewport, theme, account and data for a before and its after, so only the change differs.
-3. **A video.** Call the Skill tool with `product-video` and follow its "A silent clip for a reviewer". Its captions say what each step shows. Skip everything else that skill offers: no brand work, music, narration or critic.
-4. **Add each one**, with a title that names the screen or the flow in the user's words:
+3. **A video.** Call the Skill tool with `product-video` and follow its "A silent clip for a reviewer", skipping its PR upload step (step 4 registers it with the factory instead). Its captions say what each step shows. Skip everything else that skill offers: no brand work, music, narration or critic.
+4. **Add each one**, with a title that names the screen or the flow in the user's words (pass `--run <your run id>` when running inside an implement child before your first `factory report`):
 
    ```bash
-   factory evidence add /tmp/orders-before.png --title "Orders page" --label before
-   factory evidence add /tmp/orders-after.png --title "Orders page" --label after - <<'EOF'
+   factory evidence add /tmp/orders-before.png --run <run> --title "Orders page" --label before
+   factory evidence add /tmp/orders-after.png --run <run> --title "Orders page" --label after - <<'EOF'
    Three orders selected: the action bar appears above the table.
    EOF
-   factory evidence add /tmp/flow.mp4 --title "Marking three orders as paid"
+   factory evidence add /tmp/flow.mp4 --run <run> --title "Marking three orders as paid"
    ```
 
-   Your first report on your run ties this thread to the issue, so `evidence add` works from then on. Two captures under one title, labelled `before` and `after`, show side by side, each with its commit. The same title and label again replaces the capture, which is how a retake goes in. The note is one sentence on what to notice: for a pair, the result that differs. A video is made smaller for you, with a still frame and a short GIF for GitHub.
+   `--run` ties this child thread to the issue right away (your first `factory report --run <run>` does too, after which `--run` can be omitted). Two captures under one title, labelled `before` and `after`, show side by side, each with its commit. The same title and label again replaces the capture, which is how a retake goes in. The note is one sentence on what to notice: for a pair, the result that differs. A video is made smaller for you, with a still frame and a short GIF for GitHub.
 5. **Look at each one** before you go on (read the PNG; for a video, a frame from its middle). Retake a capture that shows a spinner, a stray dialog, a development error overlay, or the wrong screen.
 
 ## Measurements

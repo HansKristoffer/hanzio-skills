@@ -40,22 +40,23 @@ Issue commands (inside a T3 Code thread; the thread is the issue):
   answer <decision> <text | ->
   close --outcome shipped|reviewed|not-a-bug|duplicate|already-fixed|dropped [--deploy verified|unverified|none]
         [--report-file <path>] <summary | ->
-  review saved --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n>
+  review saved [--pr <url|#n>] --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n>
                (--review-id <n> --review-url <url> | --chat)
       Records the round a review issue saved as a pending review (or gave in the thread with --chat), as this
-      thread's gh login, and waits on the PR's author. --review-id on a chat round turns that round pending.
-      Prints { round, since }: since is the previous round's head.
-  review submit approve|request-changes|comment
+      thread's gh login. --review-id on a chat round turns that round pending.
+      Prints { round, since } (plus pr on a stack): since is the previous round's head.
+  review submit approve|request-changes|comment [--pr <url|#n> | --all]
       Only on the user's word in this thread: submits the latest round's pending review as this gh login.
       Refused unless that round is pending and this login saved it.
-  review discard
+  review discard [--pr <url|#n>]
       Only on the user's word in this thread: deletes the latest round's pending review, under the same rule,
       so the next round runs now.
   review status                  every round with its state, and what the issue waits for
 
 The review on GitHub (gh runs here, as this thread's login):
   pr sync                        read the PR, store it, print what needs action and the gate
-  pr ready [--request]           mark it ready with the reviewer notes; --request asks settings.reviewers
+  pr ready                       publish captures, mark the PR ready, and write the reviewer notes
+  pr ready --request             request settings.reviewers once checks pass and bots are done
   pr push                        push HEAD to the branch of a PR the issue took in (start --pr)
   pr review                      post the last internal review's findings on the PR as one review comment
   pr reply <item> --fixed <commit> [-] | --declined - | --answered -
@@ -75,12 +76,12 @@ What the reviewer looks at (git, ffmpeg and buncargo run here, in this checkout)
   overview put [<file>]
       Store the page the child wrote (by default the path overview brief printed), serve it from the
       issue's page, and link it at the top of the PR's body in a private repository.
-  evidence add <file> --title <t> [--label before|after] [--commit <sha>] [<note> | -]
+  evidence add <file> --title <t> [--label before|after] [--commit <sha>] [--run <id>] [<note> | -]
       A screenshot (png, jpg, webp, gif) or a video (mp4, webm, mov) of the change, shown on the issue's
       page. Two captures under one title, labelled before and after, show side by side. The same title
       and label again replaces the capture. --commit names the commit a capture shows when that is not
       this checkout's HEAD, such as a before taken in a checkout of the base.
-  evidence list | evidence remove <id>
+  evidence list [--run <id>] | evidence remove <id> [--run <id>]
   evidence publish [--to <issue or PR url>]
       Push the captures to a ref on GitHub and show them in the PR's body; --to also posts them as one
       comment there. pr ready publishes too.
@@ -152,7 +153,7 @@ const transientUnit = () => `factory-${port}`
 
 function serverEnv() {
 	const env: Record<string, string> = { FACTORY_HOME: factoryHome(), FACTORY_PORT: String(port) }
-	for (const key of ['FACTORY_VERSION', 'FACTORY_T3', 'FACTORY_GH', 'T3CODE_HOME', 'PATH', 'HOME']) {
+	for (const key of ['FACTORY_VERSION', 'FACTORY_T3', 'FACTORY_GH', 'FACTORY_T3_EVENTS', 'FACTORY_LINEAR_URL', 'FACTORY_BUNCARGO', 'T3CODE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PATH', 'HOME']) {
 		const value = process.env[key]
 		if (value) env[key] = value
 	}
@@ -221,6 +222,10 @@ async function ensureServer() {
 			// Restart=always brings it back on the code now on disk.
 			if (await waitFor(async () => (await health())?.version === version, 15_000)) return
 			throw new Error(`the factory unit restarted on another version; run: systemctl --user restart ${UNIT}`)
+		}
+		if (hasSystemd()) {
+			// Give systemd time to collect the exiting transient unit before starting a replacement with the same name.
+			await waitFor(async () => !sh(['systemctl', '--user', 'is-active', '--quiet', transientUnit()]).ok, 3000)
 		}
 	}
 	if (!(await health())) {
@@ -538,16 +543,17 @@ async function main(argv: string[]) {
 		case 'board': {
 			await ensureServer()
 			const board = await call('GET', '/api/board')
-			const issues = (board.issues as Record<string, unknown>[]).map(({ id, title, repo, stage, source, needsYou, threadLink }) => ({
+			const issues = (board.issues as Record<string, unknown>[]).map(({ id, title, repo, stage, pipeline, source, needsYou, threadLink }) => ({
 				id,
 				title,
 				repo,
 				stage,
+				...(pipeline === 'review' && { pipeline }),
 				source,
 				needsYou,
 				threadLink
 			}))
-			return print({ open: board.open, needsYou: board.needsYou, issues })
+			return print({ open: board.open, needsYou: board.needsYou, limited: board.limited, failing: board.failing, issues })
 		}
 		case 'mcp': {
 			await ensureServer()
@@ -609,6 +615,7 @@ async function reviewCommand(argv: string[]) {
 	}
 	if (sub === 'discard') {
 		const parsed = args(rest, { pr: { type: 'string' } })
+		if (parsed.positionals.length) throw new UsageError(`review discard: unexpected argument ${parsed.positionals[0]}`)
 		const round = (await call('POST', '/api/issue/review/discard', { login: await gh.login(), pr: parsed.values.pr })) as { url: string; reviewId: number }
 		await gh.deletePendingReview(round.url, round.reviewId)
 		return call('POST', '/api/issue/review/discarded', { reviewId: round.reviewId })
@@ -788,9 +795,12 @@ async function overviewCommand(argv: string[]) {
 
 async function evidenceCommand(argv: string[]) {
 	const [action, ...rest] = argv
-	if (action === 'list') return call('POST', '/api/issue/evidence', { action: 'list' })
+	if (action === 'list') {
+		const { values } = args(rest, { run: { type: 'string' } })
+		return call('POST', '/api/issue/evidence', { action: 'list', run: values.run })
+	}
 	if (action === 'add') {
-		const { values, positionals } = args(rest, { title: { type: 'string' }, label: { type: 'string' }, commit: { type: 'string' } })
+		const { values, positionals } = args(rest, { title: { type: 'string' }, label: { type: 'string' }, commit: { type: 'string' }, run: { type: 'string' } })
 		const [file, ...words] = positionals
 		if (!file || !values.title) throw new UsageError('evidence add: give the file and --title <what it shows>')
 		const path = resolve(file)
@@ -805,6 +815,7 @@ async function evidenceCommand(argv: string[]) {
 		try {
 			const added = await call('POST', '/api/issue/evidence', {
 				action: 'add',
+				run: values.run,
 				path: prepared.file,
 				poster: prepared.poster,
 				clip: prepared.clip,
@@ -820,9 +831,9 @@ async function evidenceCommand(argv: string[]) {
 		}
 	}
 	if (action === 'remove') {
-		const { positionals } = args(rest, {})
+		const { values, positionals } = args(rest, { run: { type: 'string' } })
 		if (!positionals[0]) throw new UsageError('evidence remove: give the id, as factory evidence list prints it')
-		return call('POST', '/api/issue/evidence', { action: 'remove', id: positionals[0] })
+		return call('POST', '/api/issue/evidence', { action: 'remove', id: positionals[0], run: values.run })
 	}
 	if (action === 'publish') {
 		const { values } = args(rest, { to: { type: 'string' } })
@@ -871,7 +882,7 @@ async function previewCommand(argv: string[]) {
 		// Asked before anything starts, so a thread without an issue starts nothing.
 		const status = await call('POST', '/api/issue/status', {})
 		try {
-			selection = devSelection({ apps: str(values.apps), profile: str(values.profile) }, status.settings?.previewProfile)
+			selection = devSelection({ apps: str(values.apps), profile: str(values.profile) }, (status.settings as { previewProfile?: string } | undefined)?.previewProfile)
 		} catch (error) {
 			throw new UsageError((error as Error).message)
 		}
@@ -949,7 +960,8 @@ async function previewOwn(top: string, given: PreviewUrl[], command: string[], t
 		const reason = `${what}\n${ownLog(own)}`
 		ownStop(threadId!)
 		// The page keeps what failed and the end of the log, where a command says why it stopped.
-		const shown = reason.length > MAX_PREVIEW_ERROR ? `${what}\n${reason.slice(what.length - MAX_PREVIEW_ERROR + 1)}` : reason
+		const tailBudget = MAX_PREVIEW_ERROR - what.length - 1
+		const shown = reason.length > MAX_PREVIEW_ERROR && tailBudget > 0 ? `${what}\n${reason.slice(-tailBudget)}` : reason
 		await call('POST', '/api/issue/preview', { state: 'failed', error: shown.slice(0, MAX_PREVIEW_ERROR) })
 		throw new Error(`the dev environment did not start, and the page says so.\n${reason}`)
 	}

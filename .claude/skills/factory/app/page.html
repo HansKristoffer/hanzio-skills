@@ -1888,7 +1888,7 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 	}
 	const scopedOpen = board.issues.filter(inScope)
 	const scopedNeeds = scopedOpen.filter((i) => i.needsYou).length
-	const scopedWorking = scopedOpen.filter((i) => !!i.run).length
+	const scopedWorking = scopedOpen.filter((i) => !!i.run || !!i.review?.running).length
 	const scopedDone = board.done.filter(inScope).length
 	const otherNeeds = repoScope ? board.issues.some((i) => i.repo !== repoScope && i.needsYou) : false
 
@@ -3899,7 +3899,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 				}, cap(label)))
 			)
 			: null
-		const submitDisabled = submitting || !remaining.length || anyBlocked || (!multi && (st.loading || !!st.error || !st.loaded))
+		const anyNotLoaded = tabs.some((t) => !t.submitted && (t.loading || !!t.error || !t.loaded))
+		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
 		const submitLabel = submitting
 			? 'Submitting...'
 			: multi && remaining.length > 1
@@ -5402,6 +5403,19 @@ function settingsEditor(scope, layer, resolved, locked) {
 	const setup = h('textarea', { placeholder: resolved.settings.setup?.join('\n') || 'One command per line, e.g. pnpm install --frozen-lockfile', 'aria-label': 'setup commands', disabled: off }, (draft.setup || []).join('\n'))
 	const profile = h('input', { value: draft.previewProfile || '', placeholder: resolved.settings.previewProfile || "buncargo's default", 'aria-label': 'preview profile', disabled: off })
 	const lists = Object.fromEntries(['reviewers', 'bots', 'trust', 'ignore'].map((k) => [k, h('input', { value: (draft[k] || []).join(', '), placeholder: resolved.settings[k]?.join(', ') || 'None', disabled: off })]))
+	const rpCur = draft.reviewPipeline || {}
+	const rpShown = resolved.settings.reviewPipeline || {}
+	const rpProvider = h('input', { value: rpCur.orchestrator?.provider || '', placeholder: rpShown.orchestrator?.provider || '', 'aria-label': 'review pipeline provider', list: 'seen-provider', disabled: off })
+	const rpModel = h('input', { value: rpCur.orchestrator?.model || '', placeholder: rpShown.orchestrator?.model || '', 'aria-label': 'review pipeline model', list: 'seen-model', disabled: off })
+	const rpOpts = h('input', { value: optionsText(rpCur.orchestrator?.options), placeholder: optionsText(rpShown.orchestrator?.options), 'aria-label': 'review pipeline options', disabled: off })
+	const rpNote = h('textarea', { placeholder: rpShown.note || 'Checks, ADR paths, or conventions for reviewing teammates\' PRs', 'aria-label': 'review pipeline note', disabled: off }, rpCur.note || '')
+	const rpRow = h('div', { class: 'stage' },
+		h('div', { class: 'who' }, h('strong', {}, 'PR reviews'), h('span', { class: 'fhint' }, 'Model and notes for reviewing teammates\' PRs')),
+		h('div', {}, h('span', { class: 'flabel' }, 'Provider'), rpProvider),
+		h('div', {}, h('span', { class: 'flabel' }, 'Model'), rpModel),
+		h('div', {}, h('span', { class: 'flabel' }, 'Options'), rpOpts),
+		h('div', { class: 'note' }, h('span', { class: 'flabel' }, 'Note'), rpNote, shared('reviewPipeline.note') ? h('span', { class: 'fhint' }, 'Note from all projects') : null)
+	)
 	fields.push(() => {
 		if (approval.value) draft.planApproval = approval.value; else delete draft.planApproval
 		if (rounds.value !== '') draft.reviewRounds = Number(rounds.value); else delete draft.reviewRounds
@@ -5416,6 +5430,12 @@ function settingsEditor(scope, layer, resolved, locked) {
 			const values = inp.value.split(',').map((v) => v.trim()).filter(Boolean)
 			if (values.length) draft[k] = values; else delete draft[k]
 		}
+		const nextRp = { ...(draft.reviewPipeline?.intake ? { intake: draft.reviewPipeline.intake } : {}) }
+		if (rpProvider.value.trim() || rpModel.value.trim()) {
+			nextRp.orchestrator = { provider: rpProvider.value.trim(), model: rpModel.value.trim(), ...(rpOpts.value.trim() ? { options: parseOptions(rpOpts.value.trim()) } : {}) }
+		}
+		if (rpNote.value.trim()) nextRp.note = rpNote.value.trim()
+		if (Object.keys(nextRp).length) draft.reviewPipeline = nextRp; else delete draft.reviewPipeline
 	})
 	const listField = {
 		reviewers: ['Reviewers', 'Logins or org/team to request a review from'],
@@ -5438,7 +5458,8 @@ function settingsEditor(scope, layer, resolved, locked) {
 	const form = h('section', { class: 'card' },
 		part('Stages', locked || 'Model each stage runs on, and a note included in its brief. Leave empty to inherit.', h('div', {},
 			h('div', { class: 'stages-head' }, h('span', {}), h('span', {}, 'Provider'), h('span', {}, 'Model'), h('span', {}, 'Options')),
-			...STAGE_ROWS.map(stageRow)
+			...STAGE_ROWS.map(stageRow),
+			rpRow
 		)),
 		part('Plan and review', null, h('div', { class: 'stack' },
 			h('div', { class: 'fields' },
@@ -5611,11 +5632,17 @@ function renderSettingsView() {
 		where ? h('span', { class: 'where' }, where) : null
 	)
 	const seen = { provider: new Set(), model: new Set() }
+	const collectTarget = (t) => {
+		if (!t) return
+		if (t.provider) seen.provider.add(t.provider)
+		if (t.model) seen.model.add(t.model)
+		if (Array.isArray(t.fallback)) t.fallback.forEach(collectTarget)
+		else if (t.fallback) collectTarget(t.fallback)
+	}
 	for (const settings of [data.defaults, ...projects.map(([, r]) => r.resolved.settings)]) {
-		for (const target of [settings.orchestrator, ...Object.values(settings.stages)]) {
-			if (target.provider) seen.provider.add(target.provider)
-			if (target.model) seen.model.add(target.model)
-		}
+		collectTarget(settings.orchestrator)
+		collectTarget(settings.reviewPipeline?.orchestrator)
+		Object.values(settings.stages).forEach(collectTarget)
 	}
 
 	let rightPane
@@ -5656,7 +5683,7 @@ function renderSettingsView() {
 			webhookInfo ? h('section', { class: 'card' },
 				h('div', { class: 'part' },
 					h('h3', {}, 'Outgoing webhook'),
-					h('p', {}, webhookInfo.url ? `Posting updates to ${webhookInfo.url}` : 'No outgoing webhook configured.'),
+					h('p', {}, webhookInfo.webhook?.url ? `Posting updates to ${webhookInfo.webhook.url}` : 'No outgoing webhook configured.'),
 					webhookInfo.recent?.length ? h('div', { style: 'margin-top:10px' }, h('pre', {}, JSON.stringify(webhookInfo.recent.slice(0, 5), null, 2))) : null
 				)
 			) : null

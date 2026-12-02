@@ -84,7 +84,7 @@ Use this when a pull request needs a short recording of a flow as proof, not a f
 2. `bun $SKILL/video.ts narrate <build>/<name>.json` writes the timing from those lengths.
 3. Write `<build>/<name>.walk.mjs` as in **Recording**: reach the start state before `record()`, then one `rec.scene` per scene with a `rec.caption` that says what the step shows, and every action through the `rec` helpers.
 4. `bun $SKILL/video.ts walk <build>/<name>.walk.mjs --rehearse --headless` checks the selectors in seconds; the same without `--rehearse`, with `--scale 1`, records `<build>/<name>/video.mp4` at 1920x1080.
-5. Read a frame from the middle (`stills <build>/<name>/video.mp4 --at <seconds>`) before you hand the clip on, then attach it to the pull request as **Delivering** in [review.md](review.md) says.
+5. Read a frame from the middle (`stills <build>/<name>/video.mp4 --at <seconds>`) before you hand the clip on. When running inside a `factory` stage brief, register the mp4 with `factory evidence add` instead of editing the PR directly; otherwise attach it to the pull request as **Delivering** in [review.md](review.md) says.
 
 ## Product demo walkthrough
 

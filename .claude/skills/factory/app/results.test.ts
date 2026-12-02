@@ -9,11 +9,12 @@ import { RESULT_SHAPES, check, describe, example, outcomeShape, type ResultKind 
 import { defaults } from './settings.ts'
 
 let h: Harness
+let work: string
 const as = (path: string, body: Record<string, unknown> = {}) => h.as('t1')('POST', path, body)
 
 beforeEach(async () => {
 	h = setup()
-	const { work } = scratchRepo(h.dir)
+	work = scratchRepo(h.dir).work
 	await as('/api/issue/start', { cwd: work, title: 'Exports time out' })
 })
 afterEach(() => h.close())
@@ -169,20 +170,37 @@ test('a review brief names its reviewers by size, the ask from stored results, a
 	await runWith('research', done({ ...research, size: 'M' }))
 	await runWith('implement', done(implement()))
 	await as('/api/issue/preview', { state: 'up', urls: [{ name: 'web', url: 'http://localhost:3100' }], head: 'abc1234' })
-	const brief = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
-	expect(brief).toContain('Size M: start two reviewers.')
-	expect(brief).toContain('- `gpt-6-astra` on `codex`')
+	const runM = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
+	const brief = runM.brief as string
+	expect(runM.target.model).toBe('gpt-6-astra')
+	expect(brief).toContain('Size M: two-model blind review.')
+	expect(brief).toContain('Reviewer 1 (you, in this worktree): `gpt-6-astra` on `codex`')
 	expect(brief).toContain('- `claude-opus-5-5` on `claudeAgent`')
+	expect(brief).toContain('- Base branch: main')
 	expect(brief).toContain('"asked": "Exports of large accounts time out"')
 	expect(brief).toContain('App: web http://localhost:3100, running abc1234.')
 	expect(brief).not.toContain('IMPLEMENTER-CLAIM-TEXT')
 
+	// Size S runs as a single-model blind review on the child itself, with no duplicate grandchild reviewer.
+	await runWith('research', done({ ...research, size: 'S' }))
+	const runS = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
+	expect(runS.target.model).toBe('gpt-6-astra')
+	expect(runS.brief).toContain('Size S: single-model blind review.')
+	expect(runS.brief).toContain('start no subagent reviewer')
+
 	const { res } = await runWith(
 		'review',
-		done(review([], { reviewers: [{ provider: 'claudeAgent', model: 'claude-opus-5-5', stoodInFor: 'gpt-6-astra' }], ask: [{ requirement: 'Exports finish', status: 'met' }] })),
+		done(review([], { reviewers: [{ provider: 'claudeAgent', model: 'claude-opus-5-5', stoodInFor: 'gpt-6-astra' }], ask: [{ requirement: 'Exports finish', status: 'met' }], notChecked: ['Browser: no app was running'] })),
 		{ head: 'abc1234' }
 	)
 	expect(res.status).toBe(200)
+	// review.notChecked surfaces in both PR reviewer notes and the issue brief.
+	await as('/api/issue/update', { pr: 'https://github.com/acme/api/pull/7' })
+	const notes = (await as('/api/issue/pr/plan', { action: 'notes' })).body.sections as string
+	expect(notes).toContain('- Browser: no app was running')
+	const detail = (await h.call('GET', '/api/issues/t1')).body
+	expect(detail.brief.notChecked).toContain('Browser: no app was running')
+
 	const later = (await as('/api/issue/run', { stage: 'review', head: 'def5678' })).body.brief as string
 	expect(later).toContain('running abc1234, not the head under review')
 })
@@ -335,4 +353,58 @@ test('a revised plan closes earlier open plan findings, a follow-up plan review 
 	await runWith('review', done({ findings: [], upheld: [planFinding] }), { on: 'plan' })
 	findings = (await as('/api/issue/status')).body.findings as { id: string; outcome: string | null; outcomeNote: string | null }[]
 	expect(findings.find((f) => f.id === planFinding)?.outcome).toBe('upheld')
+})
+
+test('superseded runs do not poison fallback or board failing counts, and wait --on limit clears waiting_on', async () => {
+	// Start review twice without completing the first -> first is marked Superseded.
+	await as('/api/issue/run', { stage: 'review', head: 'abc1234' })
+	await as('/api/issue/run', { stage: 'review', head: 'abc1234' })
+	const board = (await h.call('GET', '/api/board')).body
+	expect(board.failing.issues).toBe(0)
+	expect(board.failing.runs).toBe(0)
+
+	// Setting wait --on limit after wait --on checks clears waiting_on so limited sees it.
+	await as('/api/issue/wait', { on: 'checks', note: 'CI' })
+	const until = new Date(Date.now() + 3_600_000).toISOString()
+	const waited = (await as('/api/issue/wait', { on: 'limit', until, note: 'codex limit' })).body
+	expect(waited.waiting.on).toBe('limit')
+	const afterLimit = (await h.call('GET', '/api/board')).body
+	expect(afterLimit.limited).toHaveLength(1)
+	expect(afterLimit.limited[0].note).toBe('codex limit')
+})
+
+test('implement findings require commit on fixed and reason on declined, and blind review omits itemSection for a taken-in PR', async () => {
+	const [bug] = (await runWith('review', done(review([important])))).res.body.findings as string[]
+	const badFix = await runWith('implement', done(implement([{ id: bug, outcome: 'fixed' }])))
+	expect(badFix.res.status).toBe(400)
+	expect(badFix.res.body.error).toContain('fixed finding needs the commit')
+	const badDecline = await runWith('implement', done(implement([{ id: bug, outcome: 'declined' }])))
+	expect(badDecline.res.status).toBe(400)
+	expect(badDecline.res.body.error).toContain('declined finding needs a reason')
+
+	// Taken-in PR whose source IS the PR URL keeps itemSection out of blind PR review.
+	const prUrl = 'https://github.com/acme/api/pull/99'
+	await h.as('t-taken')('POST', '/api/issue/start', {
+		cwd: work,
+		title: 'Taken PR',
+		source: prUrl,
+		taken: { url: prUrl, number: 99, title: 'Taken PR', author: 'other', headRef: 'feat/x', head: 'abc1234', crossRepository: false, canPush: true, mine: false }
+	})
+	const rev = (await h.as('t-taken')('POST', '/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
+	expect(rev).not.toContain('### The item the issue came from')
+	expect(rev).toContain('The PR was opened outside the factory.')
+})
+
+test('stage results auto-sync issue kind and prUrl, substitute {{run}}, and scope stop outcomes', async () => {
+	await runWith('research', done({ ...research, kind: 'feature', size: 'S' }))
+	const implRun = await as('/api/issue/run', { stage: 'implement' })
+	expect(implRun.body.brief).toContain(`evidence add --run ${implRun.body.run}`)
+	expect(implRun.body.brief).not.toContain('<your run id>')
+	await h.as('child')('POST', `/api/runs/${implRun.body.run}/report`, { text: 'built', done: true, result: done(implement()) })
+	const status = (await as('/api/issue/status')).body
+	expect(status.issue.kind).toBe('feature')
+	expect(status.issue.prUrl).toBe('https://github.com/acme/api/pull/7')
+	// Review stage refuses research-only outcomes such as not-a-bug / duplicate.
+	expect(check({ outcome: 'not-a-bug', reason: 'nope' }, outcomeShape('review'))).not.toBeNull()
+	expect(check({ outcome: 'not-a-bug', reason: 'nope' }, outcomeShape('research'))).toBeNull()
 })

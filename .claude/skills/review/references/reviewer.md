@@ -49,12 +49,17 @@ One pass per lens, each over the whole diff. A lens with nothing to look at gets
   - For a large standalone change (or an over-bundled layer inside a stack), name where it would split into stacked PRs, and flag any file grown past 1,000 lines with where it would split:
 
   ```bash
-  # In pr mode, use base=$(git merge-base "origin/<base branch>" HEAD) and diff "$base" HEAD
-  # In local mode, use base="<BASE_SHA>" and diff "$base" (working tree)
-  git diff -M --name-status "$base" | while IFS=$'\t' read -r status old new; do
+  # In pr or factory mode (after `git fetch origin <base branch>`):
+  #   base=$(git merge-base FETCH_HEAD HEAD); end="HEAD"
+  # In local mode:
+  #   base="<BASE_SHA>"; end=""
+  git diff -M --name-status "$base" ${end:+"$end"} | while IFS=$'\t' read -r status old new; do
     case $status in D*) continue ;; R*) path=$new ;; *) path=$old ;; esac
     after=$(wc -l < "$path")
-    before=$(git show "$base:$old" 2>/dev/null | wc -l)
+    case $status in
+      A*) before=0 ;;
+      *) before=$(git show "$base:$old" 2>/dev/null | wc -l || true) ;;
+    esac
     if [ "$before" -le 1000 ] && [ "$after" -gt 1000 ]; then echo "$path: $before -> $after lines"; fi
   done
   ```

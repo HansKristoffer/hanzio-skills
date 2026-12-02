@@ -62,8 +62,9 @@ describe('captures', () => {
 		const capture = { action: 'add', path: shot('orders.png'), title: 'Orders page', label: 'before' }
 		const unknown = await child(capture)
 		expect(unknown.status).toBe(404)
-		expect(unknown.body.error).toContain("a stage's child reports on its run first")
-		await h.as('child-thread')('POST', `/api/runs/${run}/report`, { text: 'started' })
+		expect(unknown.body.error).toContain('pass --run <run>')
+		// Passing --run ties the child thread immediately, even before its first factory report.
+		expect((await child({ ...capture, run })).status).toBe(200)
 		expect((await child(capture)).status).toBe(200)
 		expect((await as('/api/issue/status')).body.evidence).toHaveLength(1)
 		// Pushing captures to GitHub stays the issue's own thread's.

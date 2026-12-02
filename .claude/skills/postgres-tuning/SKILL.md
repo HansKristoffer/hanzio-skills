@@ -1,6 +1,6 @@
 ---
 name: postgres-tuning
-description: Audit and optimize PostgreSQL 14-18 behind Prisma with a read-only audit, EXPLAIN forensics, safe index migrations and before/after checks. Use for DB health checks, slow queries, EXPLAIN plans, indexes, autovacuum, postgresql.conf, PgBouncer, partitioning or queues.
+description: Audit and optimize PostgreSQL 14-18 behind Prisma with a read-only audit, EXPLAIN forensics, safe index migrations, and before/after checks. Use for DB audits, slow queries, indexes, or autovacuum.
 ---
 
 # PostgreSQL Tuning
@@ -74,7 +74,7 @@ Postgres <version> on <host>, <db_size>, stats since <stats_reset>, pg_stat_stat
 
 Assumptions to confirm on each project: production on Railway Postgres, local development in Docker started by buncargo (`dev.config.ts`). Check before relying on either.
 
-- **Railway:** use the `use-railway` skill for the CLI. `railway connect <postgres-service>` opens `psql`; for the audit script, take `DATABASE_PUBLIC_URL` from the Postgres service's variables. Check whether the role is a superuser (`SELECT rolsuper FROM pg_roles WHERE rolname = current_user;`): settings changes and `pg_stat_statements` need it.
+- **Railway:** use the Railway CLI or MCP if installed. `railway connect <postgres-service>` opens `psql`; for the audit script, take `DATABASE_PUBLIC_URL` from the Postgres service's variables. Check whether the role is a superuser (`SELECT rolsuper FROM pg_roles WHERE rolname = current_user;`): settings changes and `pg_stat_statements` need it.
 - **Settings on Railway:** there is no `postgresql.conf` to edit in the repo. Use `ALTER SYSTEM` (it persists on the volume) and restart the service for restart-only settings. Size memory settings from the service's memory limit and its real usage in Railway's metrics, not from the host machine.
 - **Enabling `pg_stat_statements`:** read `SHOW shared_preload_libraries;` first and append, never overwrite: `ALTER SYSTEM SET shared_preload_libraries = '<existing>,pg_stat_statements';`, also `ALTER SYSTEM SET track_io_timing = on;`, restart, then `CREATE EXTENSION pg_stat_statements;` in each database. All of it needs approval.
 - **Local Docker:** settings go in the compose service's `command` (`-c shared_preload_libraries=pg_stat_statements`). Local plans are only useful with production-like row counts.
