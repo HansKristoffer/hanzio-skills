@@ -278,7 +278,7 @@ test('page message sends a note to the thread, board exposes repos, derived stat
 	expect((await h.call('PUT', '/api/stores/acme/api', { store: 'machine' })).status).toBe(404)
 	expect((await h.call('POST', '/api/decisions/d_none/answer', { answer: 'x' })).status).toBe(404)
 
-	expect((await h.call('POST', '/api/github/fetch', { url: 'https://example.com/not-github' })).status).toBe(400)
+	expect((await h.call('POST', '/api/source/fetch', { url: 'https://example.com/not-github' })).status).toBe(400)
 
 	h.replies({ showByThread: { t1: { code: 0, out: JSON.stringify({ thread: { status: 'completed', pendingRequestCount: 0 } }) } } })
 	const msg = await h.call('POST', '/api/issues/t1/message', { message: 'Please also check mobile layout' })

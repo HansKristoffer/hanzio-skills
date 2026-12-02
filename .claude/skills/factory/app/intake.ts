@@ -245,8 +245,12 @@ type LinearIssue = {
 	inverseRelations?: { nodes: { type: string; issue?: { identifier: string; state?: { type: string } | null } | null }[] }
 }
 
-/** Linear's URL ends in a slug of the title, which changes with it; the factory keys items without it. */
-export const linearSource = (url: string) => url.replace(/^(https:\/\/linear\.app\/[^/]+\/issue\/[A-Za-z0-9-]+)\/.*$/, '$1')
+/** Linear's URL ends in a slug of the title, which changes with it, and can carry a comment's anchor or a query; the
+ * factory keys items without them, and with the identifier as Linear writes it. Any other text comes back as it is. */
+export function linearSource(url: string) {
+	const match = url.match(LINEAR_ISSUE_URL)
+	return match ? `https://linear.app/${match[1]}/issue/${match[2]!.toUpperCase()}` : url
+}
 
 const linearItem = (i: LinearIssue): IntakeItem => ({
 	key: i.identifier,
@@ -290,18 +294,21 @@ async function linearList(source: IntakeSource, key: string): Promise<IntakeItem
 	return items.slice(0, LIST_LIMIT)
 }
 
-async function linearRead(source: IntakeSource, key: string, apiKey: string): Promise<FullItem> {
+type LinearFull = LinearIssue & { team?: { key: string } }
+
+async function linearIssue(key: string, apiKey: string): Promise<LinearFull> {
 	if (!/^[A-Za-z0-9]+-\d+$/.test(key)) fail(400, `item: ${key} is not a Linear identifier such as ENG-12`)
-	const data = await linear<{ issue: (LinearIssue & { team?: { key: string } }) | null }>(
+	const data = await linear<{ issue: LinearFull | null }>(
 		apiKey,
 		`query($id: String!) { issue(id: $id) { ${LINEAR_ISSUE} description team { key }
 			comments(first: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
 		{ id: key }
 	)
-	const i = data.issue ?? fail(404, `Linear has no issue ${key}`)
-	// The key alone could name an item of another team, which this source does not list.
-	if (i.team && i.team.key.toUpperCase() !== source.linear!.team) fail(400, `${key} is not in team ${source.linear!.team}`)
-	if (i.state && ['completed', 'canceled'].includes(i.state.type)) fail(409, `${key} is ${i.state.name.toLowerCase()}`)
+	return data.issue ?? fail(404, `Linear has no issue ${key}`)
+}
+
+/** The title and the text a thread starts with: the description, what Linear knows about the issue, its comments. */
+function linearFull(i: LinearFull): FullItem {
 	const item = linearItem(i)
 	return {
 		title: i.title,
@@ -325,6 +332,21 @@ async function linearRead(source: IntakeSource, key: string, apiKey: string): Pr
 	}
 }
 
+async function linearRead(source: IntakeSource, key: string, apiKey: string): Promise<FullItem> {
+	const i = await linearIssue(key, apiKey)
+	// The key alone could name an item of another team, which this source does not list.
+	if (i.team && i.team.key.toUpperCase() !== source.linear!.team) fail(400, `${key} is not in team ${source.linear!.team}`)
+	if (i.state && ['completed', 'canceled'].includes(i.state.type)) fail(409, `${key} is ${i.state.name.toLowerCase()}`)
+	return linearFull(i)
+}
+
+/** A Linear issue someone pasted on New issue. Unlike an intake read, it may be closed or in any team. */
+export async function readLinearUrl(url: string, apiKey: string | null) {
+	const key = url.match(LINEAR_ISSUE_URL)?.[2]?.toUpperCase() ?? fail(400, 'url: give a Linear issue URL')
+	const i = await linearIssue(key, needsKey(apiKey))
+	return { ...linearFull(i), ref: i.identifier, team: i.team?.key.toUpperCase() ?? null, state: i.state?.name ?? '', author: i.creator?.name ?? null }
+}
+
 /** Who the key belongs to, so the page shows the connection is good before it is saved. */
 export async function linearViewer(key: string) {
 	const data = await linear<{ viewer: { name: string; email?: string }; organization: { name: string; urlKey: string } }>(
@@ -345,7 +367,7 @@ export async function linearTeams(key: string) {
 export type ItemComment = { who: string; at: string; body: string }
 
 const GH_ISSUE_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)\/?$/i
-const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/[^/]+\/issue\/([A-Za-z0-9]+-\d+)/i
+export const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([A-Za-z0-9]+-\d+)(?:[/?#].*)?$/i
 
 /** The comments on the item an issue came from, oldest first, or null for a source the service cannot read: a
  * GitHub issue through `gh`, a Linear issue with the key the Intake page keeps. */
@@ -355,7 +377,7 @@ export async function itemComments(source: string, linearKey: string | null): Pr
 		const i = await ghJson<GhIssue>(['issue', 'view', github[2]!, '-R', github[1]!, '--json', 'comments'], source)
 		return (i.comments ?? []).map((c) => ({ who: c.author?.login ?? 'someone', at: c.createdAt, body: c.body }))
 	}
-	const key = source.match(LINEAR_ISSUE_URL)?.[1]
+	const key = source.match(LINEAR_ISSUE_URL)?.[2]?.toUpperCase()
 	if (!key || !linearKey) return null
 	const data = await linear<{ issue: Pick<LinearIssue, 'comments'> | null }>(
 		linearKey,

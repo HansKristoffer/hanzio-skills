@@ -29,7 +29,7 @@ An issue that starts from a PR already open (the starting message links one, or 
 
 In the project's main checkout, move to a worktree first: `t3_worktree_status`, then `t3_worktree_handoff` with branch `factory/<slug>` (the next free `-2`, `-3` when `git ls-remote --heads origin "factory/<slug>*"` shows it taken), `baseRef` the default branch, `startFromOrigin: true`, and a `continuationPrompt` that says "Continue the factory issue from step 1, in the worktree". Do nothing else that turn. A thread already in a worktree (T3 Code or `factory new` put it there) stays on its branch.
 
-In the worktree, write the item's text to a temp file outside the repository (for a GitHub issue, `gh issue view <url> --json title,body,comments`), then:
+In the worktree, write the item's text to a temp file outside the repository (for a GitHub issue, `gh issue view <url> --json title,body,comments`; for a Linear issue, the Linear MCP's issue and its comments), then run the command below. Research reads the rest of the item: its images, attachments and linked items.
 
 ```bash
 factory start --title "<title>" --body-file /tmp/<file> --source "<the item's URL or stable id>"

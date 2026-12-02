@@ -245,6 +245,44 @@ describe('Linear sources', () => {
 		expect(other.body.error).toContain('not in team ENG')
 	})
 
+	test("New issue's Fetch reads a pasted Linear URL, and takes the repository from the team's intake source", async () => {
+		const url = 'https://linear.app/acme/issue/eng-12/checkout-fails'
+		const unconnected = await h.call('POST', '/api/source/fetch', { url })
+		expect(unconnected.status).toBe(409)
+		expect(unconnected.body.error).toContain('not connected')
+
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_good' })
+		const fetched = await h.call('POST', '/api/source/fetch', { url })
+		expect(fetched.status).toBe(200)
+		expect(fetched.body).toMatchObject({
+			kind: 'issue',
+			ref: 'ENG-12',
+			repo: null,
+			title: 'Title of ENG-12',
+			url: 'https://linear.app/acme/issue/ENG-12',
+			state: 'Todo',
+			author: 'Kim'
+		})
+		expect(fetched.body.body).toContain('Checkout fails on Safari.')
+		expect(fetched.body.body).toContain('**Lee** on 2026-11-21:\n\nRepro on iOS 19.')
+		expect(seen.at(-1)!.variables.id).toBe('ENG-12')
+
+		await h.call('POST', '/api/intake/sources', { kind: 'linear', repo: 'acme/api', linear: { team: 'ENG' } })
+		expect((await h.call('POST', '/api/source/fetch', { url })).body.repo).toBe('acme/api')
+		// Another team's issue is fetched too; no source names its repository.
+		expect((await h.call('POST', '/api/source/fetch', { url: 'https://linear.app/acme/issue/OPS-3' })).body.repo).toBeNull()
+	})
+
+	test('a pasted Linear URL is kept without its slug, so it matches the item intake lists', async () => {
+		const started = await h.call('POST', '/api/threads', {
+			repo: 'acme/api',
+			title: 'Checkout fails',
+			source: 'https://linear.app/acme/issue/ENG-12/checkout-fails'
+		})
+		expect(started.status).toBe(200)
+		expect(starts().at(-1)!.stdin).toContain('Source: https://linear.app/acme/issue/ENG-12\n')
+	})
+
 	test('a Linear source lists nothing until Linear is connected', async () => {
 		const { id } = (await h.call('POST', '/api/intake/sources', { kind: 'linear', repo: 'acme/api', linear: { team: 'ENG' } })).body.source
 		const res = await h.call('GET', `/api/intake/sources/${id}/items`)
@@ -253,9 +291,25 @@ describe('Linear sources', () => {
 	})
 })
 
+test('an issue with a source gets the folder after research even when research saved nothing', async () => {
+	const { issue } = (await h.call('POST', '/api/threads', { repo: 'acme/api', title: 'Checkout fails', source: 'https://github.com/acme/api/issues/5' })).body
+	const as = (path: string, body: Record<string, unknown>) => h.as(issue)('POST', path, body)
+	const run = (await as('/api/issue/run', { stage: 'research' })).body.run as string
+	const research = { asked: 'Checkout fails', kind: 'bug', size: 'S', route: 'implement', checks: [] }
+	await h.as('child')('POST', `/api/runs/${run}/report`, { text: 'done', done: true, result: { outcome: 'done', result: research } })
+	const brief = (await as('/api/issue/run', { stage: 'implement' })).body.brief as string
+	expect(brief).toContain('### The item the issue came from')
+	expect(brief).toContain('scripts/github-item.sh <the Source URL>')
+	expect(brief).not.toContain('Research read it in full')
+})
+
 test("Linear's URL loses the title's slug, which changes with the title", () => {
 	expect(linearSource('https://linear.app/acme/issue/ENG-12/checkout-fails')).toBe('https://linear.app/acme/issue/ENG-12')
 	expect(linearSource('https://linear.app/acme/issue/ENG-12')).toBe('https://linear.app/acme/issue/ENG-12')
+	expect(linearSource('https://linear.app/acme/issue/eng-12#comment-ab12')).toBe('https://linear.app/acme/issue/ENG-12')
+	expect(linearSource('https://linear.app/acme/issue/ENG-12?tab=activity')).toBe('https://linear.app/acme/issue/ENG-12')
+	expect(linearSource('https://linear.app/acme/issue/ENG-12foo')).toBe('https://linear.app/acme/issue/ENG-12foo')
+	expect(linearSource('sentry:issue:42')).toBe('sentry:issue:42')
 })
 
 describe('new comments on the item an issue came from', () => {

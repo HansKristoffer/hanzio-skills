@@ -5737,7 +5737,7 @@ async function buildNewIssueForm(onDone) {
 		const repo = h('select', { onchange: (e) => { newDraft.repo = e.target.value } }, ...repos.map((r) => h('option', { value: r, selected: r === newDraft.repo }, r)))
 		const title = h('input', { value: newDraft.title, placeholder: newMode === 'pr' ? 'Leave empty to use the PR title' : 'What should be fixed or built', oninput: (e) => { newDraft.title = e.target.value } })
 		const pr = h('input', { value: newDraft.pr, placeholder: 'https://github.com/owner/repo/pull/34', oninput: (e) => { newDraft.pr = e.target.value } })
-		const source = h('input', { value: newDraft.source, placeholder: 'https://github.com/owner/repo/issues/12', oninput: (e) => { newDraft.source = e.target.value } })
+		const source = h('input', { value: newDraft.source, placeholder: 'https://github.com/owner/repo/issues/12 or https://linear.app/team/issue/ENG-12', oninput: (e) => { newDraft.source = e.target.value } })
 		const merge = h('select', { onchange: (e) => { newDraft.merge = e.target.value } },
 			h('option', { value: '', selected: newDraft.merge === '' }, 'Project default'),
 			h('option', { value: 'ask', selected: newDraft.merge === 'ask' }, 'Ask before merging'),
@@ -5746,18 +5746,20 @@ async function buildNewIssueForm(onDone) {
 		const body = h('textarea', { style: 'min-height:130px', placeholder: reviewing ? 'What the review should look at (optional)' : newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
 		const fetchUrl = async (urlInput, btn) => {
 			const url = urlInput.value.trim(); if (!url) return
-			btn.disabled = true; error.textContent = ''; fetchStatus.textContent = 'Reading from GitHub...'
+			btn.disabled = true; error.textContent = ''; fetchStatus.textContent = /^https:\/\/linear\.app\//i.test(url) ? 'Reading from Linear...' : 'Reading from GitHub...'
 			try {
-				const item = await api('POST', '/api/github/fetch', { url })
+				const item = await api('POST', '/api/source/fetch', { url })
 				if (repos.includes(item.repo)) { newDraft.repo = item.repo; repo.value = item.repo }
 				if (item.title && !newDraft.title.trim()) { newDraft.title = item.title; title.value = item.title }
 				if (item.body && !newDraft.body.trim()) { newDraft.body = item.body; body.value = item.body }
-				fetchNote = `Loaded ${item.repo} #${item.number}${item.state ? ` (${item.state.toLowerCase()})` : ''}${item.author ? ` by @${item.author}` : ''}`
+				fetchNote = `Loaded ${item.ref}${item.state ? ` (${item.state.toLowerCase()})` : ''}${item.author ? ` by ${item.kind === 'pr' ? '@' : ''}${item.author}` : ''}`
 				if (item.kind === 'pr') {
 					Object.assign(newDraft, { pr: item.url, review: !item.mine })
 					newMode = 'pr'; rebuild(); return
 				}
 				newDraft.source = item.url; source.value = item.url
+				// An issue fetched on the Existing PR tab is a bug or feature.
+				if (newMode === 'pr') { newMode = 'issue'; rebuild(); return }
 				fetchStatus.textContent = fetchNote
 			} catch (err) { fetchStatus.textContent = ''; error.textContent = err.message }
 			btn.disabled = false
@@ -5820,7 +5822,7 @@ async function buildNewIssueForm(onDone) {
 					)
 					: null,
 				h('div', { class: 'fields' }, field('Repository', repo), reviewing ? null : field('Who merges', merge)),
-				newMode === 'pr' ? null : field('GitHub issue or source URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
+				newMode === 'pr' ? null : field('GitHub or Linear issue URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
 				field('Title', title, newMode === 'pr' ? 'Optional: defaults to the PR title' : null),
 				field(reviewing ? 'Notes for the review' : newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
 				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, reviewing ? 'Start review' : newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
