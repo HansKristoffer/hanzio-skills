@@ -219,7 +219,7 @@ The script checks every comment against the PR's diff and moves one that sits ou
 - `3`, the head moved: read `git diff <reviewed sha>..<new head>`, update the findings and the `head`, and run it again.
 - `4`, the user already has a pending review on this PR: leave it, because it can hold comments they wrote, and give the review in your reply.
 
-Reply with the recommendation and the link, each blocking finding in one line, how many comments were written and how many reviewer findings were dropped as unconfirmed, which reviewers ran, any browser capture paths, and what was not checked.
+Reply with the recommendation and the link, each blocking finding in one line, what you verified (tests, browser pass with capture paths, and each earlier thread's state on a re-review), how many comments were written and how many reviewer findings were dropped as unconfirmed, which reviewers ran, and what was not checked.
 
 Done when the review is saved, posted, or answered in chat as requested, any temporary worktree and app process are cleaned up, and the reply covers every item above.
 
@@ -237,7 +237,7 @@ When a parent reviews a stack by giving each PR to a child running this skill (t
 
 When the author pushed after an earlier round by the user's login:
 
-1. Review only `git diff <reviewed sha>..<head>` (pass `Range: <reviewed sha>..<head>` to the reviewers, which diff with `git diff <reviewed sha> HEAD`), where `<reviewed sha>` is that submitted review's `commit_id` (skip re-review mode and run a full review against `baseRefName` when redoing a discarded pending review with no earlier submitted review). Check ancestry with `git merge-base --is-ancestor <reviewed sha> HEAD`: if it exits non-zero (a force push or rebase rewrote history), review the PR against its current `baseRefName`, focus on hunks that changed and earlier threads, and say so in the summary. When `<reviewed sha>` is an ancestor and `git diff --quiet <reviewed sha> <head>` exits 0, only the threads changed: do step 2 and start no reviewers.
+1. Review only `git diff <reviewed sha>..<head>` (pass `Range: <reviewed sha>..<head>` to the reviewers, which diff with `git diff <reviewed sha> HEAD`), where `<reviewed sha>` is that submitted review's `commit_id` (skip re-review mode and run a full review against `baseRefName` when redoing a discarded pending review with no earlier submitted review). Check ancestry with `git merge-base --is-ancestor <reviewed sha> HEAD`: if it exits non-zero (a force push or rebase rewrote history), review the PR against its current `baseRefName`, focus on hunks that changed and earlier threads, and note it briefly in the summary. When `<reviewed sha>` is an ancestor and `git diff --quiet <reviewed sha> <head>` exits 0, only the threads changed: do step 2 and start no reviewers.
 2. A thread marked resolved or answered "done" is a claim. For each thread of the earlier round, open the lines at the head and check that the code does what the reply says. One that does not goes in the summary under **Still open**, with its link.
 3. Give the reviewers the range instead of the PR, and the earlier findings under "Already raised". Apply the browser rule to the new range and to earlier threads whose claim is about what a user sees or saves: clicking through is how "fixed" gets checked for those.
 4. Code the earlier round already read gets a new comment only for a blocking finding. The author answered that round, and a second round that moves the bar costs their trust.

@@ -54,21 +54,42 @@ How the good ones read:
 
 ## The summary
 
+Match the summary's weight to the verdict. Put the full verification log (per-thread outcomes, exact test commands, seeded browser fixtures, and dropped or merged reviewer findings) in your chat reply to the user, keeping the GitHub summary focused on what the author needs to know.
+
+### Approving (first round or re-review)
+
+Keep an approval brief: one or two sentences, plus at most one short bullet each for `Still open (non-blocking)`, `Not checked`, or `After merge` when applicable. Omit any bullet that has nothing to say; a clean approval is just the note, the opening sentences, and the footer.
+
+```md
+> [!NOTE]
+> 🤖 **<model> reviewing on behalf of <login>**
+
+**Recommendation: approve.** <One or two sentences: on round 1, what you verified and that it looks good; on a re-review, that earlier blockers are fixed and how you checked them. Mention any non-blocking inline comments in a short phrase.>
+
+- **Still open (non-blocking):** <only if an earlier thread remains open, linked>
+- **Not checked:** <only if a material risk or browser pass was skipped, one line>
+- **After merge:** <only if there is a deploy order, migration, or sensitive path to watch, one line>
+
+<sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon, confirmed against <short sha>.</sub>
+```
+
+### Requesting changes or commenting
+
 ```md
 > [!NOTE]
 > 🤖 **<model> reviewing on behalf of <login>**
 
 **Recommendation: request changes.** <The one reason, in a sentence.>
 
-<What the change does, in one or two sentences of your own.>
+<What the change does, in one or two sentences of your own. Omit on a re-review unless the scope changed.>
+
+**Blocking**
+- <claim> (`path:line`)
 
 **The ask**
 - met: <short plain requirement> (`path:line`)
 - partial: <short plain requirement>: <the part that is absent>
 - missing: <short plain requirement>
-
-**Blocking**
-- <claim> (`path:line`)
 
 **Checked**
 - <what was run or traced, with its result>
@@ -81,14 +102,16 @@ How the good ones read:
 **After merge**
 - <a deploy order, a migration to run, sensitive paths touched (auth, billing, CI/release), or a number to watch>
 
-<sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon. Each comment was confirmed against <short sha> by <model>.</sub>
+<sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon, confirmed against <short sha>.</sub>
 ```
 
-- The recommendation comes first, with its reason. `<model>` is the model the harness reports, and `<login>` is `gh api user --jq .login`. If the PR is headed in the wrong direction (solves the wrong problem, contradicts a decision, or duplicates an existing system), call that out right after the recommendation before line-level details so the author can pivot early.
-- The second paragraph shows the author that the change was understood, in plain words. When it differs from the PR's description, that difference is the first finding.
-- Under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue, rather than pasting long verbatim blocks.
-- Keep the summary short and conversational so the author gets the verdict and key points in 20 seconds, not an audit report. Leave out a section with nothing in it. **Checked** always has content: it is the whole value of a review with no findings.
-- **Still open** replaces **Blocking** in a re-review, with a link to each thread.
-- The footer names the reviewers that ran. A missing one is named as missing.
+### Summary rules (all verdicts)
+
+- `<model>` is the model the harness reports, and `<login>` is `gh api user --jq .login`.
+- The recommendation comes first, with its reason. If the PR is headed in the wrong direction (solves the wrong problem, contradicts a decision, or duplicates an existing system), call that out right after the recommendation before line-level details so the author can pivot early.
+- On round 1 of a request-changes or comment review, the second paragraph shows the author that the change was understood, in plain words (when it differs from the PR's description, that difference is the first finding); under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue.
+- On a re-review, **Still open** replaces **Blocking** for unresolved earlier threads (with links), paired with any new blockers; omit resolved threads, omit **The ask** unless a requirement is still `partial` or `missing`, and note a rebase or force push in one short phrase rather than walking through each commit.
+- Leave out any section with nothing in it. Keep **Checked** concise (one to three short bullets, or folded into the opening sentence on an approval).
+- The footer names the reviewers that ran and the reviewed `<short sha>`. Name a missing reviewer as missing.
 
 Before saving, read every comment and the summary, quotes included, for secrets and private details.
