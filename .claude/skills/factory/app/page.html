@@ -3899,7 +3899,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 				}, cap(label)))
 			)
 			: null
-		const anyNotLoaded = tabs.some((t) => !t.submitted && (t.loading || !!t.error || !t.loaded))
+		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
+		const anyNotLoaded = remaining.some((s) => s.loading || !!s.error || !s.loaded)
 		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
 		const submitLabel = submitting
 			? 'Submitting...'
@@ -3932,7 +3933,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 
 	draw()
 	showSheet(el)
-	loadState(0)
+	// Submit waits on every remaining PR's read, so a stack reads them all now rather than as each tab opens.
+	for (let idx = 0; idx < states.length; idx++) loadState(idx)
 }
 
 /** A review issue's view in place of the stage rail: each round, the PR's files, the thread, Submit (which opens the
