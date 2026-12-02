@@ -25,7 +25,7 @@ Reply with the new thread's link (and the PR numbers in merge order when it cove
    - the stack (when part of one): this PR's position, parent and child PRs, and which requirements of a shared ticket belong to sibling PRs;
    - `reviewPipeline.note` and `settings.rulings`: the checks and repositories they name, such as a command whose output the PR's deploy list must match, or a repository of decision records;
    - every bot comment under Already raised.
-   Keep the summary non-empty even with zero findings (give the recommendation and what was checked, since GitHub can refuse a later submit of an empty review).
+   Keep the GitHub summary short and non-empty even with zero findings (following `review`'s summary shape, since GitHub can refuse a later submit of an empty review).
 5. **Record the round** from the `post-review.py --json` output that step 4 produced (do not call `post-review.py` a second time). See **Saving a round** for each exit code.
 6. **Close the turn** with one message: the recommendation, the blocking and comment counts, that they can submit it from the factory page or on `<pr url>/files`, any browser capture paths, what was not checked, how many findings were dropped as unconfirmed, and any drafted replies. With drafted replies, add that submitting from the page or GitHub does not post them: they go out on the user's word here. Then **settle and wait** (see **Waiting**).
 
@@ -45,7 +45,7 @@ A wake message, or the user's word after a discard, starts the next round.
 
    **Done when** `git rev-parse HEAD` is the PR's `headRefOid`.
 3. **Read the ticket, base branch, and notes again:** re-read the ticket, `baseRefName` (a merged parent retargets a stacked PR to the default branch), and `reviewPipeline.note` from `factory settings`. Any of them can have changed.
-4. **Re-review and save.** Call the Skill tool with `review` on the PR's URL (pending review only, `post-review.py --json`). When `since` is `null` (for example after discarding Round 1 before submit), run a full PR review against `baseRefName`. Otherwise its **Re-review** section runs: it reviews `since..HEAD` only (or the whole PR if a force push rewrote `since`), checks each earlier thread against the code at the head, lists what is still open, and converges by round 3. Keep the summary non-empty with what this round checked and where earlier threads stand.
+4. **Re-review and save.** Call the Skill tool with `review` on the PR's URL (pending review only, `post-review.py --json`). When `since` is `null` (for example after discarding Round 1 before submit), run a full PR review against `baseRefName`. Otherwise its **Re-review** section runs: it reviews `since..HEAD` only (or the whole PR if a force push rewrote `since`), checks each earlier thread against the code at the head, lists what is still open, and converges by round 3. Keep the GitHub summary short and non-empty (following `review`'s summary shape for the verdict), and put the full per-thread status and check details in the closing message.
 5. **Record the round** from step 4's `post-review.py --json` output (see **Saving a round**), and **draft replies** to the author's threads in the closing message, never in the GitHub review body. They are posted only on the user's word (see **The user's word**).
 6. **Close the turn** as in round 1, with each earlier thread's state.
 
