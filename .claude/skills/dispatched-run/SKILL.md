@@ -1,11 +1,11 @@
 ---
 name: dispatched-run
-description: Work a webhook- or schedule-dispatched item (error, feedback, request) unattended from id to PR, landing under prompt merge rules and updating the tracker, or fan out a queue. Use when a run is dispatched, when writing that prompt, or dispatching a queue.
+description: Work a webhook- or schedule-dispatched item (error, feedback, request) unattended from id to PR under explicit merge rules, or fan out a queue. Use for standalone dispatched threads without the factory.
 ---
 
 # Dispatched run
 
-A dispatched run starts from an item, not from a person. Nobody answers questions, and nobody reads the thread until later. So the run decides for itself whether to act, acts only inside fixed rules, and leaves the item and its PR in a state a person can pick up in a minute.
+A dispatched run starts from an item, not from a person. Nobody answers questions, and nobody reads the thread until later. So the run decides for itself whether to act, acts only inside fixed rules, and leaves the item and its PR in a state a person can pick up in a minute. When a repository uses the `factory` service, prefer `factory-intake` + `factory` so decisions, staged reviews, and the live board stay in one place; use `dispatched-run` for lightweight standalone webhook or scheduled threads without the factory.
 
 **The prompt wins.** The message that started the run names the item, the tracker, the project's stop rules and its merge rules. Where it and this skill disagree, the prompt wins; this skill fills in what the prompt leaves out. Read the repository's `AGENTS.md` / `CLAUDE.md` too; it wins over this skill as well.
 
@@ -95,7 +95,7 @@ When asked to work a whole queue (all new feedback, every open error), you are t
 
 1. List the queue from the tracker, every page.
 2. For each item, `t3_thread_list` with `titleContains: "<id>"`. A match means a thread has it: skip it.
-3. Check the precondition the tracker enforces on the claim, the first write a thread makes (Feedreply: `handedOver` in `get_feedback`). An item that fails it gets no thread.
+3. Check the precondition the tracker enforces on the claim, the first write a thread makes (for example, a ready or handed-over flag on the item). An item that fails it gets no thread.
 4. Launch one thread per remaining item with `t3_thread_launch`: title `<Kind> <id>: <item title>`, `workspaceStrategy: { type: "worktree", baseRef: <default>, branch: "<kind>/<id>", startFromOrigin: true }`, `clientRequestId: "<kind>-<id>"`, and a message that names the item and says to work it with the `dispatched-run` skill.
 5. Report one line per item: launched (with the thread's link), skipped, not ready (with the failed precondition), or failed with the error. Leave the items themselves to the threads.
 

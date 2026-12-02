@@ -35,7 +35,8 @@ if (moduleScript !== template.match(MODULE_SCRIPT)?.[1]) {
 }
 
 const DIFF_SCRIPT = /<script type="text\/plain" class="(old|new)">([\s\S]*?)<\/script>/g
-const withoutCode = html.replace(DIFF_SCRIPT, "").replace(MODULE_SCRIPT, "").replace(STYLE, "")
+const EXAMPLE_SCRIPT = /<figure class="example"[^>]*>[\s\S]*?<script type="text\/plain">([\s\S]*?)<\/script>[\s\S]*?<\/figure>/g
+const withoutCode = html.replace(DIFF_SCRIPT, "").replace(EXAMPLE_SCRIPT, "").replace(MODULE_SCRIPT, "").replace(STYLE, "")
 
 for (const placeholder of new Set(withoutCode.match(/\{\{[^}]*\}\}/g) ?? [])) {
 	errors.push(`Placeholder left in the page: ${placeholder}`)
@@ -178,6 +179,8 @@ if (existsSync(prJsonPath)) {
 	} catch {
 		warnings.push("Cannot find the merge base, so moved or extracted code is not checked. Run the check from the repo of the PR.")
 	}
+} else {
+	warnings.push("pr.json not found next to the page: budget, thread, and moved-code checks against gather.sh outputs were skipped.")
 }
 const baseRunsByPath = new Map()
 const baseRunsOf = path => {

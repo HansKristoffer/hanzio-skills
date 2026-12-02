@@ -1,6 +1,6 @@
 ---
 name: linear
-description: Create, update, comment on, or post status updates in Linear (issues, sub-issues, comments, project and initiative updates) with clear titles, kind-matched structure, synced-thread handling, and safe write checks. Use whenever working with Linear issues, comments, or status updates.
+description: Read, draft, create, update, or comment on Linear issues, sub-issues, and project or initiative status updates with clear titles, kind-matched structure, and safe write checks. Use whenever working in Linear.
 ---
 
 # Linear
@@ -16,7 +16,7 @@ Read the repository's `AGENTS.md` / `CLAUDE.md` first when working inside a repo
    - When updating an issue or posting a comment, read the existing item and its comments first (`get_issue`, `list_comments`) so you preserve prior decisions and know whether a thread is synced to Slack, Intercom, or Jira.
    - Look up clickable links for referenced Linear issues, PRs, ADRs, docs, and customer threads instead of leaving bare numbers.
    **Done when** matching templates (if creating), prior comments/threads (if updating or commenting), and every referenced link are checked.
-2. **Draft with the matching layout.** Apply **Voice** and the matching section below (**Issues**, **Comments**, or **Project and initiative status updates**). When asking for a decision with choices in an issue or comment, call the Skill tool with `create-message` and use its **Questions layout** (numbered questions, lettered options, own suggestion last, recommendation below). **Done when** the draft fits the artifact kind, audience, and team template (if used), with no empty headings and no em dashes.
+2. **Draft with the matching layout.** Apply **Voice** and the matching section below (**Issues**, **Comments**, or **Project and initiative status updates**). When asking for a decision with choices in an issue or comment, use **Decisions and questions** below. **Done when** the draft fits the artifact kind, audience, and team template (if used), with no empty headings and no em dashes.
 3. **Deliver or write safely.**
    - When the user asked for a draft (or did not explicitly ask to write to Linear), present it between `---` dividers: include `**Title:** <title>` at the top for an issue or `**Health:** onTrack | atRisk | offTrack` at the top for a status update, and put suggested metadata (team, labels, project/milestone, priority, assignee, relations, or target thread) in one short note below.
    - Only call Linear write tools (`save_issue`, `save_comment`, `save_status_update`) when the user explicitly asks to create, update, or post it. Put structured metadata in Linear's native fields (`labels`/`addLabels`, `blockedBy`/`blocks`, `links`, `project`, `milestone`, `priority`, `assignee`) instead of burying it only in prose, and prefer `patch` over replacing the whole description for small edits.
@@ -63,7 +63,7 @@ Pick the shape that matches the issue (or adapt to the team's template). Omit an
 - **Who's affected:** scope (one customer versus all), concrete IDs (partner, location, module, order, user), whether a customer is waiting, and what they were told if known.
 - **Evidence:** concrete counts, timestamps, examples, error text, screenshots or recordings, and the PR or commit that introduced it if known.
 - **Checked and not checked:** list what was verified and explicitly name what was *not* checked so the next person neither repeats work nor assumes something was ruled out.
-- **Open decisions** (when the fix is a trade-off): lay out the real options, trade-offs, and our recommendation using `create-message`'s **Questions layout**.
+- **Open decisions** (when the fix is a trade-off): lay out the real options, trade-offs, and our recommendation using **Decisions and questions** below.
 
 **Research or spike**
 - **What:** the specific question to answer.
@@ -86,9 +86,23 @@ Pick the shape that matches the issue (or adapt to the team's template). Omit an
 Lead with the verdict, status, or takeaway in the first sentence. Match the layout to the comment's job:
 
 - **Progress or investigation update:** date (for multi-day work), what changed or was found (concrete counts, IDs, PR or doc links), what is verified versus **not proven yet**, and what stays open (including when it will be checked next).
-- **Question or decision:** state the blocker or decision clearly, `@mention` only the person who can decide, and use `create-message`'s **Questions layout**.
+- **Question or decision:** state the blocker or decision clearly, `@mention` only the person who can decide, and use **Decisions and questions** below.
 - **Handoff, close, or cancel note:** state the outcome (fixed, handed to another team with the linked issue, duplicate, won't fix), why, what happens today (so readers know current behavior without guessing), and who owns next steps. When support or a customer is waiting, add a short copy-paste reply they can send.
 - **Cross-cutting context on another ticket:** open with one plain sentence saying *what it means for whoever picks up this ticket* before listing technical findings, so readers never have to decode raw details to see the impact.
+
+### Decisions and questions
+
+When asking for a decision with choices, number each question when there are two or more (blocking ones first; omit numbering for a single question), give lettered options with trade-offs inline, end with an open option (`C: Your own suggestion`) unless asking for a single value, and add a `Recommendation:` line right below (for a pure business choice with no technical preference, say so plainly instead of inventing one):
+
+```markdown
+**1. <Short topic or question>**
+<Optional one-line context or concrete example.>
+- A: <Option A, with key trade-off inline>
+- B: <Option B, with key trade-off inline>
+- C: Your own suggestion
+
+Recommendation: A, <short reason>.
+```
 
 ### Threads and mentions
 

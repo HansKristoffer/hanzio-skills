@@ -50,13 +50,11 @@ Name each document `<phase>.<track> – <short-name>.md`, for example `1.2 – a
     - it builds, type-checks and passes lint;
     - its tests pass;
     - no TODOs are left in owned files;
-    - its status row in `0.0 – index.md` says Done, with a link to its PR or merge commit.
+    - its completion report (branch/PR, checks, and acceptance criteria) is handed back so the index can be marked Done.
 
     Add the repository's own required checks from its `AGENTS.md`.
 
-    Every task document ends with a **Status** section. When the task runs in its own thread, it tells the agent to update its own row in `0.0 – index.md`, and no other row: In progress when it starts, Blocked with the reason when it cannot go on, Done with its PR link as the last step.
-
-    In an orchestrated run, the orchestrator updates the rows and the agent reports instead.
+    Every task document ends with a **Status** section. In an orchestrated or thread-managed run, the **orchestrator owns `0.0 – index.md`**: agents never edit the index and report their status/PR link instead. Only when a human or standalone agent runs tasks manually one by one should that agent update its own row in `0.0 – index.md` (In progress, Blocked, or Done with its PR link).
 
 ## Also write `0.0 – index.md`
 

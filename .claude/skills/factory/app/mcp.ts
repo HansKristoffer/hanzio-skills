@@ -128,9 +128,12 @@ function nextStep(message: string) {
 
 /** The board's issue, cut down to what an agent needs to choose what to do next. */
 function brief(issue: Json) {
-	const keys = ['id', 'title', 'asked', 'built', 'kind', 'repo', 'state', 'stage', 'outcome', 'summary', 'autoShip', 'needsYou', 'stuck', 'threadGone', 'undelivered', 'waiting', 'run', 'prUrl', 'threadLink', 'url', 'source', 'createdAt', 'updatedAt', 'closedAt']
+	const keys = ['id', 'title', 'asked', 'built', 'kind', 'pipeline', 'repo', 'state', 'stage', 'outcome', 'summary', 'autoShip', 'needsYou', 'stuck', 'threadGone', 'undelivered', 'waiting', 'run', 'prUrl', 'threadLink', 'url', 'source', 'createdAt', 'updatedAt', 'closedAt']
 	const out: Json = {}
 	for (const key of keys) if (issue[key] !== undefined && issue[key] !== null && issue[key] !== false) out[key] = issue[key]
+	if (out.pipeline === 'build') delete out.pipeline
+	const derived = issue.derived as { group?: string; label?: string } | undefined
+	if (derived?.label) out.status = derived.label
 	const decisions = issue.decisions as Json[] | undefined
 	if (decisions?.length) out.decisions = decisions.map(({ id, kind, provisional, question, options, recommendation }) => ({ id, kind, provisional, question, options, recommendation }))
 	const last = issue.lastEvent as Json | null | undefined
@@ -285,6 +288,8 @@ export function factoryTools(api: FactoryApi): Tool[] {
 					body: str('The details: what happens, what should, how to reproduce, links.'),
 					source: str("A stable id or URL of the item in its tracker, such as a GitHub issue's URL, so it is never worked twice at once."),
 					pr: str('An open pull request URL to take in instead, to review it or build on it.'),
+					review: { type: 'boolean', description: 'Start a review-pipeline thread for someone else\'s open, ready PR (requires pr).' },
+					stack: { type: 'boolean', description: 'With review and pr, resolve the full open PR stack chained from pr in one thread.' },
 					merge: { type: 'string', enum: ['ask', 'never'], description: 'Tighten who merges this issue. ask: when the PR is ready the merge becomes a decision a person answers. never: the factory never merges; a person merges on GitHub, and the factory checks the deploy after.' },
 					again: { type: 'boolean', description: 'Start it even though the factory closed this source before.' },
 					cwd: str("The checkout's path on the factory's machine, instead of repo: how a repository the factory has not worked in yet is started. Accepted over loopback only.")
@@ -294,8 +299,8 @@ export function factoryTools(api: FactoryApi): Tool[] {
 				const repoProblem = !args.repo && !args.cwd ? "give repo (or cwd, from the factory's machine)" : typeof args.repo === 'string' && !api.repos().includes(args.repo.toLowerCase()) ? `no repository ${args.repo}: the factory knows ${api.repos().join(', ') || 'no repository yet'}` : null
 				const problems = [repoProblem, !args.title && !args.pr && 'give a title, or a pr to take in'].filter(Boolean)
 				if (problems.length) throw new Error(`create_issue: ${problems.join('; ')}`)
-				const { repo, title, body, source, pr, merge, again, cwd } = args
-				return api.newThread({ repo, title, body, source, pr, merge, again, cwd }, loopback)
+				const { repo, title, body, source, pr, review, stack, merge, again, cwd } = args
+				return api.newThread({ repo, title, body, source, pr, review, stack, merge, again, cwd }, loopback)
 			}
 		},
 		{
@@ -410,7 +415,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			name: 'set_settings',
 			title: 'Set settings',
 			description:
-				"Replaces one layer of settings kept on this machine: global (all projects) or repo:<owner/name>. The layer is replaced whole, so read it with get_settings first and send it back changed. Keys: orchestrator, stages.{research,plan,implement,review,land} (provider, model, options, fallback, note), planApproval, reviewRounds, rulings, reviewers, bots, approval, merge, trust, ignore, reviewOverdueHours, setup (commands a new checkout runs first), previewProfile. Running issues keep the settings they started with. A project whose store is its file reads its factory.config.yaml instead of repo:<owner/name>.",
+				"Replaces one layer of settings kept on this machine: global (all projects) or repo:<owner/name>. The layer is replaced whole, so read it with get_settings first and send it back changed. Keys: orchestrator, stages.{research,plan,implement,review,land} (provider, model, options, fallback, note), reviewPipeline.{orchestrator,note,intake} (intake is repo-only: auto, teams, cap), planApproval, reviewRounds, rulings, reviewers, bots, approval, merge, trust, ignore, reviewOverdueHours, setup (commands a new checkout runs first), previewProfile. Running issues keep the settings they started with. A project whose store is its file reads its factory.config.yaml instead of repo:<owner/name>.",
 			inputSchema: {
 				type: 'object',
 				properties: {

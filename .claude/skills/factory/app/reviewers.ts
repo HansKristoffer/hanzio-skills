@@ -29,10 +29,14 @@ export function pickReviewers(
 	const ordered = [...candidates.filter((t) => !failed.has(key(t))), ...candidates.filter((t) => failed.has(key(t)))]
 	const usable = ordered.filter((t) => !failed.has(key(t)))
 	const first = usable.find((t) => t.provider !== opts.implementer) ?? usable[0]
-	const second = count === 2 && first ? usable.find((t) => t.provider !== first.provider) : undefined
+	const second =
+		count === 2 && first
+			? usable.find((t) => t.provider !== first.provider && t.provider !== opts.implementer) ??
+				usable.find((t) => t.provider !== first.provider)
+			: undefined
 	const picked = [first, second].filter((t): t is Target => !!t)
 	return { count, picked, spares: ordered.filter((t) => !picked.includes(t)) }
 }
 
 export const targetName = (t: Target) =>
-	`\`${t.model}\` on \`${t.provider}\`${t.options && Object.keys(t.options).length ? ` with ${JSON.stringify(t.options)}` : ''}`
+	`\`${t.model}\` on \`${t.provider}\`${t.options && Object.keys(t.options).length ? ` with \`${JSON.stringify(t.options)}\`` : ''}`

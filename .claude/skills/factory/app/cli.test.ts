@@ -248,3 +248,12 @@ test('preview up runs a project\'s own start command outside the session, and pr
 		mine.kill()
 	}
 }, 60_000)
+
+test('board prints limited and failing so factory-intake sees limits and outages', () => {
+	const env = { FACTORY_VERSION: 'v2' }
+	const res = cli(['board'], env)
+	expect(res.code).toBe(0)
+	const board = JSON.parse(res.out) as { limited: unknown[]; failing: { issues: number; runs: number; reasons: string[] } }
+	expect(Array.isArray(board.limited)).toBe(true)
+	expect(board.failing).toMatchObject({ issues: expect.any(Number), runs: expect.any(Number), reasons: expect.any(Array) })
+})

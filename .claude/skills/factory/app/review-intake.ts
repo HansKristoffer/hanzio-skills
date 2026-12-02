@@ -84,28 +84,25 @@ export async function readReviewRequests(repo: string, login: string, teams: str
 	return annotateStacks([...byUrl.values()])
 }
 
-const oldestFirst = (items: ReviewItem[]) => items.slice().sort((a, b) => a.createdAt - b.createdAt || a.number - b.number)
+type StackNode = { number: number; createdAt: number; baseRef?: string; headRef?: string }
 
-/**
- * Detects stacked PRs (`child.baseRef === parent.headRef`), attaches `stack` metadata to stacks of 2+ PRs,
- * and orders items so each stack stays grouped bottom-up (parent before child), sorted across standalone PRs
- * and stacks by earliest `createdAt` (tie-breaking by root PR number).
- */
-export function annotateStacks(items: ReviewItem[]): ReviewItem[] {
+const oldestFirst = <T extends StackNode>(items: T[]) => items.slice().sort((a, b) => a.createdAt - b.createdAt || a.number - b.number)
+
+/** Shared parent/child graph over open PRs (`child.baseRef === parent.headRef`), with cycles broken deterministically at the oldest PR. */
+function buildStackGraph<T extends StackNode>(items: T[]) {
 	const sorted = oldestFirst(items)
-	const byHead = new Map<string, ReviewItem>()
+	const byHead = new Map<string, T>()
 	for (const item of sorted) {
 		if (item.headRef && !byHead.has(item.headRef)) byHead.set(item.headRef, item)
 	}
 
-	const parentOf = new Map<number, ReviewItem>()
+	const parentOf = new Map<number, T>()
 	for (const item of sorted) {
 		if (!item.baseRef || item.baseRef === item.headRef) continue
 		const parent = byHead.get(item.baseRef)
 		if (parent && parent.number !== item.number) parentOf.set(item.number, parent)
 	}
 
-	// Break any cycle deterministically at the oldest PR so every component has a root.
 	for (const item of sorted) {
 		const seen = new Set<number>([item.number])
 		let cur = parentOf.get(item.number)
@@ -119,7 +116,7 @@ export function annotateStacks(items: ReviewItem[]): ReviewItem[] {
 		}
 	}
 
-	const childrenOf = new Map<number, ReviewItem[]>()
+	const childrenOf = new Map<number, T[]>()
 	for (const item of sorted) {
 		const parent = parentOf.get(item.number)
 		if (!parent) continue
@@ -128,34 +125,48 @@ export function annotateStacks(items: ReviewItem[]): ReviewItem[] {
 		childrenOf.set(parent.number, list)
 	}
 
-	// Walk each root in breadth-first bottom-up order (depth ascending, then oldest first).
-	const groups: { keyAt: number; root: number; items: ReviewItem[] }[] = []
-	for (const root of sorted) {
-		if (parentOf.has(root.number)) continue
-		const ordered: ReviewItem[] = []
-		const queue: ReviewItem[] = [root]
+	const walkBottomUp = (root: T): T[] => {
+		const ordered: T[] = []
+		const queue: T[] = [root]
 		while (queue.length) {
 			const cur = queue.shift()!
 			ordered.push(cur)
 			for (const child of oldestFirst(childrenOf.get(cur.number) ?? [])) queue.push(child)
 		}
+		return ordered
+	}
+
+	const attachStack = (root: T, ordered: T[]): (T & { stack?: ReviewStack })[] => {
+		if (ordered.length <= 1) return ordered
+		const prs = ordered.map((p) => p.number)
+		return ordered.map((item, idx) => ({
+			...item,
+			stack: {
+				root: root.number,
+				index: idx + 1,
+				total: ordered.length,
+				parent: parentOf.get(item.number)?.number ?? null,
+				prs
+			}
+		}))
+	}
+
+	return { sorted, parentOf, walkBottomUp, attachStack }
+}
+
+/**
+ * Detects stacked PRs (`child.baseRef === parent.headRef`), attaches `stack` metadata to stacks of 2+ PRs,
+ * and orders items so each stack stays grouped bottom-up (parent before child), sorted across standalone PRs
+ * and stacks by earliest `createdAt` (tie-breaking by root PR number).
+ */
+export function annotateStacks(items: ReviewItem[]): ReviewItem[] {
+	const { sorted, parentOf, walkBottomUp, attachStack } = buildStackGraph(items)
+	const groups: { keyAt: number; root: number; items: ReviewItem[] }[] = []
+	for (const root of sorted) {
+		if (parentOf.has(root.number)) continue
+		const ordered = walkBottomUp(root)
 		const keyAt = Math.min(...ordered.map((i) => i.createdAt))
-		if (ordered.length > 1) {
-			const prs = ordered.map((i) => i.number)
-			const tagged = ordered.map((it, idx) => ({
-				...it,
-				stack: {
-					root: root.number,
-					index: idx + 1,
-					total: ordered.length,
-					parent: parentOf.get(it.number)?.number ?? null,
-					prs
-				}
-			}))
-			groups.push({ keyAt, root: root.number, items: tagged })
-		} else {
-			groups.push({ keyAt, root: root.number, items: [root] })
-		}
+		groups.push({ keyAt, root: root.number, items: attachStack(root, ordered) })
 	}
 
 	groups.sort((a, b) => a.keyAt - b.keyAt || a.root - b.root)
@@ -169,68 +180,12 @@ export type ResolvedStackMember = StackPr & { stack?: ReviewStack }
  * `anchorNumber` in bottom-up merge order (base PR first, then children). Standalone PRs return a 1-element list.
  */
 export function resolveStackForPr(anchorNumber: number, authorPrs: StackPr[]): ResolvedStackMember[] {
-	const sorted = authorPrs.slice().sort((a, b) => a.createdAt - b.createdAt || a.number - b.number)
+	const { sorted, parentOf, walkBottomUp, attachStack } = buildStackGraph(authorPrs)
 	const byNumber = new Map(sorted.map((p) => [p.number, p]))
-	if (!byNumber.has(anchorNumber)) return []
-
-	const byHead = new Map<string, StackPr>()
-	for (const pr of sorted) {
-		if (pr.headRef && !byHead.has(pr.headRef)) byHead.set(pr.headRef, pr)
-	}
-	const parentOf = new Map<number, StackPr>()
-	for (const pr of sorted) {
-		if (!pr.baseRef || pr.baseRef === pr.headRef) continue
-		const parent = byHead.get(pr.baseRef)
-		if (parent && parent.number !== pr.number) parentOf.set(pr.number, parent)
-	}
-	// Break any cycle deterministically at the oldest PR.
-	for (const pr of sorted) {
-		const seen = new Set<number>([pr.number])
-		let cur = parentOf.get(pr.number)
-		while (cur) {
-			if (seen.has(cur.number)) {
-				parentOf.delete(cur.number)
-				break
-			}
-			seen.add(cur.number)
-			cur = parentOf.get(cur.number)
-		}
-	}
-
-	// Climb to the root of anchorNumber's stack, then walk down in bottom-up BFS order.
-	let root = byNumber.get(anchorNumber)!
+	let root = byNumber.get(anchorNumber)
+	if (!root) return []
 	while (parentOf.has(root.number)) root = parentOf.get(root.number)!
-
-	const childrenOf = new Map<number, StackPr[]>()
-	for (const pr of sorted) {
-		const parent = parentOf.get(pr.number)
-		if (!parent) continue
-		const list = childrenOf.get(parent.number) ?? []
-		list.push(pr)
-		childrenOf.set(parent.number, list)
-	}
-
-	const ordered: StackPr[] = []
-	const queue: StackPr[] = [root]
-	while (queue.length) {
-		const cur = queue.shift()!
-		ordered.push(cur)
-		const kids = (childrenOf.get(cur.number) ?? []).slice().sort((a, b) => a.createdAt - b.createdAt || a.number - b.number)
-		for (const child of kids) queue.push(child)
-	}
-	if (ordered.length <= 1) return ordered
-
-	const prs = ordered.map((p) => p.number)
-	return ordered.map((pr, idx) => ({
-		...pr,
-		stack: {
-			root: root.number,
-			index: idx + 1,
-			total: ordered.length,
-			parent: parentOf.get(pr.number)?.number ?? null,
-			prs
-		}
-	}))
+	return attachStack(root, walkBottomUp(root))
 }
 
 export type StartInput = {

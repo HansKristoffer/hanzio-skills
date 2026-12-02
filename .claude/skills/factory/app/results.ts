@@ -125,15 +125,19 @@ export const RESULT_SHAPES = {
 
 export type ResultKind = keyof typeof RESULT_SHAPES
 
-/** Every outcome a child can end with: done with its stage's result, or one of the stops. */
+/** Every outcome a child can end with: done with its stage's result, or the stops that apply to that stage. */
 export function outcomeShape(kind: ResultKind): Shape {
-	return either(
+	const stops: Shape[] = [
 		obj({ outcome: oneOf('done'), result: RESULT_SHAPES[kind] }),
-		obj({ outcome: oneOf('not-a-bug', 'already-fixed'), reason: str }),
-		obj({ outcome: oneOf('duplicate'), duplicateOf: str }),
+		...(kind === 'research'
+			? [obj({ outcome: oneOf('not-a-bug', 'already-fixed'), reason: str }), obj({ outcome: oneOf('duplicate'), duplicateOf: str })]
+			: kind === 'plan' || kind === 'implement'
+				? [obj({ outcome: oneOf('already-fixed'), reason: str })]
+				: []),
 		obj({ outcome: oneOf('blocked'), missing: str, tried: list(str) }),
 		obj({ outcome: oneOf('needs-decision'), question: str, recommendation: str, options: list(str), oneWay: bool }, ['options'])
-	)
+	]
+	return either(...stops)
 }
 
 /** The shape as the brief shows it, such as `{ kind: 'bug' | 'feature', line?: number }`. */

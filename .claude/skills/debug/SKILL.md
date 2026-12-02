@@ -1,6 +1,6 @@
 ---
 name: debug
-description: Find a bug's root cause with a loop that goes red first, test ranked hypotheses against it, and lock the fix with a regression test. Use for unknown causes, flaky tests, broken or slow behavior, regressions, twice-failed fixes, or opaque CI failures.
+description: Find a bug's root cause with a tight repro loop that goes red first, test ranked hypotheses, and lock the fix with a regression test. Use for unknown causes, flaky tests, regressions, or opaque CI failures.
 ---
 
 # Debug
@@ -101,4 +101,4 @@ Put the new test through the authoring gate: call the Skill tool with `unslop` f
 - [ ] Throwaway scripts and harnesses are deleted, or moved somewhere clearly marked.
 - [ ] The commit or PR text names the cause that turned out true, so the next person learns it.
 
-Next: call the Skill tool with `land-pr` to ship it. The loop red before and green after is the proof its unattended mode asks for. Then suggest the user types `/retro` in this session: what would have caught this bug sooner, and is a missing seam worth an architecture change?
+When running standalone, next: call the Skill tool with `review` (for non-trivial fixes) or `land-pr` to ship it (the loop red before and green after is the proof its unattended mode asks for), and consider running the `retro` skill in this session to ask what would have caught this bug sooner or whether a missing seam is worth an architecture change.

@@ -1,9 +1,11 @@
 ---
 name: handoff-thread
-description: Move a T3 Code thread, session and uncommitted code to another machine via agentgate (only when both mcp__agentgate__agentgate__handoff_thread and mcp__t3-code__ exist). Use to hand off, move or continue a thread on a server or another machine.
+description: Move a T3 Code thread, session, and uncommitted code to another machine via agentgate (requires both agentgate handoff and T3 Code tools). Use to move or continue a thread on another machine.
 ---
 
 # Hand off a thread
+
+Read the target repository's `AGENTS.md` / `CLAUDE.md` first; their rules win over defaults here.
 
 agentgate moves a T3 Code thread to another of the user's machines: the Claude session, the worktree's uncommitted files and its unpushed commits. The thread then continues on the target, in a new worktree on the same branch. It is the way to run work on another machine from inside a thread. Use it instead of SSH, which may be blocked by the tailnet's policy or need a sign-in the user has to approve.
 

@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: Simplify and refactor working code, prose and tests by deepening shallow modules, shrinking interfaces, fixing types, spacing and commenting why, and cutting AI tells. Use after a feature/fix, for cleanup or codebase sweeps, to revise copy/docs, or when writing, reviewing or pruning tests.
+description: Simplify and refactor working code, prose and tests by deepening modules, shrinking interfaces, fixing types, and cutting AI tells. Use after a feature/fix, for cleanup sweeps, or to review copy or tests.
 ---
 
 # Unslop
@@ -146,8 +146,8 @@ Not everything that looks defensive is bloat. Keep these unless the user explici
 
 ## Output
 
-Summarize the pass's own diff: the files and the intent, each behavior change, and anything deliberately left, as `left [X], revisit when [Y]`.
+Summarize the pass's own diff: the files and the intent, the `snapshot.sh` `<before>` and `<after>` tree IDs (so a caller on a dirty working tree can run `git diff <before> <after>`), each behavior change, and anything deliberately left, as `left [X], revisit when [Y]`.
 
 Keep it shorter than the diff. Every paragraph defending a simplification is complexity smuggled back in as prose, so when the write-up runs longer than what you deleted, cut the write-up. If nothing needed improvement, say so in one sentence.
 
-Next: call the Skill tool with `land-pr` to land the change (or `review` first if a two-model bug review has not run yet).
+When running standalone, next: call the Skill tool with `land-pr` to land the change (or `review` first if a two-model bug review has not run yet).

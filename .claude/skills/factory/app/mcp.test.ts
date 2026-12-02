@@ -620,8 +620,13 @@ describe('round three', () => {
 
 	test('the gate says who moves each blocker, and a repo gives its effective settings', async () => {
 		await start('t1')
+		await h.as('t1')('POST', '/api/issue/run', { stage: 'research' })
 		const issue = await tool('get_issue', { issue: 't1' })
+		expect(issue.events.some((e: { run?: string }) => typeof e.run === 'string' && e.run.startsWith('r_'))).toBe(true)
 		expect(issue.gate.blockers[0]).toMatchObject({ code: 'no-pr', next: expect.stringContaining('refresh_pr') })
+		const listed = await tool('list_issues', { state: 'open' })
+		expect(listed.issues[0].status).toBeTruthy()
+		expect(listed.issues[0].pipeline).toBeUndefined()
 		expect((await tool('get_settings', { repo: 'acme/api' })).repos['acme/api'].effective.reviewRounds).toBe(2)
 	})
 })
