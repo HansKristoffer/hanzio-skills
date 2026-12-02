@@ -44,10 +44,21 @@ export const RESULT_SHAPES = {
 			/** The command that shows the problem, the commit it ran on, and what it printed there. Omitted for a feature. */
 			reproduction: either(obj({ command: str, base: str, observed: str }), obj({ notPossible: str })),
 			checks: list(obj({ command: str, baseline: str })),
+			/** What the item adds to its text: comments, linked items, and each image or attachment saved with what it shows. */
+			item: obj(
+				{
+					read: str,
+					/** `path` is left out for an image a tool showed but could not save, such as a Linear MCP's image tool. */
+					files: list(obj({ path: str, from: str, shows: str }, ['path'])),
+					/** What could not be read, and why: no tool for the tracker, a link that needs a sign-in. */
+					missing: str
+				},
+				['files', 'missing']
+			),
 			undecided,
 			notes: str
 		},
-		['reproduction', 'undecided', 'notes']
+		['reproduction', 'item', 'undecided', 'notes']
 	),
 	plan: obj({
 		/** What the person who approves the plan will get, and what waits for later, in plain words. */

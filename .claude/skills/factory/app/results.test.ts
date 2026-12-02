@@ -1,6 +1,8 @@
 // Stage results are checked against one definition and kept; the review's findings become a ledger
 // whose context the service writes, so a review never sees the implementer's claims.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { buildBrief } from './brief.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { RESULT_SHAPES, check, describe, example, outcomeShape, type ResultKind } from './results.ts'
@@ -68,6 +70,43 @@ test('research can finish on its recommendation and carry the question, which re
 	const { res } = await runWith('research', done({ ...research, undecided: [question] }))
 	expect(res.status).toBe(200)
 	expect((await as('/api/issue/run', { stage: 'implement' })).body.brief).toContain('Web only, or the app too?')
+})
+
+test("research gets a folder for the item's files, and every later stage gets what it read there", async () => {
+	const researching = (await as('/api/issue/run', { stage: 'research' })).body
+	const folder = researching.brief.match(/### The item's folder\n\n`([^`]+)`/)?.[1] as string
+	expect(folder).toStartWith(h.dir)
+	expect(existsSync(folder)).toBe(true)
+	const item = {
+		read: 'Kim added that it fails only for accounts with more than 10,000 rows; one screenshot of the timeout.',
+		files: [{ path: `${folder}/files/01.png`, from: 'the issue body', shows: 'The export dialog stuck at 99% with a 504 toast' }],
+		missing: 'The Sentry link needs a sign-in.'
+	}
+	const res = await h.as('child')('POST', `/api/runs/${researching.run}/report`, { text: 'done', done: true, result: done({ ...research, item }) })
+	expect(res.status).toBe(200)
+
+	const implementing = (await as('/api/issue/run', { stage: 'implement' })).body.brief as string
+	expect(implementing).toContain(`Its files are in \`${folder}\``)
+	expect(implementing.split('stuck at 99%').length).toBe(2)
+	await runWith('implement', done(implement()))
+	const reviewing = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
+	expect(reviewing).toContain('### The item the issue came from')
+	expect(reviewing).toContain('The export dialog stuck at 99% with a 504 toast')
+	expect(reviewing).toContain(`Its files are in \`${folder}\``)
+})
+
+test("a restart clears the item folders of issues the service no longer has, and keeps the rest", async () => {
+	const kept = (await as('/api/issue/run', { stage: 'research' })).body.brief.match(/### The item's folder\n\n`([^`]+)`/)?.[1] as string
+	const gone = join(h.home, 'items', 'thread-pruned')
+	mkdirSync(gone, { recursive: true })
+	h.restart()
+	expect(existsSync(kept)).toBe(true)
+	expect(existsSync(gone)).toBe(false)
+})
+
+test('a stage after a research that read no item gets no item section', async () => {
+	await runWith('research', done(research))
+	expect((await as('/api/issue/run', { stage: 'implement' })).body.brief).not.toContain('The item the issue came from')
 })
 
 test('a stop outcome is checked against its own shape', () => {
