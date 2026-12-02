@@ -146,7 +146,7 @@ const detail = (reviewId: number, n: number) => ({
 	files: []
 })
 
-function loadSheet() {
+function loadSheet({ prHead = 'aaaaaaa' } = {}) {
 	body.replaceChildren()
 	const apiCalls: string[] = []
 	const submits: unknown[] = []
@@ -159,7 +159,7 @@ function loadSheet() {
 		api: async (method: string, path: string) => {
 			apiCalls.push(`${method} ${path}`)
 			const n = Number(decodeURIComponent(path).match(/pull\/(\d+)/)?.[1])
-			return detail(n * 10, n)
+			return { ...detail(n * 10, n), prHead }
 		},
 		icon: () => new FakeElement('svg'),
 		out: (_url: string, label: string) => Object.assign(new FakeElement('a'), { className: 'btn sm' }, { textContent: label }),
@@ -181,6 +181,8 @@ function loadSheet() {
 const settle = () => new Promise((r) => setTimeout(r, 0))
 const dialog = () => body.querySelector('rv-sheet') as FakeElement
 const submitButton = () => dialog().querySelector('sheet-foot').querySelector('primary') as FakeElement
+
+const byText = (root: FakeElement, text: string) => root.descendants().find((el) => el.tagName === 'button' && el.textContent === text) ?? null
 
 describe('review drawer', () => {
 	test('Submit on one PR opens the drawer with its verdict and Submit controls', async () => {
@@ -211,5 +213,29 @@ describe('review drawer', () => {
 		submitButton().click()
 		await settle()
 		expect(h.submits).toEqual([{ event: 'recommended', all: true, reviewIds: [10, 20, 30] }])
+	})
+
+	test('a PR that moved on offers Redo on new head, which closes the drawer once the redo went in', async () => {
+		const h = loadSheet({ prHead: 'bbbbbbb' })
+		const redone: unknown[] = []
+		h.open({ id: 'i_3' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async (e: unknown) => { redone.push(e); return true } })
+		await settle()
+		const button = byText(dialog(), 'Redo on new head')!
+		expect(button.parentNode?.textContent).toContain('The PR has new commits since this review')
+		button.click()
+		await settle()
+		expect(redone).toMatchObject([{ name: '#1', r: { reviewId: 10 } }])
+		expect(dialog().open).toBe(false)
+	})
+
+	test('a PR that has not moved, or a drawer without redo, shows no Redo', async () => {
+		const h = loadSheet()
+		h.open({ id: 'i_4' }, [entry(1, 10)], { multi: false, submit: h.submit, redo: async () => true })
+		await settle()
+		expect(byText(dialog(), 'Redo on new head')).toBeNull()
+		const moved = loadSheet({ prHead: 'bbbbbbb' })
+		moved.open({ id: 'i_5' }, [entry(1, 10)], { multi: false, submit: moved.submit })
+		await settle()
+		expect(byText(dialog(), 'Redo on new head')).toBeNull()
 	})
 })

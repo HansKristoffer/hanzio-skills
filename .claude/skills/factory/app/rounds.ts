@@ -26,6 +26,9 @@ export type RoundStep =
 	| { action: 'none'; patch: RoundPatch }
 	| { action: 'close'; as: 'merged' | 'closed'; patch: RoundPatch }
 	| { action: 'tell-pending'; head: string; patch: RoundPatch }
+	/** New commits stood for `SETTLE_MS` while the round was pending. The caller redoes the round when the diff changed
+	 * and nobody edited the pending review, and sets `woke_for = 'head:<head>'` either way. */
+	| { action: 'redo-pending'; since: string; head: string; patch: RoundPatch }
 	| { action: 'wake-request'; at: string; reviewer: Reviewer; patch: RoundPatch }
 	/** The caller sets `woke_for = 'head:<head>'` after acting, whether it woke the thread or found only merges. */
 	| { action: 'check-push'; since: string; head: string; patch: RoundPatch }
@@ -46,8 +49,12 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 	// A further push moves `head_seen` again, which restarts the settle time.
 	const patch: RoundPatch = moved && last.head_seen !== pr.head ? { head_seen: pr.head, head_seen_at: now } : {}
 
+	const seenAt = patch.head_seen_at ?? last.head_seen_at
+	const settled = moved && seenAt !== null && now - seenAt >= SETTLE_MS && last.woke_for !== `head:${pr.head}`
+
 	if (last.state === 'pending') {
 		if (moved && last.told_head !== pr.head) return { action: 'tell-pending', head: pr.head, patch: { ...patch, told_head: pr.head } }
+		if (settled) return { action: 'redo-pending', since: last.head, head: pr.head, patch }
 		return { action: 'none', patch }
 	}
 
@@ -62,8 +69,7 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 		return { action: 'wake-request', at: request.at, reviewer: request.reviewer, patch: { ...patch, woke_for: `request:${request.at}` } }
 	}
 
-	const seenAt = patch.head_seen_at ?? last.head_seen_at
-	if (pushCounts(last) && moved && seenAt !== null && now - seenAt >= SETTLE_MS && last.woke_for !== `head:${pr.head}`) {
+	if (pushCounts(last) && settled) {
 		return { action: 'check-push', since: last.head, head: pr.head, patch }
 	}
 	return { action: 'none', patch }

@@ -339,6 +339,13 @@ export type ReviewDetail =
 /** The diff lines GitHub shows above an inline comment: the last few of its hunk. */
 const HUNK_TAIL = 6
 
+/** What a pending review holds: its summary and each inline comment. A different fingerprint means someone edited,
+ * added or removed a comment since it was taken. */
+export function reviewFingerprint(detail: Extract<ReviewDetail, { missing: false }>): string {
+	const comments = detail.comments.map((c) => `${c.id}\u0000${c.body}`).sort()
+	return new Bun.CryptoHasher('sha256').update(JSON.stringify([detail.body, detail.more, comments])).digest('hex').slice(0, 32)
+}
+
 /** A review's summary, inline comments, and PR file diffs, for inspecting and editing a pending review before it is
  * submitted. REST gives no line numbers for review comments, so comments come from GraphQL by the review's node id
  * while changed files come from REST in parallel. */

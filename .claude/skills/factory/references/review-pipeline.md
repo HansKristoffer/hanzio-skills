@@ -33,7 +33,7 @@ Reply with the new thread's link (and the PR numbers in merge order when it cove
 
 ## Round N
 
-A wake message, or the user's word after a discard, starts the next round.
+A wake message, or the user's word after a discard, starts the next round. A pending round whose PR moved on is redone by the service (see **Wake messages**), so its next round reviews from the last submitted round's head, or the whole PR when none was submitted.
 
 1. **Read the rounds:** `factory review status`. Its `since` field (the last submitted round's head, or `null` when redoing an unsubmitted discarded round) decides the range.
 2. **Reset to the PR's head first,** since the worktree is still on the last round's head:
@@ -81,7 +81,9 @@ The service wakes the thread with one of these, each starting with `Factory:`.
 | --- | --- |
 | `@<author> asked for your review again on <pr url>` | Round N. |
 | `New commits on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
-| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff), and they can submit it as it is or say to redo it. Start no round; settle and wait. |
+| `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff). They can submit it as it is, or say to redo it. Otherwise the service redoes it once the head stands for 30 minutes, unless the user edited the pending review on GitHub. Start no round; settle and wait. |
+| `New commits on <pr url> while round <r> was pending, quiet for 30 minutes. The service discarded round <r>'s pending review` | Round N. The service already deleted the old pending review; do not run `factory review discard`. |
+| `the user discarded round <r>'s pending review on <pr url> from the factory page` | Round N, as for the line above. |
 | `<pr url> was merged` (or `closed`) | `factory review status`, then **Closing** below. |
 
 ## The user's word

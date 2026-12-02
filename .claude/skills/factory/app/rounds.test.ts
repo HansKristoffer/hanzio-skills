@@ -139,12 +139,23 @@ describe('a pending round', () => {
 	// A request waiting alongside the push shows the pending round never wakes the thread.
 	const pushed = (head: string) => open({ head, requested: [kim], requests: [{ at: iso(T), reviewer: kim }] })
 
-	test('tells the thread once per new head and starts nothing', () => {
+	test('tells the thread once per new head, then asks for a redo once the head stands for the settle time', () => {
 		const told = poll(pending, pushed('bbb'), T)
 		expect(told.result).toEqual({ action: 'tell-pending', head: 'bbb', patch: { head_seen: 'bbb', head_seen_at: T, told_head: 'bbb' } })
 
-		expect(poll(told.last, pushed('bbb'), T + 2 * SETTLE_MS).result.action).toBe('none')
+		expect(poll(told.last, pushed('bbb'), T + SETTLE_MS - 1).result.action).toBe('none')
+		expect(poll(told.last, pushed('bbb'), T + SETTLE_MS).result).toEqual({ action: 'redo-pending', since: 'aaa', head: 'bbb', patch: {} })
+		// The caller marks the head it acted on, so the redo is asked for once.
+		expect(poll({ ...told.last, woke_for: 'head:bbb' }, pushed('bbb'), T + 2 * SETTLE_MS).result.action).toBe('none')
 		expect(poll(told.last, pushed('ccc'), T + 2 * SETTLE_MS).result).toMatchObject({ action: 'tell-pending', head: 'ccc' })
+	})
+
+	test('a further push restarts the settle time before a redo', () => {
+		const first = poll(pending, pushed('bbb'), T)
+		const second = poll(first.last, pushed('ccc'), T + SETTLE_MS - 1)
+		expect(second.result).toMatchObject({ action: 'tell-pending', head: 'ccc' })
+		expect(poll(second.last, pushed('ccc'), T + SETTLE_MS + 1).result.action).toBe('none')
+		expect(poll(second.last, pushed('ccc'), T + 2 * SETTLE_MS - 1).result.action).toBe('redo-pending')
 	})
 
 	test('stays quiet while the head has not moved', () => {

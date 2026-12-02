@@ -164,6 +164,8 @@ test('the service reads a pending round until it is submitted, then records the 
 	await startReview()
 	await saved(HEAD, pending(11))
 	expect(await liveNeeds()).toBe(1)
+	// Saving reads the review once, to take its fingerprint.
+	expect(ghCalls('repos/acme/api/pulls/7/reviews/11')).toHaveLength(1)
 
 	h.gh.replies({ 'review-by-id': reviewOut('PENDING') })
 	await h.server.reconcile()
@@ -172,7 +174,7 @@ test('the service reads a pending round until it is submitted, then records the 
 	h.gh.replies({ 'review-by-id': reviewOut('CHANGES_REQUESTED', SUBMITTED_AT) })
 	await h.server.reconcile()
 	expect(roundRow()).toEqual({ round: 1, state: 'submitted', submitted_as: 'CHANGES_REQUESTED', submitted_at: Date.parse(SUBMITTED_AT) })
-	expect(ghCalls('repos/acme/api/pulls/7/reviews/11')).toHaveLength(2)
+	expect(ghCalls('repos/acme/api/pulls/7/reviews/11')).toHaveLength(3)
 	expect((await boardItem()).derived).toMatchObject({ group: 'waiting', label: 'Waiting on @someone-else' })
 	expect(await liveNeeds()).toBe(0)
 })
@@ -463,6 +465,34 @@ test('review discard deletes the pending review and runs the next round at once'
 	const again = await cli(['review', 'discard'])
 	expect(again.err).toContain('round 1 is discarded, not pending')
 	expect((await cli(['review', 'submit', 'comment'])).err).toContain('round 1 is discarded, not pending')
+})
+
+test("the page's Redo deletes the pending review under the service's login and has the thread run the next round", async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const redo = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/redo`, body)
+
+	// A page that read an older round redoes nothing.
+	expect((await redo({ reviewId: 10 })).status).toBe(409)
+	h.gh.replies({ user: { out: 'another-login' } })
+	expect((await redo({ reviewId: 11 })).body.error).toContain('saved by @factory-user')
+	h.gh.replies({ 'review-delete': { code: 1, err: 'gh: Server Error (HTTP 500)' } })
+	const refused = await redo({ reviewId: 11 })
+	expect(refused.status).toBe(502)
+	expect(refused.body.error).toContain('GitHub refused deleting the pending review on #7')
+	expect(roundRow().state).toBe('pending')
+
+	h.gh.replies({})
+	const done = await redo({ reviewId: 11 })
+	expect(done.body).toEqual({ round: 1, next: 2 })
+	expect(ghCalls('repos/acme/api/pulls/7/reviews/11').filter((c) => c.args.includes('DELETE'))).toHaveLength(2)
+	expect(roundRow().state).toBe('discarded')
+	expect(sends().at(-1)?.stdin).toBe(
+		`Factory: the user discarded round 1's pending review on ${PR} from the factory page, to redo it on the PR's new head. Run factory review status, then run the next round as references/review-pipeline.md says.`
+	)
+	expect((await boardItem()).derived).toMatchObject({ group: 'working', label: 'Review round 2 running' })
+	// A running round takes no second redo.
+	expect((await redo({ reviewId: 11 })).body.error).toContain('a round is already running')
 })
 
 test('Check GitHub reads the pending round at once and takes a submitted one out of Needs you', async () => {

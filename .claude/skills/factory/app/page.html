@@ -727,6 +727,8 @@
 	.rv-file-empty { padding: 10px 12px; font-size: 12.5px; }
 	.rv-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn-line); border-radius: var(--radius-box); background: var(--warn-soft); font-size: 13px; }
 	.rv-notice .ic { flex: none; margin-top: 2px; color: var(--warn); }
+	.rv-notice > span { flex: 1; }
+	.rv-notice > .btn { flex: none; margin: -3px 0; }
 	.rv-done-box { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent); border-radius: var(--radius-box); background: var(--ok-soft); color: var(--ok); font-size: 13.5px; font-weight: 500; }
 	.rv-foot-note { display: grid; gap: 4px; min-width: 0; flex: 1 1 200px; }
 	.rv-foot-note .error:empty { display: none; }
@@ -3512,7 +3514,7 @@ const reviewSheet = { el: null, seq: 0 }
 /** Side drawer for inspecting, editing, and submitting one pending review or every pending PR in a stack.
  * Shows an editable review summary, inline review comments (each removable before submit), and the PR's changed
  * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR. */
-function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {}) {
+function openReviewSheet(issue, entries, { multi = false, submit, onReload, redo } = {}) {
 	if (!reviewSheet.el) {
 		reviewSheet.el = h('dialog', {
 			class: 'sheet wide rv-sheet',
@@ -3565,6 +3567,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			h('span', { class: line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'at' : '' }, line || ' ')
 		))
 	)
+	const notice = (note, action = null) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note), action)
 	const where = (c) => `${c.path}${c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}-` : ''}${c.line}` : ''}`
 
 	async function loadState(idx) {
@@ -3877,7 +3880,13 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 
 			bodyNodes = [
 				banner,
-				...[...blockers, moved].filter(Boolean).map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
+				...blockers.map((note) => notice(note)),
+				moved ? notice(moved, redo && !st.submitted ? h('button', {
+					type: 'button',
+					class: 'btn sm',
+					disabled: submitting,
+					onclick: async () => { if (await redo(st.entry)) el.close() }
+				}, 'Redo on new head') : null) : null,
 				summarySection,
 				commentsSection,
 				filesSection
@@ -3992,11 +4001,34 @@ function reviewView(data, status) {
 		await reload()
 		return res
 	}
+	// Discards the pending review on GitHub and has the thread review the PR's new head.
+	const redo = async (entry) => {
+		const on = entry.number ? ` on #${entry.number}` : ''
+		if (!(await ask(`Discard round ${entry.r.round}'s pending review${on} and review the new head? GitHub deletes its comments.`, { action: 'Redo', danger: true }))) return false
+		setBusy(true); showError('')
+		try {
+			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/redo`, { pr: entry.r.prUrl, reviewId: entry.r.reviewId })
+			toast(`Round ${out.next}${on} started on the new head`)
+			setBusy(false)
+			await reload()
+			return true
+		} catch (e) { showError(e.message) }
+		setBusy(false)
+		return false
+	}
 	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
 		multi,
 		submit: submitFromSheet,
+		redo: status?.running ? null : redo,
 		onReload: () => issueCache.get(i.id)?.data || null
 	})
+	const redoBtn = (entry) => !status?.running && entry.r.headSeen ? control(h('button', {
+		type: 'button',
+		class: 'btn sm',
+		'aria-label': `Redo review of ${entry.name} on the new head`,
+		title: `Discard this pending review and review ${shortSha(entry.r.headSeen)}`,
+		onclick: () => redo(entry)
+	}, 'Redo')) : null
 	const submitBtn = (entry) => control(h('button', {
 		type: 'button',
 		class: 'btn primary sm',
@@ -4054,9 +4086,9 @@ function reviewView(data, status) {
 					h('div', { class: 'row rv-links' },
 						out(`${s.url}/files`, 'Files', 'out', 'alink'),
 						r?.reviewUrl ? out(r.reviewUrl, 'Review', 'out', 'alink') : null,
-						canSubmit && s.state === 'open' && r?.state === 'pending'
-							? submitBtn({ r, name: `#${s.number}`, title: s.title, number: s.number })
-							: null
+						...(canSubmit && s.state === 'open' && r?.state === 'pending'
+							? [redoBtn({ r, name: `#${s.number}`, number: s.number }), submitBtn({ r, name: `#${s.number}`, title: s.title, number: s.number })]
+							: [])
 					)
 				)
 			})),
@@ -4084,9 +4116,9 @@ function reviewView(data, status) {
 				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
 				h('div', { class: 'row rv-links' },
 					out(r.reviewUrl, 'Review', 'out', 'alink'),
-					idx === 0 && r.state === 'pending' && i.state === 'open' && !status?.running
-						? submitBtn({ r, name: `round ${r.round}`, title: i.title, number: null })
-						: null
+					...(idx === 0 && r.state === 'pending' && i.state === 'open' && !status?.running
+						? [redoBtn({ r, name: `round ${r.round}`, number: null }), submitBtn({ r, name: `round ${r.round}`, title: i.title, number: null })]
+						: [])
 				)
 			)))
 			: h('div', { class: 'empty' }, h('p', { class: 'muted' }, status?.running ? 'Round 1 runs in the thread.' : 'No round saved yet.')),
