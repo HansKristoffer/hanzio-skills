@@ -327,7 +327,9 @@ export const MIGRATIONS = [
 	alter table pr_reviews_new rename to pr_reviews;
 	create index pr_reviews_issue on pr_reviews (issue_id);`,
 	// The merged or closed state the thread has seen, so the service tells it of each one once.
-	`alter table issues add column pr_end_known text;`
+	`alter table issues add column pr_end_known text;`,
+	// What the pending review held when the thread saved it, so the service can tell whether the user edited it on GitHub.
+	`alter table pr_reviews add column review_hash text;`
 ]
 
 export const MAX_EVENT = 2000
@@ -459,6 +461,8 @@ export type PrReviewRow = {
 	woke_for: string | null
 	/** Normalized hash of the PR diff against its base branch when this round was saved; null if unavailable. */
 	diff_hash?: string | null
+	/** `reviewFingerprint` of the pending review as saved; null for a chat round or when GitHub could not be read. */
+	review_hash?: string | null
 }
 
 export type PrReview = {

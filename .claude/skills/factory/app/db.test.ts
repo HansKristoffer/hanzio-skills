@@ -10,7 +10,7 @@ test('an issue from before the review pipeline migrates as a build issue, and pr
 	const closedAt = now - 100 * 24 * 60 * 60 * 1000
 
 	// Its stored settings froze before `reviewPipeline` existed.
-	const old = openDatabase(home, MIGRATIONS.slice(0, -5))
+	const old = openDatabase(home, MIGRATIONS.slice(0, -6))
 	old.query(`insert into issues (id, title, repo, root, settings, state, created_at, updated_at, closed_at)
 		values ('i1', 'x', 'acme/api', '/x', $settings, 'closed', $at, $at, $at)`).run({
 		settings: JSON.stringify({ settings: { reviewRounds: 4 }, sources: {} }),
@@ -37,7 +37,7 @@ test('an issue from before the review pipeline migrates as a build issue, and pr
 test('open plan findings followed by a newer done plan run migrate as fixed, leaving unrevised ones open', () => {
 	const home = tempDir()
 	const now = Date.now()
-	const old = openDatabase(home, MIGRATIONS.slice(0, -4))
+	const old = openDatabase(home, MIGRATIONS.slice(0, -5))
 	old.query(`insert into issues (id, title, repo, root, settings, created_at, updated_at)
 		values ('i1', 'Revised plan', 'acme/api', '/x', '{}', $at, $at), ('i2', 'Unrevised plan', 'acme/api', '/x', '{}', $at, $at)`).run({ at: now })
 	old.query(`insert into runs (id, issue_id, stage, subject, state, started_at, ended_at) values
@@ -64,7 +64,7 @@ test('open plan findings followed by a newer done plan run migrate as fixed, lea
 test('pr_reviews backfills pr_url from issues.pr_url and allows multiple PRs at round 1 on one stack issue', () => {
 	const home = tempDir()
 	const now = Date.now()
-	const old = openDatabase(home, MIGRATIONS.slice(0, -2))
+	const old = openDatabase(home, MIGRATIONS.slice(0, -3))
 	old.query(`insert into issues (id, title, repo, root, pr_url, settings, pipeline, created_at, updated_at)
 		values ('i1', 'Single PR', 'acme/api', '/x', 'https://github.com/acme/api/pull/10', '{}', 'review', $at, $at)`).run({ at: now })
 	old.query(`insert into pr_reviews (id, issue_id, round, head, login, recommend, blocking, comments, state, created_at)
