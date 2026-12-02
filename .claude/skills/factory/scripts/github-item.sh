@@ -89,7 +89,7 @@ fi
 
 # Where the token may go, and what may be fetched at all. Dot segments and encoded dots or slashes are refused
 # before this, so a path cannot climb out of the attachment paths.
-TOKEN_PATH='^https://github\.com/(user-attachments/(assets|files)/[A-Za-z0-9_.~+%-]+(/[A-Za-z0-9_.~+%-]+)?|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(assets|files)/[0-9]+/[A-Za-z0-9_.~+%-]+)$'
+SIGNED_IN_PATH='^https://github\.com/(user-attachments/(assets|files)/[A-Za-z0-9_.~+%-]+(/[A-Za-z0-9_.~+%-]+)?|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(assets|files)/[0-9]+/[A-Za-z0-9_.~+%-]+)$'
 OPEN_HOST='^https://(private-user-images|user-images|camo|raw)\.githubusercontent\.com/[A-Za-z0-9_./~+%-]+$'
 
 # A run after the first keeps what is saved, and tries again what failed or was skipped.
@@ -112,7 +112,7 @@ while IFS=$'\t' read -r where link; do
     continue
   fi
   auth=false
-  if [[ $shown =~ $TOKEN_PATH ]]; then
+  if [[ $shown =~ $SIGNED_IN_PATH ]]; then
     auth=true
   elif [[ ! $shown =~ $OPEN_HOST ]]; then
     say "skipped: not a GitHub attachment or image" "$where" "$shown"
