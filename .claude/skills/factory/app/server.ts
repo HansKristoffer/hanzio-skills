@@ -126,6 +126,7 @@ import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
 import { deriveBrief, deriveStatus, publicEvent, publicRound, type ReviewStatus, type StreamEvent } from './view.ts'
+import { createSelfUpdater, type SelfUpdateOptions } from './self-update.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
 
 export type Tailnet = { ip: string; name?: string }
@@ -145,6 +146,8 @@ export type ServerOptions = {
 	t3Events?: boolean
 	/** How long after a turn ends its issue is checked, so a parent T3 Code wakes is seen working by then. */
 	settleGraceMs?: number
+	/** Self-update and `.agentgate-rev` reload settings; false turns both off. */
+	selfUpdate?: Omit<SelfUpdateOptions, 'home' | 'port'> | false
 	onShutdown?: () => void
 }
 
@@ -321,6 +324,10 @@ export function startServer(options: ServerOptions) {
 	/** Each MCP events stream, woken when a timeline entry or a notice may have been added. */
 	const feedListeners = new Set<() => void>()
 	const webhook = createWebhook(db)
+	const selfUpdater =
+		options.selfUpdate === false
+			? null
+			: createSelfUpdater({ home: options.home, port: options.port, ...options.selfUpdate })
 	const settleGraceMs = options.settleGraceMs ?? SETTLE_GRACE_MS
 	/** Issues a quiet check is looking at now, so the sweep and a turn that ended never nudge one twice. */
 	const checking = new Set<string>()
@@ -410,10 +417,12 @@ export function startServer(options: ServerOptions) {
 		return row ? (JSON.parse(row.value) as PartialSettings) : undefined
 	}
 
-	/** The newest run that still runs, else the newest run: a fix run that ended inside land shows land again. */
+	/** The newest run that still runs, else the run that ended last: a fix run that ended inside land shows land
+	 * again, also once the land run itself has ended, though it started before the fix. */
 	const runStage = (r: RunRow): Stage => (r.stage === 'review' && r.subject === 'plan' ? 'plan' : r.stage)
+	const lastEnded = (runs: RunRow[]) => runs.reduce<RunRow | null>((last, r) => (last && (last.ended_at ?? 0) > (r.ended_at ?? 0) ? last : r), null)
 	const stageFrom = (runs: RunRow[]): Stage => {
-		const r = runs.filter((x) => x.state === 'running').at(-1) ?? runs.at(-1)
+		const r = runs.filter((x) => x.state === 'running').at(-1) ?? lastEnded(runs)
 		return r ? runStage(r) : 'research'
 	}
 	const stageOf = (id: string): Stage => stageFrom(runsOf(id))
@@ -3323,8 +3332,12 @@ export function startServer(options: ServerOptions) {
 			db.query(
 				`update issues set pr_state = $state, pr_read_error = null, pr_url = coalesce(pr_url, $url) where id = $id`
 			).run({ state: JSON.stringify(pr), url: pr.url, id: issue.id })
+			// A PR that is open again can be merged or closed again, and that is news again.
+			if (pr.state === 'open') db.query('update issues set pr_end_known = null where id = $id').run({ id: issue.id })
 			if (by === 'thread') {
 				db.query('update issues set pr_synced_by_thread = $now, pr_pokes = 0, pr_poked_at = null where id = $id').run({ now, id: issue.id })
+				// This sync resets the pokes, so without this a merged or closed PR would wake the thread on every pass.
+				if (pr.state !== 'open') db.query('update issues set pr_end_known = $state where id = $id').run({ state: pr.state, id: issue.id })
 				// The thread has now seen what it waited for, so the wait is over and nothing wakes it for it again.
 				const over =
 					(issue.waiting_on === 'checks' && checksDone(pr)) || (issue.waiting_on === 'bots' && pr.bots.every((b) => b.reviewedHead))
@@ -4162,6 +4175,8 @@ export function startServer(options: ServerOptions) {
 				at,
 				id: issue.id
 			})
+			// Only a merged PR deploys, so the thread that waits on one knows of the merge, also after the wait ends.
+			if (on === 'deploy') db.query(`update issues set pr_end_known = 'merged' where id = $id`).run({ id: issue.id })
 		}
 		emit(issue.id)
 		return { ok: true, waiting: waitingOf(getIssue(issue.id)!) }
@@ -4194,7 +4209,8 @@ export function startServer(options: ServerOptions) {
 
 	/** Decision 8: read every open issue's PR every few minutes and wake an idle thread that has work. An issue
 	 * that waits is woken for anything it waits on. One that does not (it works, or a decision is open) is told
-	 * only that its PR was merged or closed, which a person can do at any moment and nothing else would report. */
+	 * only that its PR was merged or closed, which a person can do at any moment and nothing else would report,
+	 * and only until it has seen that: a thread that merged the PR itself and checks the deploy is left alone. */
 	async function reconcile(now = Date.now()) {
 		await readPendingRounds()
 		await advanceRounds(now)
@@ -4278,7 +4294,8 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function wakeReasons(issue: IssueRow, pr: PrState) {
-		if (pr.state !== 'open') return [`the PR was ${pr.state}`]
+		// Told until the thread syncs the PR in that state, then never again: it knows, as it does while it waits on a deploy.
+		if (pr.state !== 'open') return issue.pr_end_known === pr.state || issue.waiting_on === 'deploy' ? [] : [`the PR was ${pr.state}`]
 		if (!issue.waiting_on) return []
 		const reasons: string[] = []
 		const acting = loadItems(issue.id).filter(({ item, handling }) => needsAction(item, handling))
@@ -5090,6 +5107,7 @@ export function startServer(options: ServerOptions) {
 		const method = req.method
 
 		if (method === 'GET' && url.pathname === '/health') {
+			selfUpdater?.onOpen()
 			return {
 				ok: true,
 				version,
@@ -5322,6 +5340,7 @@ export function startServer(options: ServerOptions) {
 		const loopback = isLoopback(server.requestIP(req)?.address)
 
 		if (req.method === 'GET' && url.pathname === '/') {
+			selfUpdater?.onOpen()
 			if (req.headers.get('if-none-match') === pageEtag) {
 				return new Response(null, { status: 304, headers: { etag: pageEtag, 'cache-control': 'no-cache', vary: 'accept-encoding' } })
 			}
@@ -5488,6 +5507,7 @@ export function startServer(options: ServerOptions) {
 
 	function stop() {
 		for (const timer of timers) clearInterval(timer)
+		selfUpdater?.stop()
 		t3events.stop()
 		for (const timer of settleTimers.values()) clearTimeout(timer)
 		settleTimers.clear()
@@ -5505,5 +5525,5 @@ export function startServer(options: ServerOptions) {
 		db.close()
 	}
 
-	return { stop, checkQuiet, reconcile, checkSources, db, webhook, t3events, version, port: options.port }
+	return { stop, checkQuiet, reconcile, checkSources, db, webhook, t3events, selfUpdater, version, port: options.port }
 }

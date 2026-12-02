@@ -108,12 +108,16 @@ test.skipIf(!lan)('the page drops an issue from another machine on the tailnet',
 	expect(res.status).toBe(200)
 })
 
-test('the stage shown is the newest run still running, else the newest run', async () => {
+test('the stage shown is the newest run still running, else the run that ended last', async () => {
 	await start('t1')
-	await h.as('t1')('POST', '/api/issue/run', { stage: 'land' })
+	const land = (await h.as('t1')('POST', '/api/issue/run', { stage: 'land' })).body.run
 	const fix = (await h.as('t1')('POST', '/api/issue/run', { stage: 'implement' })).body.run
 	expect((await h.as('t1')('POST', '/api/issue/status', {})).body.stage).toBe('implement')
 	await h.as('t1')('POST', `/api/runs/${fix}/report`, { text: 'fixed', failed: true })
+	expect((await h.as('t1')('POST', '/api/issue/status', {})).body.stage).toBe('land')
+	// The land run started before the fix and ends after it: the issue is still at land, as while it waits on a deploy.
+	await Bun.sleep(5)
+	await h.as('t1')('POST', `/api/runs/${land}/report`, { text: 'merged', done: true })
 	expect((await h.as('t1')('POST', '/api/issue/status', {})).body.stage).toBe('land')
 })
 
