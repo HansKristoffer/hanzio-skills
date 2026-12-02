@@ -348,8 +348,9 @@ export function reviewFingerprint(detail: Extract<ReviewDetail, { missing: false
 
 /** A review's summary, inline comments, and PR file diffs, for inspecting and editing a pending review before it is
  * submitted. REST gives no line numbers for review comments, so comments come from GraphQL by the review's node id
- * while changed files come from REST in parallel. */
-export async function reviewDetail(pr: string, reviewId: number): Promise<ReviewDetail> {
+ * while changed files come from REST in parallel. With `files: false` it skips the file diffs and returns none, for a
+ * caller that only fingerprints the review. */
+export async function reviewDetail(pr: string, reviewId: number, { files: withFiles = true } = {}): Promise<ReviewDetail> {
 	const path = reviewPath(pr, reviewId)
 	const result = await gh(['api', path])
 	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
@@ -360,7 +361,7 @@ export async function reviewDetail(pr: string, reviewId: number): Promise<Review
 		comments(first: 100) { totalCount nodes { id path line startLine originalLine originalStartLine outdated diffHunk body } } } } }`
 	const [out, filesRes] = await Promise.all([
 		must(['api', 'graphql', '-f', `id=${node_id}`, '-f', `query=${query}`]),
-		gh(['api', `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`])
+		withFiles ? gh(['api', `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`]) : null
 	])
 	type Node = {
 		id?: string | null
@@ -398,7 +399,7 @@ export async function reviewDetail(pr: string, reviewId: number): Promise<Review
 		body: c.body ?? ''
 	}))
 	let files: ReviewFile[] = []
-	if (filesRes.ok && filesRes.out.trim()) {
+	if (filesRes?.ok && filesRes.out.trim()) {
 		try {
 			const rawFiles = JSON.parse(filesRes.out) as Record<string, unknown>[]
 			if (Array.isArray(rawFiles)) {

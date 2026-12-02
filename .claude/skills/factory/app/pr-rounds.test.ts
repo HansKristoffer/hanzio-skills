@@ -199,6 +199,8 @@ test('new commits that stand for 30 minutes under an untouched pending round dis
 		`Factory: New commits on ${PR} while round 1 was pending, quiet for 30 minutes. The service discarded round 1's pending review, which nobody had edited, to redo it on the new head. ${RUN_NEXT}`
 	)
 	expect(roundSends()).toHaveLength(1)
+	// Saving the round and checking it for edits read only the review, never the PR's file diffs.
+	expect(h.gh.calls().filter((c) => c.args.some((a) => a.includes('/files')))).toHaveLength(0)
 })
 
 test('a pending round edited on GitHub after it was saved is kept on the old head', async () => {

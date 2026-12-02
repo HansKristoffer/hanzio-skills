@@ -3774,10 +3774,14 @@ export function startServer(options: ServerOptions) {
 		const reviewUrl = text(body.reviewUrl, 'reviewUrl', { max: 500 }) ?? null
 		if (chat === (reviewId !== null)) fail(400, 'give either reviewId and reviewUrl for a pending review, or chat for a review given in the thread')
 		if (reviewId !== null && !reviewUrl) fail(400, `reviewUrl: give the pending review's URL with its reviewId`)
-		const diffHash = text(body.diffHash, 'diffHash', { max: 64 }) ?? (await prDiffHash(prUrl).catch(() => null))
+		const givenDiffHash = text(body.diffHash, 'diffHash', { max: 64 })
 		// Read under the service's login: when that is not the saver's, GitHub hides the review and the hash stays null.
-		const reviewHash =
-			reviewId === null ? null : await reviewDetail(prUrl, reviewId).then((d) => (d.missing ? null : reviewFingerprint(d))).catch(() => null)
+		const [diffHash, reviewHash] = await Promise.all([
+			givenDiffHash ?? prDiffHash(prUrl).catch(() => null),
+			reviewId === null
+				? null
+				: reviewDetail(prUrl, reviewId, { files: false }).then((d) => (d.missing ? null : reviewFingerprint(d))).catch(() => null)
+		])
 
 		const prRounds = roundsOf(issue.id).filter((r) => samePr(r.pr_url || issue.pr_url || '', prUrl))
 		const last = prRounds.at(-1) ?? null
@@ -3962,7 +3966,7 @@ export function startServer(options: ServerOptions) {
 	async function keepPending(url: string, round: PrReviewRow): Promise<string | null> {
 		if (!round.review_hash || round.review_id === null) return 'the service could not read it when it was saved, so it cannot tell whether you edited it'
 		if (!sameLogin(await login(), round.login)) return `it was saved by @${round.login}, which the service's gh login cannot see`
-		const detail = await reviewDetail(url, round.review_id)
+		const detail = await reviewDetail(url, round.review_id, { files: false })
 		if (detail.missing || detail.state !== 'PENDING') return 'GitHub no longer shows it as pending'
 		// The fingerprint covers only the comments GitHub returned, so an edit past them would go unseen.
 		if (detail.more > 0) return 'it has more inline comments than the service reads, so it cannot tell whether you edited it'
