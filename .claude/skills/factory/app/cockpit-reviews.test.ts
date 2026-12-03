@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { buildReviewQueue, joinWorkItems, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from './cockpit.ts'
+import { buildReviewQueue, joinWorkItems, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from './cockpit.ts'
 import type { CockpitReviewSearchHit, GitHubCockpitSnapshot } from './cockpit-sources.ts'
 import type { Workspace } from './workspaces.ts'
 
@@ -222,6 +222,28 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(filterFn(queue, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: true, hidden: false, query: '' }).map((r) => r.prs[0]!.number)).toEqual([301])
 		expect(filterFn(queue, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: true, query: '' }).map((r) => r.prs[0]!.number).sort()).toEqual([306, 307])
 		expect(filterFn(queue, { origin: 'cross-team', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: 'router' }).map((r) => r.prs[0]!.number)).toEqual([304])
+	})
+
+	test('a review row carries the note saved under any PR of its stack', () => {
+		const queue = buildReviewQueue({
+			reviewHits: [
+				makeHit({ number: 401, headRef: 'feat/a' }),
+				makeHit({ number: 402, baseRef: 'feat/a', headRef: 'feat/b' }),
+				makeHit({ number: 403 })
+			],
+			scopeReposSet: null,
+			workspaceLinearTeams: [],
+			allLinearTeamKeys: [],
+			factoryIssues: [],
+			reviewSkips: new Set(),
+			snoozesByAlias: new Map(),
+			notesByAlias: notesByAliasOf([
+				{ aliasKey: prAliasOf('acme/app', 402), groupId: 'note_1', body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' }
+			]),
+			now: NOW
+		})
+		expect(queue.find((r) => r.prs[0]!.number === 401)?.note).toEqual({ body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' })
+		expect(queue.find((r) => r.prs[0]!.number === 403)?.note).toBeNull()
 	})
 
 	test('a direct review the Factory is still running counts under Running, not React now', () => {

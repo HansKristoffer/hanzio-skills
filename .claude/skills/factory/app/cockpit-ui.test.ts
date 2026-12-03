@@ -207,5 +207,19 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			}
 		}
 		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature(withUpdatedThread))
+
+		const revBase = {
+			key: 'rev:acme/app#7',
+			origin: 'direct',
+			title: 'Review me',
+			author: 'alice',
+			checksState: 'passing',
+			humanApprovals: [],
+			prs: [{ number: 7, state: 'review' }],
+			note: null
+		}
+		const withReview = { ...base, reviewQueue: [revBase] }
+		const withReviewNote = { ...base, reviewQueue: [{ ...revBase, note: { body: 'Check migration', updatedAt: 5000, updatedBy: 'you' } }] }
+		expect(ctx.cockpitContentSignature(withReview)).not.toBe(ctx.cockpitContentSignature(withReviewNote))
 	})
 })

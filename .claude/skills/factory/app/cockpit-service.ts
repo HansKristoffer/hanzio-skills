@@ -711,7 +711,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const notes = loadNotes()
 		if (!notes.length) return
 		const known = new Set(notes.map((n) => n.aliasKey))
-		const items = everyWorkItem(view(null))
+		const data = view(null)
+		const items = [...everyWorkItem(data), ...data.reviewQueue]
 		db.transaction(() => {
 			for (const item of items) {
 				const missing = item.aliases.filter((a) => !known.has(a))
