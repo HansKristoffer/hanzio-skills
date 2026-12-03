@@ -1015,7 +1015,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Attach T3 Code threads conservatively: attach to matching clusters without merging unrelated clusters.
-	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !t.snoozed && (!scopeReposSet || (t.repo && scopeReposSet.has(t.repo))))
+	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !scopeReposSet || (t.repo && scopeReposSet.has(t.repo)))
 	for (const thread of scopedThreads) {
 		const targets = new Set<Cluster>()
 		const byFi = clusterByThreadId.get(thread.threadId)
@@ -1043,9 +1043,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				if (!c.repo && thread.repo) c.repo = thread.repo
 			}
 		} else {
-			// Standalone active T3 thread (idea/experiment not yet pushed as a PR).
-			const recentCutoff = now - 7 * 24 * 60 * 60 * 1000
-			if (!thread.running && thread.settled && !thread.pinned && thread.updatedAt < recentCutoff) continue
+			// A standalone thread (an idea not yet pushed as a PR) shows while it is active or snoozed in T3, never once settled.
+			if (thread.settled && !thread.snoozed && !thread.running) continue
 			const k = `thread:${thread.environmentId}:${thread.threadId}`
 			clusters.set(k, {
 				key: k,
