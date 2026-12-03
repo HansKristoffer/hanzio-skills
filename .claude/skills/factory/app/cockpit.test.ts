@@ -434,14 +434,17 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			now: NOW
 		})
 
-		// 4-PR stack joined into 1 WorkItem pinned #1 in React now with mergeReadyPr = #101.
+		// 4-PR stack pinned #1 in React now with mergeReadyPr = #101. The in-review PRs above it wait on their own row.
 		const top = res.buckets.react[0]!
 		expect(top.key).toBe('linear:TEAM-101')
-		expect(top.prs.map((p) => p.number)).toEqual([101, 102, 103, 104])
+		expect(top.prs.map((p) => p.number)).toEqual([101])
 		expect(top.mergeReadyPr?.number).toBe(101)
 		expect(top.mergeReadyPr?.hasStackChildren).toBe(true)
 		expect(top.mergeReadyPr?.stackChildNumbers).toEqual([102])
-		expect(top.aliases).toContain(prAliasOf('acme/app', 104))
+		expect(top.splitRows.map((r) => [r.rowKey, r.prs.map((p) => p.number)])).toEqual([[prAliasOf('acme/app', 102), [102, 103, 104]]])
+		const above = res.buckets.waiting.find((w) => w.key === prAliasOf('acme/app', 102))!
+		expect(above.linear?.identifier).toBe('TEAM-101')
+		expect(above.aliases).toContain(prAliasOf('acme/app', 104))
 		// Body mention TEAM-999 stays on its PR and does NOT collapse TEAM-999 into TEAM-101.
 		expect(top.prs[0]!.mentions).toEqual([{ id: 'TEAM-999', url: expect.stringContaining('TEAM-999') }])
 		expect(top.prs.slice(1).every((p) => p.mentions.length === 0)).toBe(true)
@@ -661,9 +664,12 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		})
 		const twoStacks = join([], [], { openPrs: [pr11, pr12, pr13, pr20, pr21] })
 		const team12 = row(twoStacks, 'linear:TEAM-12')
-		expect(team12.prs.map((p) => p.number)).toEqual([20, 21, 12, 13])
-		expect(team12.prs.map((p) => p.isBottomOpen)).toEqual([true, false, false, false])
+		expect(team12.prs.map((p) => p.number)).toEqual([20])
+		expect(team12.prs.map((p) => p.isBottomOpen)).toEqual([true])
 		expect(team12.mergeReadyPr?.number).toBe(20)
+		// The in-review PRs leave the ready row: #21 over it, and #12 with #13 over #11 on TEAM-11.
+		expect(team12.splitRows.map((r) => r.prs.map((p) => p.number))).toEqual([[21], [12, 13]])
+		expect(row(twoStacks, prAliasOf('acme/app', 12)).stackedOn).toMatchObject({ number: 11, rowKey: 'linear:TEAM-11' })
 	})
 
 	test('T3 threads join the cockpit while active or snoozed in T3, and a settled standalone one is gone', () => {

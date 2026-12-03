@@ -74,6 +74,10 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		])).toEqual({ additions: 45, deletions: 11, changedFiles: 5 })
 		expect(ctx.sumPrSizes([{ size: null }])).toBeNull()
 
+		// A row with open PRs leaves its merged base to the "Stacked on" tag; a fully merged row still shows its PRs.
+		expect(ctx.rowStackPrs({ prs: [{ number: 1, state: 'review' }, { number: 2, state: 'merged' }] }).map((p: any) => p.number)).toEqual([1])
+		expect(ctx.rowStackPrs({ prs: [{ number: 2, state: 'merged' }] }).map((p: any) => p.number)).toEqual([2])
+
 		const links = ctx.cockpitRowLinks({
 			linear: { identifier: 'TEAM-42', url: 'https://linear.app/acme/issue/TEAM-42' },
 			prs: [{ number: 101, url: 'https://github.com/acme/app/pull/101', state: 'approved', mergeReadiness: 'ready' }],
