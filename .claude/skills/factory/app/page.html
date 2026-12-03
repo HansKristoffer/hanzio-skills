@@ -5957,12 +5957,14 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				hasActiveFilters, live
 			}))
 		}
-		if (showBucket('wrapup') && wrapupItems.length) {
+		if (showBucket('wrapup') && (wrapupItems.length || (!q && !cockpitFilter.quick))) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'now:wrapup', {
 				title: 'Wrap up', dotColor: 'var(--ok)', countVal: wrapupItems.length,
 				hint: 'Recently merged PRs with open Linear follow-up',
 				specs: wrapupSpecs,
 				footerEl: wrapupFooterEl,
+				defaultCollapsed: !wrapupItems.length,
+				empty: 'Nothing to wrap up. A merged PR whose Linear ticket is still open lands here.',
 				hasActiveFilters, live
 			}))
 		}
