@@ -217,8 +217,14 @@ const PROBE_MS = 2500
 const REASK_MS = 10 * 60 * 1000
 const PREVIEW_START =
 	"Factory: the reviewer asked on the factory page for this issue's dev environment, to try the change. Start it in this worktree as the factory skill's **The reviewer's dev environment** says (`factory preview up`, with a 10-minute timeout), and answer in one line. Change no code for it."
+// A review thread's worktree sits on a detached PR head between rounds, so it follows the review pipeline's own steps.
+const PREVIEW_START_REVIEW =
+	"Factory: the reviewer asked on the factory page for this PR's dev environment, to try the change. Start it as the factory skill's `references/review-pipeline.md` **The dev environment** says (`factory preview up`, with a 10-minute timeout), answer in one line, and settle. Change no code for it."
 const PREVIEW_STOP =
 	"Factory: the reviewer asked on the factory page to stop this issue's dev environment. Run `factory preview down`, and answer in one line."
+// On a stack the review thread runs it in a checkout of the top PR, where `factory preview down` has to run.
+const PREVIEW_STOP_REVIEW =
+	"Factory: the reviewer asked on the factory page to stop this PR's dev environment. Stop it as the factory skill's `references/review-pipeline.md` **The dev environment** says (`factory preview down`), answer in one line, and settle."
 const ROUND_OPTIONS = ['Go on', 'Stop'] as const
 /** How every comment the factory writes starts its marker (`MARKER`), so its own comments on an item are not news. */
 const OWN_COMMENT = MARKER('').slice(0, -' -->'.length)
@@ -5085,7 +5091,8 @@ export function startServer(options: ServerOptions) {
 		if (!(await threadShow(issue.id))) fail(409, "T3 Code cannot find this issue's thread, so nothing here can start its dev environment")
 		setPreview(issue.id, { state: asking, urls: action === 'stop' ? (before?.urls ?? []) : [], head: before?.head ?? null, error: null, at: Date.now() })
 		try {
-			await sendTo(issue.id, 'preview', action === 'start' ? PREVIEW_START : PREVIEW_STOP)
+			const review = issue.pipeline === 'review'
+			await sendTo(issue.id, 'preview', action === 'stop' ? (review ? PREVIEW_STOP_REVIEW : PREVIEW_STOP) : review ? PREVIEW_START_REVIEW : PREVIEW_START)
 		} catch (error) {
 			setPreview(issue.id, before)
 			return fail(502, `could not reach the thread: ${(error as Error).message}`)

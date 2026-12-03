@@ -245,3 +245,21 @@ test('a force push that leaves GitHub without the old head counts as new commits
 	await h.server.reconcile(t0 + 31 * MINUTE)
 	expect(sent()).toEqual([`Factory: New commits on ${PR} since round 1, quiet for 30 minutes. ${RUN_NEXT}`])
 })
+
+test("the page's dev environment ask sends a review issue to the review pipeline's steps", async () => {
+	await roundOne('PENDING')
+	h.replies({ show: ended })
+	const asked = await h.call('POST', `/api/issues/${THREAD}/preview`, { action: 'start' })
+	expect(asked.status).toBe(200)
+	expect(asked.body.preview.state).toBe('requested')
+	expect(sent()).toHaveLength(1)
+	expect(sent()[0]).toContain('review-pipeline.md` **The dev environment**')
+	expect(sent()[0]).toContain('factory preview up')
+	expect(roundRow().state).toBe('pending')
+	expect(issueRow().round_started_at).toBeNull()
+
+	await h.as(THREAD)('POST', '/api/issue/preview', { state: 'up', urls: [{ name: 'web', url: 'http://localhost:5173' }], head: HEAD })
+	expect((await h.call('POST', `/api/issues/${THREAD}/preview`, { action: 'stop' })).status).toBe(200)
+	expect(sent()[1]).toContain('factory preview down')
+	expect(sent()[1]).toContain('review-pipeline.md` **The dev environment**')
+})
