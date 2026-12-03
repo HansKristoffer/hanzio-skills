@@ -212,6 +212,98 @@ describe('review drawer', () => {
 		await settle()
 		expect(h.submits).toEqual([{ event: 'recommended', all: true, reviewIds: [10, 20, 30] }])
 	})
+
+	test('stale cached detail renders immediately while revalidating and preserves user edits', async () => {
+		body.replaceChildren()
+		const apiCalls: string[] = []
+		let resolveReval!: (v: unknown) => void
+		const revalPromise = new Promise((r) => { resolveReval = r })
+		const sandbox: Record<string, unknown> = {
+			document,
+			Node: FakeNode,
+			setTimeout,
+			clearTimeout,
+			encodeURIComponent,
+			api: async (method: string, path: string) => {
+				apiCalls.push(`${method} ${path}`)
+				if (path.includes('&revalidate=1')) return revalPromise
+				return { ...detail(10, 1), body: 'Stale summary', stale: true }
+			},
+			icon: () => new FakeElement('svg'),
+			out: (_url: string, label: string) => Object.assign(new FakeElement('a'), { className: 'btn sm' }, { textContent: label }),
+			chip: (label: string) => { const el = new FakeElement('span'); el.textContent = label; return el },
+			count: (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`,
+			cap: (s: string) => s.charAt(0).toUpperCase() + s.slice(1),
+			shortSha: (s: string) => s.slice(0, 7),
+			md: (text: string) => { const el = new FakeElement('div'); el.textContent = text; return el }
+		}
+		vm.createContext(sandbox)
+		const domHelpers = slice('function appendNodes(parent, item)', '\nfunction render(')
+		const sheet = slice('const RECOMMEND_NAMES =', '\n/** A review issue\'s view')
+		vm.runInContext(`${domHelpers}\n${sheet}\nthis.openReviewSheet = openReviewSheet`, sandbox)
+		const open = sandbox.openReviewSheet as (issue: unknown, entries: unknown[], opts: unknown) => void
+		open({ id: 'i_swr' }, [entry(1, 10)], { multi: false, submit: async () => ({ ok: true }) })
+		await settle()
+		// Immediately shows cached content while revalidation is in flight, and keeps Submit disabled until fresh.
+		const textarea = dialog().querySelector('rv-body-input') as FakeElement
+		expect(textarea.textContent).toBe('Stale summary')
+		expect(submitButton().disabled).toBe(true)
+		expect(dialog().textContent).toContain('Refreshing from GitHub...')
+		// Simulate the user editing the summary before revalidation completes.
+		for (const fn of textarea.listeners.get('input') ?? []) fn({ target: { value: 'My live edit' } })
+		resolveReval({ ...detail(10, 1), body: 'Fresh summary from GitHub' })
+		await settle()
+		expect(apiCalls).toEqual([
+			`GET /api/issues/i_swr/review?pr=${encodeURIComponent(pr(1))}`,
+			`GET /api/issues/i_swr/review?pr=${encodeURIComponent(pr(1))}&revalidate=1`
+		])
+		expect(submitButton().disabled).toBe(false)
+		expect((dialog().querySelector('rv-body-input') as FakeElement).textContent).toBe('My live edit')
+	})
+
+	test('collapsed file diffs render lazily on toggle instead of on every drawer redraw', async () => {
+		body.replaceChildren()
+		const manyFiles = Array.from({ length: 8 }, (_, idx) => ({
+			path: `src/f${idx}.ts`,
+			previousPath: null,
+			status: 'modified',
+			additions: 2,
+			deletions: 1,
+			patch: '@@ -1,2 +1,3 @@\n a\n+b'
+		}))
+		const sandbox: Record<string, unknown> = {
+			document,
+			Node: FakeNode,
+			setTimeout,
+			clearTimeout,
+			encodeURIComponent,
+			api: async () => ({ ...detail(10, 1), files: manyFiles }),
+			icon: () => new FakeElement('svg'),
+			out: (_url: string, label: string) => Object.assign(new FakeElement('a'), { className: 'btn sm' }, { textContent: label }),
+			chip: (label: string) => { const el = new FakeElement('span'); el.textContent = label; return el },
+			count: (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`,
+			cap: (s: string) => s.charAt(0).toUpperCase() + s.slice(1),
+			shortSha: (s: string) => s.slice(0, 7),
+			md: (text: string) => { const el = new FakeElement('div'); el.textContent = text; return el }
+		}
+		vm.createContext(sandbox)
+		const domHelpers = slice('function appendNodes(parent, item)', '\nfunction render(')
+		const sheet = slice('const RECOMMEND_NAMES =', '\n/** A review issue\'s view')
+		vm.runInContext(`${domHelpers}\n${sheet}\nthis.openReviewSheet = openReviewSheet`, sandbox)
+		const open = sandbox.openReviewSheet as (issue: unknown, entries: unknown[], opts: unknown) => void
+		open({ id: 'i_lazy' }, [entry(1, 10)], { multi: false, submit: async () => ({ ok: true }) })
+		await settle()
+		// 8 files (> 5) start collapsed, so zero file diffs are rendered initially.
+		const files = dialog().querySelectorAll('rv-file')
+		expect(files).toHaveLength(8)
+		expect(dialog().querySelectorAll('rv-file-diff')).toHaveLength(0)
+		// Opening the first file lazily mounts its diff without redrawing the other 7.
+		const first = files[0]!
+		first.open = true
+		for (const fn of first.listeners.get('toggle') ?? []) fn({ target: first })
+		expect(first.querySelectorAll('rv-file-diff')).toHaveLength(1)
+		expect(dialog().querySelectorAll('rv-file-diff')).toHaveLength(1)
+	})
 })
 
 // The cockpit's Submit review button fetches the issue and opens the same drawer. A single-PR issue has no stack,

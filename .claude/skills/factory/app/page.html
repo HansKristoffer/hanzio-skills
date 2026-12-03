@@ -3294,9 +3294,28 @@ async function triggerCockpitRefresh({ auto = false, force = false, sources, loc
 	}
 }
 
+const reviewPrefetchAt = new Map()
+function prefetchReviewIssue(issueId, pr = null, includeIssue = false) {
+	if (!issueId) return
+	if (includeIssue && typeof prefetchIssue === 'function') prefetchIssue(issueId)
+	const key = `${issueId}::${pr || ''}`
+	const now = Date.now()
+	if (now - (reviewPrefetchAt.get(key) || 0) < 7000) return
+	reviewPrefetchAt.set(key, now)
+	api('POST', `/api/issues/${encodeURIComponent(issueId)}/review/prefetch`, pr ? { pr } : {}).catch(() => {})
+}
+const reviewPrefetchProps = (issueId, pr = null, includeIssue = false) => ({
+	onpointerenter: () => prefetchReviewIssue(issueId, pr, includeIssue),
+	onfocus: () => prefetchReviewIssue(issueId, pr, includeIssue),
+	onpointerdown: () => prefetchReviewIssue(issueId, pr, includeIssue)
+})
+
 async function openCockpitReviewSheet(factoryIssueId) {
 	try {
-		const data = await api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
+		if (typeof prefetchReviewIssue === 'function') prefetchReviewIssue(factoryIssueId, null, false)
+		const cached = typeof issueCache !== 'undefined' ? issueCache.get(factoryIssueId) : null
+		const data = cached && !cached.dirty ? cached.data : await api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
+		if ((!cached || cached.dirty) && typeof storeIssueCache === 'function') storeIssueCache(factoryIssueId, data)
 		const reviews = data.reviews || []
 		const latestByPr = new Map()
 		for (const r of reviews) {
@@ -3322,8 +3341,9 @@ async function openCockpitReviewSheet(factoryIssueId) {
 				try {
 					const out = await api('POST', `/api/issues/${encodeURIComponent(factoryIssueId)}/review/submit`, payload)
 					const n = (out.submitted || []).length
+					if (typeof markIssueDirty === 'function') markIssueDirty(factoryIssueId)
 					toast(n === 1 ? 'Review submitted' : `Submitted ${n} reviews`)
-					scheduleCockpitRefetch(100)
+					scheduleCockpitRefetch(50)
 					return { ok: true, error: '' }
 				} catch (e) {
 					return { ok: false, error: e.message }
@@ -5293,7 +5313,7 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment')
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
-			? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
 			: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
@@ -5463,7 +5483,7 @@ function renderDirectReviewRow(rev) {
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const primary = rev.factoryIssueId
 		? pendingReview
-			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
 		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 
@@ -6102,7 +6122,7 @@ function renderReviewQueueRow(rev) {
 			primary: !rev.factoryIssueId
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: rev.factoryReviewState === 'pending'
-					? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+					? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
 			thread: renderReviewThreadButton(rev),
 			note: buildCockpitNoteButton(rev),
@@ -6350,7 +6370,7 @@ function patchCockpitReviews(data, { live = false } = {}) {
 					runningFactory.length ? chip(`${runningFactory.length} running`, 'accent') : null
 				),
 				h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
+					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(r.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
 					runningFactory.length ? h('a', { class: 'btn sm', href: '#/board' }, 'View running') : null
 				)
 			))
@@ -7886,8 +7906,9 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 	const current = () => el.open && reviewSheet.seq === seq
 	const states = entries.map((entry) => ({
 		entry,
-		loading: false,
+		loading: true,
 		loaded: false,
+		revalidating: false,
 		error: '',
 		detail: null,
 		verdict: entry.r.recommend,
@@ -7924,26 +7945,55 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		))
 	)
 	const where = (c) => `${c.path}${c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}-` : ''}${c.line}` : ''}`
-
-	async function loadState(idx) {
-		const st = states[idx]
-		if (!st || st.loading || st.loaded || st.submitted) return
-		st.loading = true
-		st.error = ''
-		draw()
-		try {
-			const detail = await api('GET', `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`)
-			if (!current()) return
-			st.detail = detail
-			st.body = detail.body ?? ''
-			st.originalBody = detail.body ?? ''
-			st.loaded = true
+	const applyDetail = (st, detail) => {
+		const wasLoaded = st.loaded
+		const untouched = !wasLoaded || st.body === st.originalBody
+		st.detail = detail
+		st.originalBody = detail.body ?? ''
+		if (untouched) st.body = st.originalBody
+		st.loaded = true
+		if (!wasLoaded) {
 			// Open files automatically when the diff is compact so changes are immediately visible.
 			st.filesOpen = new Set()
 			if (detail.files?.length && detail.files.length <= 5) {
 				for (const f of detail.files) {
 					if (f.patch && f.patch.split('\n').length <= 160) st.filesOpen.add(f.path)
 				}
+			}
+		}
+	}
+
+	async function loadState(idx, { forceFresh = false, initial = false } = {}) {
+		const st = states[idx]
+		if (!st || st.submitted) return
+		if (!initial && (st.loading || st.loaded)) return
+		st.loading = true
+		st.revalidating = false
+		st.error = ''
+		if (!initial) draw()
+		const baseUrl = `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`
+		try {
+			const detail = await api('GET', forceFresh ? `${baseUrl}&fresh=1` : baseUrl)
+			if (!current()) return
+			applyDetail(st, detail)
+			st.loading = false
+			if (detail.stale) {
+				st.revalidating = true
+				draw()
+				try {
+					const fresh = await api('GET', `${baseUrl}&revalidate=1`)
+					if (!current() || st.submitted) return
+					applyDetail(st, fresh)
+				} catch (e) {
+					if (!current() || st.submitted) return
+					st.loaded = false
+					st.detail = null
+					st.error = e.message
+				} finally {
+					st.revalidating = false
+					if (current()) draw()
+				}
+				return
 			}
 		} catch (e) {
 			if (!current()) return
@@ -8007,7 +8057,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		if (active && !active.submitted && active.removed.size > 0) {
 			active.loaded = false
 			active.removed.clear()
-			loadState(activeIdx)
+			loadState(activeIdx, { forceFresh: true })
 		}
 		draw()
 	}
@@ -8066,7 +8116,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		} else if (st.error) {
 			bodyNodes = [
 				h('div', { class: 'error', role: 'alert' }, st.error),
-				h('div', {}, h('button', { type: 'button', class: 'btn sm', onclick: () => { st.error = ''; loadState(activeIdx) } }, icon('refresh', 'sm'), 'Try again'))
+				h('div', {}, h('button', { type: 'button', class: 'btn sm', onclick: () => { st.error = ''; loadState(activeIdx, { forceFresh: true }) } }, icon('refresh', 'sm'), 'Try again'))
 			]
 		} else if (st.detail) {
 			const d = st.detail
@@ -8208,12 +8258,21 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 						const statusMeta = FILE_STATUS_CHIP[f.status]
 						const fileComments = commentsByFile.get(f.path) || 0
 						const label = f.previousPath ? `${f.previousPath} -> ${f.path}` : f.path
+						const renderFileBody = () => f.patch
+							? renderDiff(f.patch, 'rv-file-diff')
+							: h('p', { class: 'rv-file-empty muted' }, 'Binary file or diff too large to display here.')
+						let rendered = isOpen
 						const det = h('details', {
 							class: 'rv-file',
 							open: isOpen,
 							ontoggle: (e) => {
-								if (e.target.open) st.filesOpen.add(f.path)
-								else st.filesOpen.delete(f.path)
+								if (e.target.open) {
+									st.filesOpen.add(f.path)
+									if (!rendered) {
+										rendered = true
+										det.append(renderFileBody())
+									}
+								} else st.filesOpen.delete(f.path)
 								if (toggleAllBtn) toggleAllBtn.textContent = files.every((x) => st.filesOpen.has(x.path)) ? 'Collapse all' : 'Expand all'
 							}
 						},
@@ -8224,9 +8283,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 								fileComments ? chip(count(fileComments, 'comment'), 'accent') : null,
 								h('span', { class: 'diffstat' }, h('span', { class: 'add' }, `+${f.additions}`), h('span', { class: 'del' }, `−${f.deletions}`))
 							),
-							f.patch
-								? renderDiff(f.patch, 'rv-file-diff')
-								: h('p', { class: 'rv-file-empty muted' }, 'Binary file or diff too large to display here.')
+							isOpen ? renderFileBody() : null
 						)
 						return det
 					}))
@@ -8245,6 +8302,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 
 		// Footer: verdict selector for active PR + Submit button.
 		const noteParts = [`Round ${st.entry.r.round} recommends ${RECOMMEND_NAMES[st.entry.r.recommend]}`]
+		if (st.revalidating) noteParts.push('Refreshing from GitHub...')
 		if (st.removed.size > 0) noteParts.push(`${count(st.removed.size, 'comment')} will be removed`)
 		const verdictSeg = !st.submitted
 			? h('div', { class: 'seg rv-verdict', role: 'radiogroup', 'aria-label': `Verdict for ${st.entry.name}` },
@@ -8259,7 +8317,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			)
 			: null
 		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
-		const anyNotLoaded = remaining.some((s) => s.loading || !!s.error || !s.loaded)
+		const anyNotLoaded = remaining.some((s) => s.loading || s.revalidating || !!s.error || !s.loaded)
 		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
 		const submitLabel = submitting
 			? 'Submitting...'
@@ -8285,15 +8343,29 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		)
 
 		const prevScroll = resetScroll ? 0 : el.querySelector('.sheet-body')?.scrollTop || 0
+		const activeEl = typeof document.activeElement !== 'undefined' ? document.activeElement : null
+		const restoreTextarea =
+			!resetScroll && activeEl && activeEl.classList?.contains?.('rv-body-input')
+				? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
+				: null
 		fill(el, head, h('div', { class: 'sheet-body' }, ...bodyNodes), foot)
 		const nextBody = el.querySelector('.sheet-body')
 		if (nextBody && prevScroll) nextBody.scrollTop = prevScroll
+		if (restoreTextarea) {
+			const nextInput = el.querySelector('.rv-body-input')
+			if (nextInput) {
+				nextInput.focus()
+				if (typeof nextInput.setSelectionRange === 'function' && typeof restoreTextarea.start === 'number') {
+					nextInput.setSelectionRange(restoreTextarea.start, restoreTextarea.end)
+				}
+			}
+		}
 	}
 
 	draw()
 	showSheet(el)
-	// Submit waits on every remaining PR's read, so a stack reads them all now rather than as each tab opens.
-	for (let idx = 0; idx < states.length; idx++) loadState(idx)
+	// Submit waits on every remaining PR's read, so a stack reads them all in parallel without redundant initial redraws.
+	for (let idx = 0; idx < states.length; idx++) loadState(idx, { initial: true })
 }
 
 /** A review issue's view in place of the stage rail: each round, the PR's files, the thread, Submit (which opens the
@@ -8318,8 +8390,7 @@ function reviewView(data, status) {
 	const reload = async () => {
 		markIssueDirty(i.id)
 		// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
-		await refreshBoard()
-		await drawIssue(i.id, route().tab, { force: true })
+		await Promise.all([refreshBoard(), drawIssue(i.id, route().tab, { force: true })])
 	}
 	const btn = control(h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub'))
 	const check = async () => {
@@ -8347,7 +8418,12 @@ function reviewView(data, status) {
 			res = { ok: false, error: e.message }
 		}
 		setBusy(false)
-		// Part of a stack can have gone in before GitHub refused one, so the card reloads either way.
+		// On success, let the drawer close immediately while the board and issue view refresh in parallel.
+		if (res.ok) {
+			reload().catch(() => {})
+			return res
+		}
+		// Part of a stack can have gone in before GitHub refused one, so reload before updating the open drawer.
 		await reload()
 		return res
 	}
@@ -8360,6 +8436,7 @@ function reviewView(data, status) {
 		type: 'button',
 		class: 'btn primary sm',
 		'aria-label': `Submit review of ${entry.name}`,
+		...reviewPrefetchProps(i.id, entry.r.prUrl, false),
 		onclick: () => openSheet([entry], false)
 	}, 'Submit'))
 	const movedChip = (r) => r?.state === 'pending' && r.headSeen ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
@@ -8378,12 +8455,14 @@ function reviewView(data, status) {
 				return r?.state === 'pending' ? { r, name: `#${s.number}`, title: s.title, number: s.number } : null
 			})
 			.filter(Boolean)
+		if (i.state === 'open' && pendingEntries.length) prefetchReviewIssue(i.id, null, false)
 		// A stack's saved PRs can go in while the thread still reviews the rest.
 		const canSubmit = i.state === 'open'
 		const all = canSubmit && pendingEntries.length > 1
 			? control(h('button', {
 				type: 'button',
 				class: 'btn primary sm',
+				...reviewPrefetchProps(i.id, null, false),
 				onclick: () => openSheet(pendingEntries, true)
 			}, `Submit all ${pendingEntries.length}`))
 			: null
@@ -8421,6 +8500,10 @@ function reviewView(data, status) {
 			})),
 			error
 		)
+	}
+
+	if (i.state === 'open' && rounds[0]?.state === 'pending' && !status?.running) {
+		prefetchReviewIssue(i.id, rounds[0].prUrl || i.prUrl || null, false)
 	}
 
 	return h('section', { class: 'card review-view', 'aria-label': 'Review rounds' },
