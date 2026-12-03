@@ -480,6 +480,12 @@ export function computeMergeReadiness(
 	return { readiness: 'blocked', warning: null, blockedReason: fallback }
 }
 
+/** GitHub's decision wins: one approval is not "approved" while a rule still wants more reviews. */
+function reviewHitApproved(h: CockpitReviewSearchHit): boolean {
+	if (h.reviewDecision === 'APPROVED') return true
+	return !h.reviewDecision && h.humanApprovals.length > 0
+}
+
 function pillStateOf(pr: CockpitPr): StackPrPill['state'] {
 	if (pr.state === 'merged') return 'merged'
 	if (pr.state === 'closed') return 'closed'
@@ -677,7 +683,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				headRef: h.headRef,
 				baseRef: h.baseRef,
 				headOid: h.headOid,
-				state: h.checksState === 'failing' ? 'fix' : h.humanApprovals.length > 0 ? 'approved' : 'review',
+				state: h.checksState === 'failing' ? 'fix' : reviewHitApproved(h) ? 'approved' : 'review',
 				mergeReadiness: 'blocked',
 				checksState: h.checksState,
 				canUpdateBranch: false,

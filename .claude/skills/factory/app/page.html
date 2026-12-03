@@ -5394,7 +5394,7 @@ function renderDirectReviewRow(rev) {
 		}
 	}
 
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const primary = rev.factoryIssueId
 		? rev.factoryReviewState === 'pending'
 			? [showFactoryButton(rev.factoryIssueId), h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')]
@@ -5726,7 +5726,7 @@ function ensureCockpitNowShell() {
 function renderTopTeamPickRow(rev) {
 	const busyKey = `review:${rev.key}`
 	const revBusy = cockpitBusyKeys.has(busyKey)
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	return h('div', { class: 'ck-compact' },
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: rev.title }, rev.title),
@@ -6043,7 +6043,7 @@ function renderReviewQueueRow(rev) {
 		startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
 		startT3BusyKey: `t3:${rev.key}`
 	})
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 
 	const row = h('div', { class: `ck-row ${rowTone}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { class: 'ck-main' },
