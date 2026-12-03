@@ -1415,7 +1415,7 @@
 	}
 	.ck-author { font-size: 11.5px; color: var(--fg-subtle); }
 	.ck-stack {
-		display: inline-flex; align-items: center; height: 20px; padding: 0 4px 0 6px; border-radius: 5px;
+		display: inline-flex; align-items: center; max-width: 100%; height: 20px; padding: 0 4px 0 6px; border-radius: 5px; box-sizing: border-box;
 		border: 1px solid var(--border); background: var(--surface); font: 500 11px/1 var(--mono); color: var(--fg-muted);
 		text-decoration: none; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 	}
@@ -1423,6 +1423,23 @@
 		a.ck-stack:hover { background: var(--hover); border-color: var(--border-strong); }
 	}
 	.ck-stack .sep { opacity: 0.45; margin: 0 2px; }
+	.ck-stack-seg { display: inline-flex; align-items: center; }
+	.ck-stack-wrap { position: relative; isolation: isolate; min-width: 0; max-width: 100%; line-height: 22px; }
+	.ck-stack.multi {
+		display: inline; height: auto; padding: 4px 5px 4px 7px; border: 0; background: none;
+		-webkit-box-decoration-break: clone; box-decoration-break: clone;
+	}
+	.ck-stack-shape { position: absolute; left: 0; top: 0; z-index: -1; overflow: visible; pointer-events: none; }
+	.ck-stack-shape path { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+	.ck-stack.multi > * { vertical-align: middle; }
+	.hover-tip {
+		position: fixed; inset: auto; margin: 0; border: 0; z-index: 1000; pointer-events: none;
+		max-width: 280px; padding: 4px 8px; border-radius: 6px; background: var(--fg); color: var(--bg);
+		font: 500 11.5px/1.35 var(--sans); box-shadow: var(--shadow-md); overflow: visible;
+		opacity: 0; transform: translateY(2px); transition: opacity 120ms var(--ease), transform 120ms var(--ease);
+	}
+	.hover-tip.on { opacity: 1; transform: none; }
+	@media (prefers-reduced-motion: reduce) { .hover-tip { transition: none; transform: none; } }
 	.ck-pr { display: inline-flex; align-items: center; gap: 3.5px; padding: 0 3px; color: var(--fg); text-decoration: none; }
 	.ck-pr:hover { text-decoration: underline; }
 	.ck-pr i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
@@ -1464,15 +1481,15 @@
 		.ck-ext-btn.has-thread:hover { color: var(--accent-text); background: var(--accent-soft); }
 	}
 	.ck-stack-toggle {
-		display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px;
-		border-radius: 5px; border: 1px solid var(--border); background: var(--surface);
+		display: inline-flex; align-items: center; gap: 3px; height: 16px; margin-left: 4px; padding: 0 5px;
+		border: 0; border-radius: 3px; box-shadow: -5px 0 0 -4px var(--border); background: transparent;
 		color: var(--fg-muted); font: 500 11px/1 var(--sans); cursor: pointer;
 		transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
 	}
 	@media (hover: hover) and (pointer: fine) {
-		.ck-stack-toggle:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); }
+		.ck-stack-toggle:hover { background: var(--hover); color: var(--fg); }
 	}
-	.ck-stack-toggle.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+	.ck-stack-toggle.on { background: var(--accent-soft); color: var(--accent-text); }
 	.ck-stack-drawer {
 		grid-column: 1 / -1; margin-top: 10px; border-radius: 8px;
 		border: 1px solid var(--border); background: var(--surface); overflow: hidden;
@@ -1485,6 +1502,7 @@
 	.ck-stack-idx { font: 600 11px/1 var(--mono); color: var(--fg-subtle); }
 	.ck-stack-info { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 	.ck-stack-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+	.ck-stack-line > :not(.ck-stack-title) { flex: none; }
 	.ck-stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
 	.ck-stack-branch { font: 400 11px/1.2 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ck-stack-acts { display: flex; align-items: center; gap: 5px; flex: none; }
@@ -2153,16 +2171,29 @@ function cockpitRoute(rawHash) {
 }
 
 function stackPillState(pr) {
-	if (!pr) return { cls: 'p-review', tip: 'PR' }
-	if (pr.state === 'merged') return { cls: 'p-merged', tip: `#${pr.number}: merged` }
-	if (pr.state === 'closed') return { cls: 'p-closed', tip: `#${pr.number}: closed` }
-	if (pr.state === 'draft') return { cls: 'p-draft', tip: `#${pr.number}: draft` }
-	if (pr.state === 'fix') return { cls: 'p-fix', tip: `#${pr.number}: needs attention` }
-	if (pr.mergeReadiness === 'ready') return { cls: 'p-ok', tip: `#${pr.number}: ready to merge` }
-	if (pr.mergeReadiness === 'partial-approval') return { cls: 'p-review', tip: `#${pr.number}: partially approved, more reviews required` }
-	if (pr.mergeReadiness === 'needs-update') return { cls: 'p-fix', tip: `#${pr.number}: approved, update branch to merge` }
-	if (pr.state === 'approved') return { cls: 'p-ok', tip: `#${pr.number}: approved` }
-	return { cls: 'p-review', tip: `#${pr.number}: in review` }
+	if (!pr) return { cls: 'p-review', tip: 'Open on GitHub' }
+	const [cls, status] =
+		pr.state === 'merged' ? ['p-merged', 'merged']
+		: pr.state === 'closed' ? ['p-closed', 'closed']
+		: pr.state === 'draft' ? ['p-draft', 'draft']
+		: pr.state === 'fix' ? ['p-fix', 'needs attention']
+		: pr.mergeReadiness === 'ready' ? ['p-ok', 'ready to merge']
+		: pr.mergeReadiness === 'partial-approval' ? ['p-review', 'partially approved, more reviews required']
+		: pr.mergeReadiness === 'needs-update' ? ['p-fix', 'approved, update branch to merge']
+		: pr.state === 'approved' ? ['p-ok', 'approved']
+		: ['p-review', 'in review']
+	return { cls, tip: `Open #${pr.number} on GitHub · ${status}` }
+}
+
+// Total size of every PR in a stack; null when no PR has a size yet (snapshots saved before sizes).
+function sumPrSizes(prs) {
+	const sized = (prs || []).filter((p) => p.size)
+	if (!sized.length) return null
+	return sized.reduce((acc, p) => ({
+		additions: acc.additions + p.size.additions,
+		deletions: acc.deletions + p.size.deletions,
+		changedFiles: acc.changedFiles + p.size.changedFiles
+	}), { additions: 0, deletions: 0, changedFiles: 0 })
 }
 
 function cockpitRowLinks(item) {
@@ -4044,22 +4075,107 @@ function renderWokeChip(woke) {
 	)
 }
 
-function renderPrStack(prs) {
+function renderPrStack(prs, stackKey) {
 	if (!prs || !prs.length) return null
 	if (prs.length === 1) {
 		const p = prs[0]
 		const st = stackPillState(p)
-		return h('a', { class: `ck-stack`, href: p.url, target: '_blank', rel: 'noopener noreferrer', title: st.tip },
+		return h('a', { class: `ck-stack`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip },
 			h('span', { class: `ck-pr ${st.cls}` }, h('i'), `${repoShort(p.repo)}#${p.number}`)
 		)
 	}
-	return h('span', { class: 'ck-stack', title: 'Stacked PRs (bottom-up merge order)' },
-		...prs.flatMap((p, idx) => {
-			const st = stackPillState(p)
-			const el = h('a', { class: `ck-pr ${st.cls}`, href: p.url, target: '_blank', rel: 'noopener noreferrer', title: st.tip }, h('i'), `#${p.number}`)
-			return idx ? [h('span', { class: 'sep' }, '›'), el] : [el]
-		})
+	const wrap = h('span', { class: 'ck-stack-wrap' },
+		h('span', { class: 'ck-stack multi', 'data-tip': 'Stacked PRs (bottom-up merge order)' },
+			...prs.map((p, idx) => {
+				const st = stackPillState(p)
+				const el = h('a', { class: `ck-pr ${st.cls}`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip }, h('i'), `#${p.number}`)
+				return idx ? h('span', { class: 'ck-stack-seg' }, h('span', { class: 'sep' }, '›'), el) : el
+			}),
+			stackKey ? renderStackToggle(stackKey, prs.length) : null
+		)
 	)
+	stackShapeObserver?.observe(wrap)
+	return wrap
+}
+
+// A multi-PR stack is an inline span, so a wrapped stack ends each line at its last PR. One SVG outline
+// drawn from the span's line boxes joins those lines into a single stepped pill with no gap between them.
+const stackShapeObserver = typeof ResizeObserver === 'function'
+	? new ResizeObserver((entries) => {
+		for (const { target } of entries) {
+			if (target.isConnected) drawStackShape(target)
+			else stackShapeObserver.unobserve(target)
+		}
+	})
+	: null
+
+function drawStackShape(wrap) {
+	const box = wrap.getBoundingClientRect()
+	const scale = box.width / (wrap.offsetWidth || box.width || 1) || 1
+	const lines = []
+	for (const r of wrap.firstElementChild.getClientRects()) {
+		if (!r.width) continue
+		const line = { left: (r.left - box.left) / scale, right: (r.right - box.left) / scale, top: (r.top - box.top) / scale, bottom: (r.bottom - box.top) / scale }
+		const same = lines.find((l) => Math.abs(l.top - line.top) < 2)
+		if (same) {
+			same.left = Math.min(same.left, line.left)
+			same.right = Math.max(same.right, line.right)
+		} else {
+			lines.push(line)
+		}
+	}
+	let svg = wrap.querySelector(':scope > .ck-stack-shape')
+	if (!lines.length) return svg?.remove()
+	if (!svg) {
+		svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+		svg.setAttribute('class', 'ck-stack-shape')
+		svg.setAttribute('aria-hidden', 'true')
+		svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'))
+		wrap.prepend(svg)
+	}
+	svg.setAttribute('width', String(wrap.offsetWidth))
+	svg.setAttribute('height', String(wrap.offsetHeight))
+	svg.firstChild.setAttribute('d', stackShapePath(lines, 5))
+}
+
+// Outline of stacked line boxes sharing a left edge: across the top, down the right edge stepping at
+// the midpoint between lines, back along the bottom. Coordinates sit on half pixels for a crisp 1px stroke.
+function stackShapePath(lines, radius) {
+	lines = [...lines].sort((a, b) => a.top - b.top)
+	const inner = (v) => Math.round(v) + 0.5
+	const outer = (v) => Math.round(v) - 0.5
+	const left = inner(Math.min(...lines.map((l) => l.left)))
+	const pts = [[left, inner(lines[0].top)], [outer(lines[0].right), inner(lines[0].top)]]
+	for (let i = 0; i < lines.length - 1; i++) {
+		const y = inner((lines[i].bottom + lines[i + 1].top) / 2)
+		pts.push([outer(lines[i].right), y], [outer(lines[i + 1].right), y])
+	}
+	const last = lines[lines.length - 1]
+	pts.push([outer(last.right), outer(last.bottom)], [left, outer(last.bottom)])
+	const poly = []
+	for (const p of pts) {
+		const prev = poly[poly.length - 1]
+		if (prev && prev[0] === p[0] && prev[1] === p[1]) continue
+		const before = poly[poly.length - 2]
+		if (before && prev && ((before[0] === prev[0] && prev[0] === p[0]) || (before[1] === prev[1] && prev[1] === p[1]))) poly.pop()
+		poly.push(p)
+	}
+	const n = poly.length
+	let d = ''
+	for (let i = 0; i < n; i++) {
+		const [px, py] = poly[i]
+		const [ax, ay] = poly[(i + n - 1) % n]
+		const [bx, by] = poly[(i + 1) % n]
+		const la = Math.hypot(ax - px, ay - py)
+		const lb = Math.hypot(bx - px, by - py)
+		const r = Math.min(radius, la / 2, lb / 2)
+		const x1 = px + ((ax - px) / la) * r
+		const y1 = py + ((ay - py) / la) * r
+		const x2 = px + ((bx - px) / lb) * r
+		const y2 = py + ((by - py) / lb) * r
+		d += `${i ? 'L' : 'M'}${x1} ${y1}Q${px} ${py} ${x2} ${y2}`
+	}
+	return `${d}Z`
 }
 
 function renderStackToggle(stackKey, count) {
@@ -4069,7 +4185,7 @@ function renderStackToggle(stackKey, count) {
 		type: 'button',
 		class: `ck-stack-toggle${open ? ' on' : ''}`,
 		'aria-expanded': open ? 'true' : 'false',
-		title: open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
+		'data-tip': open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
 		onclick: (e) => {
 			e.stopPropagation()
 			if (open) cockpitState.expandedStacks.delete(stackKey)
@@ -4091,6 +4207,15 @@ function stackLayerStatus(p) {
 	if (p.state === 'draft') return { text: 'Draft', tone: '' }
 	if (p.mergeReadiness === 'partial-approval') return { text: '1+ appr · needs more', tone: '' }
 	return { text: 'In review', tone: '' }
+}
+
+function renderPrDiff(size) {
+	if (!size) return null
+	return h('span', { class: 'ck-diff' },
+		h('span', { class: 'a' }, `+${size.additions}`),
+		h('span', { class: 'd' }, `-${size.deletions}`),
+		h('span', {}, `${size.changedFiles}f`)
+	)
 }
 
 function renderStackLayers(item, { reviewMode = false } = {}) {
@@ -4135,9 +4260,10 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${prs.length}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
-						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', title: pill.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${p.number}`),
+						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${p.number}`),
 						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
-						chip(st.text, st.tone)
+						chip(st.text, st.tone),
+						renderPrDiff(p.size)
 					),
 					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null
 				),
@@ -4334,8 +4460,8 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 			h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, item.title),
 			h('div', { class: 'ck-meta' },
 				item.linear ? h('a', { class: 'chip mono', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, item.linear.identifier) : null,
-				renderPrStack(item.prs),
-				renderStackToggle(stackKey, item.prs?.length || 0),
+				renderPrStack(item.prs, stackKey),
+				renderPrDiff(sumPrSizes(item.prs)),
 				baseMergedPr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 				showBadge ? chip(badgeLabel, badge.tone) : null,
 				hasChangesReq ? chip('Changes requested', 'bad') : null,
@@ -4384,6 +4510,7 @@ function renderCompactWorkItemRow(item) {
 			h('div', { class: 'ck-meta' },
 				item.linear ? h('a', { class: 'chip mono', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, item.linear.identifier) : null,
 				renderPrStack(item.prs),
+				renderPrDiff(sumPrSizes(item.prs)),
 				isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null,
 				h('span', { class: 'subtle', style: 'font-size:11.5px' }, ago(item.updatedAt))
 			)
@@ -4439,10 +4566,9 @@ function renderDirectReviewRow(rev) {
 						? h('a', { class: 'chip mono', href: rev.linearUrl, target: '_blank', rel: 'noopener noreferrer' }, rev.linearId)
 						: chip(rev.linearId))
 					: null,
-				renderPrStack(rev.prs),
-				renderStackToggle(stackKey, rev.prs?.length || 0),
+				renderPrStack(rev.prs, stackKey),
 				h('span', { class: 'ck-author' }, `@${rev.author}`),
-				h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`), h('span', {}, `${rev.changedFiles}f`)),
+				renderPrDiff(rev),
 				rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null,
 				renderWokeChip(rev.wokeFromSnooze)
 			)
@@ -4809,10 +4935,9 @@ function renderReviewQueueRow(rev) {
 						? h('a', { class: 'chip mono', href: rev.linearUrl, target: '_blank', rel: 'noopener noreferrer' }, rev.linearId)
 						: chip(rev.linearId))
 					: null,
-				renderPrStack(rev.prs),
-				renderStackToggle(stackKey, rev.prs?.length || 0),
+				renderPrStack(rev.prs, stackKey),
 				h('span', { class: 'ck-author' }, `@${rev.author}`),
-				h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`), h('span', {}, `${rev.changedFiles}f`)),
+				renderPrDiff(rev),
 				size < 100 ? chip('Quick', 'ok') : null,
 				rev.snooze ? chip(`Snoozed · ${rev.snooze.presetLabel}`, 'accent') : null,
 				rev.skipped ? chip('Skipped') : null,
@@ -9874,6 +9999,76 @@ const onTimeTip = (e) => {
 }
 document.addEventListener('mouseover', onTimeTip, { passive: true })
 document.addEventListener('focusin', onTimeTip, { passive: true })
+
+// Hover tooltip for [data-tip], icon-only buttons and external GitHub / Linear links. A native title moves into
+// data-tip on first hover so the browser's own tooltip never shows on top. It opens as a popover so it
+// also shows above modal sheets, waits 350ms on a first hover, and opens at once while a tip was just up.
+const HOVER_TIP_SELECTOR = '[data-tip], .btn.icon-only, a[href*="//github.com/"], a[href*="//linear.app/"]'
+let hoverTipEl = null
+let hoverTipFor = null
+let hoverTipTimer = 0
+let hoverTipClosedAt = 0
+function hoverTipText(el) {
+	if (el.dataset.tip) return el.dataset.tip
+	if (el.title) {
+		el.dataset.tip = el.title
+		el.removeAttribute('title')
+		return el.dataset.tip
+	}
+	if (el.classList.contains('icon-only')) return el.getAttribute('aria-label') || ''
+	const label = el.textContent.trim()
+	if (/\/\/github\.com\//.test(el.href || '')) return label ? `Open ${label} on GitHub` : 'Open on GitHub'
+	if (/\/\/linear\.app\//.test(el.href || '')) return label ? `Open ${label} in Linear` : 'Open in Linear'
+	return ''
+}
+function placeHoverTip(target) {
+	const r = target.getBoundingClientRect()
+	const t = hoverTipEl.getBoundingClientRect()
+	const left = Math.max(8, Math.min(window.innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2))
+	const top = r.top - t.height - 6 >= 8 ? r.top - t.height - 6 : r.bottom + 6
+	hoverTipEl.style.left = `${left}px`
+	hoverTipEl.style.top = `${top}px`
+}
+function showHoverTip(target) {
+	const text = hoverTipText(target)
+	if (!text) return
+	if (!hoverTipEl) {
+		hoverTipEl = h('div', { class: 'hover-tip', role: 'tooltip', popover: 'manual' })
+		document.body.append(hoverTipEl)
+	}
+	hoverTipEl.textContent = text
+	hoverTipFor = target
+	if (hoverTipEl.showPopover) {
+		if (hoverTipEl.matches(':popover-open')) hoverTipEl.hidePopover()
+		hoverTipEl.showPopover()
+	}
+	placeHoverTip(target)
+	hoverTipEl.classList.add('on')
+}
+function hideHoverTip() {
+	clearTimeout(hoverTipTimer)
+	if (!hoverTipFor) return
+	hoverTipFor = null
+	hoverTipClosedAt = Date.now()
+	hoverTipEl.classList.remove('on')
+	if (hoverTipEl.hidePopover && hoverTipEl.matches(':popover-open')) hoverTipEl.hidePopover()
+}
+function onHoverTipEnter(e) {
+	const target = e.target?.closest?.(HOVER_TIP_SELECTOR)
+	if (target === hoverTipFor) return
+	const warm = !!hoverTipFor || Date.now() - hoverTipClosedAt < 400
+	hideHoverTip()
+	if (!target) return
+	if (warm) showHoverTip(target)
+	else hoverTipTimer = setTimeout(() => { if (target.isConnected) showHoverTip(target) }, 350)
+}
+document.addEventListener('mouseover', onHoverTipEnter, { passive: true })
+document.addEventListener('focusin', (e) => { if (e.target?.matches?.(':focus-visible')) onHoverTipEnter(e) }, { passive: true })
+document.addEventListener('focusout', hideHoverTip, { passive: true })
+document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hideHoverTip() }, { passive: true })
+document.addEventListener('pointerdown', hideHoverTip, { passive: true })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHoverTip() })
+window.addEventListener('scroll', hideHoverTip, { passive: true, capture: true })
 
 // Hydrate Board, Settings, and Intake from sessionStorage so F5 reloads and iframe remounts paint on frame 1.
 function hydrateSessionCaches() {

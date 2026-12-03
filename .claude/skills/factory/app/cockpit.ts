@@ -10,6 +10,7 @@ import {
 	type GitHubCockpitSnapshot,
 	type LinearCockpitSnapshot,
 	type MergeMethod,
+	type PrSize,
 	type MergeReadiness
 } from './cockpit-sources.ts'
 import { buildStackGraph } from './review-intake.ts'
@@ -87,6 +88,8 @@ export type StackPrPill = {
 	threadLink: string | null
 	threadIsLocal: boolean
 	threadRunning: boolean
+	/** null when the snapshot predates PR sizes. */
+	size: PrSize | null
 }
 
 export type SnoozePreset = '2h' | 'tomorrow' | 'next-week' | 'until-activity'
@@ -497,7 +500,8 @@ function toPrPill(
 		threadId: thread?.threadId ?? null,
 		threadLink: thread?.link ?? null,
 		threadIsLocal: thread?.isLocal ?? false,
-		threadRunning: thread?.running ?? false
+		threadRunning: thread?.running ?? false,
+		size: pr.size ?? null
 	}
 }
 
@@ -655,7 +659,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				threadId: null,
 				threadLink: null,
 				threadIsLocal: false,
-				threadRunning: false
+				threadRunning: false,
+				size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles }
 			}))
 
 			out.push({

@@ -147,6 +147,10 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(appStack.factoryIssueId).toBe('iss_rev_2')
 		expect(appStack.factoryReviewState).toBe('running')
 		expect(appStack.additions).toBe(130)
+		expect(appStack.prs.map((p) => p.size)).toEqual([
+			{ additions: 40, deletions: 10, changedFiles: 3 },
+			{ additions: 90, deletions: 20, changedFiles: 3 }
+		])
 
 		const apiDirect = queue.find((r) => r.repo === 'acme/api' && r.prs[0]!.number === 301)!
 		expect(apiDirect.origin).toBe('direct')
