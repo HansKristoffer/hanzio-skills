@@ -29,6 +29,7 @@ import {
 	computeMergeReadiness,
 	evaluateSnoozeWakes,
 	joinWorkItems,
+	NOTE_MAX,
 	prAliasOf,
 	resolveSnoozePreset,
 	resolveStandupWindow,
@@ -38,10 +39,12 @@ import {
 	type SnoozePreset,
 	type SnoozeState,
 	type StandupResponse,
+	type StoredNoteRecord,
 	type StoredSnoozeRecord,
 	type WakeSnapshot,
 	type WorkBucket,
-	type WorkItemDigest
+	type WorkItemDigest,
+	type WorkItemNote
 } from './cockpit.ts'
 import { MAX_EVENT, randomId, type IssueRow } from './db.ts'
 import { gh, login } from './gh.ts'
@@ -571,6 +574,114 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		})()
 		emitCockpit()
 		return { ok: true }
+	}
+
+	function loadNotes(): StoredNoteRecord[] {
+		const rows = db.query('select alias_key, group_id, body, updated_at, updated_by from cockpit_notes').all() as {
+			alias_key: string
+			group_id: string
+			body: string
+			updated_at: number
+			updated_by: 'you' | 'thread'
+		}[]
+		return rows.map((r) => ({ aliasKey: r.alias_key, groupId: r.group_id, body: r.body, updatedAt: r.updated_at, updatedBy: r.updated_by }))
+	}
+
+	const insertNoteStmt = db.query(
+		'insert or ignore into cockpit_notes (alias_key, group_id, body, updated_at, updated_by) values ($aliasKey, $groupId, $body, $updatedAt, $updatedBy)'
+	)
+
+	/** The newest note stored under any of the aliases, with the row it came from. */
+	function newestNote(aliases: string[], notes = loadNotes()): StoredNoteRecord | null {
+		const wanted = new Set(aliases)
+		let newest: StoredNoteRecord | null = null
+		for (const n of notes) {
+			if (wanted.has(n.aliasKey) && (!newest || n.updatedAt > newest.updatedAt)) newest = n
+		}
+		return newest
+	}
+
+	/** Replaces the note of a piece of work. An empty body removes it. The new note keeps the aliases the old one had,
+	 * so it still matches after the work loses a thread or gains a PR. */
+	function saveNote(given: string[], rawBody: unknown, by: WorkItemNote['updatedBy']) {
+		const aliases = [...new Set(given.map((a) => a.trim()).filter((a) => a.length > 0 && a.length <= 300))].slice(0, 80)
+		if (!aliases.length) fail(400, 'aliases must contain non-empty strings')
+		if (rawBody !== undefined && rawBody !== null && typeof rawBody !== 'string') fail(400, 'body must be a string')
+		const body = typeof rawBody === 'string' ? rawBody.replace(/\r\n?/g, '\n').trim() : ''
+		if (body.length > NOTE_MAX) fail(400, `a note holds at most ${NOTE_MAX} characters; this one has ${body.length}`)
+
+		const notes = loadNotes()
+		const previous = newestNote(aliases, notes)
+		const wanted = new Set(aliases)
+		const oldGroups = new Set(notes.filter((n) => wanted.has(n.aliasKey)).map((n) => n.groupId))
+		const kept = notes.filter((n) => oldGroups.has(n.groupId)).map((n) => n.aliasKey)
+		const now = Date.now()
+		const groupId = randomId('note')
+		db.transaction(() => {
+			for (const og of oldGroups) db.query('delete from cockpit_notes where group_id = $groupId').run({ groupId: og })
+			if (!body) return
+			for (const aliasKey of new Set([...aliases, ...kept])) {
+				insertNoteStmt.run({ aliasKey, groupId, body, updatedAt: now, updatedBy: by })
+			}
+		})()
+		emitCockpit()
+		const note: WorkItemNote | null = body ? { body, updatedAt: now, updatedBy: by } : null
+		return { ok: true, note, replaced: previous && previous.body !== body ? previous.body : null }
+	}
+
+	/** The aliases a factory issue is known by without joining the Cockpit: itself, its PR, and a Linear issue it came from. */
+	function factoryIssueAliases(issueId: string): string[] {
+		const out = [`factory:${issueId}`]
+		const issue = deps.getIssue(issueId)
+		const pr = issue?.pr_url?.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i)
+		if (pr) out.push(prAliasOf(pr[1]!, Number(pr[2])))
+		const linear = issue?.source?.match(/linear\.app\/[^/]+\/issue\/([a-z][a-z0-9_]*-\d+)/i)
+		if (linear) out.push(`linear:${linear[1]!.toUpperCase()}`)
+		return out
+	}
+
+	function everyWorkItem(data: CockpitResponse) {
+		return [...data.buckets.react, ...data.buckets.wrapup, ...data.buckets.motion, ...data.buckets.waiting, ...data.buckets.pickup, ...data.snoozed]
+	}
+
+	function noteForFactoryIssue(issueId: string): WorkItemNote | null {
+		const n = newestNote(factoryIssueAliases(issueId))
+		return n ? { body: n.body, updatedAt: n.updatedAt, updatedBy: n.updatedBy } : null
+	}
+
+	/** Writes the note of the piece of work a factory issue belongs to, as the Cockpit joins it now. */
+	function setNoteForFactoryIssue(issueId: string, rawBody: unknown, by: WorkItemNote['updatedBy']) {
+		const own = factoryIssueAliases(issueId)
+		const data = view(null)
+		const joined =
+			everyWorkItem(data).find((w) => w.aliases.some((a) => own.includes(a))) ??
+			data.reviewQueue.find((r) => r.aliases.some((a) => own.includes(a)))
+		return saveNote([...own, ...(joined?.aliases ?? [])], rawBody, by)
+	}
+
+	function setNote(b: Record<string, unknown>) {
+		if (!Array.isArray(b.aliases)) fail(400, 'aliases must be a non-empty array, or give issue')
+		return saveNote(b.aliases.filter((a): a is string => typeof a === 'string'), b.body, 'you')
+	}
+
+	/** After a sync, files each note under the aliases its piece of work has gained (a PR, a Linear issue, a new thread). */
+	function extendNoteAliases() {
+		const notes = loadNotes()
+		if (!notes.length) return
+		const known = new Set(notes.map((n) => n.aliasKey))
+		const items = everyWorkItem(view(null))
+		db.transaction(() => {
+			for (const item of items) {
+				const missing = item.aliases.filter((a) => !known.has(a))
+				if (!item.note || !missing.length) continue
+				const from = newestNote(item.aliases, notes)
+				if (!from) continue
+				for (const aliasKey of missing) {
+					insertNoteStmt.run({ aliasKey, groupId: from.groupId, body: from.body, updatedAt: from.updatedAt, updatedBy: from.updatedBy })
+					known.add(aliasKey)
+				}
+			}
+		})()
 	}
 
 	function trackedRepoSet(): Set<string> {
@@ -1273,6 +1384,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			windowMode,
 			tz,
 			aiHeadline,
+			notes: loadNotes(),
 			now
 		})
 	}
@@ -1293,6 +1405,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			snoozes: loadSnoozes(),
 			previousPrs,
 			digests: loadDigests(),
+			notes: loadNotes(),
 			agentgate: cache.agentgate,
 			digestEnabled: config.digest.enabled,
 			cold: isCold(),
@@ -1408,6 +1521,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 
 		lastRefreshAt = Date.now()
 		latchSnoozeWakes(lastRefreshAt, false)
+		extendNoteAliases()
 		emitCockpit()
 	}
 
@@ -1462,6 +1576,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		inboxAck,
 		snooze,
 		unsnooze,
+		setNote,
+		noteForFactoryIssue,
+		setNoteForFactoryIssue,
 		prMerge,
 		prUpdateBranch,
 		threadStart,

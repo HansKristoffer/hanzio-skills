@@ -1485,6 +1485,7 @@ export function startServer(options: ServerOptions) {
 			preview: previewOf(issue),
 			overview: overviewOf(issue),
 			warnings: warningsOf(issue, settings),
+			note: cockpit.noteForFactoryIssue(issue.id),
 			pr,
 			gate: gateOf(issue, { pr, items, settings, runs, decisions, findings, round, risk }),
 			waiting: waitingOf(issue, pr, settings),
@@ -2549,6 +2550,20 @@ export function startServer(options: ServerOptions) {
 			agentgateFetcher: options.agentgateFetcher
 		}
 	})
+
+	/** Writes the note of an issue's piece of work and keeps the change on the issue's timeline, where a replaced
+	 * note can still be read. A thread's write is a sign of life; the user's is not. */
+	function setIssueNote(issue: IssueRow, text: unknown, by: 'you' | 'thread') {
+		const out = cockpit.setNoteForFactoryIssue(issue.id, text, by)
+		if (!out.note && out.replaced === null) return out
+		const line = out.note ? `Note${by === 'thread' ? ' by the thread' : ''}: ${out.note.body}` : `Note removed${by === 'thread' ? ' by the thread' : ''}`
+		if (by === 'thread' && issue.state === 'open') addEvent(issue.id, 'note', line)
+		else {
+			serviceEvent(issue.id, 'note', line)
+			emit(issue.id, { kind: 'note', summary: line })
+		}
+		return out
+	}
 
 	async function settingsView() {
 		const entries = await Promise.all(
@@ -5338,6 +5353,7 @@ export function startServer(options: ServerOptions) {
 			})
 		},
 		drop: (given, reason) => dropIssue(resolveIssue(given), { reason }),
+		setNote: (given, text) => setIssueNote(getIssue(resolveIssue(given))!, text, 'you'),
 		preview: async (given, action) => {
 			const id = resolveIssue(given)
 			if (action === 'status') return { ...previewState(id), ...(previewOf(getIssue(id)!)?.state === 'up' && (await probePreview(id))) }
@@ -5567,7 +5583,7 @@ export function startServer(options: ServerOptions) {
 			const input = await body()
 			if (parts[2] === 'start') return issueStart(req, input)
 			// A closed issue still answers `status`, and still hears that its dev environment was stopped.
-			const anyState = parts[2] === 'status' || (parts[2] === 'preview' && input.state === 'down')
+			const anyState = parts[2] === 'status' || parts[2] === 'note' || (parts[2] === 'preview' && input.state === 'down')
 			const issue = anyState
 				? (getIssue(thread(req)) ?? fail(404, `no factory issue for thread ${thread(req)}; run factory start first`))
 				: parts[2] === 'evidence'
@@ -5576,6 +5592,10 @@ export function startServer(options: ServerOptions) {
 			switch (parts[2]) {
 				case 'status':
 					return issueStatus(issue, { compact: input.full !== true })
+				case 'note':
+					// Without `text` it reads the note; an empty `text` removes it.
+					if (input.text === undefined) return { note: cockpit.noteForFactoryIssue(issue.id) }
+					return setIssueNote(issue, input.text, 'thread')
 				case 'evidence':
 					return issueEvidence(issue, input)
 				case 'preview':
@@ -5759,6 +5779,11 @@ export function startServer(options: ServerOptions) {
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/unsnooze') {
 			return cockpit.unsnooze(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/note') {
+			const b = await body()
+			if (typeof b.issue !== 'string' || !b.issue.trim()) return cockpit.setNote(b)
+			return setIssueNote(getIssue(b.issue.trim()) ?? fail(404, `no issue ${b.issue.trim()}`), b.body, 'you')
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/pr/merge') {
 			return cockpit.prMerge(await body())

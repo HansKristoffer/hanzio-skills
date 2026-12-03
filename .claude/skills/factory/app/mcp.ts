@@ -49,6 +49,7 @@ export type FactoryApi = {
 	decision: (id: string) => unknown
 	answered: (limit: number) => Json[]
 	drop: (issue: string, reason: unknown) => Promise<unknown>
+	setNote: (issue: string, text: string) => unknown
 	preview: (issue: string, action: 'start' | 'stop' | 'status') => Promise<unknown>
 	deliver: (issue: string) => Promise<unknown>
 	message: (issue: string, text: string) => Promise<unknown>
@@ -339,6 +340,18 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			inputSchema: { type: 'object', properties: { issue: ISSUE, reason: str('Why, shown on the page and to the thread.') }, required: ['issue'] },
 			destructive: true,
 			run: (args) => api.drop(args.issue as string, args.reason)
+		},
+		{
+			name: 'set_note',
+			title: 'Set note',
+			description:
+				"Writes the user's note on an issue: one short line of what to remember about this piece of work, such as who to ask and about what. It shows in full on the issue's rows in the Cockpit and the Standup, and the issue's thread reads it. It replaces the note that is there (get_issue shows it as note), so keep what still holds. Without text it removes the note.",
+			inputSchema: {
+				type: 'object',
+				properties: { issue: ISSUE, text: str('The whole note, at most 280 characters. Leave it out to remove the note.') },
+				required: ['issue']
+			},
+			run: (args) => api.setNote(args.issue as string, (args.text as string | undefined) ?? '')
 		},
 		{
 			name: 'message_thread',

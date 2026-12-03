@@ -68,6 +68,10 @@ The review on GitHub (gh runs here, as this thread's login):
       --until: the service wakes this thread then to check again, unless it has reported since.
   wait --on limit --until <ISO time> [--note <text>]
       A stage stopped by its provider's usage limit: the service wakes this thread once the limit resets.
+  note                           print the note on this issue's piece of work, which the user reads in the Cockpit
+  note <text | -> | note --clear
+      Replace the note (at most 280 characters, shown in full on the Cockpit and Standup rows), or remove it.
+      Prints the note it replaced.
 
 What the reviewer looks at (git, ffmpeg and buncargo run here, in this checkout):
   overview brief
@@ -112,7 +116,7 @@ Anywhere:
   serve                          run the server in the foreground
   service install|uninstall      keep the server up across reboots`
 
-const ISSUE_COMMANDS = new Set(['start', 'status', 'run', 'update', 'ask', 'answer', 'close', 'finding', 'pr', 'gate', 'risk', 'wait', 'evidence', 'preview', 'overview', 'review'])
+const ISSUE_COMMANDS = new Set(['start', 'status', 'run', 'update', 'ask', 'answer', 'close', 'finding', 'pr', 'gate', 'risk', 'wait', 'note', 'evidence', 'preview', 'overview', 'review'])
 
 class UsageError extends Error {}
 
@@ -523,6 +527,13 @@ async function main(argv: string[]) {
 			const { values } = args(rest, { on: { type: 'string' }, note: { type: 'string' }, until: { type: 'string' }, clear: { type: 'boolean' } })
 			await ensureServer()
 			return print(await call('POST', '/api/issue/wait', values))
+		}
+		case 'note': {
+			const { values, positionals } = args(rest, { clear: { type: 'boolean' } })
+			const text = await textOf(positionals)
+			if (values.clear && text) throw new UsageError('note: give the text or --clear, not both')
+			await ensureServer()
+			return print(await call('POST', '/api/issue/note', values.clear ? { text: '' } : text ? { text } : {}))
 		}
 		case 'finding': {
 			const { values, positionals } = args(rest, { fixed: { type: 'string' }, declined: { type: 'boolean' }, filed: { type: 'string' } })

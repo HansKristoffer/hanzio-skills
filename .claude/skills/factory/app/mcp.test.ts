@@ -147,6 +147,16 @@ describe('the tools', () => {
 		expect((await tool('set_settings', { scope: 'global', settings: { reviewRounds: 'many' } })).error).toBeDefined()
 	})
 
+	test('set_note writes the note get_issue shows, and without text removes it', async () => {
+		await start('t1')
+		expect((await tool('get_issue', { issue: 't1' })).note).toBeNull()
+		expect((await tool('set_note', { issue: 't1', text: 'Ask Ben which accounts time out.' })).note).toMatchObject({ body: 'Ask Ben which accounts time out.', updatedBy: 'you' })
+		expect((await tool('get_issue', { issue: 't1' })).note.body).toBe('Ask Ben which accounts time out.')
+		expect((await tool('set_note', { issue: 't1', text: 'x'.repeat(281) })).error).toContain('at most 280 characters')
+		expect((await tool('set_note', { issue: 't1' })).note).toBeNull()
+		expect((await tool('get_issue', { issue: 't1' })).note).toBeNull()
+	})
+
 	test('drop_issue closes the issue', async () => {
 		await start('t1')
 		await tool('drop_issue', { issue: 't1', reason: 'not ours' })
