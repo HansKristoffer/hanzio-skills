@@ -164,6 +164,29 @@ describe('the Cockpit reads GitHub', () => {
 		expect(second.openPrs.map((p) => p.number)).toEqual([101])
 	})
 
+	test('finds review requests to the viewer\'s teams with no team configured', async () => {
+		const reviewNode = (number: number, reviewers: Record<string, string>[]) =>
+			prNode(number, { author: { login: 'person-1' }, reviewRequests: { nodes: reviewers.map((r) => ({ asCodeOwner: false, requestedReviewer: r })) } })
+		const reviews = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, nodes } } } })
+		const direct = reviewNode(201, [{ login: 'person-0' }])
+		replies({
+			'cockpit-open': openReply([]),
+			'cockpit-reviews-direct': reviews([direct]),
+			// The broad search also returns the direct request; it stays direct.
+			'cockpit-reviews-any': reviews([direct, reviewNode(202, [{ slug: 'Platform' }]), reviewNode(203, [])])
+		})
+
+		const snap = await sync({ reviewTeamConfigs: [] })
+
+		expect(snap.error).toBeNull()
+		expect(snap.reviewHits.map((h) => [h.number, h.via])).toEqual([
+			[201, 'direct'],
+			[202, 'team:platform'],
+			[203, 'team:your-team']
+		])
+		expect(queries().filter((q) => q.includes('reviewRequests(')).length).toBe(2)
+	})
+
 	test('without the list of open pull requests the sync failed', async () => {
 		replies({ 'cockpit-open': { code: 1, err: 'gh: HTTP 401: Bad credentials' } })
 
