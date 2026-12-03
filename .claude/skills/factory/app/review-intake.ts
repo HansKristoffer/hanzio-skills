@@ -89,7 +89,7 @@ type StackNode = { number: number; createdAt: number; baseRef?: string; headRef?
 const oldestFirst = <T extends StackNode>(items: T[]) => items.slice().sort((a, b) => a.createdAt - b.createdAt || a.number - b.number)
 
 /** Shared parent/child graph over open PRs (`child.baseRef === parent.headRef`), with cycles broken deterministically at the oldest PR. */
-function buildStackGraph<T extends StackNode>(items: T[]) {
+export function buildStackGraph<T extends StackNode>(items: T[]) {
 	const sorted = oldestFirst(items)
 	const byHead = new Map<string, T>()
 	for (const item of sorted) {
@@ -197,13 +197,15 @@ export type StartInput = {
 	open: Set<string>
 	/** `lastRequestAt`: the newest review request event, in ms, filled by the caller. */
 	skips: { pr: number; at: number; lastRequestAt: number | null }[]
+	/** PR numbers currently snoozed in Cockpit (never auto-started while snoozed). */
+	snoozed?: Set<number>
 }
 
 /** The items to auto-start now, in start order. `off` gives []; `direct` only direct; `all` direct then team;
  * oldest first within each; stacked PRs always start bottom-up (and a directly-requested child promotes its
  * eligible ancestors under `all` so the base layer starts first); at most cap - busy; a skip holds unless
  * lastRequestAt > at. */
-export function pickToStart({ items, intake, busy, open, skips }: StartInput): ReviewItem[] {
+export function pickToStart({ items, intake, busy, open, skips, snoozed }: StartInput): ReviewItem[] {
 	const room = intake.cap - busy
 	if (intake.auto === 'off' || room <= 0) return []
 
@@ -211,7 +213,7 @@ export function pickToStart({ items, intake, busy, open, skips }: StartInput): R
 	const skipped = new Set(skips.filter((s) => s.lastRequestAt === null || s.lastRequestAt <= s.at).map((s) => s.pr))
 	const annotated = items.some((i) => i.stack) ? items : annotateStacks(items)
 	const eligible = annotated.filter((item) => {
-		if (open.has(item.url) || skipped.has(item.number)) return false
+		if (open.has(item.url) || skipped.has(item.number) || snoozed?.has(item.number)) return false
 		return intake.auto === 'all' || item.via === 'direct'
 	})
 

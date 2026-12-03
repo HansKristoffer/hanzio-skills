@@ -1,0 +1,627 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { computeMergeReadiness, joinWorkItems, prAliasOf } from './cockpit.ts'
+import {
+	extractLinearIds,
+	summarizeChecks,
+	type CockpitLinearIssue,
+	type CockpitPr,
+	type CockpitReviewSearchHit,
+	type GitHubCockpitSnapshot,
+	type LinearCockpitSnapshot
+} from './cockpit-sources.ts'
+import { fakeLinearServer } from './fixtures/fake-linear.ts'
+import { fakeT3Server } from './fixtures/fake-t3-server.ts'
+import { setup, type Harness } from './fixtures/harness.ts'
+import type { T3CockpitSnapshot } from './t3mcp.ts'
+import type { Workspace } from './workspaces.ts'
+
+const NOW = Date.parse('2026-12-02T12:00:00Z')
+
+function makePr(over: Partial<CockpitPr> = {}): CockpitPr {
+	const repo = over.repo ?? 'acme/app'
+	const number = over.number ?? 101
+	return {
+		repo,
+		defaultBranch: 'main',
+		number,
+		url: `https://github.com/${repo}/pull/${number}`,
+		title: `PR ${number}`,
+		bodyExcerpt: '',
+		state: 'open',
+		isDraft: false,
+		baseRef: 'main',
+		headRef: `feat/pr-${number}`,
+		headOid: 'a'.repeat(40),
+		createdAt: NOW - 3600_000,
+		updatedAt: NOW - 1000_000,
+		mergedAt: null,
+		reviewDecision: 'REVIEW_REQUIRED',
+		mergeStateStatus: 'BLOCKED',
+		isInMergeQueue: false,
+		viewerCanUpdateBranch: false,
+		autoMergeEnabled: false,
+		deleteBranchOnMerge: true,
+		allowedMergeMethods: ['squash'],
+		defaultMergeMethod: 'squash',
+		mergeReadiness: 'blocked',
+		mergeWarning: null,
+		mergeBlockedReason: null,
+		hasConflict: false,
+		checksState: 'passing',
+		failingChecks: [],
+		requestedReviewers: [],
+		approvedBy: [],
+		approvalComments: [],
+		changesRequestedBy: [],
+		dismissedApprovals: [],
+		unresolvedHumanThreads: 0,
+		latestHumanComment: null,
+		linearIds: [],
+		mentionedLinearIds: [],
+		...over
+	}
+}
+
+function makeLinear(over: Partial<CockpitLinearIssue> = {}): CockpitLinearIssue {
+	const identifier = over.identifier ?? 'TEAM-101'
+	return {
+		id: `lin-${identifier}`,
+		identifier,
+		teamKey: identifier.split('-')[0]!,
+		title: `Ticket ${identifier}`,
+		url: `https://linear.app/acme/issue/${identifier}`,
+		stateName: 'In Progress',
+		stateType: 'started',
+		priority: 'High',
+		project: null,
+		labels: [],
+		assigneeName: 'person-0',
+		assignedToMe: true,
+		blockedBy: [],
+		linkedPrUrls: [],
+		updatedAt: NOW - 1000_000,
+		...over
+	}
+}
+
+const WS: Workspace = {
+	id: 'ws_11223344',
+	name: 'Core Workspace',
+	repos: ['acme/app', 'acme/api'],
+	linearTeams: ['TEAM'],
+	requireLinearOnPr: true,
+	requireReviewToMerge: true,
+	standupTime: '09:40',
+	standupTimezone: 'Europe/Copenhagen'
+}
+
+describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, and review queue', () => {
+	test('extractLinearIds matches only known team keys and ignores UTF-8 and ISO-8601', () => {
+		expect(extractLinearIds('fix UTF-8 and ISO-8601 parsing for TEAM-42 and PROJ-9', ['TEAM', 'PROJ'])).toEqual(['TEAM-42', 'PROJ-9'])
+		expect(extractLinearIds('UTF-8 only', ['TEAM'])).toEqual([])
+	})
+
+	test('summarizeChecks deduplicates CheckRuns and ignores cancelled duplicates superseded by success', () => {
+		const res = summarizeChecks([
+			{ name: 'ci/test', status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2026-12-02T09:00:00Z' },
+			{ name: 'ci/test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-02T09:05:00Z' },
+			{ name: 'ci/lint', status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2026-12-02T09:00:00Z' }
+		])
+		expect(res).toEqual({ state: 'passing', failing: [] })
+
+		const failing = summarizeChecks([
+			{ name: 'ci/e2e', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-12-02T09:06:00Z' },
+			{ name: 'ci/e2e', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-02T09:00:00Z' }
+		])
+		expect(failing).toEqual({ state: 'failing', failing: ['ci/e2e'] })
+	})
+
+	test('computeMergeReadiness handles multi-reviewer partial approvals, BLOCKED checks, UNSTABLE warning, UNKNOWN carry-forward, stack parents, and solo repos', () => {
+		// 1 approval in a 2-reviewer repo -> partial-approval (NOT ready)
+		expect(
+			computeMergeReadiness(
+				makePr({ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED', approvedBy: [{ login: 'person-1', at: NOW }] }),
+				{ hasOpenStackParent: false, requireReviewToMerge: true }
+			).readiness
+		).toBe('partial-approval')
+
+		// APPROVED + BLOCKED (checks pending) -> blocked with explicit reason, NOT partial-approval
+		const blockedChecks = computeMergeReadiness(
+			makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'BLOCKED', checksState: 'pending', approvedBy: [{ login: 'person-1', at: NOW }] }),
+			{ hasOpenStackParent: false, requireReviewToMerge: true }
+		)
+		expect(blockedChecks.readiness).toBe('blocked')
+		expect(blockedChecks.blockedReason).toContain('checks')
+
+		// APPROVED + CLEAN -> ready
+		expect(
+			computeMergeReadiness(makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' }), {
+				hasOpenStackParent: false,
+				requireReviewToMerge: true
+			}).readiness
+		).toBe('ready')
+
+		// APPROVED + UNSTABLE with 0 failing checks -> ready with warning
+		const unstable = computeMergeReadiness(
+			makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'UNSTABLE', checksState: 'pending' }),
+			{ hasOpenStackParent: false, requireReviewToMerge: true }
+		)
+		expect(unstable.readiness).toBe('ready')
+		expect(unstable.warning).toContain('Optional check')
+
+		// APPROVED + BEHIND -> needs-update
+		expect(
+			computeMergeReadiness(makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'BEHIND' }), {
+				hasOpenStackParent: false,
+				requireReviewToMerge: true
+			}).readiness
+		).toBe('needs-update')
+
+		// Stack parent open -> waiting-on-base; release branch with no open stack parent -> ready
+		expect(
+			computeMergeReadiness(makePr({ baseRef: 'feat/parent', reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' }), {
+				hasOpenStackParent: true,
+				requireReviewToMerge: true
+			}).readiness
+		).toBe('waiting-on-base')
+		expect(
+			computeMergeReadiness(makePr({ baseRef: 'release/v2', reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' }), {
+				hasOpenStackParent: false,
+				requireReviewToMerge: true
+			}).readiness
+		).toBe('ready')
+
+		// UNKNOWN carries forward prior readiness for the same headOid
+		const carried = computeMergeReadiness(makePr({ mergeStateStatus: 'UNKNOWN', headOid: 'b'.repeat(40) }), {
+			hasOpenStackParent: false,
+			requireReviewToMerge: true,
+			previousPr: { headOid: 'b'.repeat(40), mergeReadiness: 'ready', mergeWarning: null, mergeBlockedReason: null }
+		})
+		expect(carried.readiness).toBe('ready')
+
+		// Solo unprotected repo with requireReviewToMerge: false -> ready when CLEAN + passing
+		expect(
+			computeMergeReadiness(makePr({ reviewDecision: '', mergeStateStatus: 'CLEAN', checksState: 'passing' }), {
+				hasOpenStackParent: false,
+				requireReviewToMerge: false
+			}).readiness
+		).toBe('ready')
+	})
+
+	test('joinWorkItems groups PRs per repo, joins 4-PR stack conservatively, splits inbox, and classifies reviewQueue', () => {
+		// Two repos share PR number #101 (no cross-repo collision!).
+		const pr1 = makePr({
+			repo: 'acme/app',
+			number: 101,
+			title: 'TEAM-101 base PR',
+			baseRef: 'main',
+			headRef: 'feat/stack-1',
+			reviewDecision: 'APPROVED',
+			mergeStateStatus: 'CLEAN',
+			approvedBy: [{ login: 'person-1', at: NOW - 2000 }],
+			approvalComments: [{ id: 'rev-1', login: 'person-1', at: NOW - 2000, excerpt: 'Check guard before merge', inlineCount: 0, url: 'https://github.com/acme/app/pull/101#r1' }],
+			bodyExcerpt: 'Follow-up to TEAM-999'
+		})
+		const pr2 = makePr({
+			repo: 'acme/app',
+			number: 102,
+			title: 'TEAM-101 second PR',
+			baseRef: 'feat/stack-1',
+			headRef: 'feat/stack-2',
+			reviewDecision: 'REVIEW_REQUIRED',
+			mergeStateStatus: 'BLOCKED',
+			approvedBy: [{ login: 'person-2', at: NOW - 1000 }]
+		})
+		const pr3 = makePr({
+			repo: 'acme/app',
+			number: 103,
+			title: 'TEAM-101 third PR',
+			baseRef: 'feat/stack-2',
+			headRef: 'feat/stack-3'
+		})
+		const pr4 = makePr({
+			repo: 'acme/app',
+			number: 104,
+			title: 'Attached without ID in title',
+			baseRef: 'feat/stack-3',
+			headRef: 'feat/stack-4'
+		})
+		const otherRepoPr = makePr({
+			repo: 'acme/api',
+			number: 101,
+			title: 'Standalone ready PR without ticket',
+			baseRef: 'main',
+			headRef: 'fix/standalone',
+			reviewDecision: 'REVIEW_REQUIRED',
+			mergeStateStatus: 'BLOCKED'
+		})
+		const draftPr = makePr({
+			repo: 'acme/api',
+			number: 105,
+			title: 'Draft spike idea',
+			isDraft: true,
+			baseRef: 'main',
+			headRef: 'spike/draft'
+		})
+
+		const linearIssue = makeLinear({
+			identifier: 'TEAM-101',
+			linkedPrUrls: [pr4.url]
+		})
+		const bodyOnlyTicket = makeLinear({
+			identifier: 'TEAM-999',
+			title: 'Unrelated ticket mentioned in body'
+		})
+
+		const reviewHits: CockpitReviewSearchHit[] = [
+			{
+				repo: 'acme/app',
+				number: 201,
+				url: 'https://github.com/acme/app/pull/201',
+				title: 'Direct ask (TEAM-201)',
+				author: 'person-1',
+				baseRef: 'main',
+				headRef: 'feat/direct',
+				headOid: 'd'.repeat(40),
+				createdAt: NOW - 5000,
+				updatedAt: NOW - 5000,
+				additions: 40,
+				deletions: 10,
+				changedFiles: 2,
+				checksState: 'passing',
+				humanApprovals: [],
+				humanReviewCount: 0,
+				via: 'direct',
+				asCodeOwner: false
+			},
+			{
+				repo: 'acme/app',
+				number: 202,
+				url: 'https://github.com/acme/app/pull/202',
+				title: 'Own team PR (TEAM-202)',
+				author: 'person-2',
+				baseRef: 'main',
+				headRef: 'feat/own',
+				headOid: 'e'.repeat(40),
+				createdAt: NOW - 4000,
+				updatedAt: NOW - 4000,
+				additions: 120,
+				deletions: 30,
+				changedFiles: 5,
+				checksState: 'passing',
+				humanApprovals: [],
+				humanReviewCount: 0,
+				via: 'team:core',
+				asCodeOwner: false
+			},
+			{
+				repo: 'acme/app',
+				number: 203,
+				url: 'https://github.com/acme/app/pull/203',
+				title: 'Cross team touch (PROJ-88)',
+				author: 'person-3',
+				baseRef: 'main',
+				headRef: 'feat/cross',
+				headOid: 'f'.repeat(40),
+				createdAt: NOW - 3000,
+				updatedAt: NOW - 3000,
+				additions: 25,
+				deletions: 5,
+				changedFiles: 1,
+				checksState: 'passing',
+				humanApprovals: [],
+				humanReviewCount: 0,
+				via: 'team:core',
+				asCodeOwner: true
+			},
+			{
+				repo: 'acme/api',
+				number: 204,
+				url: 'https://github.com/acme/api/pull/204',
+				title: 'chore(deps): bump bun',
+				author: 'person-4',
+				baseRef: 'main',
+				headRef: 'deps/bun',
+				headOid: '9'.repeat(40),
+				createdAt: NOW - 2000,
+				updatedAt: NOW - 2000,
+				additions: 5,
+				deletions: 5,
+				changedFiles: 1,
+				checksState: 'passing',
+				humanApprovals: [],
+				humanReviewCount: 0,
+				via: 'team:core',
+				asCodeOwner: false
+			}
+		]
+
+		const github: GitHubCockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW,
+			error: null,
+			login: 'person-0',
+			rateRemaining: 4500,
+			rateResetAt: NOW + 3600_000,
+			reviewsTruncated: false,
+			openPrs: [pr1, pr2, pr3, pr4, otherRepoPr, draftPr],
+			mergedPrs: [],
+			mentions: [],
+			reviewsGiven: [],
+			reviewHits
+		}
+
+		const linear: LinearCockpitSnapshot = {
+			ok: true,
+			connected: true,
+			fetchedAt: NOW,
+			error: null,
+			notificationsError: null,
+			viewerId: 'v1',
+			viewer: 'person-0',
+			teams: [
+				{ id: 't1', key: 'TEAM', name: 'Core', states: [] },
+				{ id: 't2', key: 'PROJ', name: 'Other', states: [] }
+			],
+			issues: [linearIssue, bodyOnlyTicket],
+			notifications: [
+				{
+					id: 'n1',
+					type: 'issueMention',
+					createdAt: NOW - 1500,
+					who: 'person-3',
+					issueIdentifier: 'TEAM-101',
+					issueTitle: linearIssue.title,
+					issueUrl: linearIssue.url,
+					excerpt: 'Can we land #101 today?',
+					url: linearIssue.url
+				}
+			]
+		}
+
+		const t3: T3CockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW,
+			error: null,
+			environments: [{ id: 'local', label: 'Local', local: true, reachable: true, error: null }],
+			threads: [
+				{
+					environmentId: 'local',
+					environmentLabel: 'Local',
+					isLocal: true,
+					threadId: 'th-1',
+					projectId: 'p1',
+					repo: 'acme/app',
+					title: 'Work on TEAM-101',
+					link: 'https://app.t3.codes/threads/local/th-1',
+					status: 'completed',
+					running: false,
+					settled: true,
+					snoozed: false,
+					pinned: false,
+					blockedOnThreadWait: false,
+					pendingBackgroundTasks: 0,
+					pendingRequestCount: 0,
+					branch: 'feat/stack-1',
+					latestRunRequestedAt: NOW - 5000,
+					lastAssistantExcerpt: null,
+					pullRequests: [
+						{ repository: 'acme/app', number: 101, url: pr1.url, state: 'open', watching: true },
+						{ repository: 'acme/api', number: 101, url: otherRepoPr.url, state: 'open', watching: true }
+					],
+					createdAt: NOW - 9000,
+					updatedAt: NOW - 5000
+				}
+			]
+		}
+
+		const res = joinWorkItems({
+			scope: { kind: 'workspace', id: WS.id },
+			workspaces: [WS],
+			github,
+			linear,
+			t3,
+			factoryIssues: [],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: NOW
+		})
+
+		// 4-PR stack joined into 1 WorkItem pinned #1 in React now with mergeReadyPr = #101.
+		const top = res.buckets.react[0]!
+		expect(top.key).toBe('linear:TEAM-101')
+		expect(top.prs.map((p) => p.number)).toEqual([101, 102, 103, 104])
+		expect(top.mergeReadyPr?.number).toBe(101)
+		expect(top.mergeReadyPr?.hasStackChildren).toBe(true)
+		expect(top.mergeReadyPr?.stackChildNumbers).toEqual([102])
+		expect(top.aliases).toContain(prAliasOf('acme/app', 104))
+		// Body mention TEAM-999 stays as secondary chip and does NOT collapse TEAM-999 into TEAM-101.
+		expect(top.mentionedLinearIds).toEqual(['TEAM-999'])
+		expect(res.buckets.pickup.some((w) => w.key === 'linear:TEAM-999')).toBe(true)
+
+		// Multi-PR thread attaches to acme/api#101 WITHOUT merging it into TEAM-101; ready PR flagged missingLinear: 'required'.
+		const missing = res.buckets.react.find((w) => w.key === prAliasOf('acme/api', 101))!
+		expect(missing.missingLinear).toBe('required')
+		expect(missing.threads.map((t) => t.threadId)).toEqual(['th-1'])
+
+		// Draft PR without Linear gets softer 'draft' tier in Pick up.
+		const draft = res.buckets.pickup.find((w) => w.key === prAliasOf('acme/api', 105))!
+		expect(draft.missingLinear).toBe('draft')
+
+		// Inbox holds GitHub approval-with-comment + Linear IssueNotification with zero duplicates.
+		expect(res.inbox.map((i) => i.id).sort()).toEqual(['gh-rev:rev-1', 'lin-notif:n1'])
+		expect(top.unreadUpdates.map((u) => u.kind).sort()).toEqual(['approved-with-comment', 'linear-mention'])
+
+		// ReviewQueue classifies direct, own-team, cross-team, and untagged cleanly.
+		expect(res.reviewQueue.map((r) => [r.prs[0]!.number, r.origin])).toEqual([
+			[201, 'direct'],
+			[202, 'own-team'],
+			[203, 'cross-team'],
+			[204, 'untagged']
+		])
+	})
+})
+
+describe('cockpit server routes, cockpit_cache warm restart, SSE isolation, and CLI', () => {
+	let h: Harness | null = null
+	let lin: ReturnType<typeof fakeLinearServer> | null = null
+	let t3: ReturnType<typeof fakeT3Server> | null = null
+
+	afterEach(() => {
+		h?.close()
+		lin?.stop()
+		t3?.stop()
+		h = null
+		lin = null
+		t3 = null
+		delete process.env.FACTORY_LINEAR_URL
+		delete process.env.FACTORY_T3_URL
+	})
+
+	test('GET /api/cockpit is read-only, persists across restart in cockpit_cache, enforces cooldown, and isolates emitCockpit from wait_for_update', async () => {
+		lin = fakeLinearServer({
+			issues: [
+				{
+					id: 'lin-1',
+					identifier: 'TEAM-42',
+					teamKey: 'TEAM',
+					title: 'Synthetic feature',
+					url: 'https://linear.app/acme/issue/TEAM-42',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true
+				}
+			]
+		})
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_LINEAR_URL = lin.url
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 60_000, cockpitManualCooldownMs: 0 })
+
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		h.gh.replies({
+			user: { out: 'person-0' },
+			'cockpit-open': {
+				out: {
+					data: {
+						rateLimit: { cost: 14, remaining: 4200, resetAt: '2026-12-02T13:00:00Z' },
+						search: {
+							pageInfo: { hasNextPage: false, endCursor: null },
+							nodes: [
+								{
+									repository: {
+										nameWithOwner: 'acme/app',
+										defaultBranchRef: { name: 'main' },
+										squashMergeAllowed: true,
+										mergeCommitAllowed: false,
+										rebaseMergeAllowed: false,
+										deleteBranchOnMerge: true,
+										viewerDefaultMergeMethod: 'SQUASH'
+									},
+									number: 101,
+									title: 'TEAM-42 ready PR',
+									url: 'https://github.com/acme/app/pull/101',
+									body: '',
+									state: 'OPEN',
+									isDraft: false,
+									createdAt: '2026-12-02T08:00:00Z',
+									updatedAt: '2026-12-02T09:00:00Z',
+									baseRefName: 'main',
+									headRefName: 'feat/team-42',
+									headRefOid: '1'.repeat(40),
+									reviewDecision: 'APPROVED',
+									mergeable: 'MERGEABLE',
+									mergeStateStatus: 'CLEAN',
+									isInMergeQueue: false,
+									viewerCanUpdateBranch: false,
+									autoMergeRequest: null,
+									reviewRequests: { nodes: [] },
+									latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:00:00Z', author: { login: 'person-1', __typename: 'User' } }] },
+									reviews: { nodes: [] },
+									reviewThreads: { nodes: [] },
+									commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [] } } } }] }
+								}
+							]
+						}
+					}
+				}
+			},
+			'cockpit-merged': { out: { data: { rateLimit: { cost: 1, remaining: 4199 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-mentions': { out: { data: { rateLimit: { cost: 1, remaining: 4198 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-given': { out: { data: { rateLimit: { cost: 1, remaining: 4197 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-reviews-direct': { out: { data: { rateLimit: { cost: 1, remaining: 4196 }, search: { issueCount: 0, nodes: [] } } } }
+		})
+
+		// Cold before first refresh; GET records zero mutations.
+		const coldRes = await h.call('GET', '/api/cockpit')
+		expect(coldRes.status).toBe(200)
+		expect(coldRes.body.cold).toBe(true)
+		expect(h.gh.calls()).toHaveLength(0)
+		expect(lin.mutations()).toHaveLength(0)
+
+		// Connect SSE stream and verify `event: cockpit` fires while `/api/changes` seq does NOT advance.
+		const ac = new AbortController()
+		const streamRes = await fetch(`http://127.0.0.1:${h.port}/api/stream`, { signal: ac.signal })
+		const reader = streamRes.body!.getReader()
+		const dec = new TextDecoder()
+		let sseBuf = ''
+		const readChunk = (async () => {
+			while (true) {
+				const { value, done } = await reader.read()
+				if (done) break
+				sseBuf += dec.decode(value, { stream: true })
+				if (sseBuf.includes('event: cockpit')) break
+			}
+		})()
+
+		const seqBefore = (await h.call('GET', '/api/changes?after=0&wait=0')).body.seq
+		const refRes = await h.call('POST', '/api/cockpit/refresh', {})
+		expect(refRes.status).toBe(200)
+		await Promise.race([readChunk, Bun.sleep(2000)])
+		ac.abort()
+
+		expect(sseBuf).toContain('event: cockpit')
+		expect((await h.call('GET', '/api/changes?after=0&wait=0')).body.seq).toBe(seqBefore)
+
+		// Auto refresh within 60s cooldown is throttled.
+		const throttled = await h.call('POST', '/api/cockpit/refresh', { auto: true })
+		expect(throttled.body.throttled).toBe(true)
+
+		const warm = await h.call('GET', '/api/cockpit')
+		expect(warm.body.cold).toBe(false)
+		expect(warm.body.buckets.react[0].key).toBe('linear:TEAM-42')
+		expect(warm.body.buckets.react[0].mergeReadyPr.number).toBe(101)
+		expect(lin.mutations()).toHaveLength(0)
+
+		// Restart server: cockpit_cache hydrates immediately (cold: false without another refresh).
+		h.restart()
+		const afterRestart = await h.call('GET', '/api/cockpit')
+		expect(afterRestart.body.cold).toBe(false)
+		expect(afterRestart.body.buckets.react[0].key).toBe('linear:TEAM-42')
+
+		// CLI `factory cockpit --cached` prints valid CockpitResponse JSON (async spawn so in-process server stays responsive).
+		const cli = Bun.spawn(['bun', join(import.meta.dir, 'cli.ts'), 'cockpit', '--cached'], {
+			env: { ...process.env, FACTORY_PORT: String(h.port), FACTORY_HOME: join(h.dir, 'home') },
+			stdout: 'pipe',
+			stderr: 'pipe'
+		})
+		const [stdout, exitCode] = await Promise.all([new Response(cli.stdout).text(), cli.exited])
+		expect(exitCode).toBe(0)
+		const printed = JSON.parse(stdout)
+		expect(printed.buckets.react[0].key).toBe('linear:TEAM-42')
+	})
+})

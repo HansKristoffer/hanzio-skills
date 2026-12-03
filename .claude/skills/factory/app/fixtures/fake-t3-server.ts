@@ -5,11 +5,22 @@ import { createHash } from 'node:crypto'
 
 type Stream = { body: Record<string, any>; send: (message: unknown) => void; close: () => void }
 
-export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: number; noEvents?: boolean } = {}) {
+export type FakeT3ToolHandler = (name: string, args: Record<string, unknown>, token: string) => unknown
+
+export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: number; noEvents?: boolean; onTool?: FakeT3ToolHandler } = {}) {
 	const code = options.pairingCode ?? 'PAIRCODE2345'
 	const tokens = new Set<string>()
 	const pending = new Map<string, { challenge: string; clientId: string }>()
-	const state = { registered: 0, approved: 0, tokens: [] as string[], revoked: [] as string[], streams: [] as Stream[], seq: 0 }
+	const state = {
+		registered: 0,
+		approved: 0,
+		tokens: [] as string[],
+		revoked: [] as string[],
+		streams: [] as Stream[],
+		toolCalls: [] as { name: string; args: Record<string, unknown>; token: string }[],
+		seq: 0
+	}
+	let onTool: FakeT3ToolHandler | undefined = options.onTool
 	let n = 0
 
 	const json = (body: unknown, status = 200) => Response.json(body, { status })
@@ -56,6 +67,18 @@ export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: num
 				const token = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '')
 				if (!tokens.has(token)) return json({ error: 'invalid_mcp_credential' }, 401)
 				const body = (await req.json()) as Record<string, any>
+				if (body.method === 'tools/call') {
+					const name = String(body.params?.name ?? '')
+					const args = (body.params?.arguments ?? {}) as Record<string, unknown>
+					state.toolCalls.push({ name, args, token })
+					if (!onTool) return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: `Unknown tool ${name}` } })
+					try {
+						const out = await onTool(name, args, token)
+						return json({ jsonrpc: '2.0', id: body.id, result: { structuredContent: out, content: [{ type: 'text', text: JSON.stringify(out) }] } })
+					} catch (err) {
+						return json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: (err as Error).message } })
+					}
+				}
 				if (options.noEvents) return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } })
 				if (req.headers.get('mcp-name') !== body.params?.name) return json({ jsonrpc: '2.0', id: body.id, error: { code: -32020, message: 'Mcp-Name header does not match request parameters' } }, 400)
 				const encoder = new TextEncoder()
@@ -109,6 +132,12 @@ export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: num
 			tokens.clear()
 			live().send({ jsonrpc: '2.0', method: 'notifications/events/terminated', params: { error: { code: -32024, message: 'Forbidden', data: { reason: 'Access revoked' } } } })
 			live().close()
+		},
+		invalidateToken(token: string) {
+			tokens.delete(token)
+		},
+		setToolHandler(fn: FakeT3ToolHandler) {
+			onTool = fn
 		},
 		stop: () => server.stop(true)
 	}

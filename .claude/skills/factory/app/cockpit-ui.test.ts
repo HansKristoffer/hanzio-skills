@@ -1,0 +1,136 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import vm from 'node:vm'
+
+const html = readFileSync(join(import.meta.dir, 'page.html'), 'utf8')
+
+function slice(from: string, to: string) {
+	const start = html.indexOf(from)
+	const end = html.indexOf(to, start)
+	expect(start).toBeGreaterThan(-1)
+	expect(end).toBeGreaterThan(start)
+	return html.slice(start, end)
+}
+
+function loadCockpitUi(opts: { hash?: string; embed?: boolean; repoScope?: string } = {}) {
+	const posted: unknown[] = []
+	const ctx: Record<string, unknown> = {
+		EMBED: opts.embed ?? false,
+		repoScope: opts.repoScope ?? '',
+		sseConnected: true,
+		currentIssueData: null,
+		board: { open: 2, needsYou: 1, needsByRepo: {} },
+		location: { hash: opts.hash ?? '#/' },
+		knownRepoList: () => ['acme/app'],
+		postParent: (msg: unknown) => posted.push(msg)
+	}
+	const code = [
+		slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
+		'function route() { return cockpitRoute(location.hash) }',
+		slice('function notifyHostState() {', 'let lastBoardJson =')
+	].join('\n\n')
+	vm.runInNewContext(code, ctx)
+	return { ctx: ctx as Record<string, any>, posted }
+}
+
+describe('page.html Cockpit pure helpers and routing', () => {
+	test('cockpitRoute maps hash routes cleanly to Cockpit lenses, Factory board, and Dashboard', () => {
+		const { ctx } = loadCockpitUi()
+		expect(ctx.cockpitRoute('')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
+		expect(ctx.cockpitRoute('#/')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
+		expect(ctx.cockpitRoute('#/reviews')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' })
+		expect(ctx.cockpitRoute('#/standup')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'standup' })
+		expect(ctx.cockpitRoute('#/board')).toEqual({ page: 'board', id: null, tab: 'overview', lens: 'factory' })
+		expect(ctx.cockpitRoute('#/dashboard')).toEqual({ page: 'dashboard', id: null, tab: 'overview', lens: null })
+		expect(ctx.cockpitRoute('#/issue/t1/checks')).toEqual({ page: 'issue', id: 't1', tab: 'checks', lens: null })
+	})
+
+	test('notifyHostState reports page board on Cockpit lenses and dashboard on #/dashboard', () => {
+		const nowEnv = loadCockpitUi({ embed: true, hash: '#/reviews' })
+		nowEnv.ctx.notifyHostState()
+		expect(nowEnv.posted[0]).toMatchObject({ page: 'board', hash: '#/reviews' })
+
+		const dashEnv = loadCockpitUi({ embed: true, hash: '#/dashboard' })
+		dashEnv.ctx.notifyHostState()
+		expect(dashEnv.posted[0]).toMatchObject({ page: 'dashboard', hash: '#/dashboard' })
+	})
+
+	test('stackPillState, cockpitRowLinks, cockpitReadinessBadge, and cockpitSourceBanners produce accurate UI models', () => {
+		const { ctx } = loadCockpitUi()
+		expect(ctx.stackPillState({ number: 101, state: 'approved', mergeReadiness: 'ready' })).toEqual({ cls: 'p-ok', tip: '#101: ready to merge' })
+		expect(ctx.stackPillState({ number: 102, state: 'review', mergeReadiness: 'partial-approval' })).toEqual({
+			cls: 'p-review',
+			tip: '#102: partially approved, more reviews required'
+		})
+		expect(ctx.stackPillState({ number: 103, state: 'draft', mergeReadiness: 'blocked' })).toEqual({ cls: 'p-draft', tip: '#103: draft' })
+
+		const links = ctx.cockpitRowLinks({
+			linear: { identifier: 'TEAM-42', url: 'https://linear.app/acme/issue/TEAM-42' },
+			prs: [{ number: 101, url: 'https://github.com/acme/app/pull/101', state: 'approved', mergeReadiness: 'ready' }],
+			threads: [{ isLocal: false, environmentLabel: 'Laptop', link: 'https://app.t3.codes/threads/mac/t1', running: true, threadId: 't1' }],
+			factoryIssueId: 'f1',
+			factoryStage: 'review'
+		})
+		expect(links.map((l: any) => [l.kind, l.label])).toEqual([
+			['linear', 'TEAM-42'],
+			['pr', '#101'],
+			['thread', 'T3 (Laptop)'],
+			['factory', 'Factory · review']
+		])
+
+		expect(ctx.cockpitReadinessBadge({ mergeReadyPr: { number: 101, factoryMergeHeld: false, isInMergeQueue: false } })).toEqual({
+			text: 'Ready to merge #101',
+			tone: 'ok'
+		})
+		expect(ctx.cockpitReadinessBadge({ mergeReadyPr: { number: 101, factoryMergeHeld: true, isInMergeQueue: false } })).toEqual({
+			text: 'Factory gate (#101)',
+			tone: 'warn'
+		})
+		expect(ctx.cockpitReadinessBadge({ prs: [{ mergeReadiness: 'partial-approval' }] })).toEqual({
+			text: '1+ approved · more reviews required',
+			tone: ''
+		})
+
+		const banners = ctx.cockpitSourceBanners({
+			github: { ok: false, fetchedAt: 1, error: 'rate limit' },
+			linear: { ok: true, connected: true, fetchedAt: 1, error: null, notificationsError: 'timeout' },
+			t3: { ok: true, fetchedAt: 1, error: null, environments: [{ label: 'Offline Box', reachable: false }] }
+		})
+		expect(banners.map((b: any) => b.tone)).toEqual(['bad', 'warn', 'quiet'])
+		expect(banners[2].text).toContain('Offline Box')
+	})
+
+	test('formatCockpitNudge produces direct, linked review nudges and wrap-up updates', () => {
+		const start = html.indexOf('function formatCockpitNudge(')
+		const end = html.indexOf('\nfunction openCreateLinkLinearModal(')
+		expect(start).toBeGreaterThan(-1)
+		expect(end).toBeGreaterThan(start)
+		const ctx = vm.createContext({})
+		vm.runInContext(html.slice(start, end), ctx)
+
+		const reviewMsg = ctx.formatCockpitNudge({
+			title: 'Tax stack',
+			linear: { identifier: 'TEAM-101', url: 'https://linear.app/acme/issue/TEAM-101' },
+			prs: [
+				{ number: 101, url: 'https://github.com/acme/api/pull/101', state: 'review' },
+				{ number: 102, url: 'https://github.com/acme/api/pull/102', state: 'review' }
+			],
+			waitingOn: { who: ['alice'] },
+			needsWrapUp: null
+		})
+		expect(reviewMsg).toBe(
+			'@alice could you take a look at #101 (https://github.com/acme/api/pull/101), #102 (https://github.com/acme/api/pull/102) (Tax stack) · TEAM-101 (https://linear.app/acme/issue/TEAM-101)?'
+		)
+
+		const wrapMsg = ctx.formatCockpitNudge({
+			title: 'Tax stack',
+			linear: { identifier: 'TEAM-101', url: 'https://linear.app/acme/issue/TEAM-101' },
+			prs: [{ number: 101, url: 'https://github.com/acme/api/pull/101', state: 'merged' }],
+			needsWrapUp: { mergedAt: 1, linearState: 'In Review', reason: 'Merged #101' }
+		})
+		expect(wrapMsg).toBe(
+			'Shipped Tax stack: merged #101 (https://github.com/acme/api/pull/101) · TEAM-101 (https://linear.app/acme/issue/TEAM-101).'
+		)
+	})
+})

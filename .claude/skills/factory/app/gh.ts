@@ -6,11 +6,12 @@ export const ghBinary = () => process.env.FACTORY_GH || 'gh'
 
 export type GhResult = { ok: boolean; out: string; err: string }
 
-export async function gh(args: string[], stdin?: string): Promise<GhResult> {
+export async function gh(args: string[], stdin?: string, opts?: { cwd?: string }): Promise<GhResult> {
 	let proc: ReturnType<typeof Bun.spawn>
 	try {
 		proc = Bun.spawn([ghBinary(), ...args], {
 			stdin: stdin === undefined ? 'ignore' : new Blob([stdin]),
+			...(opts?.cwd ? { cwd: opts.cwd } : {}),
 			env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
 			stdout: 'pipe',
 			stderr: 'pipe'

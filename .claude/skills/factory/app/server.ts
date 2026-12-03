@@ -6,6 +6,19 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { isAbsolute, join } from 'node:path'
 import { buildBrief, buildOverviewBrief, fenced, stageFile } from './brief.ts'
 import {
+	normalizeCockpitConfig,
+	normalizeWorkspaces,
+	validateCockpitConfigPatch,
+	validateNewWorkspace,
+	validateWorkspacePatch,
+	WorkspaceValidationError,
+	type CockpitConfig,
+	type Workspace
+} from './workspaces.ts'
+import type { AgentgateFetch } from './agentgate.ts'
+import type { CockpitFactoryIssue } from './cockpit.ts'
+import { COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
+import {
 	MAX_EVENT,
 	openDatabase,
 	parseResolved,
@@ -47,6 +60,7 @@ import {
 	fetchDefault,
 	freeBranch,
 	isCleanBaseMerge,
+	isSafeBranchName,
 	readConfig,
 	readConfigSnapshotAsync,
 	repoInfo,
@@ -148,6 +162,14 @@ export type ServerOptions = {
 	settleGraceMs?: number
 	/** Self-update and `.agentgate-rev` reload settings; false turns both off. */
 	selfUpdate?: Omit<SelfUpdateOptions, 'home' | 'port'> | false
+	/** Override cockpit refresh cooldowns (ms), snooze/morning timers, settle debounce, digest settings path, and Agentgate fetcher for tests. */
+	cockpitAutoCooldownMs?: number
+	cockpitManualCooldownMs?: number
+	cockpitSettleDebounceMs?: number
+	cockpitSnoozeTickMs?: number
+	cockpitMorningTickMs?: number
+	cockpitDigestSettingsPath?: string
+	agentgateFetcher?: AgentgateFetch
 	onShutdown?: () => void
 }
 
@@ -422,6 +444,25 @@ export function startServer(options: ServerOptions) {
 		const row = db.query('select value from settings where scope = $scope').get({ scope }) as { value: string } | null
 		return row ? (JSON.parse(row.value) as PartialSettings) : undefined
 	}
+	const rawSettings = (scope: string): unknown => {
+		const row = db.query('select value from settings where scope = $scope').get({ scope }) as { value: string } | null
+		if (!row) return undefined
+		try {
+			return JSON.parse(row.value)
+		} catch {
+			return undefined
+		}
+	}
+	const writeRawSettings = (scope: string, value: unknown) => {
+		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
+			scope,
+			value: JSON.stringify(value)
+		})
+	}
+	const loadWorkspaces = (): Workspace[] => normalizeWorkspaces(rawSettings('workspaces'))
+	const saveWorkspaces = (list: Workspace[]) => writeRawSettings('workspaces', list)
+	const loadCockpitConfig = (): CockpitConfig => normalizeCockpitConfig(rawSettings('cockpit:config'))
+	const saveCockpitConfig = (config: CockpitConfig) => writeRawSettings('cockpit:config', config)
 
 	/** The newest run that still runs, else the run that ended last: a fix run that ended inside land shows land
 	 * again, also once the land run itself has ended, though it started before the fix. */
@@ -958,6 +999,21 @@ export function startServer(options: ServerOptions) {
 		for (const wake of [...changeWaiters]) wake()
 		if (!clients.size) return
 		const chunk = encoder.encode(`id: ${seq}\nevent: change\ndata: ${JSON.stringify(payload)}\n\n`)
+		for (const client of clients) {
+			try {
+				client.enqueue(chunk)
+			} catch {
+				clients.delete(client)
+			}
+		}
+	}
+
+	let cockpitSeq = 0
+	/** Broadcasts a cockpit-only SSE event without touching sseSeq, MCP waiters, feedListeners, or board refetches. */
+	function emitCockpit() {
+		const seq = ++cockpitSeq
+		if (!clients.size) return
+		const chunk = encoder.encode(`id: c${seq}\nevent: cockpit\ndata: ${JSON.stringify({ seq, generatedAt: Date.now() })}\n\n`)
 		for (const client of clients) {
 			try {
 				client.enqueue(chunk)
@@ -2314,6 +2370,7 @@ export function startServer(options: ServerOptions) {
 			needsYou: issues.filter((i) => i.needsYou).length,
 			needsByRepo,
 			repos: [...checkouts().keys()],
+			workspaces: loadWorkspaces(),
 			/** Issues paused on a provider's usage limit: a new thread would most likely meet it too. */
 			limited: limited.map((i) => ({ issue: i.id, title: i.title, until: i.wake_at, note: i.limit_note })),
 			/** Stage runs that failed in the last hour, and in how many issues; two or more issues look like an outage. */
@@ -2347,6 +2404,151 @@ export function startServer(options: ServerOptions) {
 		const file: PartialSettings = Object.keys(pipeline).length ? { ...rest, reviewPipeline: pipeline } : rest
 		return Object.keys(file).length ? Bun.YAML.stringify(file, null, 2) : ''
 	}
+
+	async function workspacesView() {
+		const workspaces = loadWorkspaces()
+		const config = loadCockpitConfig()
+		const repos = [...checkouts().keys()].sort()
+		let teams: { id: string; key: string; name: string }[] = []
+		const key = linearKey()
+		if (key) {
+			try {
+				teams = await linearTeams(key)
+			} catch {
+				teams = []
+			}
+		}
+		return { workspaces, config, repos, linearTeams: teams }
+	}
+
+	function createWorkspace(raw: unknown) {
+		const list = loadWorkspaces()
+		let created: Workspace
+		try {
+			created = validateNewWorkspace(raw, list)
+		} catch (error) {
+			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
+			throw error
+		}
+		saveWorkspaces([...list, created])
+		emitCockpit()
+		return Response.json(created, { status: 201 })
+	}
+
+	function updateWorkspace(id: string, raw: unknown) {
+		const list = loadWorkspaces()
+		const idx = list.findIndex((w) => w.id === id)
+		if (idx < 0) fail(404, `workspace ${id} not found`)
+		let updated: Workspace
+		try {
+			updated = validateWorkspacePatch(raw, list[idx]!, list)
+		} catch (error) {
+			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
+			throw error
+		}
+		const next = [...list]
+		next[idx] = updated
+		saveWorkspaces(next)
+		emitCockpit()
+		return updated
+	}
+
+	function deleteWorkspace(id: string) {
+		const list = loadWorkspaces()
+		const next = list.filter((w) => w.id !== id)
+		if (next.length === list.length) fail(404, `workspace ${id} not found`)
+		saveWorkspaces(next)
+		emitCockpit()
+		return { ok: true }
+	}
+
+	function updateCockpitConfig(raw: unknown) {
+		const current = loadCockpitConfig()
+		let updated: CockpitConfig
+		try {
+			updated = validateCockpitConfigPatch(raw, current)
+		} catch (error) {
+			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
+			throw error
+		}
+		saveCockpitConfig(updated)
+		emitCockpit()
+		return updated
+	}
+
+	// ---- Cockpit service ----
+
+	function collectFactoryCockpitIssues(): CockpitFactoryIssue[] {
+		const open = db.query(`select * from issues where state = 'open' order by updated_at desc`).all() as IssueRow[]
+		return open.map((issue) => {
+			const runs = runsOf(issue.id)
+			const decisions = decisionsOf(issue.id)
+			const openDecs = decisions.filter(isOpenDecision)
+			const rounds = db
+				.query(`select id, state from pr_reviews where issue_id = $id and state = 'pending'`)
+				.all({ id: issue.id }) as { id: string; state: string }[]
+			const prStackUrls = trackedPrs(issue).map((p) => p.url)
+			const running = runs.some((r) => r.state === 'running') || issue.round_started_at !== null
+			const hasMergeDecision = openDecs.some((d) => d.kind === 'merge')
+			let mergeGateHeld = false
+			if (issue.pipeline === 'build' && issue.pr_url) {
+				try {
+					mergeGateHeld = !gateOf(issue).ready
+				} catch {
+					// Unreadable gate config defaults to unlocked so Cockpit view stays readable.
+					mergeGateHeld = false
+				}
+			}
+			const prState = issue.pr_state ? (JSON.parse(issue.pr_state) as PrState) : null
+			const undeliv = undelivered(issue.id)
+			const derived = derivedFor(issue, runs, decisions, findingsOf(issue.id), prState, waitingOf(issue, prState), undeliv)
+			return {
+				id: issue.id,
+				repo: issue.repo.toLowerCase(),
+				title: issue.title,
+				pipeline: issue.pipeline,
+				stage: stageFrom(runs, issue.pipeline),
+				prUrl: issue.pr_url,
+				prStackUrls,
+				needsYou: needsYouFrom(issue, decisions, undeliv),
+				running,
+				actionLabel: derived.label || null,
+				openDecisionIds: openDecs.map((d) => d.id),
+				pendingReviewRoundIds: rounds.map((r) => r.id),
+				hasMergeDecision,
+				mergeGateHeld,
+				updatedAt: issue.updated_at
+			}
+		})
+	}
+
+	const cockpit = createCockpitService({
+		db,
+		fail,
+		text,
+		oneOf,
+		repoNameRe: REPO_NAME,
+		emitCockpit,
+		loadWorkspaces,
+		loadCockpitConfig,
+		linearKey: () => linearKey(),
+		checkouts,
+		intakeProjects,
+		collectFactoryIssues: collectFactoryCockpitIssues,
+		getIssue,
+		findProject,
+		checkout,
+		newThread,
+		startProjectThread,
+		callT3Tool: (...args) => t3events.callTool(...args),
+		options: {
+			autoCooldownMs: options.cockpitAutoCooldownMs,
+			manualCooldownMs: options.cockpitManualCooldownMs,
+			settleDebounceMs: options.cockpitSettleDebounceMs,
+			digestSettingsPath: options.cockpitDigestSettingsPath,
+			agentgateFetcher: options.agentgateFetcher
+		}
+	})
 
 	async function settingsView() {
 		const entries = await Promise.all(
@@ -2917,7 +3119,8 @@ export function startServer(options: ServerOptions) {
 		// without `again`, which would cost a slot on every poll. Its Intake row offers Start again.
 		const issueOf = reviewIssuesOf(repo)
 		const open = new Set(items.filter((item) => issueOf(item.url)).map((item) => item.url))
-		const allEligible = pickToStart({ items, intake: { ...intake, cap: Math.max(intake.cap, items.length) }, busy: 0, open, skips })
+		const snoozed = cockpit.activeSnoozedPrNumbers(repo)
+		const allEligible = pickToStart({ items, intake: { ...intake, cap: Math.max(intake.cap, items.length) }, busy: 0, open, skips, snoozed })
 		const room = intake.cap - busyReviews(repo)
 		if (room <= 0) return
 		const startedStacks = new Set<number>()
@@ -3543,17 +3746,17 @@ export function startServer(options: ServerOptions) {
 			}),
 			review.names
 				? readers.length
-					? `Reviewed by ${readers.join(' and ')}, each finding confirmed against the code by ${review.names}, in a checkout of its own, ${rounds}`
-					: `Reviewed by ${review.names}, in a checkout of its own, ${rounds}`
+					? `Reviewed by ${readers.join(' and ')}, confirmed by ${review.names} (${rounds})`
+					: `Reviewed by ${review.names} (${rounds})`
 				: 'No internal review ran',
-			`Run by the factory skill in T3 Code${orchestrator ? `, orchestrated by \`${orchestrator}\`` : ''}`
+			...(orchestrator ? [`Orchestrated by \`${orchestrator}\``] : [])
 		]
-		return lines.map((line) => `- ${line}`).join('\n')
+		return `<details>\n<summary>Models</summary>\n\n${lines.map((line) => `- ${line}`).join('\n')}\n</details>`
 	}
 
 	/** Where the reviewer follows the issue, answers what waits and starts the app. The address is this machine's. */
 	const pageLine = (issue: IssueRow) =>
-		`[The factory page for this issue](${pageUrl(issue.id)}) shows the whole run and the questions that wait for an answer, and can start the app on this change. It opens ${tailnet ? "on the factory's tailnet" : 'on the machine the factory runs on'}.`
+		`[Factory issue page](${pageUrl(issue.id)}) (${tailnet ? "factory's tailnet" : 'local factory host'}): full run, open questions, and dev preview.`
 
 	/** The overview link goes at the top of the body, unless the PR is someone else's that the issue took in: its
 	 * body stays the author's, and the link goes in the reviewer notes. */
@@ -3576,12 +3779,18 @@ export function startServer(options: ServerOptions) {
 					measured?: Measured
 			  }
 			| undefined
-		const review = latestResult(issue.id, 'review', 'pr')?.result as { commit?: string; reproductionOnHead?: string } | undefined
-		const shown = evidenceMarkdown(evidenceOf(issue.id), repo) || built?.media?.trim()
+		const review = latestResult(issue.id, 'review', 'pr')?.result as { commit?: string; reproductionOnHead?: string; notChecked?: string[] } | undefined
+		const rawMedia = built?.media?.trim() ?? ''
+		const shown = evidenceMarkdown(evidenceOf(issue.id), repo) || (/^none\b/i.test(rawMedia) ? '' : rawMedia)
 		const measured = measuredMarkdown(built?.measured, repo)
 		const order = ['low', 'medium', 'high']
-		const decisions = [...(built?.decisions ?? [])].sort((a, b) => order.indexOf(a.confidence) - order.indexOf(b.confidence))
-		const list = (rows: string[]) => (rows.length ? rows.map((r) => `- ${r}`).join('\n') : '- Nothing')
+		const decisionLines = [...(built?.decisions ?? [])]
+			.sort((a, b) => order.indexOf(a.confidence) - order.indexOf(b.confidence))
+			.map((d) => `(${d.confidence}) ${d.decision}`)
+		const notCheckedLines = [...new Set([...(built?.notChecked ?? []), ...(review?.notChecked ?? [])])]
+		const leftOutLines = [...(built?.leftOut ?? []), ...later.map((slice) => `${slice.title} (planned follow-up)`)]
+		const focusLines = prRisk(issue.id)?.focus ?? []
+		const bullets = (rows: string[]) => rows.map((r) => `- ${r}`).join('\n')
 		return [
 			'<!-- factory:review-notes -->',
 			'## For the reviewer',
@@ -3596,25 +3805,20 @@ export function startServer(options: ServerOptions) {
 						fenced(seen.command.trim(), 'bash'),
 						...(seen.observed?.trim() ? [seen.observed.trim()] : []),
 						...(review?.commit && review.reproductionOnHead === 'passes'
-							? [`The review ran it again on ${commitRef(review.commit, repo)}: it passes.`]
+							? [`Verified passing on ${commitRef(review.commit, repo)}.`]
 							: [])
 					]
 				: []),
 			...(researched?.kind === 'bug' && seen?.notPossible?.trim()
-				? ['### Not reproduced', `Nothing showed this bug failing before the fix, so nothing shows that it is fixed. ${seen.notPossible.trim()}`]
+				? ['### Not reproduced', `Could not reproduce before the fix: ${seen.notPossible.trim()}`]
 				: []),
 			...(shown ? ['### What it looks like', shown] : []),
 			...(measured ? ['### Measured', measured] : []),
 			...(built?.tryIt?.trim() ? ['### Try it', built.tryIt.trim()] : []),
-			'### Decisions the issue left open, least confident first',
-			list(decisions.map((d) => `(${d.confidence}) ${d.decision}`)),
-			'### Not checked',
-			list([...new Set([...(built?.notChecked ?? []), ...((review?.notChecked as string[] | undefined) ?? [])])]),
-			'### Not in this change',
-			list([...(built?.leftOut ?? []), ...later.map((slice) => `${slice.title} (a later slice of the plan)`)]),
-			'### Where to look first',
-			list(prRisk(issue.id)?.focus ?? []),
-			'### Who did the work',
+			...(decisionLines.length ? ['### Decisions', bullets(decisionLines)] : []),
+			...(notCheckedLines.length ? ['### Not checked', bullets(notCheckedLines)] : []),
+			...(leftOutLines.length ? ['### Not in this change', bullets(leftOutLines)] : []),
+			...(focusLines.length ? ['### Where to look first', bullets(focusLines)] : []),
 			whoDidTheWork(issue),
 			'<!-- /factory:review-notes -->'
 		].join('\n\n')
@@ -3637,7 +3841,7 @@ export function startServer(options: ServerOptions) {
 		const focus = (last.result.risk?.focus ?? []) as string[]
 		const body = [
 			noteFor(issue, who),
-			`Reviewed at ${commit.slice(0, 7)}.${rows.length ? '' : ' No findings.'}`,
+			`Reviewed at ${commitRef(commit, web)}.${rows.length ? '' : ' No findings.'}`,
 			important.length ? `### To fix\n\n${important.map(line).join('\n')}` : null,
 			nits.length ? `### Nits\n\n${nits.map(line).join('\n')}` : null,
 			focus.length ? `### Worth a look\n\n${focus.map((f) => `- ${f}`).join('\n')}` : null,
@@ -3678,9 +3882,14 @@ export function startServer(options: ServerOptions) {
 			const commit = outcome === 'fixed' ? text(body.commit, 'commit', { required: true, max: 64 })! : null
 			const words = text(body.text, 'text', { required: outcome !== 'fixed', max: 20_000 })
 			const lines = [noteFor(issue, who)]
-			if (item.kind !== 'thread') lines.push(`In reply to ${item.url}`)
-			if (commit) lines.push(`Fixed in ${commit}.`)
-			if (words) lines.push(words)
+			if (item.kind !== 'thread') lines.push(`Re: ${item.url}`)
+			const fixedLead = commit ? `Fixed in ${commitRef(commit, repoWebBase(url))}.` : null
+			if (fixedLead && words && !words.includes('\n')) {
+				lines.push(`${fixedLead} ${words}`)
+			} else {
+				if (fixedLead) lines.push(fixedLead)
+				if (words) lines.push(words)
+			}
 			lines.push(marker)
 			const botOwned = !item.comments.some((c) => c.trusted && !c.byFactory && c.authorKind === 'person')
 			return {
@@ -4564,7 +4773,9 @@ export function startServer(options: ServerOptions) {
 		const onGithub = evidenceOf(issue.id).filter((e) => e.github?.url || e.github?.clip || e.github?.poster)
 		if (!onGithub.length) fail(409, 'no capture is on GitHub yet: run factory evidence publish first')
 		const who = text(body.login, 'login', { max: 100 }) ?? 'the maintainer'
-		const intro = `What was built for this${issue.pr_url ? `, in ${issue.pr_url}` : ''}:`
+		const prNum = issue.pr_url?.match(/\/pull\/(\d+)$/)?.[1]
+		const prRef = issue.pr_url ? (prNum ? `[#${prNum}](${issue.pr_url})` : issue.pr_url) : null
+		const intro = prRef ? `Shipped in ${prRef}:` : 'What changed:'
 		return { to, body: [noteFor(issue, who), intro, evidenceMarkdown(onGithub, repoWebBase(issue.pr_url)), MARKER(issue.id)].join('\n\n') }
 	}
 
@@ -4951,6 +5162,7 @@ export function startServer(options: ServerOptions) {
 		const message = text(body.message, 'message', { required: true })!
 		const title = text(body.title, 'title', { max: 300 })
 		const branchGiven = text(body.branch, 'branch', { max: 200 })
+		const baseRefGiven = text(body.baseRef, 'baseRef', { max: 200 })
 		const provider = text(body.provider, 'provider', { max: 100 })
 		const model = text(body.model, 'model', { max: 200 })
 		if (!!provider !== !!model) fail(400, 'give provider and model together, or neither for the project\'s default model')
@@ -4964,10 +5176,17 @@ export function startServer(options: ServerOptions) {
 		let base: string | undefined
 		let branch: string | undefined
 		if (worktree) {
-			const fetched = fetchDefault(project.root)
-			base = defaultRef(project.root)
-			branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
-			workspace = { worktree: true, base, branch, ...(!fetched && { offline: `the fetch of ${base} failed, so the worktree starts from the last ${base} this machine has` }) }
+			if (baseRefGiven) {
+				if (!isSafeBranchName(baseRefGiven)) fail(400, 'baseRef is not a valid git ref')
+				base = baseRefGiven
+				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				workspace = { worktree: true, base, branch }
+			} else {
+				const fetched = fetchDefault(project.root)
+				base = defaultRef(project.root)
+				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				workspace = { worktree: true, base, branch, ...(!fetched && { offline: `the fetch of ${base} failed, so the worktree starts from the last ${base} this machine has` }) }
+			}
 		}
 		const started = await threadStart({ root: project.id, title, message, provider, model, worktree: base, branch })
 		const link = started.link ?? (await threadShow(started.threadId))?.link ?? null
@@ -5438,7 +5657,7 @@ export function startServer(options: ServerOptions) {
 				const input = await body()
 				const repoKey = typeof input.repo === 'string' ? input.repo.toLowerCase() : ''
 				const item = reviewReads.get(repoKey)?.items.find((i) => i.url === input.pr)
-				return newThread(
+				const out = await newThread(
 					{
 						repo: input.repo,
 						pr: input.pr,
@@ -5449,8 +5668,14 @@ export function startServer(options: ServerOptions) {
 					},
 					false
 				)
+				emitCockpit()
+				return out
 			}
-			if (method === 'POST' && url.pathname === '/api/intake/reviews/skip') return skipReview(await body())
+			if (method === 'POST' && url.pathname === '/api/intake/reviews/skip') {
+				const out = skipReview(await body())
+				emitCockpit()
+				return out
+			}
 			if (method === 'PUT' && url.pathname === '/api/intake/linear') return connectLinear(await body())
 			if (method === 'DELETE' && url.pathname === '/api/intake/linear') {
 				writeScope('intake:linear', null)
@@ -5475,6 +5700,84 @@ export function startServer(options: ServerOptions) {
 			// The scope can hold a slash, as in repo:acme/api, so it is the whole rest of the path.
 			const scope = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
 			return putSettings(scope, await req.json().catch(() => fail(400, 'the body must be JSON')))
+		}
+		if (url.pathname === '/api/workspaces') {
+			if (method === 'GET') return workspacesView()
+			if (method === 'POST') return createWorkspace(await req.json().catch(() => fail(400, 'the body must be JSON')))
+		}
+		if (url.pathname.startsWith('/api/workspaces/')) {
+			const wsId = decodeURIComponent(url.pathname.slice('/api/workspaces/'.length))
+			if (!wsId.includes('/')) {
+				if (method === 'PUT') return updateWorkspace(wsId, await req.json().catch(() => fail(400, 'the body must be JSON')))
+				if (method === 'DELETE') return deleteWorkspace(wsId)
+			}
+		}
+		if (method === 'PUT' && url.pathname === '/api/cockpit/config') {
+			return updateCockpitConfig(await req.json().catch(() => fail(400, 'the body must be JSON')))
+		}
+		if (method === 'GET' && url.pathname === '/api/cockpit') {
+			return cockpit.view(url.searchParams.get('scope'))
+		}
+		if (method === 'GET' && url.pathname === '/api/cockpit/search') {
+			return cockpit.search(url.searchParams.get('q'), url.searchParams.get('scope'))
+		}
+		if (method === 'GET' && url.pathname === '/api/cockpit/standup') {
+			return cockpit.standupView(
+				url.searchParams.get('scope'),
+				url.searchParams.get('window'),
+				url.searchParams.get('tz')
+			)
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/refresh') {
+			const b = await body()
+			let sources: CockpitSourceName[] | undefined
+			if (b.sources !== undefined) {
+				if (!Array.isArray(b.sources)) fail(400, 'sources must be an array')
+				sources = b.sources.map((s) => oneOf(s, COCKPIT_SOURCES, 'sources'))
+			}
+			return cockpit.refresh({
+				sources,
+				async: b.async === true,
+				auto: b.auto === true,
+				force: b.force === true
+			})
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/linear/create') {
+			return cockpit.linearCreate(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/linear/link') {
+			return cockpit.linearLink(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/linear/wrapup') {
+			return cockpit.linearWrapup(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/inbox/ack') {
+			return cockpit.inboxAck(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/snooze') {
+			return cockpit.snooze(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/unsnooze') {
+			return cockpit.unsnooze(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/pr/merge') {
+			return cockpit.prMerge(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/pr/update-branch') {
+			return cockpit.prUpdateBranch(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/thread/start') {
+			return cockpit.threadStart(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/thread/send') {
+			return cockpit.threadSend(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/digest/refresh') {
+			const b = await body()
+			return cockpit.refreshDigest({
+				scope: typeof b.scope === 'string' ? b.scope : undefined,
+				force: b.force === true
+			})
 		}
 		if (method === 'POST' && url.pathname === '/api/threads') return newThread(await body(), loopback)
 		if (method === 'GET' && url.pathname === '/api/mcp') return info()
@@ -5562,7 +5865,8 @@ export function startServer(options: ServerOptions) {
 		if (url.pathname === '/mcp') return serveMcp(req, tools, version, loopback, { events: eventFeed, keepOpen: () => server.timeout(req, 0) })
 		if (req.method === 'GET' && url.pathname === '/api/changes') server.timeout(req, 0)
 		try {
-			return jsonResponse(req, await route(req, url, loopback))
+			const out = await route(req, url, loopback)
+			return out instanceof Response ? out : jsonResponse(req, out)
 		} catch (error) {
 			if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status })
 			return Response.json({ error: (error as Error).message }, { status: 500 })
@@ -5609,8 +5913,9 @@ export function startServer(options: ServerOptions) {
 		return run?.issue_id ?? null
 	}
 
-	/** A turn ended: check its issue once the grace has passed, and only once for turns that end close together. */
+	/** A turn ended: refresh cockpit local T3 threads (debounced) before checking Factory issues. */
 	function onSettled(turn: Settled) {
+		cockpit.onThreadSettled(turn.threadId, clients.size > 0)
 		const id = issueOfTurn(turn)
 		if (!id) return
 		clearTimeout(settleTimers.get(id))
@@ -5668,6 +5973,10 @@ export function startServer(options: ServerOptions) {
 	if (reconcileEvery > 0) timers.push(setInterval(() => void checkReviewRequests().catch(() => {}), reconcileEvery))
 	const webhookEvery = options.webhookEveryMs ?? 30 * 1000
 	if (webhookEvery > 0) timers.push(setInterval(() => void webhook.flush().catch(() => {}), webhookEvery))
+	const snoozeTickEvery = options.cockpitSnoozeTickMs ?? 60 * 1000
+	if (snoozeTickEvery > 0) timers.push(setInterval(() => cockpit.latchSnoozeWakes(), snoozeTickEvery))
+	const morningTickEvery = options.cockpitMorningTickMs ?? 60 * 1000
+	if (morningTickEvery > 0) timers.push(setInterval(() => void cockpit.checkMorningDigest().catch(() => {}), morningTickEvery))
 	// Posts that were due while the service was down.
 	void webhook.flush().catch(() => {})
 
@@ -5677,6 +5986,7 @@ export function startServer(options: ServerOptions) {
 		t3events.stop()
 		for (const timer of settleTimers.values()) clearTimeout(timer)
 		settleTimers.clear()
+		cockpit.stop()
 		for (const wake of [...changeWaiters]) wake()
 		changeWaiters.clear()
 		for (const client of clients) {
@@ -5691,5 +6001,17 @@ export function startServer(options: ServerOptions) {
 		db.close()
 	}
 
-	return { stop, checkQuiet, reconcile, checkSources, db, webhook, t3events, selfUpdater, version, port: options.port }
+	return {
+		stop,
+		checkQuiet,
+		reconcile,
+		checkSources,
+		checkMorningDigest: cockpit.checkMorningDigest,
+		db,
+		webhook,
+		t3events,
+		selfUpdater,
+		version,
+		port: options.port
+	}
 }

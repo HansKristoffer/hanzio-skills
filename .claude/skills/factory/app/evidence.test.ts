@@ -107,7 +107,10 @@ describe('on GitHub', () => {
 	const sections = async () => (await as('/api/issue/pr/plan', { action: 'notes' })).body.sections as string
 
 	test('a pushed pair shows side by side in the PR body, by the commit it was pushed in', async () => {
-		await built({ tryIt: 'Sign in as demo@acme.test and open /orders.' })
+		await built({
+			tryIt: 'Sign in as demo@acme.test and open /orders.',
+			decisions: [{ decision: 'Keep bulk bar fixed at the bottom', confidence: 'medium' }]
+		})
 		await evidence({ action: 'add', path: shot('b.png'), title: 'Orders | page', label: 'before' })
 		await evidence({ action: 'add', path: shot('a.png'), title: 'Orders | page', label: 'after' })
 		const plan = (await evidence({ action: 'plan' })).body
@@ -161,12 +164,12 @@ describe('on GitHub', () => {
 			'### Measured\n\nA copy of the demo database, 5 runs each, the median.\n\n| | Before, at [`ba5e123456`](https://github.com/acme/api/commit/ba5e1234567890) | After, at [`abc1234`](https://github.com/acme/api/commit/abc1234) |\n| --- | ---: | ---: |\n| Export of 10,000 orders | 31 s | 2.4 s |\n\nBoth sides wrote the same 10,000 rows.'
 		)
 		expect(body).toContain('### Not in this change\n\n- The PDF export has the same loop; left for its own issue.')
-		expect(body).toContain('### Who did the work\n\n- Researched by `')
+		expect(body).toContain('<details>\n<summary>Models</summary>\n\n- Researched by `')
 		expect(body).toContain('- Written by `')
-		expect(body).toContain('- No internal review ran\n- Run by the factory skill in T3 Code')
+		expect(body).toContain('- No internal review ran\n- Orchestrated by `')
 		expect(body.indexOf('### Reproduced on')).toBeLessThan(body.indexOf('### Measured'))
 		expect(body.indexOf('### Not checked')).toBeLessThan(body.indexOf('### Not in this change'))
-		expect(body).not.toContain('The review ran it again')
+		expect(body).not.toContain('Verified passing on')
 	})
 
 	async function researched(reproduction: Record<string, string>) {
@@ -181,7 +184,7 @@ describe('on GitHub', () => {
 		const review = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.run
 		const reviewed = { commit: 'abc1234', findings: [], reproductionOnHead: 'passes', testsFailWithoutFix: true, risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] }, reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }] }
 		expect((await h.as('child2')('POST', `/api/runs/${review}/report`, { text: 'x', done: true, result: { outcome: 'done', result: reviewed } })).status).toBe(200)
-		expect(await sections()).toContain('1 fail\n\nThe review ran it again on [`abc1234`](https://github.com/acme/api/commit/abc1234): it passes.')
+		expect(await sections()).toContain('1 fail\n\nVerified passing on [`abc1234`](https://github.com/acme/api/commit/abc1234).')
 	})
 
 	test('a bug research could not reproduce says so in the body, with why', async () => {
@@ -189,26 +192,30 @@ describe('on GitHub', () => {
 		await built()
 		const body = await sections()
 		expect(body).toContain(
-			'### Not reproduced\n\nNothing showed this bug failing before the fix, so nothing shows that it is fixed. It only shows on the customer tenant; a captured request would reproduce it.'
+			'### Not reproduced\n\nCould not reproduce before the fix: It only shows on the customer tenant; a captured request would reproduce it.'
 		)
 		expect(body).not.toContain('### Reproduced on')
 	})
 
-	test('a feature shows no reproduction, and no measurements when nothing was measured', async () => {
-		await built()
+	test('a feature omits empty sections instead of writing placeholder bullets', async () => {
+		await built({ notChecked: [], leftOut: [], decisions: [] })
 		const body = await sections()
 		expect(body).not.toContain('### Reproduced on')
 		expect(body).not.toContain('### Measured')
-		expect(body).toContain('### Not in this change\n\n- Nothing')
+		expect(body).not.toContain('### Decisions')
+		expect(body).not.toContain('### Not checked')
+		expect(body).not.toContain('### Not in this change')
+		expect(body).not.toContain('### Where to look first')
+		expect(body).not.toContain('- Nothing')
+		expect(body).toContain('<details>\n<summary>Models</summary>')
 	})
 
 	test('the body links the factory page in a private repository, and nowhere the public reads', async () => {
 		await built()
 		const notes = async (repoPrivate: boolean) => (await as('/api/issue/pr/plan', { action: 'notes', repoPrivate })).body.sections as string
 		expect(await notes(true)).toContain(
-			`## For the reviewer\n\n[The factory page for this issue](http://127.0.0.1:${h.port}/#/issue/t1) shows the whole run`
+			`## For the reviewer\n\n[Factory issue page](http://127.0.0.1:${h.port}/#/issue/t1) (local factory host):`
 		)
-		expect(await notes(true)).toContain('It opens on the machine the factory runs on.')
 		expect(await notes(false)).not.toContain('/#/issue/')
 		expect(await sections()).not.toContain('/#/issue/')
 	})
@@ -221,14 +228,16 @@ describe('on GitHub', () => {
 		await built()
 		const body = (await as('/api/issue/pr/plan', { action: 'notes', repoPrivate: true })).body.sections as string
 		expect(body).toContain(`(http://worker.tail1234.ts.net:${h.port}/#/issue/t1)`)
-		expect(body).toContain("It opens on the factory's tailnet.")
+		expect(body).toContain("factory's tailnet")
 	})
 
-	test('with nothing captured, the body gives the reason the implementer gave, or leaves the part out', async () => {
+	test('with nothing captured, the body omits "None" filler and shows substantive media notes only', async () => {
 		await built()
 		expect(await sections()).not.toContain('### What it looks like')
 		await built({ media: 'None: the fix has no visible effect.' })
-		expect(await sections()).toContain('### What it looks like\n\nNone: the fix has no visible effect.')
+		expect(await sections()).not.toContain('### What it looks like')
+		await built({ media: 'Interactive preview video is attached to the Factory page.' })
+		expect(await sections()).toContain('### What it looks like\n\nInteractive preview video is attached to the Factory page.')
 	})
 
 	test('a comment needs a capture that is on GitHub, and goes to an issue or a PR only', async () => {
@@ -241,7 +250,7 @@ describe('on GitHub', () => {
 		await evidence({ action: 'published', commit: 'c0ffee1234', files: names })
 		const plan = (await evidence({ action: 'comment', to, login: 'anna' })).body
 		expect(plan.body).toContain('responding on behalf of anna')
-		expect(plan.body).toContain('in https://github.com/acme/api/pull/7')
+		expect(plan.body).toContain('Shipped in [#7](https://github.com/acme/api/pull/7):')
 		expect(plan.body).toContain(`![Orders page](https://github.com/acme/api/raw/c0ffee1234/${names[0]})`)
 	})
 

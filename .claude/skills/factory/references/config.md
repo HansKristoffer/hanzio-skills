@@ -98,9 +98,13 @@ reviewPipeline:
 
 A list replaces the list of the layer below it.
 
+## Workspaces and Cockpit (machine-only)
+
+Named workspaces (`settings['workspaces']`) and Cockpit preferences (`settings['cockpit:config']`) live strictly in the service's local SQLite database and never in `factory.config.yaml`. Each workspace groups repository slugs (`owner/name`), Linear team keys, PR rules (`requireLinearOnPr`, `requireReviewToMerge`), and a Standup schedule (`standupTime`, IANA `standupTimezone`). GitHub review teams stay on each repository's `reviewPipeline.intake.teams`.
+
 ## Who can change settings
 
-Anyone who can reach the factory page or its MCP server (this machine, and the tailnet when the service listens there) can change the settings and rulings that go into every brief, start threads, answer decisions, add the Intake page's sources and start their items, ask an issue's thread to start or stop its dev environment, and read, edit and submit a review issue's pending GitHub reviews, approvals included, as the service's `gh` login. The Linear API key the Intake page connects is kept in the service's database on this machine and never sent back to the page. There is no sign-in: keep the tailnet to people you trust. A PR in a private repository links its issue's page, so everyone who can read that repository sees the page's address.
+Anyone who can reach the factory page or its MCP server (this machine, and the tailnet when the service listens there) can change the settings and rulings that go into every brief, manage machine-only workspaces and Cockpit settings, start threads, steer local T3 Code threads in tracked repositories, answer decisions, add the Intake page's sources and start their items, ask an issue's thread to start or stop its dev environment, read GitHub PR, Linear issue, and T3 Code thread excerpts surfaced on the Cockpit, create or update Linear issues via the connected API key, merge or update branches on viewer-authored PRs that satisfy GitHub branch protection and Factory's merge gate (never with `--admin`), and read, edit and submit a review issue's pending GitHub reviews, approvals included, as the service's `gh` login. The Linear API key the Intake page connects is kept in the service's database on this machine and never sent back to the page. There is no sign-in: keep the tailnet to people you trust. A PR in a private repository links its issue's page, so everyone who can read that repository sees the page's address.
 
 ## When it is broken
 
