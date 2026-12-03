@@ -256,3 +256,51 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		})
 	})
 })
+
+describe('page.html Cockpit row actions', () => {
+	type El = { attrs: Record<string, unknown>; text: string }
+	function rowActions(item: Record<string, unknown>): El[] {
+		const ctx: Record<string, unknown> = {
+			h: (_tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
+				const el = {
+					attrs: { ...attrs },
+					text: children.flat().filter((c) => typeof c === 'string').join(''),
+					setAttribute: (k: string, v: string) => { el.attrs[k] = v },
+					getAttribute: (k: string) => el.attrs[k]
+				}
+				return el
+			},
+			icon: () => null,
+			cockpitBusyKeys: new Set(),
+			showFactoryButton: () => null,
+			buildCockpitSnoozeButton: () => null,
+			renderRowOverflowMenu: () => null,
+			shortThreadTitle: (t: { title: string }) => t.title
+		}
+		const code = [
+			html.match(/const isThreadUrl = .*\n/)![0],
+			slice('function cockpitOpenableThreads(item) {', 'function resolveCockpitRepo('),
+			slice("// The row's T3 thread button:", 'function closeCockpitPopovers('),
+			slice('function buildCockpitRowActions(item, openIssueBtn) {', 'async function unsnoozeCockpitItem('),
+			slice('function buildCockpitLaunchAction(item) {', 'function openCockpitSteerModal(')
+		].join('\n\n')
+		vm.runInNewContext(code, ctx)
+		return (ctx.buildCockpitRowActions as (item: unknown, btn: unknown) => El[])({ snooze: null, missingLinear: null, waitingOn: null, linear: null, factoryIssueId: null, note: null, ...item }, null)
+	}
+
+	const draftPr = { number: 106, state: 'draft', headRef: 't3/idea', url: 'https://github.com/acme/app/pull/106' }
+	const thread = { threadId: 'th-1', title: 'Idea', isLocal: true, running: false, link: 'https://app.t3.codes/threads/local/th-1' }
+
+	test('a Pick up row whose PR already has a thread opens that thread instead of starting one', () => {
+		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [thread] })
+		const primary = actions.find((a) => a.attrs['data-primary-act'])!
+		expect(primary.text).toBe('Open T3')
+		expect(primary.attrs.href).toBe(thread.link)
+		expect(actions.some((a) => a.text.includes('Start T3'))).toBe(false)
+	})
+
+	test('a Pick up row with no thread still offers Start T3', () => {
+		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [] })
+		expect(actions.find((a) => a.attrs['data-primary-act'])!.text).toBe('Start T3')
+	})
+})

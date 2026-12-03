@@ -3909,7 +3909,7 @@ function buildOverflowMenuPop(list) {
 	)
 }
 
-/** Secondary link to the factory issue, for rows whose main button does something else (Submit review, Merge, Open PR). */
+/** Secondary link to the factory issue, for rows whose main button does something else (Submit review, Merge, View PR). */
 function showFactoryButton(factoryIssueId) {
 	return factoryIssueId
 		? h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(factoryIssueId)}`, onclick: (e) => e.stopPropagation() }, 'Show factory')
@@ -3949,6 +3949,7 @@ function renderRowOverflowMenu(menuKey, entries) {
 function buildCockpitRowActions(item, openIssueBtn) {
 	if (item.snooze) return buildCockpitSnoozedActions(item)
 	const localThreads = (item.threads || []).filter((t) => t.isLocal)
+	const bestThread = pickBestCockpitThread(item)
 	let primary = null
 	let primaryKind = ''
 
@@ -3979,6 +3980,9 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	} else if (localThreads.length && (item.bucket === 'react' || item.bucket === 'motion')) {
 		primaryKind = 'steer'
 		primary = h('button', { type: 'button', class: `btn${item.bucket === 'react' ? ' primary' : ''} sm`, 'data-primary-act': '1', onclick: () => openCockpitSteerModal(item) }, 'Steer')
+	} else if (item.bucket === 'pickup' && bestThread) {
+		primaryKind = 'open-thread'
+		primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
 	} else if (item.waitingOn) {
 		primaryKind = 'nudge'
 		primary = h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', onclick: () => copyText(formatCockpitNudge(item), 'Copied review nudge') }, icon('copy', 'sm'), 'Nudge')
@@ -3994,20 +3998,19 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	if (!primary) {
 		if (item.prs[0]?.url) {
 			primaryKind = 'open-pr'
-			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'Open PR')
+			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'View PR')
 		} else if (item.linear?.url) {
 			primaryKind = 'open-linear'
 			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open Linear')
-		} else if (item.threads[0]?.link) {
+		} else if (bestThread) {
 			primaryKind = 'open-thread'
-			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.threads[0].link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
+			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
 		}
 	}
 
 	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed')
 	const primaryPr = openPrs[0] || item.prs?.[0] || null
 	const topStackPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
-	const bestThread = pickBestCockpitThread(item)
 
 	const more = [{ label: item.note?.body ? 'Edit note' : 'Add note', onclick: () => startNoteEdit(item) }]
 	if (item.missingLinear && primaryKind !== 'linear') {
@@ -4034,7 +4037,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	}
 	if (item.prs?.length > 1) {
 		for (const extraPr of item.prs.slice(1)) {
-			if (extraPr?.url) more.push({ label: `Open PR #${extraPr.number}`, href: extraPr.url })
+			if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 		}
 	}
 
@@ -5361,7 +5364,7 @@ function renderCompactWorkItemRow(item) {
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const fallback = !launchBtn
 		? item.prs?.[0]?.url
-			? h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'Open PR')
+			? h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'View PR')
 			: item.linear?.url
 				? h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open')
 				: null
@@ -5412,7 +5415,7 @@ function renderDirectReviewRow(rev) {
 	}
 	if (rev.prs?.length > 1) {
 		for (const extraPr of rev.prs.slice(1)) {
-			if (extraPr?.url) more.push({ label: `Open PR #${extraPr.number}`, href: extraPr.url })
+			if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 		}
 	}
 
@@ -6047,7 +6050,7 @@ function renderReviewQueueRow(rev) {
 	}
 	if (rev.prs?.length > 1) {
 		for (const extraPr of rev.prs.slice(1)) {
-			if (extraPr?.url) more.push({ label: `Open PR #${extraPr.number}`, href: extraPr.url })
+			if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 		}
 	}
 
@@ -7460,7 +7463,7 @@ function mergeGateBox(data, status, pending, activeRun) {
 
 	// Avoid duplicating a primary button when the Decision Workbench is right next to this box on Overview.
 	const primaryAction = !openDecs.length && i.prUrl
-		? out(i.prUrl, prNumber(i.prUrl) ? `Open PR #${prNumber(i.prUrl)} on GitHub` : 'Open PR on GitHub', 'out', 'btn', 'Open PR')
+		? out(i.prUrl, prNumber(i.prUrl) ? `View PR #${prNumber(i.prUrl)} on GitHub` : 'View PR on GitHub', 'out', 'btn', 'View PR')
 		: !openDecs.length && i.threadLink
 			? out(i.threadLink, 'Open thread in T3 Code', 'thread', 'btn')
 			: null
