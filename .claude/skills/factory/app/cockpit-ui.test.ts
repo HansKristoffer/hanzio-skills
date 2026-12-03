@@ -357,6 +357,33 @@ describe('page.html Cockpit row actions', () => {
 		expect(actions.find((a) => a.attrs['data-primary-act'])!.text).toBe('Start T3')
 	})
 
+	test('Start factory offers the local threads of a row with no factory issue, and the PR on the thread\'s own branch', () => {
+		const ui = loadRowUi()
+		const remote = { ...thread, threadId: 'th-r', isLocal: false }
+		expect(ui.cockpitHandoverThreads({ threads: [remote, thread], factoryIssueId: null }).map((t: { threadId: string }) => t.threadId)).toEqual(['th-1'])
+		expect(ui.cockpitHandoverThreads({ threads: [thread], factoryIssueId: 'th-1' })).toEqual([])
+
+		const base = { number: 10, state: 'open', repo: 'acme/app', headRef: 't3/base', url: 'https://github.com/acme/app/pull/10' }
+		const top = { number: 11, state: 'draft', repo: 'acme/app', headRef: 't3/idea', url: 'https://github.com/acme/app/pull/11' }
+		const web = { number: 3, state: 'open', repo: 'acme/web', headRef: 't3/idea', url: 'https://github.com/acme/web/pull/3' }
+		const on = (branch: string | null) => ({ ...thread, repo: 'acme/app', branch })
+		expect(ui.cockpitHandoverPr({ prs: [base, top, web] }, on('t3/idea'))?.number).toBe(11)
+		// A thread stacked on the row's only PR, on a branch with no PR yet, is not that PR's.
+		expect(ui.cockpitHandoverPr({ prs: [base] }, on('t3/next'))).toBeNull()
+		expect(ui.cockpitHandoverPr({ prs: [base] }, on(null))?.number).toBe(10)
+		expect(ui.cockpitHandoverPrs({ prs: [base, web] }, on('t3/idea')).map((p: { number: number }) => p.number)).toEqual([10])
+	})
+
+	test('a full row with a local thread and no factory issue lists Start factory in its menu', () => {
+		const ui = loadRowUi()
+		let menu: { label: string }[] = []
+		ui.renderRowOverflowMenu = (_key: string, more: { label: string }[]) => { menu = more; return null }
+		ui.buildCockpitRowActions({ ...rowDefaults, key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [thread] }, null)
+		expect(menu.map((m) => m.label)).toContain('Start factory...')
+		ui.buildCockpitRowActions({ ...rowDefaults, key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [thread], factoryIssueId: 'th-1' }, null)
+		expect(menu.map((m) => m.label)).not.toContain('Start factory...')
+	})
+
 	test('the Now filter finds a followed thread by its title, repository, number or Linear identifier', () => {
 		const { ctx } = loadCockpitUi()
 		const linear = { alias: 'linear:TEAM-12', repo: null, number: null, title: 'Retention policy', author: 'ben' }
