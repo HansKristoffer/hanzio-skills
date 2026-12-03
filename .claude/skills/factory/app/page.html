@@ -1415,7 +1415,7 @@
 	}
 	.ck-author { font-size: 11.5px; color: var(--fg-subtle); }
 	.ck-stack {
-		display: inline-flex; align-items: center; max-width: 100%; height: 20px; padding: 0 4px 0 6px; border-radius: 5px; box-sizing: border-box;
+		display: inline-flex; align-items: center; max-width: 100%; height: 21px; padding: 0 4px 0 6px; border-radius: 5px; box-sizing: border-box;
 		border: 1px solid var(--border); background: var(--surface); font: 500 11px/1 var(--mono); color: var(--fg-muted);
 		text-decoration: none; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 	}
@@ -1423,8 +1423,11 @@
 		a.ck-stack:hover { background: var(--hover); border-color: var(--border-strong); }
 	}
 	.ck-stack .sep { opacity: 0.45; margin: 0 2px; }
+	.ck-stack > .ic, .ck-pr > .ic { width: 12px; height: 12px; color: var(--fg-subtle); }
+	.chip.mono > .ic { width: 12px; height: 12px; margin-left: -1px; }
 	.ck-stack-seg { display: inline-flex; align-items: center; }
-	.ck-stack-wrap { position: relative; isolation: isolate; min-width: 0; max-width: 100%; line-height: 22px; }
+	/* The stack's own font on the line box, so its text sits centered in each line and the drawn pill lines up with the chips. */
+	.ck-stack-wrap { position: relative; isolation: isolate; min-width: 0; max-width: 100%; font: 500 11px/22px var(--mono); }
 	.ck-stack.multi {
 		display: inline; height: auto; padding: 4px 5px 4px 7px; border: 0; background: none;
 		-webkit-box-decoration-break: clone; box-decoration-break: clone;
@@ -1480,7 +1483,6 @@
 	.ck-next-h.live { color: var(--accent-text); }
 	.ck-next-sub { margin-top: 2px; padding-left: 12px; font-size: 11.5px; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ck-act { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
-	.ck-ext-links { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 	.ck-ext-btn { position: relative; color: var(--fg-subtle); text-decoration: none; }
 	.ck-ext-btn.has-thread { color: var(--accent-text); }
 	.ck-t3-dot {
@@ -3447,40 +3449,11 @@ async function quickStartCockpitT3(target, opts = {}) {
 	})
 }
 
-function renderQuickExternalLinks({
-	linearUrl, linearLabel,
-	githubUrl, githubLabel,
-	threadUrl, threadLabel, threadRunning,
-	onStartT3, startT3Label, startT3Busy
-} = {}) {
-	const btns = []
-	if (linearUrl && isUrl(linearUrl)) {
-		const tip = linearLabel ? `Open ${linearLabel} in Linear` : 'Open in Linear'
-		btns.push(h('a', {
-			class: 'btn quiet sm icon-only ck-ext-btn',
-			href: linearUrl,
-			target: '_blank',
-			rel: 'noopener noreferrer',
-			title: tip,
-			'aria-label': tip,
-			onclick: (e) => e.stopPropagation()
-		}, icon('linear', 'sm')))
-	}
-	if (githubUrl && isUrl(githubUrl)) {
-		const tip = githubLabel ? `Open ${githubLabel} on GitHub` : 'Open on GitHub'
-		btns.push(h('a', {
-			class: 'btn quiet sm icon-only ck-ext-btn',
-			href: githubUrl,
-			target: '_blank',
-			rel: 'noopener noreferrer',
-			title: tip,
-			'aria-label': tip,
-			onclick: (e) => e.stopPropagation()
-		}, icon('github', 'sm')))
-	}
+// The row's T3 thread button: opens the thread when there is one, otherwise starts one.
+function renderThreadButton({ threadUrl, threadLabel, threadRunning, onStartT3, startT3Label, startT3Busy } = {}) {
 	if (threadUrl && isThreadUrl(threadUrl)) {
 		const tip = threadLabel ? `Open T3 thread (${threadLabel}${threadRunning ? ' · running' : ''})` : (threadRunning ? 'Open T3 thread (running)' : 'Open T3 thread')
-		btns.push(h('a', {
+		return h('a', {
 			class: 'btn quiet sm icon-only ck-ext-btn has-thread',
 			href: threadUrl,
 			target: '_blank',
@@ -3488,20 +3461,18 @@ function renderQuickExternalLinks({
 			title: tip,
 			'aria-label': tip,
 			onclick: (e) => e.stopPropagation()
-		}, icon('thread', 'sm'), threadRunning ? h('span', { class: 'ck-t3-dot', 'aria-hidden': 'true' }) : null))
-	} else if (typeof onStartT3 === 'function') {
-		const tip = startT3Label || 'Start T3 thread (existing branch or main)'
-		btns.push(h('button', {
-			type: 'button',
-			class: 'btn quiet sm icon-only ck-ext-btn',
-			disabled: !!startT3Busy,
-			title: tip,
-			'aria-label': tip,
-			onclick: (e) => { e.stopPropagation(); onStartT3() }
-		}, icon('thread', 'sm'), h('span', { class: 'ck-t3-plus', 'aria-hidden': 'true' }, startT3Busy ? '·' : '+')))
+		}, icon('thread', 'sm'), threadRunning ? h('span', { class: 'ck-t3-dot', 'aria-hidden': 'true' }) : null)
 	}
-	if (!btns.length) return null
-	return h('span', { class: 'ck-ext-links' }, ...btns)
+	if (typeof onStartT3 !== 'function') return null
+	const tip = startT3Label || 'Start T3 thread (existing branch or main)'
+	return h('button', {
+		type: 'button',
+		class: 'btn quiet sm icon-only ck-ext-btn',
+		disabled: !!startT3Busy,
+		title: tip,
+		'aria-label': tip,
+		onclick: (e) => { e.stopPropagation(); onStartT3() }
+	}, icon('thread', 'sm'), h('span', { class: 'ck-t3-plus', 'aria-hidden': 'true' }, startT3Busy ? '·' : '+'))
 }
 
 function renderRowOverflowMenu(menuKey, entries) {
@@ -3649,11 +3620,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 			? `Start T3 thread on ${item.linear.identifier} branch or main`
 			: 'Start T3 thread (existing branch or main)'
 
-	const quickLinks = renderQuickExternalLinks({
-		linearUrl: primaryKind !== 'open-linear' ? item.linear?.url : null,
-		linearLabel: item.linear?.identifier,
-		githubUrl: primaryKind !== 'open-pr' ? primaryPr?.url : null,
-		githubLabel: primaryPr?.number ? `PR #${primaryPr.number}` : 'PR',
+	const quickLinks = renderThreadButton({
 		threadUrl: primaryKind !== 'open-thread' ? bestThread?.link : null,
 		threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
 		threadRunning: !!bestThread?.running,
@@ -4250,17 +4217,28 @@ function renderWokeChip(woke) {
 	)
 }
 
+// The Linear ticket tag, with the Linear mark so the tag reads as the way to open the ticket.
+function linearChip(identifier, url) {
+	if (!identifier) return null
+	const tip = `Open ${identifier} in Linear`
+	return isUrl(url)
+		? h('a', { class: 'chip mono', href: url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': tip }, icon('linear', 'sm'), identifier)
+		: h('span', { class: 'chip mono' }, icon('linear', 'sm'), identifier)
+}
+
 function renderPrStack(prs, stackKey) {
 	if (!prs || !prs.length) return null
 	if (prs.length === 1) {
 		const p = prs[0]
 		const st = stackPillState(p)
 		return h('a', { class: `ck-stack`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip },
+			icon('github', 'sm'),
 			h('span', { class: `ck-pr ${st.cls}` }, h('i'), `${repoShort(p.repo)}#${p.number}`)
 		)
 	}
 	const wrap = h('span', { class: 'ck-stack-wrap' },
 		h('span', { class: 'ck-stack multi', 'data-tip': 'Stacked PRs (bottom-up merge order)' },
+			icon('github', 'sm'),
 			...prs.map((p, idx) => {
 				const st = stackPillState(p)
 				const el = h('a', { class: `ck-pr ${st.cls}`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip }, h('i'), `#${p.number}`)
@@ -4435,7 +4413,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${prs.length}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
-						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${p.number}`),
+						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
 						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
 						chip(st.text, st.tone),
 						renderPrDiff(p.size)
@@ -4443,9 +4421,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null
 				),
 				h('div', { class: 'ck-stack-acts' },
-					renderQuickExternalLinks({
-						githubUrl: p.url,
-						githubLabel: `PR #${p.number}`,
+					renderThreadButton({
 						threadUrl: p.threadLink,
 						threadLabel: p.threadIsLocal ? `#${p.number} · local` : `#${p.number}`,
 						threadRunning: !!p.threadRunning,
@@ -4634,7 +4610,7 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, item.title),
 			h('div', { class: 'ck-meta' },
-				item.linear ? h('a', { class: 'chip mono', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, item.linear.identifier) : null,
+				linearChip(item.linear?.identifier, item.linear?.url),
 				renderPrStack(item.prs, stackKey),
 				renderPrDiff(sumPrSizes(item.prs)),
 				baseMergedPr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
@@ -4684,7 +4660,7 @@ function renderCompactWorkItemRow(item) {
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, item.title),
 			h('div', { class: 'ck-meta' },
-				item.linear ? h('a', { class: 'chip mono', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, item.linear.identifier) : null,
+				linearChip(item.linear?.identifier, item.linear?.url),
 				renderPrStack(item.prs),
 				renderPrDiff(sumPrSizes(item.prs)),
 				isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null,
@@ -4693,11 +4669,7 @@ function renderCompactWorkItemRow(item) {
 			renderOwnNote(item)
 		),
 		h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
-			renderQuickExternalLinks({
-				linearUrl: item.linear?.url,
-				linearLabel: item.linear?.identifier,
-				githubUrl: item.prs?.[0]?.url,
-				githubLabel: item.prs?.[0]?.number ? `PR #${item.prs[0].number}` : 'PR',
+			renderThreadButton({
 				threadUrl: bestThread?.link,
 				threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
 				threadRunning: !!bestThread?.running,
@@ -4739,11 +4711,7 @@ function renderDirectReviewRow(rev) {
 			h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, rev.title),
 			h('div', { class: 'ck-meta' },
 				chip('Direct review', 'warn'),
-				rev.linearId
-					? (rev.linearUrl
-						? h('a', { class: 'chip mono', href: rev.linearUrl, target: '_blank', rel: 'noopener noreferrer' }, rev.linearId)
-						: chip(rev.linearId))
-					: null,
+				linearChip(rev.linearId, rev.linearUrl),
 				renderPrStack(rev.prs, stackKey),
 				h('span', { class: 'ck-author' }, `@${rev.author}`),
 				renderPrDiff(rev),
@@ -4759,11 +4727,7 @@ function renderDirectReviewRow(rev) {
 			h('div', { class: 'ck-next-sub' }, `Requested directly · ${ago(rev.oldestCreatedAt)}`)
 		),
 		h('div', { class: 'ck-act' },
-			renderQuickExternalLinks({
-				linearUrl: rev.linearUrl,
-				linearLabel: rev.linearId,
-				githubUrl: rev.prs?.[0]?.url,
-				githubLabel: rev.prs?.[0]?.number ? `PR #${rev.prs[0].number}` : 'PR',
+			renderThreadButton({
 				threadUrl: revThreadPr?.threadLink,
 				threadRunning: !!revThreadPr?.threadRunning,
 				onStartT3: !revThreadPr ? () => quickStartCockpitT3(rev, {
@@ -4980,18 +4944,14 @@ function drawCockpitNow(data) {
 												h('div', { style: 'min-width:0;flex:1' },
 													h('div', { class: 'ck-title', title: rev.title }, rev.title),
 													h('div', { class: 'ck-meta' },
-														chip(rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? `Cross-team${rev.linearId ? ` · ${rev.linearId}` : ''}` : 'Other', rev.origin === 'own-team' ? 'accent' : ''),
+														chip(rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? 'Cross-team' : 'Other', rev.origin === 'own-team' ? 'accent' : ''),
+														linearChip(rev.linearId, rev.linearUrl),
+														renderPrStack(rev.prs),
 														h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`)),
 														rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null
 													)
 												),
 												h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
-													renderQuickExternalLinks({
-														linearUrl: rev.linearUrl,
-														linearLabel: rev.linearId,
-														githubUrl: rev.prs?.[0]?.url,
-														githubLabel: rev.prs?.[0]?.number ? `PR #${rev.prs[0].number}` : 'PR'
-													}),
 													h('button', { type: 'button', class: 'btn sm', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : rev.prs.length > 1 ? 'Start stack' : 'Start review')
 												)
 											)
@@ -5085,11 +5045,7 @@ function renderReviewQueueRow(rev) {
 		}
 	}
 
-	const quickLinks = renderQuickExternalLinks({
-		linearUrl: rev.linearUrl,
-		linearLabel: rev.linearId,
-		githubUrl: rev.prs?.[0]?.url,
-		githubLabel: rev.prs?.[0]?.number ? `PR #${rev.prs[0].number}` : 'PR',
+	const quickLinks = renderThreadButton({
 		threadUrl: revThreadPr?.threadLink,
 		threadRunning: !!revThreadPr?.threadRunning,
 		onStartT3: !revThreadPr ? () => quickStartCockpitT3(rev, {
@@ -5109,11 +5065,7 @@ function renderReviewQueueRow(rev) {
 			h('div', { class: 'ck-meta' },
 				originChip,
 				rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
-				rev.linearId
-					? (rev.linearUrl
-						? h('a', { class: 'chip mono', href: rev.linearUrl, target: '_blank', rel: 'noopener noreferrer' }, rev.linearId)
-						: chip(rev.linearId))
-					: null,
+				linearChip(rev.linearId, rev.linearUrl),
 				renderPrStack(rev.prs, stackKey),
 				h('span', { class: 'ck-author' }, `@${rev.author}`),
 				renderPrDiff(rev),
@@ -5460,18 +5412,14 @@ function renderStandupView() {
 							h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0' },
 								chip(item.stateLabel, stateTone(item.stateLabel)),
 								item.ageLabel ? chip(`quiet ${item.ageLabel}`, 'warn') : null,
-								item.linear ? h('a', { class: 'chip mono', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, item.linear.identifier) : null,
+								linearChip(item.linear?.identifier, item.linear?.url),
 								h('strong', { style: 'font-size:13.5px' }, item.title)
 							),
 							h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
 								renderPrStack(item.prs),
 								item.thread && item.thread.environmentLabel && item.thread.environmentLabel !== 'local' ? h('a', { class: 'chip', href: item.thread.link, target: '_blank', rel: 'noopener noreferrer' }, `T3 · ${item.thread.environmentLabel}`) : null,
 								item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Factory') : null,
-								renderQuickExternalLinks({
-									linearUrl: item.linear?.url,
-									linearLabel: item.linear?.identifier,
-									githubUrl: item.prs?.[0]?.url,
-									githubLabel: item.prs?.[0]?.number ? `PR #${item.prs[0].number}` : 'PR',
+								renderThreadButton({
 									threadUrl: item.thread?.link,
 									threadLabel: item.thread?.environmentLabel || 'local',
 									onStartT3: !item.thread ? () => quickStartCockpitT3(item, { busyKey: `t3:standup:${item.key}` }) : null,
