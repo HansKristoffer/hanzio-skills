@@ -155,7 +155,14 @@ describe('cockpit notes: on the page', () => {
 		expect((await workItem(harness)).note?.body).toBe('Ask Anna which plan the trial starts on.\nBefore Friday.')
 
 		const standup = (await harness.call('GET', '/api/cockpit/standup?window=24h')).body as StandupResponse
-		const row = [...standup.fullItems, ...standup.moreRows].find((r) => r.key === LINEAR_ALIAS)!
+		const allStandup = [
+			...standup.sections.blocked,
+			...standup.sections.shipped,
+			...standup.sections.progressed,
+			...standup.sections.upNextWork,
+			...standup.sections.carriedOver
+		]
+		const row = allStandup.find((r) => r.key === LINEAR_ALIAS)!
 		expect(row.note?.body).toBe('Ask Anna which plan the trial starts on.\nBefore Friday.')
 		expect(row.aliases).toEqual(item.aliases)
 

@@ -501,4 +501,105 @@ describe('page.html Cockpit row actions', () => {
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Diff')
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Status')
 	})
+
+	test('Standup rows render inline Linear ID, non-duplicated window fact, amber ask callout with Copy nudge, and verdict-only reviewed rows', () => {
+		const ctx: Record<string, unknown> = {
+			h: (tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
+				const flat = children.flat()
+				const el: El & { classList: { add: () => void }; setAttribute: (k: string, v: string) => void; getAttribute: (k: string) => unknown } = {
+					tag,
+					attrs: { ...attrs },
+					text: flat.filter((c) => typeof c === 'string').join(''),
+					kids: flat.filter((c): c is El => !!c && typeof c === 'object'),
+					classList: { add: () => {} },
+					setAttribute: (k: string, v: string) => { el.attrs[k] = v },
+					getAttribute: (k: string) => el.attrs[k]
+				}
+				return el
+			},
+			icon: () => null,
+			isUrl: (u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u),
+			repoShort: (r: string) => (r ? r.split('/').pop() : ''),
+			when: () => '3h ago',
+			cockpitBusyKeys: new Set(),
+			cockpitState: { expandedStacks: new Set() },
+			noteEdit: null,
+			copyText: () => {},
+			renderOwnNote: () => null,
+			buildCockpitNoteChip: () => ({ tag: 'button', attrs: { class: 'chip ck-act-chip' }, text: 'Add note', kids: [] }),
+			renderStackLayers: () => null
+		}
+		const code = [
+			slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
+			html.match(/const isThreadUrl = .*\n/)![0],
+			slice("/** Secondary link to the factory issue", 'function renderRowOverflowMenu('),
+			slice('// Inline Linear ticket prefix', 'function stackLayerStatus('),
+			slice('function joinCockpitMeta(', 'function renderWorkItemRow('),
+			slice('function renderStandupSubhead(', 'function renderStandupSection(')
+		].join('\n\n')
+		vm.runInNewContext(code, ctx)
+
+		const collect = (node: El | null): El[] => (node ? [node, ...node.kids.flatMap(collect)] : [])
+		const workRow = (ctx.renderStandupWorkRow as (item: unknown) => El)({
+			key: 'linear:ADMIN-1447',
+			aliases: ['linear:ADMIN-1447'],
+			repo: 'kanpla/kanpla',
+			title: 'Move an order back out of Ready for invoicing (ADMIN-1447)',
+			stateLabel: 'In review',
+			tone: 'warn',
+			ageLabel: null,
+			activityAt: Date.now() - 3 * 3600_000,
+			activityLabel: 'Opened',
+			movedInWindow: true,
+			mergedInWindowCount: 0,
+			did: 'Opened #11005 (2 in stack)',
+			decided: null,
+			next: 'Waiting on review',
+			nextSub: 'team:pos · 26h',
+			asks: [{ who: 'team:pos', question: 'Review #11004 to unblock stack (26h)', nudgeText: '@pos could you review #11004?' }],
+			ownPrerequisites: [],
+			linear: { identifier: 'ADMIN-1447', url: 'https://linear.app/kanpla/issue/ADMIN-1447', stateName: 'In Review' },
+			prs: [
+				{ repo: 'kanpla/kanpla', number: 11004, url: 'https://github.com/kanpla/kanpla/pull/11004', state: 'review', mergeReadiness: 'blocked' },
+				{ repo: 'kanpla/kanpla', number: 11005, url: 'https://github.com/kanpla/kanpla/pull/11005', state: 'review', mergeReadiness: 'waiting-on-base' }
+			],
+			size: { additions: 284, deletions: 41, changedFiles: 6 },
+			thread: null,
+			factoryIssueId: null,
+			factoryStage: null,
+			note: null
+		})
+
+		const all = collect(workRow)
+		expect(workRow.attrs.class).toContain('ck-su-row')
+		expect(workRow.attrs.class).toContain('t-warn')
+		// Linear ID prefix + duplicate suffix stripped from title.
+		expect(all.some((e) => e.attrs.class === 'ck-id-link' && e.text === 'ADMIN-1447')).toBe(true)
+		expect(all.find((e) => String(e.attrs.class ?? '').split(' ').includes('ck-title'))!.text).toBe('Move an order back out of Ready for invoicing')
+		// Fact strips repeated leading verb ("Opened 3h ago: #11005 (2 in stack)", never "Opened 3h ago: Opened #11005").
+		const fact = all.find((e) => e.attrs.class === 'ck-su-fact')!
+		expect(fact.text).toBe('#11005 (2 in stack)')
+		expect(fact.kids[0]!.text).toBe('Opened 3h ago: ')
+		// Ask uses amber .ck-su-ask (never green .ck-note) with Copy nudge button.
+		const ask = all.find((e) => e.attrs.class === 'ck-su-ask')!
+		expect(ask).toBeDefined()
+		expect(all.some((e) => e.attrs.class === 'ck-note')).toBe(false)
+		expect(collect(ask).some((e) => e.tag === 'button' && e.text === 'Copy nudge')).toBe(true)
+		// Stack drawer toggle is wired on multi-PR standup rows.
+		expect(all.some((e) => String(e.attrs.class ?? '').includes('ck-stack-toggle') && e.text.includes('2 PRs'))).toBe(true)
+
+		// Reviewed row shows verdict once in the right column, never duplicated as a left tag.
+		const revRow = (ctx.renderStandupReviewGivenRow as (rg: unknown) => El)({
+			repo: 'kanpla/kanpla',
+			number: 11088,
+			title: 'fix(invoicing): skip zero credit notes',
+			url: 'https://github.com/kanpla/kanpla/pull/11088',
+			at: Date.now() - 3600_000,
+			author: 'anders',
+			state: 'APPROVED'
+		})
+		const revAll = collect(revRow)
+		expect(revAll.filter((e) => e.text === 'Approved')).toHaveLength(1)
+		expect(revAll.some((e) => e.text === '@anders')).toBe(true)
+	})
 })

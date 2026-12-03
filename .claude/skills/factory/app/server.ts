@@ -18,7 +18,7 @@ import {
 } from './workspaces.ts'
 import type { AgentgateFetch } from './agentgate.ts'
 import type { CockpitFactoryIssue } from './cockpit.ts'
-import { COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
+import { COCKPIT_POLL_MS, COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
 import {
 	MAX_EVENT,
 	openDatabase,
@@ -176,6 +176,8 @@ export type ServerOptions = {
 	cockpitMorningTickMs?: number
 	/** How often the server checks whether GitHub and Linear are due a Cockpit refresh; 0 turns the check off. */
 	cockpitPollTickMs?: number
+	/** Override how old Cockpit sources must be before MCP tools auto-sync them (ms, default COCKPIT_POLL_MS). */
+	cockpitMcpStaleMs?: number
 	cockpitDigestSettingsPath?: string
 	/** Fresh TTL (ms) for server-side review detail caching/prefetching; 0 disables it (default in FACTORY_GH tests). */
 	reviewCacheTtlMs?: number
@@ -2581,6 +2583,10 @@ export function startServer(options: ServerOptions) {
 			}
 			const undeliv = flaggedSends.has(issue.id)
 			const derived = derivedFor(issue, runs, decisions, findings, prState, waitingOf(issue, prState), undeliv)
+			const rawBuilt = latestResultFrom(runs, 'implement')?.result.built
+			const rawPlanned = latestResultFrom(runs, 'plan')?.result.planned
+			const built = typeof rawBuilt === 'string' && rawBuilt.trim() ? rawBuilt.replace(/\s+/g, ' ').trim().slice(0, 280) : null
+			const planned = typeof rawPlanned === 'string' && rawPlanned.trim() ? rawPlanned.replace(/\s+/g, ' ').trim().slice(0, 280) : null
 			return {
 				id: issue.id,
 				repo: issue.repo.toLowerCase(),
@@ -2598,7 +2604,9 @@ export function startServer(options: ServerOptions) {
 				pendingReviewRoundIds: rounds.map((r) => r.id),
 				hasMergeDecision,
 				mergeGateHeld,
-				updatedAt: issue.updated_at
+				updatedAt: issue.updated_at,
+				...(built ? { built } : {}),
+				...(planned ? { planned } : {})
 			}
 		})
 	}
@@ -5751,16 +5759,16 @@ export function startServer(options: ServerOptions) {
 		retryWebhook: (id) => webhook.retry(id) && { ok: true, retrying: id },
 		webhookPost: (id) => webhook.delivery(id),
 		cockpit: cockpitOverview,
+		cockpitStandup,
 		followThread: (url) => cockpit.followLink({ url }),
 		unfollowThread: (given) => (/^https?:\/\//i.test(given.trim()) ? cockpit.unfollow({ url: given }) : cockpit.unfollow({ alias: given }))
 	})
 
-	/** How long cockpit_overview waits for a sync before it answers with what it has, still refreshing. */
+	/** How long cockpit_overview and cockpit_standup wait for a sync before answering with what they have, still refreshing. */
 	const COCKPIT_SYNC_WAIT_MS = 20_000
 
-	/** The Cockpit page's data for an agent. With no page open nothing syncs the sources, so it syncs them when the
-	 * oldest is older than the page's poll interval, as the page does when it opens. */
-	async function cockpitOverview(scope: string | null, sync: boolean | undefined, standup: boolean) {
+	/** Validates scope and syncs stale Cockpit sources for MCP callers that never open the page. */
+	async function prepareCockpitMcp(scope: string | null, sync: boolean | undefined) {
 		const raw = scope?.trim() || null
 		if (raw?.startsWith('ws:')) {
 			const workspaces = loadWorkspaces()
@@ -5771,7 +5779,8 @@ export function startServer(options: ServerOptions) {
 		const { sources, cold } = cockpit.view(raw)
 		const fetched = [sources.github.fetchedAt, sources.t3.fetchedAt, sources.linear.connected ? sources.linear.fetchedAt : null].filter((at): at is number => !!at)
 		const oldest = fetched.length ? Math.min(...fetched) : 0
-		const stale = cold || Date.now() - oldest >= loadCockpitConfig().pollEverySec * 1000
+		const staleAfterMs = options.cockpitMcpStaleMs ?? COCKPIT_POLL_MS
+		const stale = cold || Date.now() - oldest >= staleAfterMs
 		let syncError: string | null = null
 		if (sync === true || (sync === undefined && stale)) {
 			const run = cockpit.refresh({ auto: sync !== true }).catch((e: Error) => {
@@ -5779,12 +5788,30 @@ export function startServer(options: ServerOptions) {
 			})
 			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
 		}
+		return { raw, syncError }
+	}
+
+	/** The Cockpit page's data for an agent. With no page open nothing syncs the sources, so it syncs them when the
+	 * oldest is older than the page's poll interval, as the page does when it opens. */
+	async function cockpitOverview(scope: string | null, sync: boolean | undefined, standup: boolean, window?: string | null) {
+		const { raw, syncError } = await prepareCockpitMcp(scope, sync)
 		const data = cockpit.view(raw)
 		return {
 			...data,
 			...(syncError && { syncError }),
 			...(data.refreshing && { syncNote: 'A sync is still running: call again in a few seconds for fresher rows.' }),
-			...(standup && { standup: cockpit.standupView(raw, null, null) })
+			...(standup && { standup: cockpit.standupView(raw, window ?? null, null) })
+		}
+	}
+
+	/** Compact Standup lens for an agent: just the StandupResponse without the full Cockpit buckets. */
+	async function cockpitStandup(scope: string | null, window: string | null, sync: boolean | undefined) {
+		const { raw, syncError } = await prepareCockpitMcp(scope, sync)
+		const data = cockpit.standupView(raw, window, null)
+		return {
+			...data,
+			...(syncError && { syncError }),
+			...(data.refreshing && { syncNote: 'A sync is still running: call again in a few seconds for fresher rows.' })
 		}
 	}
 
