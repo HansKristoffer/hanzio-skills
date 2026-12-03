@@ -25,13 +25,17 @@ import {
 	type MergeMethod
 } from './cockpit-sources.ts'
 import {
+	aliasesByGroupOf,
 	buildStandup,
 	buildWakeSnapshot,
 	computeEnrichedOpenPrs,
 	computeMergeReadiness,
 	evaluateSnoozeWakes,
+	groupHasOtherRowKey,
 	joinWorkItems,
+	matchableAliases,
 	NOTE_MAX,
+	notesByAliasOf,
 	prAliasOf,
 	prUrlKey,
 	resolveSnoozePreset,
@@ -549,8 +553,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		})
 
 		const groupId = randomId('snz')
-		const findGroup = db.query('select distinct group_id from cockpit_snoozes where alias_key = $alias')
+		const existing = loadSnoozes()
+		const byGroup = aliasesByGroupOf(existing)
+		const { targetKey, liveRowKeys } = rowOwnership(aliases)
+		const wanted = new Set(aliases)
+		const touchedGroups = new Set(existing.filter((s) => wanted.has(s.aliasKey)).map((s) => s.groupId))
 		const delGroup = db.query('delete from cockpit_snoozes where group_id = $groupId')
+		const delAlias = db.query('delete from cockpit_snoozes where alias_key = $alias')
 		const insertRow = db.query(
 			`insert into cockpit_snoozes (
 				alias_key, group_id, original_bucket, snoozed_at, until_at, wake_on_activity, wake_snapshot_json, preset_label, note, woke_at, woke_reason, dismissed_woke_at
@@ -558,13 +567,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		)
 		const snapJson = JSON.stringify(wakeSnapshot)
 		db.transaction(() => {
-			const oldGroups = new Set<string>()
-			for (const alias of aliases) {
-				const found = findGroup.all({ alias }) as { group_id: string }[]
-				for (const f of found) oldGroups.add(f.group_id)
+			for (const og of touchedGroups) {
+				if (!groupHasOtherRowKey(targetKey, byGroup.get(og) ?? [], liveRowKeys)) {
+					delGroup.run({ groupId: og })
+				}
 			}
-			for (const og of oldGroups) delGroup.run({ groupId: og })
 			for (const alias of aliases) {
+				delAlias.run({ alias })
 				insertRow.run({
 					aliasKey: alias,
 					groupId,
@@ -600,21 +609,39 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (!groupId && !aliases.length) fail(400, 'groupId or aliases is required')
 		const dismissWokeOnly = b.dismissWokeOnly === true
 
-		const groups = new Set<string>()
-		if (groupId) groups.add(groupId)
-		const findGroup = db.query('select distinct group_id from cockpit_snoozes where alias_key = $alias')
-		for (const alias of aliases) {
-			const found = findGroup.all({ alias }) as { group_id: string }[]
-			for (const f of found) groups.add(f.group_id)
+		const existing = loadSnoozes()
+		const byGroup = aliasesByGroupOf(existing)
+		const { targetKey, liveRowKeys } = aliases.length ? rowOwnership(aliases) : { targetKey: '', liveRowKeys: new Set<string>() }
+		const wanted = new Set(aliases)
+		const ownGroups = new Set<string>()
+		const sharedGroups = new Set<string>()
+		const classify = (gid: string, explicit: boolean) => {
+			const gAliases = byGroup.get(gid) ?? []
+			if (aliases.length && groupHasOtherRowKey(targetKey, gAliases, liveRowKeys)) {
+				if (explicit || gAliases.includes(targetKey)) sharedGroups.add(gid)
+			} else {
+				ownGroups.add(gid)
+			}
+		}
+		if (groupId) classify(groupId, true)
+		for (const s of existing) {
+			if (wanted.has(s.aliasKey)) classify(s.groupId, false)
 		}
 
 		const now = Date.now()
+		const dismissGroup = db.query('update cockpit_snoozes set dismissed_woke_at = $at where group_id = $groupId')
+		const deleteGroup = db.query('delete from cockpit_snoozes where group_id = $groupId')
+		const dismissGroupAlias = db.query('update cockpit_snoozes set dismissed_woke_at = $at where group_id = $groupId and alias_key = $alias')
+		const deleteGroupAlias = db.query('delete from cockpit_snoozes where group_id = $groupId and alias_key = $alias')
 		db.transaction(() => {
-			for (const gid of groups) {
-				if (dismissWokeOnly) {
-					db.query('update cockpit_snoozes set dismissed_woke_at = $at where group_id = $groupId').run({ at: now, groupId: gid })
-				} else {
-					db.query('delete from cockpit_snoozes where group_id = $groupId').run({ groupId: gid })
+			for (const gid of ownGroups) {
+				if (dismissWokeOnly) dismissGroup.run({ at: now, groupId: gid })
+				else deleteGroup.run({ groupId: gid })
+			}
+			for (const gid of sharedGroups) {
+				for (const alias of aliases) {
+					if (dismissWokeOnly) dismissGroupAlias.run({ at: now, groupId: gid, alias })
+					else deleteGroupAlias.run({ groupId: gid, alias })
 				}
 			}
 		})()
@@ -648,7 +675,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	/** Replaces the note of a piece of work. An empty body removes it. The new note keeps the aliases the old one had,
-	 * so it still matches after the work loses a thread or gains a PR. */
+	 * so it still matches after the work loses a thread or gains a PR, without touching groups owned by other rows. */
 	function saveNote(given: string[], rawBody: unknown, by: WorkItemNote['updatedBy']) {
 		const aliases = [...new Set(given.map((a) => a.trim()).filter((a) => a.length > 0 && a.length <= 300))].slice(0, 80)
 		if (!aliases.length) fail(400, 'aliases must contain non-empty strings')
@@ -657,15 +684,36 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (body.length > NOTE_MAX) fail(400, `a note holds at most ${NOTE_MAX} characters; this one has ${body.length}`)
 
 		const notes = loadNotes()
-		const previous = newestNote(aliases, notes)
+		const byGroup = aliasesByGroupOf(notes)
+		const { targetKey, liveRowKeys } = rowOwnership(aliases)
 		const wanted = new Set(aliases)
-		const oldGroups = new Set(notes.filter((n) => wanted.has(n.aliasKey)).map((n) => n.groupId))
-		const kept = notes.filter((n) => oldGroups.has(n.groupId)).map((n) => n.aliasKey)
+		const touchedGroups = new Set(notes.filter((n) => wanted.has(n.aliasKey)).map((n) => n.groupId))
+		const ownGroups = new Set<string>()
+		const sharedMatchedGroups = new Set<string>()
+		for (const gid of touchedGroups) {
+			const gAliases = byGroup.get(gid) ?? []
+			if (groupHasOtherRowKey(targetKey, gAliases, liveRowKeys)) {
+				if (gAliases.includes(targetKey)) sharedMatchedGroups.add(gid)
+			} else {
+				ownGroups.add(gid)
+			}
+		}
+		const previous = newestNote(
+			aliases,
+			notes.filter((n) => ownGroups.has(n.groupId) || sharedMatchedGroups.has(n.groupId))
+		)
+		const kept = notes.filter((n) => ownGroups.has(n.groupId)).map((n) => n.aliasKey)
 		const now = Date.now()
 		const groupId = randomId('note')
+		const delAlias = db.query('delete from cockpit_notes where alias_key = $alias')
+		const delGroupAlias = db.query('delete from cockpit_notes where group_id = $groupId and alias_key = $alias')
 		db.transaction(() => {
-			for (const og of oldGroups) db.query('delete from cockpit_notes where group_id = $groupId').run({ groupId: og })
+			for (const og of ownGroups) db.query('delete from cockpit_notes where group_id = $groupId').run({ groupId: og })
+			for (const sg of sharedMatchedGroups) {
+				for (const alias of aliases) delGroupAlias.run({ groupId: sg, alias })
+			}
 			if (!body) return
+			for (const alias of aliases) delAlias.run({ alias })
 			for (const aliasKey of new Set([...aliases, ...kept])) {
 				insertNoteStmt.run({ aliasKey, groupId, body, updatedAt: now, updatedBy: by })
 			}
@@ -688,6 +736,19 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 
 	function everyWorkItem(data: CockpitResponse) {
 		return [...data.buckets.react, ...data.buckets.wrapup, ...data.buckets.motion, ...data.buckets.waiting, ...data.buckets.pickup, ...data.snoozed]
+	}
+
+	function rowOwnership(aliases: string[]): { targetKey: string; liveRowKeys: Set<string> } {
+		const data = view(null)
+		const items = [...everyWorkItem(data), ...data.reviewQueue]
+		const liveRowKeys = new Set(items.map((w) => w.key))
+		const wanted = new Set(aliases)
+		const targetKey =
+			aliases.find((a) => liveRowKeys.has(a))
+			?? items.find((w) => w.aliases.some((a) => wanted.has(a)))?.key
+			?? aliases.find((a) => a.startsWith('linear:'))
+			?? aliases[0]!
+		return { targetKey, liveRowKeys }
 	}
 
 	function noteForFactoryIssue(issueId: string): WorkItemNote | null {
@@ -717,12 +778,16 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const known = new Set(notes.map((n) => n.aliasKey))
 		const data = view(null)
 		const items = [...everyWorkItem(data), ...data.reviewQueue]
+		const notesByAlias = notesByAliasOf(notes)
+		const noteAliasesByGroup = aliasesByGroupOf(notes)
+		const liveRowKeys = new Set(items.map((w) => w.key))
 		db.transaction(() => {
 			for (const item of items) {
 				const missing = item.aliases.filter((a) => !known.has(a))
 				if (!item.note || !missing.length) continue
-				const from = newestNote(item.aliases, notes)
-				if (!from) continue
+				const ownAliases = matchableAliases(item.key, item.aliases, notesByAlias, noteAliasesByGroup, liveRowKeys)
+				const from = newestNote(ownAliases, notes)
+				if (!from || groupHasOtherRowKey(item.key, noteAliasesByGroup.get(from.groupId) ?? [], liveRowKeys)) continue
 				for (const aliasKey of missing) {
 					insertNoteStmt.run({ aliasKey, groupId: from.groupId, body: from.body, updatedAt: from.updatedAt, updatedBy: from.updatedBy })
 					known.add(aliasKey)
