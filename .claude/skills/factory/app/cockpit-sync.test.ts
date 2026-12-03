@@ -594,3 +594,59 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		expect(afterApprove.reviewQueue.map((r) => r.prs[0]?.number)).toEqual([402])
 	})
 })
+
+describe('the server keeps GitHub and Linear fresh with no page open', () => {
+	let h: Harness | null = null
+	let lin: ReturnType<typeof fakeLinearServer> | null = null
+	let t3: ReturnType<typeof fakeT3Server> | null = null
+	afterEach(() => {
+		h?.close()
+		lin?.stop()
+		t3?.stop()
+		h = lin = t3 = null
+		delete process.env.FACTORY_LINEAR_URL
+		delete process.env.FACTORY_T3_URL
+	})
+
+	test('once the Cockpit has synced, each poll refreshes GitHub and Linear once they are 2 minutes old, and leaves T3 alone', async () => {
+		lin = fakeLinearServer({ teams: [{ key: 'TEAM', name: 'Team' }], issues: [] })
+		let t3Calls = 0
+		t3 = fakeT3Server({
+			onTool(name) {
+				t3Calls++
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_LINEAR_URL = lin.url
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 0, cockpitManualCooldownMs: 0 })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		h.gh.replies({ user: { out: 'person-0' }, 'cockpit-open': openReply([prNode(101)]), 'cockpit-merged': empty, 'cockpit-mentions': empty, 'cockpit-given': empty, 'cockpit-reviews-direct': empty })
+		const openListReads = () => h!.gh.calls().filter((c) => c.args.some((a) => a.includes('is:open'))).length
+
+		// A factory whose Cockpit never synced does not start reading GitHub on its own.
+		expect(await h.server.pollCockpit(Date.now() + 3_600_000)).toEqual([])
+		expect(openListReads()).toBe(0)
+
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+		const first = (await h.call('GET', '/api/cockpit')).body.sources
+		const readsAfterSync = openListReads()
+		expect(readsAfterSync).toBeGreaterThan(0)
+
+		// Fresh sources wait their 2 minutes.
+		expect(await h.server.pollCockpit(Date.now() + 60_000)).toEqual([])
+		expect(openListReads()).toBe(readsAfterSync)
+
+		const t3Before = t3Calls
+		expect(await h.server.pollCockpit(Date.now() + 120_000)).toEqual(['github', 'linear'])
+		const polled = (await h.call('GET', '/api/cockpit')).body.sources
+		expect(openListReads()).toBeGreaterThan(readsAfterSync)
+		expect(polled.github.fetchedAt).toBeGreaterThan(first.github.fetchedAt)
+		expect(polled.linear.fetchedAt).toBeGreaterThan(first.linear.fetchedAt)
+		expect(t3Calls).toBe(t3Before)
+
+	})
+})

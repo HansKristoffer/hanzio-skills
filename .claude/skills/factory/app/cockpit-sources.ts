@@ -135,6 +135,8 @@ export type CockpitReviewSearchHit = {
 	checksState: CockpitPr['checksState']
 	humanApprovals: string[]
 	humanReviewCount: number
+	/** '' when no rule requires a review, so any approval counts. Hits saved before this field read as ''. */
+	reviewDecision?: CockpitPr['reviewDecision']
 	via: 'direct' | `team:${string}`
 	asCodeOwner: boolean
 }
@@ -432,7 +434,7 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 		nodes {
 			... on PullRequest {
 				repository { nameWithOwner }
-				number title url createdAt updatedAt baseRefName headRefName headRefOid isDraft
+				number title url createdAt updatedAt baseRefName headRefName headRefOid isDraft reviewDecision
 				author { login }
 				additions deletions changedFiles
 				reviewRequests(first: 20) {
@@ -622,9 +624,7 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 		}
 	}
 
-	const rawDecision = String(node.reviewDecision ?? '')
-	const reviewDecision: CockpitPr['reviewDecision'] =
-		rawDecision === 'APPROVED' || rawDecision === 'CHANGES_REQUESTED' || rawDecision === 'REVIEW_REQUIRED' ? rawDecision : ''
+	const reviewDecision = parseReviewDecision(node.reviewDecision)
 	const mergeStateStatus = String(node.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 	const hasConflict = String(node.mergeable ?? '').toUpperCase() === 'CONFLICTING' || mergeStateStatus === 'DIRTY'
 	const title = String(node.title ?? '')
@@ -729,6 +729,11 @@ function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): 
 	}
 }
 
+function parseReviewDecision(raw: unknown): CockpitPr['reviewDecision'] {
+	const d = String(raw ?? '')
+	return d === 'APPROVED' || d === 'CHANGES_REQUESTED' || d === 'REVIEW_REQUIRED' ? d : ''
+}
+
 type ReviewJobVia = 'direct' | `team:${string}` | 'any'
 
 /**
@@ -786,6 +791,7 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 		checksState: rollupToChecksState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
 		humanApprovals,
 		humanReviewCount,
+		reviewDecision: parseReviewDecision(node.reviewDecision),
 		via,
 		asCodeOwner
 	}
