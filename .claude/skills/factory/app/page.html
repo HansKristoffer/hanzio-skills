@@ -27,6 +27,14 @@
 			if (hp[0] === 'standup') {
 				boot.standup = fetch('/api/cockpit/standup' + qScope + '&window=auto');
 			}
+		} else if (hp[0] === 'dashboard') {
+			var savedDays = Number(localStorage.getItem('factory-dash-days') || '14');
+			if (savedDays !== 7 && savedDays !== 14 && savedDays !== 30 && savedDays !== 90) savedDays = 14;
+			boot.dashboard = {
+				scope: savedScope,
+				days: savedDays,
+				p: fetch('/api/dashboard/stats?scope=' + encodeURIComponent(savedScope) + '&days=' + savedDays)
+			};
 		} else if (hp[0] === 'issue' && hp[1]) {
 			var bid = decodeURIComponent(hp[1]);
 			boot.issue = { id: bid, p: fetch('/api/issues/' + encodeURIComponent(bid)) };
@@ -84,6 +92,14 @@
 		--series-3: #1baf7a;
 		--series-4: #eda100;
 		--series-5: #8b5cf6;
+		--sk-assigned: #4263eb;
+		--sk-ideas: #d63384;
+		--sk-work: #0e949e;
+		--sk-review: #d98a0b;
+		--sk-open: #7c8494;
+		--sk-merged: #16965a;
+		--sk-closed: #d63d4c;
+		--sk-link-alpha: 0.25;
 		--chart-grid: #ececf0;
 		--chart-empty: #f1f1f4;
 		--radius-box: 12px;
@@ -133,6 +149,14 @@
 		--series-3: #199e70;
 		--series-4: #c98500;
 		--series-5: #a78bfa;
+		--sk-assigned: #6b88f7;
+		--sk-ideas: #e86ca8;
+		--sk-work: #2fb8c4;
+		--sk-review: #e8ab3b;
+		--sk-open: #9da4b2;
+		--sk-merged: #45c486;
+		--sk-closed: #e86b78;
+		--sk-link-alpha: 0.30;
 		--chart-grid: #222228;
 		--chart-empty: #1b1b1f;
 		color-scheme: dark;
@@ -458,12 +482,12 @@
 	.empty .btn { margin-top: 14px; }
 
 	/* Segmented control */
-	.seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--muted); border: 1px solid var(--border); gap: 2px; }
+	.seg { display: inline-flex; flex: none; padding: 2px; border-radius: 8px; background: var(--muted); border: 1px solid var(--border); gap: 2px; }
 	.seg button {
 		display: inline-flex; align-items: center; gap: 5px;
 		height: 26px; padding: 0 10px; border: 0; border-radius: 6px;
 		background: transparent; color: var(--fg-muted);
-		font: 500 12.5px/1 var(--sans);
+		font: 500 12.5px/1 var(--sans); white-space: nowrap;
 		transition: background-color .14s var(--ease), color .14s var(--ease);
 	}
 	.seg button:hover { color: var(--fg); }
@@ -508,26 +532,185 @@
 
 	/* Dashboard charts & list cards */
 	.dash-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-	.dash-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+	.dash-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 	.dash-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+	.dash-hero { display: grid; grid-template-columns: minmax(0, 1.68fr) minmax(0, 1fr); gap: 16px; }
+	.dash-split { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 16px; }
+	.dash-section { margin-top: 16px; }
+	.dash-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.dash-fresh { font: 400 12px/1 var(--sans); color: var(--fg-subtle); white-space: nowrap; }
+	.dash-banner {
+		display: flex; align-items: center; justify-content: space-between; gap: 12px;
+		padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border); background: var(--surface);
+		font-size: 12.5px; color: var(--fg-muted);
+	}
+	.dash-banner.warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+	.stat-delta {
+		display: inline-flex; align-items: center; gap: 2px;
+		font: 500 11px/1 var(--mono); font-variant-numeric: tabular-nums;
+		color: var(--fg-subtle); white-space: nowrap;
+	}
+	.stat-delta.up { color: var(--ok); }
+	.stat-delta.down { color: var(--bad); }
+	@container (max-width: 980px) { .dash-hero, .dash-split { grid-template-columns: minmax(0, 1fr); } }
 	@container (max-width: 940px) { .dash-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 	@container (max-width: 900px) { .dash-grid-3 { grid-template-columns: minmax(0, 1fr); } }
-	@container (max-width: 680px) { .dash-grid-4, .dash-grid-2 { grid-template-columns: minmax(0, 1fr); } }
+	@container (max-width: 720px) { .dash-grid-4, .dash-grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
-	.chart-card { padding: 15px 16px; display: flex; flex-direction: column; gap: 12px; }
-	.chart-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-	.chart-top h3 { font-size: 13.5px; font-weight: 600; }
-	.chart-top p { margin-top: 2px; font-size: 12px; color: var(--fg-muted); }
-	.hbar-list { display: grid; gap: 9px; }
+	.chart-card { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+	.chart-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+	.chart-top h3 { font-size: 14px; font-weight: 600; color: var(--fg); line-height: 1.3; }
+	.chart-top p { margin-top: 2px; font-size: 12px; color: var(--fg-muted); line-height: 1.4; }
+	.chart-head-meta { display: flex; align-items: center; gap: 8px; flex: none; }
+	.chart-badge {
+		display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+		border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+		font: 500 11.5px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+	}
+	.chart-badge.ok { border-color: color-mix(in oklab, var(--ok) 28%, transparent); background: var(--ok-soft); color: var(--ok); }
+	.chart-badge.accent { border-color: color-mix(in oklab, var(--accent) 28%, transparent); background: var(--accent-soft); color: var(--accent-text); }
+
+	/* Interactive Velocity Hero Chart */
+	.vel-toggles { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
+	@container (max-width: 680px) { .vel-toggles { flex-wrap: wrap; } }
+	.vel-pill {
+		display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+		border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
+		color: var(--fg-muted); font: 500 11.5px/1 var(--sans); white-space: nowrap;
+		transition: background-color .14s var(--ease), border-color .14s var(--ease), opacity .14s var(--ease);
+	}
+	.vel-pill i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+	.vel-pill.off { opacity: 0.45; }
+	@media (hover: hover) { .vel-pill:hover { background: var(--hover); color: var(--fg); } }
+	.vel-wrap { position: relative; width: 100%; }
+	.vel-svg { width: 100%; height: 172px; display: block; overflow: visible; }
+	.vel-axis { display: flex; justify-content: space-between; font: 400 11px/1 var(--mono); color: var(--fg-subtle); margin-top: 6px; font-variant-numeric: tabular-nums; }
+	.vel-tip {
+		position: absolute; top: 4px; pointer-events: none; z-index: 4;
+		min-width: 148px; padding: 8px 10px; border-radius: 8px;
+		border: 1px solid var(--border-strong); background: var(--panel); box-shadow: var(--shadow-md);
+		font-size: 11.5px; color: var(--fg); opacity: 0; transition: opacity .12s var(--ease);
+	}
+	.vel-tip.show { opacity: 1; }
+	.vel-tip-head { font: 600 11.5px/1.2 var(--mono); color: var(--fg); margin-bottom: 6px; }
+	.vel-tip-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; line-height: 1.5; color: var(--fg-muted); }
+	.vel-tip-row b { font: 500 11.5px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.vel-tip-dot { display: inline-flex; align-items: center; gap: 6px; }
+	.vel-tip-dot i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+	.vel-foot {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+		padding-top: 12px; border-top: 1px solid var(--border);
+		font-size: 12px; color: var(--fg-muted);
+	}
+	.vel-foot-stats { display: flex; flex-wrap: wrap; gap: 16px; }
+	.vel-foot-stats strong { font: 500 12px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+
+	/* Reviews Impact Card */
+	.rev-headline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+	.rev-big { font-size: 32px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--fg); }
+	.rev-ratio { font-size: 13px; color: var(--fg-muted); }
+	.rev-ratio strong { font: 600 13px/1 var(--mono); color: var(--ok); font-variant-numeric: tabular-nums; }
+	.seg-bar { display: flex; height: 10px; border-radius: 4px; overflow: hidden; background: var(--chart-empty); gap: 2px; }
+	.seg-bar-part { height: 100%; border-radius: 2px; min-width: 3px; }
+	.verdict-list { display: flex; flex-direction: column; gap: 8px; }
+	.verdict-row { display: grid; grid-template-columns: 142px minmax(0, 1fr) 62px; align-items: center; gap: 10px; font-size: 12.5px; }
+	.verdict-lbl { display: flex; align-items: center; gap: 7px; color: var(--fg-muted); white-space: nowrap; }
+	.verdict-lbl i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+	.verdict-val { text-align: right; font: 500 12px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.verdict-val span { color: var(--fg-subtle); margin-left: 4px; font-weight: 400; }
+	.dash-foot-line {
+		margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+		font-size: 12px; color: var(--fg-muted);
+	}
+	.dash-foot-line strong { font: 500 12px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+
+	/* Modern Sankey Flow Diagrams (Work flow, PR funnel, Ideas funnel) */
+	.sankey-wrap { width: 100%; position: relative; }
+	.sankey-svg { width: 100%; height: auto; display: block; overflow: visible; }
+	.sankey-link { opacity: var(--sk-link-alpha); transition: opacity .16s var(--ease); cursor: default; }
+	.sankey-link.active { opacity: 0.56; }
+	.sankey-link.dim { opacity: 0.06; }
+	.sankey-node { cursor: default; transition: opacity .16s var(--ease); }
+	.sankey-node.dim { opacity: 0.36; }
+	.sankey-lbl-halo {
+		paint-order: stroke; stroke: var(--panel); stroke-width: 2px;
+		stroke-linejoin: round; stroke-opacity: 0.55;
+	}
+	.sankey-empty {
+		padding: 36px 12px; text-align: center; font-size: 12.5px; color: var(--fg-subtle);
+		border-radius: 8px; border: 1px dashed var(--border); background: var(--surface);
+	}
+	.dwell-wrap { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; border-top: 1px solid var(--border); }
+	.dwell-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 11.5px; color: var(--fg-muted); }
+	.dwell-head strong { font: 500 11.5px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.dwell-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--chart-empty); gap: 2px; }
+	.dwell-seg { height: 100%; border-radius: 2px; min-width: 4px; }
+	.cfunnel-outcomes {
+		margin-top: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+		padding-top: 10px; border-top: 1px solid var(--border);
+	}
+	.cfunnel-outcome-box {
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		padding: 8px 10px; border-radius: 8px;
+		border: 1px solid var(--border); background: var(--surface);
+		font-size: 12px; color: var(--fg-muted);
+	}
+	.cfunnel-outcome-box strong { font: 600 13px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.cfunnel-outcome-box.ok strong { color: var(--ok); }
+	.cfunnel-outcome-box.bad strong { color: var(--bad); }
+
+	/* Interactive SVG Donut Chart (Issue Types) */
+	.donut-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 20px; align-items: center; }
+	@container (max-width: 520px) { .donut-layout { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
+	.donut-wrap { position: relative; width: 164px; height: 164px; flex: none; }
+	.donut-svg { width: 164px; height: 164px; display: block; transform: rotate(-90deg); }
+	.donut-arc { cursor: pointer; transition: opacity .14s var(--ease), stroke-width .14s var(--ease); }
+	.donut-center {
+		position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+		pointer-events: none; text-align: center; padding: 0 18px;
+	}
+	.donut-center-val { font-size: 26px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--fg); }
+	.donut-center-lbl { margin-top: 3px; font-size: 11.5px; color: var(--fg-muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.donut-legend { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; }
+	.donut-row {
+		display: grid; grid-template-columns: 10px minmax(0, 1fr) 36px 42px; align-items: center; gap: 8px;
+		padding: 5px 8px; border-radius: 6px; font-size: 12.5px;
+		transition: background-color .14s var(--ease), opacity .14s var(--ease);
+	}
+	@media (hover: hover) { .donut-row:hover { background: var(--hover); } }
+	.donut-row.active { background: var(--hover); }
+	.donut-row.dim { opacity: 0.48; }
+	.donut-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+	.donut-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.donut-cnt { text-align: right; font: 500 12px/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.donut-pct { text-align: right; font: 400 12px/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+
+	/* PR Size & Repo / Factory Health Bars */
+	.size-bars { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-items: end; height: 104px; padding-top: 14px; }
+	.size-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; }
+	.size-num { font: 500 11px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+	.size-bar-box { width: 24px; border-radius: 4px 4px 2px 2px; background: var(--series-1); min-height: 2px; }
+	.size-lbl { font: 500 11.5px/1 var(--mono); color: var(--fg); }
+	.size-rng { font: 400 10.5px/1 var(--mono); color: var(--fg-subtle); }
+	.mini-table { display: flex; flex-direction: column; gap: 6px; }
+	.mini-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; }
+	.mini-row.head { font-size: 11px; color: var(--fg-subtle); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+	.mini-row .repo-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.mini-row .num { text-align: right; font: 500 12px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+	.mini-row .num.hi { color: var(--fg); }
+
+	.hbar-list { display: grid; gap: 8px; }
 	.hbar-row {
-		display: grid; grid-template-columns: 124px minmax(0, 1fr) 26px; align-items: center; gap: 10px;
+		display: grid; grid-template-columns: 124px minmax(0, 1fr) 28px; align-items: center; gap: 10px;
 		padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px; background: transparent;
 		color: inherit; font: 12.5px/1.2 var(--sans); text-align: left;
 		transition: background-color .14s var(--ease);
 	}
-	button.hbar-row:hover { background: var(--hover); }
-	.hbar-track { height: 12px; border-radius: 4px; background: var(--chart-empty); overflow: hidden; }
-	.hbar-fill { height: 100%; border-radius: 4px; background: var(--series-1); min-width: 0; transition: width .25s var(--ease); }
+	@media (hover: hover) { button.hbar-row:hover { background: var(--hover); } }
+	.hbar-track { height: 10px; border-radius: 4px; background: var(--chart-empty); overflow: hidden; }
+	.hbar-fill { height: 100%; border-radius: 4px; background: var(--series-1); min-width: 0; }
 	.hbar-val { text-align: right; font: 500 12px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 
 	.vbar-chart { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-items: end; height: 120px; padding-top: 16px; }
@@ -1878,7 +2061,27 @@ let startPagePref = readStore('factory-start-page', 'cockpit') // 'cockpit' | 'b
 let repoScope = readStore('factory-repo-scope', '') // '' = All repos
 let sidebarCollapsed = readStore('factory-sidebar-collapsed', 'false') === 'true'
 let scopeMenuOpen = false
-let dashDays = 14
+let dashDays = (() => {
+	const saved = Number(readStore('factory-dash-days', '14'))
+	return saved === 7 || saved === 14 || saved === 30 || saved === 90 ? saved : 14
+})()
+const dashState = {
+	data: null,
+	scope: '',
+	days: 14,
+	etag: '',
+	loading: false,
+	manualSyncing: false,
+	error: null,
+	flowFilter: 'all', // 'all' | 'assigned' | 'ideas'
+	pieMode: 'workedOn', // 'assigned' | 'workedOn'
+	hiddenSeries: new Set(),
+	autoTriggeredFor: new Map(), // scope -> timestamp
+	rev: 0
+}
+let dashInflight = null
+let dashInflightKey = ''
+let dashRefetchTimer = null
 let settingsScope = 'global'
 const cockpitState = {
 	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
@@ -2319,12 +2522,15 @@ function knownRepoList() {
 	return [...new Set([...(board.repos || []), ...board.issues.map((i) => i.repo), ...board.done.map((i) => i.repo)])].filter(Boolean).sort()
 }
 
-function inScope(item, scope = repoScope, workspaces = knownWorkspaces()) {
-	const spec = parseScope(scope)
+function inScope(item, scope, workspaces) {
+	// Guard against passing `inScope` directly to Array.prototype.filter (which passes index & array as 2nd/3rd args).
+	const resolvedScope = typeof scope === 'string' ? scope : repoScope
+	const resolvedWorkspaces = Array.isArray(workspaces) && (!workspaces.length || workspaces[0]?.repos) ? workspaces : knownWorkspaces()
+	const spec = parseScope(resolvedScope)
 	if (spec.kind === 'all') return true
 	const repo = String(item?.repo || '').toLowerCase()
 	if (spec.kind === 'repo') return repo === spec.repo
-	const ws = workspaceById(spec.id, workspaces)
+	const ws = workspaceById(spec.id, resolvedWorkspaces)
 	if (!ws) return true
 	return ws.repos.some((r) => r.toLowerCase() === repo)
 }
@@ -2911,243 +3117,1235 @@ async function loadHistory(days) {
 	}
 }
 
+// ---- Dashboard pure helpers ----
+
+function formatDashDuration(ms) {
+	if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '-'
+	const totalMin = Math.round(ms / 60000)
+	if (totalMin < 1) return '<1m'
+	if (totalMin < 60) return `${totalMin}m`
+	const totalHours = Math.floor(totalMin / 60)
+	const remMin = totalMin % 60
+	if (totalHours < 24) return remMin >= 10 ? `${totalHours}h ${remMin}m` : `${totalHours}h`
+	const days = Math.floor(totalHours / 24)
+	const remHours = totalHours % 24
+	if (days >= 7 || remHours === 0) return `${days}d`
+	return `${days}d ${remHours}h`
+}
+
+function formatDashDelta(delta, days, opts = {}) {
+	if (delta === null || delta === undefined || !Number.isFinite(delta)) return null
+	const unit = opts.unit || ''
+	if (delta === 0) return { text: `Same as prev ${days}d`, cls: '' }
+	const sign = delta > 0 ? '+' : '-'
+	const mag = opts.format ? opts.format(Math.abs(delta)) : `${Math.abs(delta)}${unit}`
+	const good = opts.invert ? delta < 0 : delta > 0
+	return { text: `${sign}${mag} vs prev ${days}d`, cls: good ? 'up' : 'down' }
+}
+
+function buildDonutArcs(slices, radius = 62) {
+	const circ = 2 * Math.PI * radius
+	const total = slices.reduce((s, x) => s + (x.count || 0), 0)
+	if (!total) return []
+	const gap = slices.length > 1 ? 2.2 : 0
+	let offset = 0
+	return slices.map((s) => {
+		const rawLen = (s.count / total) * circ
+		const len = Math.max(2, rawLen - gap)
+		const out = {
+			...s,
+			dashArray: `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
+			dashOffset: (-offset).toFixed(2)
+		}
+		offset += rawLen
+		return out
+	})
+}
+
+function buildSankeyLayout(graph, opts = {}) {
+	const width = opts.width || 960
+	const height = opts.height || 248
+	const barWidth = opts.barWidth || 14
+	const padLeft = opts.padLeft ?? 2
+	const rightGutter = opts.rightGutter || 144
+	const padY = opts.padY ?? 12
+	const nodeGap = opts.nodeGap ?? 16
+	const minNodeH = opts.minNodeH ?? 10
+	const minLabelStep = opts.minLabelStep ?? 38
+
+	if (!graph || !graph.total || !Array.isArray(graph.nodes) || !graph.nodes.length) {
+		return { empty: true, width, height, barWidth, maxCol: 0, nodes: [], links: [] }
+	}
+
+	const rawNodes = graph.nodes.filter((n) => n.value > 0)
+	const rawLinks = (graph.links || []).filter((l) => l.value > 0)
+	const maxCol = Math.max(1, ...rawNodes.map((n) => n.column))
+	const colSpan = (width - padLeft - rightGutter - barWidth) / maxCol
+
+	// Group nodes by column (preserving their semantic top-to-bottom order from the server).
+	const byCol = new Map()
+	const nodeById = new Map()
+	for (const n of rawNodes) {
+		const copy = { ...n, x: padLeft + n.column * colSpan, y: padY, h: 0, labelY: 0, outTotal: 0, inTotal: 0 }
+		nodeById.set(copy.id, copy)
+		if (!byCol.has(copy.column)) byCol.set(copy.column, [])
+		byCol.get(copy.column).push(copy)
+	}
+	for (const l of rawLinks) {
+		const s = nodeById.get(l.source)
+		const t = nodeById.get(l.target)
+		if (!s || !t) continue
+		s.outTotal += l.value
+		t.inTotal += l.value
+	}
+
+	// Compute bypass flows passing above (to 'open') or below (to 'closed') each intermediate column.
+	const topBypass = new Map()
+	const botBypass = new Map()
+	for (let c = 1; c < maxCol; c++) {
+		let topSum = 0
+		let botSum = 0
+		for (const l of rawLinks) {
+			const s = nodeById.get(l.source)
+			const t = nodeById.get(l.target)
+			if (!s || !t) continue
+			if (s.column < c && t.column > c) {
+				if (t.tone === 'open') topSum += l.value
+				else if (t.tone === 'closed') botSum += l.value
+			}
+		}
+		topBypass.set(c, topSum)
+		botBypass.set(c, botSum)
+	}
+
+	const maxGaps = Math.max(2, ...[...byCol.values()].map((arr) => Math.max(0, arr.length - 1)))
+	const availH = Math.max(60, height - 2 * padY)
+	const pxPerUnit = Math.max(40, availH - maxGaps * nodeGap) / graph.total
+
+	for (const [col, arr] of byCol) {
+		const gaps = Math.max(0, arr.length - 1) * nodeGap
+		const budget = Math.max(minNodeH * arr.length, availH - gaps)
+		const rawHeights = arr.map((n) => Math.max(minNodeH, n.value * pxPerUnit))
+		const sumH = rawHeights.reduce((a, b) => a + b, 0)
+		const scale = sumH > budget ? budget / sumH : 1
+		arr.forEach((n, idx) => { n.h = Math.max(6, rawHeights[idx] * scale) })
+		const colTotalH = arr.reduce((s, n) => s + n.h, 0) + gaps
+
+		let yCursor = padY
+		if (col > 0 && col < maxCol) {
+			const tb = topBypass.get(col) || 0
+			const bb = botBypass.get(col) || 0
+			const topLane = tb > 0 ? tb * pxPerUnit + nodeGap : 0
+			const botLane = bb > 0 ? bb * pxPerUnit + nodeGap : 0
+			const freeTop = padY + topLane
+			const freeBot = height - padY - botLane
+			if (freeBot - freeTop >= colTotalH) {
+				yCursor = freeTop + (freeBot - freeTop - colTotalH) * 0.45
+			} else {
+				yCursor = Math.max(padY, Math.min(height - padY - colTotalH, freeTop))
+			}
+		} else {
+			yCursor = padY + Math.max(0, (availH - colTotalH) * 0.5)
+		}
+
+		for (const n of arr) {
+			n.y = yCursor
+			n.labelY = n.y + n.h * 0.5
+			yCursor += n.h + nodeGap
+		}
+
+		// Prevent vertical label collisions when small nodes stack tightly in the same column.
+		const topBound = padY + 14
+		const botBound = height - padY - 14
+		for (let i = 1; i < arr.length; i++) {
+			if (arr[i].labelY - arr[i - 1].labelY < minLabelStep) {
+				arr[i].labelY = arr[i - 1].labelY + minLabelStep
+			}
+		}
+		if (arr.length && arr[arr.length - 1].labelY > botBound) {
+			arr[arr.length - 1].labelY = botBound
+			for (let i = arr.length - 2; i >= 0; i--) {
+				if (arr[i + 1].labelY - arr[i].labelY < minLabelStep) {
+					arr[i].labelY = Math.max(topBound, arr[i + 1].labelY - minLabelStep)
+				}
+			}
+		}
+		for (const n of arr) {
+			n.y = Number(n.y.toFixed(1))
+			n.h = Number(n.h.toFixed(1))
+			n.x = Number(n.x.toFixed(1))
+			n.labelY = Number(Math.max(topBound, Math.min(botBound, n.labelY)).toFixed(1))
+		}
+	}
+
+	// Order outgoing links by target Y and incoming links by source Y to eliminate crossings.
+	const outMap = new Map()
+	const inMap = new Map()
+	const links = []
+	for (const l of rawLinks) {
+		const s = nodeById.get(l.source)
+		const t = nodeById.get(l.target)
+		if (!s || !t) continue
+		const entry = { source: s, target: t, value: l.value, y0Top: 0, y0Bot: 0, y1Top: 0, y1Bot: 0, path: '' }
+		links.push(entry)
+		if (!outMap.has(s.id)) outMap.set(s.id, [])
+		outMap.get(s.id).push(entry)
+		if (!inMap.has(t.id)) inMap.set(t.id, [])
+		inMap.get(t.id).push(entry)
+	}
+
+	for (const [id, list] of outMap) {
+		const node = nodeById.get(id)
+		list.sort((a, b) => (a.target.y + a.target.h * 0.5) - (b.target.y + b.target.h * 0.5))
+		let cur = node.y
+		const denom = node.outTotal || 1
+		for (const l of list) {
+			const span = (l.value / denom) * node.h
+			l.y0Top = cur
+			l.y0Bot = cur + span
+			cur += span
+		}
+	}
+	for (const [id, list] of inMap) {
+		const node = nodeById.get(id)
+		list.sort((a, b) => (a.source.y + a.source.h * 0.5) - (b.source.y + b.source.h * 0.5))
+		let cur = node.y
+		const denom = node.inTotal || 1
+		for (const l of list) {
+			const span = (l.value / denom) * node.h
+			l.y1Top = cur
+			l.y1Bot = cur + span
+			cur += span
+		}
+	}
+
+	const laidOutLinks = links.map((l, idx) => {
+		const x0 = l.source.x + barWidth
+		const x1 = l.target.x
+		const mx = x0 + (x1 - x0) * 0.5
+		const path = [
+			`M ${x0.toFixed(1)} ${l.y0Top.toFixed(1)}`,
+			`C ${mx.toFixed(1)} ${l.y0Top.toFixed(1)}, ${mx.toFixed(1)} ${l.y1Top.toFixed(1)}, ${x1.toFixed(1)} ${l.y1Top.toFixed(1)}`,
+			`L ${x1.toFixed(1)} ${l.y1Bot.toFixed(1)}`,
+			`C ${mx.toFixed(1)} ${l.y1Bot.toFixed(1)}, ${mx.toFixed(1)} ${l.y0Bot.toFixed(1)}, ${x0.toFixed(1)} ${l.y0Bot.toFixed(1)}`,
+			'Z'
+		].join(' ')
+		return {
+			index: idx,
+			source: l.source.id,
+			sourceLabel: l.source.label,
+			sourceTone: l.source.tone,
+			sourceValue: l.source.value,
+			target: l.target.id,
+			targetLabel: l.target.label,
+			targetTone: l.target.tone,
+			value: l.value,
+			x0: Number(x0.toFixed(1)),
+			x1: Number(x1.toFixed(1)),
+			path
+		}
+	})
+
+	return {
+		empty: false,
+		width,
+		height,
+		barWidth,
+		maxCol,
+		nodes: [...nodeById.values()],
+		links: laidOutLinks
+	}
+}
+
+function dashSourceNotice(data) {
+	if (!data) return null
+	const errs = []
+	if (data.sources?.github && !data.sources.github.ok && data.sources.github.error) {
+		errs.push(`GitHub: ${data.sources.github.error}`)
+	}
+	if (data.sources?.linear?.connected && !data.sources.linear.ok && data.sources.linear.error) {
+		errs.push(`Linear: ${data.sources.linear.error}`)
+	}
+	if (data.sources?.t3 && !data.sources.t3.ok && data.sources.t3.error) {
+		errs.push(`T3 Code: ${data.sources.t3.error}`)
+	}
+	if (errs.length) return { tone: 'warn', text: `Partial sync issue (${errs.join(' · ')})` }
+	if (!data.warm && data.refreshing) {
+		return { tone: 'quiet', text: `Loading ${data.days}-day history from GitHub, Linear, and T3 Code...` }
+	}
+	return null
+}
+
+// ---- End Dashboard pure helpers ----
+
 // ---- Page: Dashboard (#/dashboard) ----
 
+function dashCacheKey(scope = repoScope, days = dashDays) {
+	return `factory-dash-cache-v1:${scope || ''}:${days}`
+}
+
+async function fetchDashboardStats(opts = {}) {
+	const scope = repoScope || ''
+	const days = dashDays
+	const reqKey = `${scope}\0${days}`
+	const url = `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}`
+	const scopeChanged = dashState.scope !== scope || dashState.days !== days
+	if (scopeChanged) dashState.etag = ''
+
+	const run = (async () => {
+		dashState.loading = true
+		try {
+			const boot = window.__boot?.dashboard
+			let res
+			if (boot && boot.scope === scope && boot.days === days) {
+				delete window.__boot.dashboard
+				res = await boot.p
+			} else {
+				const headers = dashState.etag && !opts.ignoreEtag ? { 'if-none-match': dashState.etag } : {}
+				res = await fetch(url, { headers })
+			}
+			if (res.status === 304) {
+				dashState.loading = false
+				return dashState.data
+			}
+			if (!res.ok) throw new Error(`HTTP ${res.status}`)
+			const data = await res.json()
+			// Ignore stale responses if the user switched scope or range while the request was in flight.
+			if ((repoScope || '') !== scope || dashDays !== days) return dashState.data
+			dashState.etag = res.headers.get('etag') || ''
+			dashState.data = data
+			dashState.scope = scope
+			dashState.days = days
+			dashState.error = null
+			dashState.rev++
+			writeSess(dashCacheKey(scope, days), data)
+
+			// Trigger background historical sync automatically if cold or older than 5 minutes.
+			const newestFetch = Math.max(
+				data.sources?.github?.fetchedAt || 0,
+				data.sources?.linear?.fetchedAt || 0,
+				data.sources?.t3?.fetchedAt || 0
+			)
+			const lastAuto = dashState.autoTriggeredFor.get(scope) || 0
+			const staleHistory = !data.warm || !newestFetch || Date.now() - newestFetch > 5 * 60_000
+			if (staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
+				dashState.autoTriggeredFor.set(scope, Date.now())
+				api('POST', '/api/dashboard/refresh', { scope, async: true, auto: true }).catch(() => {})
+			}
+			return data
+		} catch (e) {
+			dashState.error = e.message || String(e)
+			return dashState.data
+		} finally {
+			dashState.loading = false
+			if (dashInflight === run) {
+				dashInflight = null
+				dashInflightKey = ''
+			}
+		}
+	})()
+	dashInflight = run
+	dashInflightKey = reqKey
+	return run
+}
+
+function scheduleDashboardRefetch(delayMs = 150) {
+	clearTimeout(dashRefetchTimer)
+	dashRefetchTimer = setTimeout(async () => {
+		if (route().page !== 'dashboard') return
+		await fetchDashboardStats()
+		if (route().page === 'dashboard') drawDashboard()
+	}, delayMs)
+}
+
+async function triggerDashboardRefresh() {
+	if (dashState.manualSyncing) return
+	const scope = repoScope || ''
+	dashState.manualSyncing = true
+	dashState.rev++
+	drawDashboard()
+	try {
+		await api('POST', '/api/dashboard/refresh', { scope, force: true })
+		await fetchDashboardStats({ ignoreEtag: true })
+	} catch (e) {
+		toast(`Refresh failed: ${e.message || e}`, 'bad')
+	} finally {
+		dashState.manualSyncing = false
+		dashState.rev++
+		if (route().page === 'dashboard') drawDashboard()
+	}
+}
+
+function buildVelocityCard(data) {
+	const vel = data.velocity
+	const pts = vel.points || []
+	const seriesDefs = [
+		{ key: 'prsMerged', label: 'PRs merged', color: 'var(--series-3)', area: true },
+		{ key: 'prsCreated', label: 'PRs created', color: 'var(--series-1)', area: false },
+		{ key: 'reviewsDone', label: 'Reviews done', color: 'var(--series-5)', area: false }
+	]
+	const activeSeries = seriesDefs.filter((s) => !dashState.hiddenSeries.has(s.key))
+	const visibleSeries = activeSeries.length ? activeSeries : [seriesDefs[0]]
+
+	const maxVal = Math.max(
+		2,
+		...pts.flatMap((p) => visibleSeries.map((s) => p[s.key] || 0))
+	)
+	const W = 560, Hc = 156, padL = 26, padR = 8, padT = 10, padB = 8
+	const plotW = W - padL - padR
+	const plotH = Hc - padT - padB
+	const px = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW)
+	const py = (val) => padT + plotH - (val / maxVal) * plotH
+	const midTick = Math.round(maxVal / 2)
+
+	const svgPaths = visibleSeries.map((s) => {
+		const coords = pts.map((p, i) => `${px(i).toFixed(1)},${py(p[s.key] || 0).toFixed(1)}`).join(' ')
+		const area = s.area && pts.length
+			? `<polygon points="${px(0).toFixed(1)},${py(0).toFixed(1)} ${coords} ${px(pts.length - 1).toFixed(1)},${py(0).toFixed(1)}" fill="${s.color}" opacity="0.13"/>`
+			: ''
+		const line = pts.length
+			? `<polyline points="${coords}" fill="none" stroke="${s.color}" stroke-width="${s.area ? '2.1' : '1.6'}" stroke-linejoin="round" stroke-linecap="round"/>`
+			: ''
+		const dots = pts.length && pts.length <= 16
+			? pts.map((p, i) => `<circle cx="${px(i).toFixed(1)}" cy="${py(p[s.key] || 0).toFixed(1)}" r="2.5" fill="${s.color}"/>`).join('')
+			: ''
+		return `${area}${line}${dots}`
+	}).join('')
+
+	const hoverGuide = `<line data-vel-guide x1="0" y1="${padT}" x2="0" y2="${Hc - padB}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="2 2" opacity="0"/>`
+	const hoverDots = visibleSeries
+		.map((s) => `<circle data-vel-dot="${s.key}" cx="0" cy="0" r="4" fill="var(--panel)" stroke="${s.color}" stroke-width="2" opacity="0"/>`)
+		.join('')
+
+	const svgWrap = h('div', { class: 'vel-wrap' })
+	svgWrap.innerHTML = `<svg class="vel-svg" viewBox="0 0 ${W} ${Hc}" role="img" aria-label="Delivery and review velocity over time">
+		<line x1="${padL}" y1="${py(0)}" x2="${W - padR}" y2="${py(0)}" stroke="var(--chart-grid)" stroke-width="1"/>
+		<line x1="${padL}" y1="${py(midTick)}" x2="${W - padR}" y2="${py(midTick)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
+		<line x1="${padL}" y1="${py(maxVal)}" x2="${W - padR}" y2="${py(maxVal)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
+		<text x="${padL - 6}" y="${py(0) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">0</text>
+		<text x="${padL - 6}" y="${py(midTick) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">${midTick}</text>
+		<text x="${padL - 6}" y="${py(maxVal) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">${maxVal}</text>
+		${svgPaths}
+		${hoverGuide}
+		${hoverDots}
+	</svg>`
+
+	const tipEl = h('div', { class: 'vel-tip' })
+	svgWrap.appendChild(tipEl)
+
+	if (pts.length > 0) {
+		const svgEl = svgWrap.querySelector('svg')
+		const guideEl = svgEl.querySelector('[data-vel-guide]')
+		const dotMap = new Map(visibleSeries.map((s) => [s.key, svgEl.querySelector(`[data-vel-dot="${s.key}"]`)]))
+		const hideTip = () => {
+			tipEl.classList.remove('show')
+			guideEl.setAttribute('opacity', '0')
+			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
+		}
+		svgEl.addEventListener('mousemove', (e) => {
+			const rect = svgEl.getBoundingClientRect()
+			if (!rect.width) return
+			const relX = ((e.clientX - rect.left) / rect.width) * W
+			const frac = Math.max(0, Math.min(1, (relX - padL) / plotW))
+			const idx = pts.length <= 1 ? 0 : Math.round(frac * (pts.length - 1))
+			const pt = pts[idx]
+			if (!pt) return
+			const xPos = px(idx)
+			guideEl.setAttribute('x1', xPos.toFixed(1))
+			guideEl.setAttribute('x2', xPos.toFixed(1))
+			guideEl.setAttribute('opacity', '1')
+			for (const s of visibleSeries) {
+				const dot = dotMap.get(s.key)
+				dot.setAttribute('cx', xPos.toFixed(1))
+				dot.setAttribute('cy', py(pt[s.key] || 0).toFixed(1))
+				dot.setAttribute('opacity', '1')
+			}
+			fill(tipEl,
+				h('div', { class: 'vel-tip-head' }, vel.granularity === 'week' ? `Week of ${pt.label}` : pt.label),
+				...seriesDefs.map((s) => h('div', { class: 'vel-tip-row' },
+					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), s.label),
+					h('b', {}, pt[s.key] || 0)
+				))
+			)
+			const pctX = (xPos / W) * 100
+			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+			tipEl.classList.add('show')
+		})
+		svgEl.addEventListener('mouseleave', hideTip)
+	}
+
+	const axisLabels = pts.length >= 3
+		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
+		: pts.map((p) => p.label)
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Delivery and review velocity'),
+				h('p', {}, `${count(vel.totals.prsMerged, 'PR')} merged, ${vel.totals.prsCreated} created, and ${vel.totals.reviewsDone} reviewed over the last ${data.days} days`)
+			),
+			h('div', { class: 'vel-toggles' }, ...seriesDefs.map((s) =>
+				h('button', {
+					type: 'button',
+					class: `vel-pill${dashState.hiddenSeries.has(s.key) ? ' off' : ''}`,
+					onclick: () => {
+						if (dashState.hiddenSeries.has(s.key)) dashState.hiddenSeries.delete(s.key)
+						else if (dashState.hiddenSeries.size < seriesDefs.length - 1) dashState.hiddenSeries.add(s.key)
+						dashState.rev++
+						drawDashboard()
+					}
+				}, h('i', { style: `background:${s.color}` }), s.label)
+			))
+		),
+		svgWrap,
+		axisLabels.length ? h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl))) : null,
+		h('div', { class: 'vel-foot' },
+			h('div', { class: 'vel-foot-stats' },
+				h('span', {}, 'Avg ', h('strong', {}, `${vel.totals.avgMergedPerWeek}/wk`), ' merged'),
+				vel.totals.peakMerged > 0 && vel.totals.peakLabel
+					? h('span', {}, 'Peak ', h('strong', {}, `${vel.totals.peakMerged}`), ` on ${vel.totals.peakLabel}`)
+					: null
+			),
+			vel.totals.additions + vel.totals.deletions > 0
+				? h('div', { class: 'vel-foot-stats' },
+					h('span', {}, 'Merged diff ',
+						h('strong', { style: 'color:var(--ok)' }, `+${vel.totals.additions.toLocaleString('en')}`),
+						' / ',
+						h('strong', { style: 'color:var(--bad)' }, `-${vel.totals.deletions.toLocaleString('en')}`)
+					)
+				)
+				: null
+		)
+	)
+}
+
+function buildReviewsCard(data) {
+	const rev = data.reviews
+	const total = rev.prsReviewed
+	const outcomes = [
+		{ label: 'Merged', count: rev.merged, color: 'var(--series-3)' },
+		{ label: 'Open', count: rev.open, color: 'var(--series-1)' },
+		{ label: 'Closed', count: rev.closed, color: 'var(--fg-subtle)' }
+	]
+	const verdicts = [
+		{ label: 'Approved', count: rev.verdicts.approved, color: 'var(--series-3)' },
+		{ label: 'Changes requested', count: rev.verdicts.changesRequested, color: 'var(--warn-dot)' },
+		{ label: 'Commented', count: rev.verdicts.commented, color: 'var(--series-1)' }
+	]
+	const maxVerdict = Math.max(1, ...verdicts.map((v) => v.count))
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Code reviews done'),
+				h('p', {}, `Others' PRs you reviewed in the last ${data.days} days`)
+			),
+			h('span', { class: 'chart-badge' }, `${rev.totalRounds} ${rev.totalRounds === 1 ? 'round' : 'rounds'}`)
+		),
+		h('div', { class: 'rev-headline' },
+			h('span', { class: 'rev-big' }, total),
+			h('span', { class: 'rev-ratio' },
+				total > 0
+					? [h('strong', {}, `${rev.merged} merged`), rev.mergedPct !== null ? ` (${rev.mergedPct}%)` : '']
+					: 'No reviews submitted in this window'
+			)
+		),
+		total > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+			h('div', { class: 'seg-bar', role: 'img', 'aria-label': `${rev.merged} merged, ${rev.open} open, ${rev.closed} closed` },
+				...outcomes.filter((o) => o.count > 0).map((o) =>
+					h('div', {
+						class: 'seg-bar-part',
+						style: `flex:${o.count};background:${o.color}`,
+						title: `${o.label}: ${o.count}`
+					})
+				)
+			),
+			h('div', { class: 'legend' },
+				...outcomes.map((o) => h('span', {}, h('i', { style: `background:${o.color}` }), `${o.label} ${o.count}`))
+			)
+		) : null,
+		total > 0 ? h('div', { class: 'verdict-list' }, ...verdicts.map((v) => {
+			const share = total > 0 ? Math.round((v.count / total) * 100) : 0
+			return h('div', { class: 'verdict-row' },
+				h('span', { class: 'verdict-lbl' }, h('i', { style: `background:${v.color}` }), v.label),
+				h('div', { class: 'hbar-track' }, h('div', { class: 'hbar-fill', style: `width:${(v.count / maxVerdict) * 100}%;background:${v.color}` })),
+				h('span', { class: 'verdict-val' }, v.count, h('span', {}, `${share}%`))
+			)
+		})) : null,
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, 'Median response ', h('strong', {}, formatDashDuration(rev.medianResponseMs))),
+			rev.factoryAssisted > 0
+				? h('span', {}, h('strong', {}, rev.factoryAssisted), ' Factory-assisted')
+				: h('span', {}, rev.open > 0 ? `${rev.open} awaiting merge` : 'All resolved')
+		)
+	)
+}
+
+function svgNode(tag, attrs, ...children) {
+	const el = document.createElementNS('http://www.w3.org/2000/svg', tag)
+	if (attrs) {
+		for (const [k, v] of Object.entries(attrs)) {
+			if (v !== undefined && v !== null && v !== false) el.setAttribute(k, String(v))
+		}
+	}
+	for (const ch of children) {
+		if (ch === null || ch === undefined || ch === false) continue
+		if (typeof ch === 'string' || typeof ch === 'number') el.appendChild(document.createTextNode(String(ch)))
+		else el.appendChild(ch)
+	}
+	return el
+}
+
+const SANKEY_TONE_COLOR = {
+	assigned: 'var(--sk-assigned)',
+	ideas: 'var(--sk-ideas)',
+	work: 'var(--sk-work)',
+	review: 'var(--sk-review)',
+	open: 'var(--sk-open)',
+	merged: 'var(--sk-merged)',
+	closed: 'var(--sk-closed)'
+}
+
+function buildSankeyChart(graph, opts = {}) {
+	const layout = buildSankeyLayout(graph, opts)
+	if (layout.empty) {
+		return h('div', { class: 'sankey-empty' }, opts.emptyText || 'No activity in this time range yet.')
+	}
+
+	const prefix = opts.idPrefix || 'sk'
+	const compact = !!opts.compact
+	const svg = svgNode('svg', {
+		class: 'sankey-svg',
+		viewBox: `0 0 ${layout.width} ${layout.height}`,
+		role: 'img',
+		'aria-label': opts.ariaLabel || 'Flow diagram'
+	})
+
+	// Gradient definitions for smooth color transition along each flow ribbon.
+	const defs = svgNode('defs', null)
+	for (const l of layout.links) {
+		const grad = svgNode('linearGradient', {
+			id: `${prefix}-g-${l.index}`,
+			gradientUnits: 'userSpaceOnUse',
+			x1: l.x0,
+			y1: 0,
+			x2: l.x1,
+			y2: 0
+		})
+		grad.appendChild(svgNode('stop', { offset: '0%', 'stop-color': SANKEY_TONE_COLOR[l.sourceTone] || 'var(--sk-work)' }))
+		grad.appendChild(svgNode('stop', { offset: '100%', 'stop-color': SANKEY_TONE_COLOR[l.targetTone] || 'var(--sk-merged)' }))
+		defs.appendChild(grad)
+	}
+	svg.appendChild(defs)
+
+	// Draw flow ribbons first so solid node bars and crisp labels render cleanly above them.
+	const linkEls = []
+	for (const l of layout.links) {
+		const shareOfSource = l.sourceValue > 0 ? Math.round((l.value / l.sourceValue) * 100) : 0
+		const p = svgNode('path', {
+			class: 'sankey-link',
+			d: l.path,
+			fill: `url(#${prefix}-g-${l.index})`,
+			'data-sankey-link': `${l.source}->${l.target}`
+		}, svgNode('title', null, `${l.sourceLabel} → ${l.targetLabel}: ${l.value} (${shareOfSource}% of ${l.sourceLabel})`))
+		linkEls.push({ el: p, link: l })
+		svg.appendChild(p)
+	}
+
+	// Draw solid vertical bars + Intercom-style crisp labels right beside each bar.
+	const nodeEls = []
+	for (const n of layout.nodes) {
+		const isRightCol = n.column === layout.maxCol
+		const timeText = n.timeMs !== null && n.timeMs !== undefined
+			? `${formatDashDuration(n.timeMs)}${n.timeIncludesOngoing ? '*' : ''}${n.timeLabel && !opts.shortTime ? ` ${n.timeLabel}` : ''}`
+			: ''
+		const showTime = !!timeText && (!compact || opts.showCompactTimes)
+		const g = svgNode('g', { class: 'sankey-node', 'data-sankey-node': n.id })
+		g.appendChild(svgNode('title', null, `${n.label}: ${n.value} (${n.pct}%)${timeText ? ` · median ${timeText}` : ''}`))
+
+		g.appendChild(svgNode('rect', {
+			x: n.x,
+			y: n.y,
+			width: layout.barWidth,
+			height: n.h,
+			rx: '2',
+			fill: SANKEY_TONE_COLOR[n.tone] || 'var(--sk-work)'
+		}))
+
+		const lx = n.x + layout.barWidth + (compact ? 8 : 11)
+		const haloCls = isRightCol ? undefined : 'sankey-lbl-halo'
+		const yBase = n.labelY
+		const numY = showTime ? yBase - 8 : yBase - 2
+		const lblY = showTime ? yBase + 6 : yBase + 12
+		const timeY = yBase + 19
+
+		g.appendChild(svgNode('text', {
+			x: lx.toFixed(1),
+			y: numY.toFixed(1),
+			class: haloCls,
+			fill: 'var(--fg)',
+			'font-size': compact ? '12' : '13',
+			'font-weight': '600',
+			'font-family': 'var(--sans)',
+			'font-variant-numeric': 'tabular-nums'
+		}, `${n.value.toLocaleString('en')} (${n.pct}%)`))
+
+		g.appendChild(svgNode('text', {
+			x: lx.toFixed(1),
+			y: lblY.toFixed(1),
+			class: haloCls,
+			fill: 'var(--fg-muted)',
+			'font-size': compact ? '11' : '12',
+			'font-weight': '400',
+			'font-family': 'var(--sans)'
+		}, n.label))
+
+		if (showTime) {
+			g.appendChild(svgNode('text', {
+				x: lx.toFixed(1),
+				y: timeY.toFixed(1),
+				class: haloCls,
+				fill: 'var(--fg-muted)',
+				'font-size': compact ? '10.5' : '11',
+				'font-weight': '500',
+				'font-family': 'var(--mono)'
+			}, timeText))
+		}
+
+		nodeEls.push({ el: g, node: n })
+		svg.appendChild(g)
+	}
+
+	const highlightNode = (nodeId) => {
+		if (!nodeId) {
+			linkEls.forEach(({ el }) => el.classList.remove('active', 'dim'))
+			nodeEls.forEach(({ el }) => el.classList.remove('dim'))
+			return
+		}
+		const connected = new Set([nodeId])
+		linkEls.forEach(({ el, link }) => {
+			const hit = link.source === nodeId || link.target === nodeId
+			if (hit) { connected.add(link.source); connected.add(link.target) }
+			el.classList.toggle('active', hit)
+			el.classList.toggle('dim', !hit)
+		})
+		nodeEls.forEach(({ el, node }) => el.classList.toggle('dim', !connected.has(node.id)))
+	}
+
+	const highlightLink = (targetLink) => {
+		if (!targetLink) return highlightNode(null)
+		linkEls.forEach(({ el, link }) => {
+			const hit = link === targetLink
+			el.classList.toggle('active', hit)
+			el.classList.toggle('dim', !hit)
+		})
+		nodeEls.forEach(({ el, node }) => el.classList.toggle('dim', node.id !== targetLink.source && node.id !== targetLink.target))
+	}
+
+	nodeEls.forEach(({ el, node }) => {
+		el.addEventListener('mouseenter', () => highlightNode(node.id))
+		el.addEventListener('mouseleave', () => highlightNode(null))
+	})
+	linkEls.forEach(({ el, link }) => {
+		el.addEventListener('mouseenter', () => highlightLink(link))
+		el.addEventListener('mouseleave', () => highlightLink(null))
+	})
+
+	return h('div', { class: 'sankey-wrap' }, svg)
+}
+
+function buildIssuesFunnelCard(data) {
+	const funnel = data.issuesFunnel
+	const cohorts = funnel.cohorts
+	const mode = dashState.flowFilter === 'assigned' || dashState.flowFilter === 'ideas' ? dashState.flowFilter : 'all'
+	const active = cohorts?.[mode] || {
+		total: funnel.sankey?.total ?? funnel.total,
+		assignedCount: funnel.sankey?.nodes?.find((n) => n.id === 'assigned')?.value ?? funnel.total,
+		ideasCount: funnel.sankey?.nodes?.find((n) => n.id === 'ideas')?.value ?? 0,
+		endToEndMedianMs: funnel.endToEndMedianMs,
+		sankey: funnel.sankey,
+		stepTimes: funnel.stages.slice(0, 3).map((s) => ({
+			key: s.key === 'assigned' ? 'entry' : s.key,
+			label: s.label,
+			tone: s.key === 'assigned' ? 'assigned' : s.key === 'started' ? 'work' : 'review',
+			timeMs: s.timeMs,
+			timeSharePct: s.timeSharePct,
+			timeIncludesOngoing: s.timeIncludesOngoing
+		}))
+	}
+	const allCohort = cohorts?.all || active
+	const assignedCohortCount = cohorts?.assigned?.total ?? allCohort.assignedCount
+	const ideasCohortCount = cohorts?.ideas?.total ?? allCohort.ideasCount
+
+	const sourceLabel = funnel.source === 'linear' ? 'Linear + GitHub'
+		: funnel.source === 'mixed' ? 'Linear + Factory + GitHub'
+		: funnel.source === 'factory' ? 'Factory + GitHub'
+		: 'GitHub PR groups'
+
+	const timedSteps = (active.stepTimes || []).filter((s) => s.timeMs !== null && s.timeMs > 0)
+	const subCopy = mode === 'assigned'
+		? (active.total
+			? `${count(active.total, 'assigned issue')} tracked over the last ${data.days} days (${sourceLabel})`
+			: `Assigned issues from start through review to outcome (${sourceLabel})`)
+		: mode === 'ideas'
+			? (active.total
+				? `${count(active.total, 'self-started idea')} tracked over the last ${data.days} days (${sourceLabel})`
+				: `Self-started ideas from start through review to outcome (${sourceLabel})`)
+			: (active.total
+				? `${count(active.total, 'item')} tracked (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) over the last ${data.days} days (${sourceLabel})`
+				: `Assigned issues and self-started ideas to review and outcome (${sourceLabel})`)
+
+	const tabs = [
+		{ key: 'all', label: 'All', count: allCohort.total },
+		{ key: 'assigned', label: 'Assigned', count: assignedCohortCount },
+		{ key: 'ideas', label: 'Ideas', count: ideasCohortCount }
+	]
+	const emptyText = mode === 'assigned'
+		? `No assigned issues tracked in the last ${data.days} days.`
+		: mode === 'ideas'
+			? `No self-started ideas tracked in the last ${data.days} days.`
+			: `No assigned issues or ideas tracked in the last ${data.days} days.`
+
+	return h('section', { class: 'card chart-card dash-section', 'data-work-flow-card': mode },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Work flow and time per step'),
+				h('p', {}, subCopy)
+			),
+			h('div', { class: 'chart-head-meta' },
+				h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Work flow source filter' },
+					...tabs.map((t) => h('button', {
+						type: 'button',
+						role: 'tab',
+						'aria-selected': mode === t.key ? 'true' : 'false',
+						class: mode === t.key ? 'on' : '',
+						'data-flow-tab': t.key,
+						onclick: () => {
+							if (dashState.flowFilter === t.key) return
+							dashState.flowFilter = t.key
+							dashState.rev++
+							drawDashboard()
+						}
+					}, t.label, ' ', h('span', { class: 'cnt' }, t.count)))
+				),
+				active.endToEndMedianMs !== null
+					? h('span', { class: 'chart-badge ok' }, `Cycle ${formatDashDuration(active.endToEndMedianMs)}`)
+					: null
+			)
+		),
+		buildSankeyChart(active.sankey, {
+			idPrefix: `sk-work-${mode}`,
+			width: 1040,
+			height: 256,
+			barWidth: 14,
+			rightGutter: 152,
+			nodeGap: 18,
+			minLabelStep: 42,
+			ariaLabel: `Work flow (${mode}) through Started work and In review to Open, Merged, or Closed`,
+			emptyText
+		}),
+		timedSteps.length > 0 ? h('div', { class: 'dwell-wrap' },
+			h('div', { class: 'dwell-head' },
+				h('span', {}, 'Where cycle time goes'),
+				h('span', {}, ...timedSteps.flatMap((s, i) => [
+					i > 0 ? ' · ' : '',
+					`${s.label} `,
+					h('strong', {}, `${formatDashDuration(s.timeMs)}${s.timeIncludesOngoing ? '*' : ''} (${s.timeSharePct}%)`)
+				]))
+			),
+			h('div', { class: 'dwell-bar' }, ...timedSteps.map((s) =>
+				h('div', {
+					class: 'dwell-seg',
+					style: `flex:${Math.max(1, s.timeMs)};background:${SANKEY_TONE_COLOR[s.tone] || 'var(--sk-work)'}`,
+					title: `${s.label}: ${formatDashDuration(s.timeMs)} (${s.timeSharePct}%)`
+				})
+			)),
+			timedSteps.some((s) => s.timeIncludesOngoing)
+				? h('div', { class: 'subtle', style: 'font-size:11px' }, '* Median elapsed time for items still in that stage')
+				: null
+		) : null
+	)
+}
+
+function buildPrFunnelCard(data) {
+	const pr = data.prFunnel
+	const resolvedTotal = pr.merged + pr.closedUnmerged
+	const closedPct = pr.created > 0 ? Math.round((pr.closedUnmerged / pr.created) * 100) : 0
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Pull request flow'),
+				h('p', {}, pr.created
+					? `${count(pr.created, 'PR')} created across ${count(pr.distinctIssues, 'issue')}${pr.avgPrsPerIssue ? ` · ${pr.avgPrsPerIssue} PRs/issue` : ''}${pr.stackedPrs ? ` · ${pr.stackedPrs} stacked` : ''}`
+					: `Created PRs to review, merge, or close in the last ${data.days} days`)
+			),
+			pr.mergeRatePct !== null
+				? h('span', { class: 'chart-badge ok' }, `${pr.mergeRatePct}% merged`)
+				: null
+		),
+		buildSankeyChart(pr.sankey, {
+			idPrefix: 'sk-pr',
+			compact: true,
+			showCompactTimes: true,
+			width: 532,
+			height: 204,
+			barWidth: 12,
+			rightGutter: 118,
+			nodeGap: 14,
+			minLabelStep: 36,
+			ariaLabel: 'Pull request flow from PRs created through Reached review to Open, Merged, or Closed',
+			emptyText: `No pull requests created in the last ${data.days} days.`
+		}),
+		h('div', { class: 'cfunnel-outcomes' },
+			h('div', { class: `cfunnel-outcome-box${pr.resolvedMergeRatePct !== null ? ' ok' : ''}` },
+				h('span', {}, 'Resolved merge rate'),
+				h('strong', {}, pr.resolvedMergeRatePct !== null ? `${pr.resolvedMergeRatePct}%` : '-')
+			),
+			h('div', { class: `cfunnel-outcome-box${pr.closedUnmerged > 0 ? ' bad' : ''}` },
+				h('span', {}, 'Closed unmerged'),
+				h('strong', {}, resolvedTotal > 0 || pr.created > 0 ? `${pr.closedUnmerged} (${closedPct}%)` : '0')
+			)
+		),
+		pr.note ? h('div', { class: 'subtle', style: 'font-size:11px' }, pr.note) : null
+	)
+}
+
+function buildIdeasFunnelCard(data) {
+	const ideas = data.ideasFunnel
+	const originParts = [
+		ideas.origins.localThreads ? count(ideas.origins.localThreads, 'thread') : null,
+		ideas.origins.draftPrStacks ? count(ideas.origins.draftPrStacks, 'draft stack') : null,
+		ideas.origins.linearIdeas ? count(ideas.origins.linearIdeas, 'refine ticket') : null
+	].filter(Boolean).join(' · ')
+	const activeIdeas = Math.max(0, ideas.created - ideas.merged - ideas.droppedOrSettled)
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Ideas flow'),
+				h('p', {}, ideas.created
+					? `${count(ideas.created, 'idea')} created${originParts ? ` (${originParts})` : ''}`
+					: `Local thread to refinement, review PR, and outcome in the last ${data.days} days`)
+			),
+			ideas.overallMergePct !== null
+				? h('span', { class: 'chart-badge accent' }, `${ideas.overallMergePct}% shipped`)
+				: null
+		),
+		buildSankeyChart(ideas.sankey, {
+			idPrefix: 'sk-ideas',
+			compact: true,
+			showCompactTimes: true,
+			shortTime: true,
+			width: 532,
+			height: 204,
+			barWidth: 12,
+			rightGutter: 108,
+			nodeGap: 14,
+			minLabelStep: 32,
+			ariaLabel: 'Ideas flow from Local thread through Refinement and Review PR to Active, Merged, or Settled',
+			emptyText: `No ideas created in the last ${data.days} days.`
+		}),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, h('strong', {}, activeIdeas), ' active in pipeline'),
+			h('span', {}, h('strong', {}, ideas.droppedOrSettled), ' settled / closed unmerged')
+		)
+	)
+}
+
+function buildIssueTypesCard(data) {
+	const assigned = data.issueTypes.assigned
+	const workedOn = data.issueTypes.workedOn
+	// Auto-select whichever tab has data when the preferred tab is empty.
+	let mode = dashState.pieMode
+	if (mode === 'workedOn' && workedOn.total === 0 && assigned.total > 0) mode = 'assigned'
+	if (mode === 'assigned' && assigned.total === 0 && workedOn.total > 0) mode = 'workedOn'
+	const current = mode === 'assigned' ? assigned : workedOn
+	const slices = current.slices || []
+	const arcs = buildDonutArcs(slices, 62)
+
+	const centerValEl = h('span', { class: 'donut-center-val' }, current.total)
+	const centerLblEl = h('span', { class: 'donut-center-lbl' }, mode === 'assigned' ? 'Assigned' : 'Worked on')
+	const donutWrap = h('div', { class: 'donut-wrap' })
+
+	const svgCircles = arcs.length
+		? arcs.map((a, idx) =>
+			`<circle class="donut-arc" data-slice="${idx}" cx="82" cy="82" r="62" fill="none" stroke="${a.colorToken}" stroke-width="20" stroke-dasharray="${a.dashArray}" stroke-dashoffset="${a.dashOffset}"/>`
+		).join('')
+		: '<circle cx="82" cy="82" r="62" fill="none" stroke="var(--chart-empty)" stroke-width="20"/>'
+	donutWrap.innerHTML = `<svg class="donut-svg" viewBox="0 0 164 164" role="img" aria-label="Issue types breakdown">${svgCircles}</svg>`
+	donutWrap.appendChild(h('div', { class: 'donut-center' }, centerValEl, centerLblEl))
+
+	const legendRows = slices.map((s, idx) =>
+		h('div', { class: 'donut-row', 'data-slice-row': String(idx) },
+			h('span', { class: 'donut-dot', style: `background:${s.colorToken}` }),
+			h('span', { class: 'donut-name', title: s.label }, s.label),
+			h('span', { class: 'donut-cnt' }, s.count),
+			h('span', { class: 'donut-pct' }, `${s.pct}%`)
+		)
+	)
+
+	const arcEls = [...donutWrap.querySelectorAll('[data-slice]')]
+	const setActiveSlice = (idx) => {
+		if (idx === null || !slices[idx]) {
+			centerValEl.textContent = String(current.total)
+			centerLblEl.textContent = mode === 'assigned' ? 'Assigned' : 'Worked on'
+			arcEls.forEach((el) => { el.style.opacity = '1'; el.setAttribute('stroke-width', '20') })
+			legendRows.forEach((row) => row.classList.remove('active', 'dim'))
+			return
+		}
+		const s = slices[idx]
+		centerValEl.textContent = `${s.pct}%`
+		centerLblEl.textContent = `${s.label} (${s.count})`
+		arcEls.forEach((el, i) => {
+			el.style.opacity = i === idx ? '1' : '0.32'
+			el.setAttribute('stroke-width', i === idx ? '23' : '20')
+		})
+		legendRows.forEach((row, i) => {
+			row.classList.toggle('active', i === idx)
+			row.classList.toggle('dim', i !== idx)
+		})
+	}
+	arcEls.forEach((el, idx) => {
+		el.addEventListener('mouseenter', () => setActiveSlice(idx))
+		el.addEventListener('mouseleave', () => setActiveSlice(null))
+	})
+	legendRows.forEach((row, idx) => {
+		row.addEventListener('mouseenter', () => setActiveSlice(idx))
+		row.addEventListener('mouseleave', () => setActiveSlice(null))
+	})
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Issue types'),
+				h('p', {}, 'Distribution by type across Linear labels, Factory kind, and PR prefixes')
+			),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Issue type filter' },
+				h('button', {
+					type: 'button',
+					class: mode === 'assigned' ? 'on' : '',
+					onclick: () => { dashState.pieMode = 'assigned'; dashState.rev++; drawDashboard() }
+				}, 'Assigned ', h('span', { class: 'cnt' }, assigned.total)),
+				h('button', {
+					type: 'button',
+					class: mode === 'workedOn' ? 'on' : '',
+					onclick: () => { dashState.pieMode = 'workedOn'; dashState.rev++; drawDashboard() }
+				}, 'Worked on ', h('span', { class: 'cnt' }, workedOn.total))
+			)
+		),
+		slices.length > 0
+			? h('div', { class: 'donut-layout' }, donutWrap, h('div', { class: 'donut-legend' }, ...legendRows))
+			: h('div', { class: 'donut-layout' },
+				donutWrap,
+				h('p', { class: 'muted', style: 'font-size:12.5px' }, 'No categorized issues in this range yet.')
+			)
+	)
+}
+
+function buildDeliveryHealthCard(data) {
+	const sz = data.prSizes
+	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
+	const fac = data.factory
+	const showRepos = data.repoBreakdown.length > 1
+	const showFactory = fac.totalClosed > 0 || fac.open > 0
+
+	return h('section', { class: 'card chart-card' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'PR sizes and delivery profile'),
+				h('p', {}, sz.total
+					? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines changed · ${sz.smallPct ?? 0}% under 400 lines`
+					: `Lines changed per PR in the last ${data.days} days`)
+			),
+			sz.smallPct !== null
+				? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
+				: null
+		),
+		h('div', { class: 'size-bars' }, ...sz.buckets.map((b) => {
+			const hPx = Math.max(2, Math.round((b.count / maxSizeCnt) * 60))
+			const color = b.key === 'xl' ? 'var(--series-2)' : b.key === 'l' ? 'var(--series-4)' : 'var(--series-1)'
+			return h('div', { class: 'size-col', title: `${b.label} (${b.range} lines): ${b.count} PRs (${b.pct}%)` },
+				h('span', { class: 'size-num' }, b.count || ''),
+				h('div', { class: 'size-bar-box', style: `height:${hPx}px;background:${b.count ? color : 'var(--chart-empty)'}` }),
+				h('span', { class: 'size-lbl' }, b.label),
+				h('span', { class: 'size-rng' }, b.range)
+			)
+		})),
+		showRepos ? h('div', { style: 'padding-top:12px;border-top:1px solid var(--border)' },
+			h('div', { class: 'mini-table' },
+				h('div', { class: 'mini-row head' },
+					h('span', {}, 'Top repositories'),
+					h('span', { class: 'num' }, 'Created'),
+					h('span', { class: 'num' }, 'Merged'),
+					h('span', { class: 'num' }, 'Reviews')
+				),
+				...data.repoBreakdown.map((r) =>
+					h('div', { class: 'mini-row' },
+						h('span', { class: 'repo-name', title: r.repo }, repoShort(r.repo)),
+						h('span', { class: 'num' }, r.prsCreated),
+						h('span', { class: 'num hi' }, r.prsMerged),
+						h('span', { class: 'num' }, r.reviewsDone)
+					)
+				)
+			)
+		) : null,
+		showFactory ? h('div', { class: 'dash-foot-line' },
+			h('span', {}, 'Factory ',
+				h('strong', {}, `${fac.shipped}`), ' shipped',
+				fac.autoMerged + fac.humanMerged > 0 ? ` (${fac.autoMerged} auto · ${fac.humanMerged} human)` : ''
+			),
+			fac.avgReviewRounds !== null
+				? h('span', {}, h('strong', {}, fac.avgReviewRounds), ' avg rounds', fac.verifiedDeploys ? ` · ${fac.verifiedDeploys} verified` : '')
+				: h('span', {}, `${fac.open} open in Factory`)
+		) : null
+	)
+}
+
 async function drawDashboard() {
+	const scope = repoScope || ''
 	drawBreadcrumb(repoScope ? [{ label: 'Dashboard', href: '#/dashboard', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
-	if (!loaded) return render()
-	const local = historyFromBoard(dashDays)
-	const hist = local || await loadHistory(dashDays)
-	if (route().page !== 'dashboard') return
-	const dashSig = `${boardVersion}|${repoScope}|${dashDays}|${local ? 1 : historyCache.get(dashDays)?.at || 0}`
+
+	// Paint immediately from session cache when switching scopes or time windows.
+	if (!dashState.data || dashState.scope !== scope || dashState.days !== dashDays) {
+		const cached = readSess(dashCacheKey(scope, dashDays))
+		if (cached?.value) {
+			dashState.data = cached.value
+			dashState.scope = scope
+			dashState.days = dashDays
+			dashState.rev++
+		}
+		const wantKey = `${scope}\0${dashDays}`
+		if (!dashInflight || dashInflightKey !== wantKey) {
+			fetchDashboardStats().then(() => {
+				if (route().page === 'dashboard') drawDashboard()
+			})
+		}
+	}
+
+	const data = dashState.data
+	if (!data || dashState.scope !== scope || dashState.days !== dashDays) {
+		render(h('div', { class: 'page-enter' },
+			h('div', { class: 'page-head' },
+				h('div', {},
+					h('h1', {}, 'Dashboard'),
+					h('p', { class: 'sub' }, repoScope ? `Loading statistics for ${scopeLabel(repoScope)}` : 'Loading delivery and review statistics')
+				)
+			),
+			h('div', { class: 'stat-strip' }, ...Array.from({ length: 5 }, () =>
+				h('div', { class: 'stat-tile' },
+					h('span', { class: 'stat-lbl' }, 'Loading'),
+					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val subtle' }, '-'))
+				)
+			))
+		))
+		return
+	}
+
+	const dashSig = `${dashState.rev}|${scope}|${dashDays}|${dashState.flowFilter}|${dashState.pieMode}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 	const cachedView = getCachedView('dashboard', dashSig)
 	if (cachedView) return render(cachedView)
 
-	const open = board.issues.filter(inScope)
-	const closed = (hist.issues || []).filter(inScope)
-	const shipped = closed.filter((i) => i.outcome === 'shipped')
-	const otherClosed = closed.filter((i) => i.outcome !== 'shipped')
-
-	const yours = open.filter((i) => i.needsYou)
-	// A review issue has no runs: its board group says a round is running.
-	const working = open.filter((i) => !!i.run || i.derived?.group === 'working')
-	const waiting = open.filter((i) => !i.needsYou && !working.includes(i) && !!i.waiting)
-
-	// Breakdown of Needs you
-	const planNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
-	const questionNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'question') && !(i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'plan'))
-	const mergeNeeds = yours.filter((i) => (i.decisions || []).some((d) => isOpenDec(d) && d.kind === 'merge'))
-	const reviewNeeds = yours.filter((i) => i.pipeline === 'review' && !(i.decisions || []).some(isOpenDec))
-	const attentionNeeds = open.filter((i) => i.derived?.attention)
-
-	const avgMin = shipped.length ? Math.round(shipped.reduce((s, i) => s + (i.minutes || 0), 0) / shipped.length) : null
-	const avgRounds = shipped.length ? (shipped.reduce((s, i) => s + (i.reviewRounds || 0), 0) / shipped.length).toFixed(1) : null
-	const autoMerged = shipped.filter((i) => i.merged === 'factory').length
-	const humanMerged = shipped.filter((i) => i.merged === 'person').length
-
-	const needsBreakdown = [
-		planNeeds.length ? count(planNeeds.length, 'plan') : null,
-		questionNeeds.length ? count(questionNeeds.length, 'decision') : null,
-		mergeNeeds.length ? count(mergeNeeds.length, 'merge') : null,
-		reviewNeeds.length ? count(reviewNeeds.length, 'review') : null
-	].filter(Boolean).join(', ') || 'All clear right now'
-
-	// Chart 1: Where issues are (by stage)
-	// Review issues have no build stages.
-	const stageCounts = STAGES.map((s) => ({ stage: s, n: open.filter((i) => i.pipeline !== 'review' && i.stage === s).length }))
-	const maxStage = Math.max(1, ...stageCounts.map((s) => s.n))
-	const stageCard = h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {}, h('h3', {}, 'Where issues are'), h('p', {}, 'Open issues by pipeline stage. Click a stage to filter the board.')),
-			h('a', { class: 'btn icon-only', href: '#/', title: 'Open Board' }, icon('arrowUR', 'sm'))
-		),
-		h('div', { class: 'hbar-list' }, ...stageCounts.map(({ stage, n }) =>
-			h('button', {
-				type: 'button',
-				class: 'hbar-row',
-				onclick: () => { boardFilter.stage = stage; boardFilter.quick = ''; navigateHash('#/') }
-			},
-				h('span', {}, cap(stage)),
-				h('div', { class: 'hbar-track' }, h('div', { class: 'hbar-fill', style: `width:${(n / maxStage) * 100}%;background:${STAGE_COLOR[stage]}` })),
-				h('span', { class: 'hbar-val' }, n)
-			)
-		))
+	const k = data.kpis
+	const isSyncing = dashState.manualSyncing || data.refreshing
+	const newestFetch = Math.max(
+		data.sources.github.fetchedAt || 0,
+		data.sources.linear.fetchedAt || 0,
+		data.sources.t3.fetchedAt || 0
 	)
+	const notice = dashSourceNotice(data)
 
-	// Chart 2: How long open issues have waited (age buckets, Needs you vs Others)
-	const now = Date.now()
-	const H = 3600000
-	const buckets = [
-		{ label: '<2h', min: 0, max: 2 * H },
-		{ label: '2-12h', min: 2 * H, max: 12 * H },
-		{ label: '12-24h', min: 12 * H, max: 24 * H },
-		{ label: '1-3d', min: 24 * H, max: 72 * H },
-		{ label: '3d+', min: 72 * H, max: Infinity }
-	].map((b) => {
-		const mine = open.filter((i) => { const age = now - i.createdAt; return age >= b.min && age < b.max })
-		return { ...b, needs: mine.filter((i) => i.needsYou).length, other: mine.filter((i) => !i.needsYou).length, total: mine.length }
-	})
-	const maxBucket = Math.max(1, ...buckets.map((b) => b.total))
-	const ageCard = h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {}, h('h3', {}, 'How long open issues have waited'), h('p', {}, open.length ? `${count(open.length, 'open issue')}, ${yours.length} waiting on you highlighted.` : 'No open issues right now.')),
-			h('a', { class: 'btn icon-only', href: '#/', title: 'Open Board' }, icon('arrowUR', 'sm'))
-		),
-		h('div', { class: 'vbar-chart' }, ...buckets.map((b) => {
-			const hPx = Math.round((b.total / maxBucket) * 76)
-			const nPx = b.total ? Math.round((b.needs / b.total) * hPx) : 0
-			const oPx = Math.max(0, hPx - nPx)
-			return h('div', { class: 'vbar-col', title: `${b.label}: ${b.needs} waiting on you, ${b.other} others` },
-				h('span', { class: 'vbar-num' }, b.total || ''),
-				h('div', { class: 'vbar-stack', style: `height:${Math.max(2, hPx)}px` },
-					oPx ? h('div', { class: 'vbar-seg', style: `height:${oPx}px;background:var(--series-1)` }) : null,
-					nPx ? h('div', { class: 'vbar-seg', style: `height:${nPx}px;background:var(--agent)` }) : null
-				),
-				h('span', { class: 'vbar-lbl' }, b.label)
-			)
-		})),
-		h('div', { class: 'legend' },
-			h('span', {}, h('i', { style: 'background:var(--agent)' }), 'Needs you'),
-			h('span', {}, h('i', { style: 'background:var(--series-1)' }), 'In progress / waiting')
+	const kpiTile = (label, value, sub, deltaInfo, opts = {}) =>
+		h('div', { class: 'stat-tile' },
+			h('span', { class: 'stat-lbl' },
+				opts.dot ? h('span', { class: 'dot', style: `background:${opts.dot}` }) : null,
+				label
+			),
+			h('span', { class: 'stat-val-row' },
+				h('span', { class: `stat-val${opts.tone ? ` ${opts.tone}` : ''}` }, value),
+				deltaInfo ? h('span', { class: `stat-delta${deltaInfo.cls ? ` ${deltaInfo.cls}` : ''}` }, deltaInfo.text) : null
+			),
+			h('span', { class: 'stat-sub', title: sub }, sub)
 		)
-	)
 
-	// Chart 3: Shipped & closed per day (SVG area/line chart)
-	const dayMs = 86400000
-	const startDay = new Date(); startDay.setHours(0, 0, 0, 0)
-	const daysArr = Array.from({ length: dashDays }, (_, idx) => {
-		const t = startDay.getTime() - (dashDays - 1 - idx) * dayMs
-		const dayShipped = shipped.filter((i) => i.closedAt >= t && i.closedAt < t + dayMs).length
-		const dayOther = otherClosed.filter((i) => i.closedAt >= t && i.closedAt < t + dayMs).length
-		return { t, shipped: dayShipped, total: dayShipped + dayOther }
-	})
-	const maxDay = Math.max(2, ...daysArr.map((d) => d.total))
-	const W = 280, Hc = 92, padY = 8
-	const px = (idx) => (daysArr.length <= 1 ? W / 2 : (idx / (daysArr.length - 1)) * W)
-	const py = (val) => Hc - padY - (val / maxDay) * (Hc - padY * 2)
-	const polyShip = daysArr.map((d, i) => `${px(i).toFixed(1)},${py(d.shipped).toFixed(1)}`).join(' ')
-	const areaShip = `0,${Hc - padY} ${polyShip} ${W},${Hc - padY}`
-	const polyTot = daysArr.map((d, i) => `${px(i).toFixed(1)},${py(d.total).toFixed(1)}`).join(' ')
-	const svgWrap = h('div', { style: 'width:100%' })
-	svgWrap.innerHTML = `<svg viewBox="0 0 ${W} ${Hc}" style="width:100%;height:108px;display:block;overflow:visible">
-		<line x1="0" y1="${py(0)}" x2="${W}" y2="${py(0)}" stroke="var(--chart-grid)" stroke-width="1"/>
-		<line x1="0" y1="${py(maxDay / 2)}" x2="${W}" y2="${py(maxDay / 2)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
-		<line x1="0" y1="${py(maxDay)}" x2="${W}" y2="${py(maxDay)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
-		<polygon points="${areaShip}" fill="var(--series-3)" opacity="0.14"/>
-		<polyline points="${polyTot}" fill="none" stroke="var(--series-1)" stroke-width="1.6" stroke-linejoin="round"/>
-		<polyline points="${polyShip}" fill="none" stroke="var(--series-3)" stroke-width="2" stroke-linejoin="round"/>
-		<circle cx="${px(daysArr.length - 1)}" cy="${py(daysArr.at(-1).shipped)}" r="3" fill="var(--series-3)"/>
-	</svg>`
+	const prMergedSub = [
+		k.prsMerged.mergeRatePct !== null ? `${k.prsMerged.mergeRatePct}% merge rate` : null,
+		k.prsMerged.avgPrsPerIssue ? `${k.prsMerged.avgPrsPerIssue} PRs/issue` : null
+	].filter(Boolean).join(' · ') || 'Created and merged in window'
 
-	const trendCard = h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {}, h('h3', {}, 'Shipped and closed'), h('p', {}, `${count(shipped.length, 'issue')} shipped and ${otherClosed.length} closed in the last ${dashDays} days.`)),
-			h('a', { class: 'btn icon-only', href: '#/done', title: 'Open Done' }, icon('arrowUR', 'sm'))
-		),
-		svgWrap,
-		h('div', { style: 'display:flex;justify-content:space-between;font:11px/1 var(--mono);color:var(--fg-subtle);margin-top:-6px' },
-			h('span', {}, shortDay(daysArr[0].t)),
-			h('span', {}, shortDay(daysArr[Math.floor(daysArr.length / 2)].t)),
-			h('span', {}, shortDay(daysArr.at(-1).t))
-		),
-		h('div', { class: 'legend' },
-			h('span', {}, h('i', { class: 'line', style: 'background:var(--series-3)' }), 'Shipped'),
-			h('span', {}, h('i', { class: 'line', style: 'background:var(--series-1)' }), 'All closed')
-		)
-	)
+	const issuesSub = [
+		k.issuesCompleted.medianCycleMs !== null ? `median ${formatDashDuration(k.issuesCompleted.medianCycleMs)} cycle` : null,
+		`${k.issuesCompleted.openInFlow} in flow`
+	].filter(Boolean).join(' · ')
 
-	// Unified waiting list (Needs you + blocked/failing attention items, deduplicated)
-	const waitingMap = new Map()
-	for (const i of [...yours, ...attentionNeeds]) if (!waitingMap.has(i.id)) waitingMap.set(i.id, i)
-	const waitingItems = [...waitingMap.values()]
+	const reviewsSub = k.reviewsDone.value > 0
+		? `${k.reviewsDone.mergedCount} merged (${k.reviewsDone.mergedPct ?? 0}%) · ${k.reviewsDone.rounds} rounds`
+		: 'No peer reviews in range'
 
-	// Outcomes card (only non-zero rows)
-	const outcomeCounts = ['shipped', 'not-a-bug', 'already-fixed', 'duplicate', 'dropped']
-		.map((o) => ({ o, n: closed.filter((i) => i.outcome === o).length }))
-		.filter((x) => x.n > 0)
-	const maxOut = Math.max(1, ...outcomeCounts.map((x) => x.n))
-	const verifiedDeploys = shipped.filter((i) => i.deploy === 'verified').length
+	const ideasSub = k.ideasCreated.value > 0
+		? `${k.ideasCreated.inRefinement} refined · ${k.ideasCreated.mergedCount} merged (${k.ideasCreated.mergedPct ?? 0}%)`
+		: 'No ideas started in range'
+
+	const leadDelta = k.prLeadTime.medianMs !== null && k.prLeadTime.prevMedianMs !== null
+		? formatDashDelta(k.prLeadTime.medianMs - k.prLeadTime.prevMedianMs, data.days, { invert: true, format: formatDashDuration })
+		: null
+	const leadSub = [
+		k.prLeadTime.medianReviewMs !== null ? `${formatDashDuration(k.prLeadTime.medianReviewMs)} in review` : null,
+		k.prLeadTime.avgAdditions !== null ? `avg +${k.prLeadTime.avgAdditions}/-${k.prLeadTime.avgDeletions}` : null
+	].filter(Boolean).join(' · ') || 'Open to merge median'
 
 	const dashRoot = h('div', { class: 'page-enter' },
 		h('div', { class: 'page-head' },
 			h('div', {},
 				h('h1', {}, 'Dashboard'),
-				h('p', { class: 'sub' }, repoScope ? `Overview for ${repoScope}.` : 'Where issues are, what waits on you, and how fast work ships.')
+				h('p', { class: 'sub' }, repoScope
+					? `Delivery and review statistics for ${scopeLabel(repoScope)} · Last ${data.days} days`
+					: `Delivery and review statistics across all repositories · Last ${data.days} days`)
 			),
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' },
-				...[7, 14, 30].map((d) => h('button', {
+			h('div', { class: 'dash-controls' },
+				newestFetch ? h('span', { class: 'dash-fresh' }, isSyncing ? 'Syncing...' : ['Updated ', when(newestFetch)]) : null,
+				h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' },
+					...[7, 14, 30, 90].map((d) => h('button', {
+						type: 'button',
+						class: dashDays === d ? 'on' : '',
+						onclick: () => {
+							dashDays = d
+							writeStore('factory-dash-days', String(d))
+							drawDashboard()
+						}
+					}, `${d}d`))
+				),
+				h('button', {
 					type: 'button',
-					class: dashDays === d ? 'on' : '',
-					onclick: () => { dashDays = d; drawDashboard() }
-				}, `${d}d`))
+					class: `btn icon-only${isSyncing ? ' spin-icon' : ''}`,
+					title: isSyncing ? 'Syncing historical stats' : 'Refresh statistics',
+					'aria-label': 'Refresh statistics',
+					disabled: isSyncing,
+					onclick: () => triggerDashboardRefresh()
+				}, icon('refresh', 'sm'))
 			)
 		),
-		h('section', { class: 'stat-strip', 'aria-label': 'Headline numbers' },
-			h('a', { class: 'stat-tile', href: '#/', onclick: () => { boardFilter.quick = 'needs'; boardFilter.stage = '' } },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${yours.length ? 'var(--accent)' : 'var(--fg-subtle)'}` }), 'Needs you'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${yours.length ? ' accent' : ''}` }, yours.length), h('span', { class: 'arr' }, icon('arrowR', 'sm'))),
-				h('span', { class: 'stat-sub' }, needsBreakdown)
-			),
-			h('a', { class: 'stat-tile', href: '#/', onclick: () => { boardFilter.quick = ''; boardFilter.stage = '' } },
-				h('span', { class: 'stat-lbl' }, 'In work'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, open.length), h('span', { class: 'arr' }, icon('arrowR', 'sm'))),
-				h('span', { class: 'stat-sub' }, `${working.length} running · ${waiting.length} waiting`)
-			),
-			h('a', { class: 'stat-tile', href: '#/done' },
-				h('span', { class: 'stat-lbl' }, `Shipped (${dashDays}d)`),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, shipped.length), h('span', { class: 'arr' }, icon('arrowR', 'sm'))),
-				h('span', { class: 'stat-sub' }, shipped.length ? `${autoMerged} auto · ${humanMerged} human` : 'None in range')
-			),
-			h('a', { class: 'stat-tile', href: '#/done' },
-				h('span', { class: 'stat-lbl' }, 'Avg cycle time'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, avgMin !== null ? span(avgMin * 60000) : '-'), h('span', { class: 'arr' }, icon('arrowR', 'sm'))),
-				h('span', { class: 'stat-sub' }, avgRounds !== null ? `avg ${avgRounds} review rounds` : 'Shipped issues')
-			),
-			h('a', { class: 'stat-tile', href: '#/', onclick: () => { boardFilter.quick = attentionNeeds.length ? 'attention' : ''; boardFilter.stage = '' } },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${attentionNeeds.length ? 'var(--bad)' : 'var(--ok)'}` }), 'Attention'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${attentionNeeds.length ? ' bad' : ''}` }, attentionNeeds.length), h('span', { class: 'arr' }, icon('arrowR', 'sm'))),
-				h('span', { class: 'stat-sub' }, board.limited?.length ? `${board.limited.length} on usage limit` : attentionNeeds.length ? 'Blocked, stuck or CI failing' : 'Pipeline healthy')
-			)
+		notice ? h('div', { class: `dash-banner${notice.tone === 'warn' ? ' warn' : ''}` }, h('span', {}, notice.text)) : null,
+		h('section', { class: 'stat-strip', 'aria-label': 'Headline statistics' },
+			kpiTile('PRs merged', k.prsMerged.value, prMergedSub, formatDashDelta(k.prsMerged.delta, data.days), { dot: 'var(--series-3)' }),
+			kpiTile('Issues completed', k.issuesCompleted.value, issuesSub, formatDashDelta(k.issuesCompleted.delta, data.days), { dot: 'var(--series-1)' }),
+			kpiTile('Reviews done', k.reviewsDone.value, reviewsSub, formatDashDelta(k.reviewsDone.delta, data.days), { dot: 'var(--series-5)' }),
+			kpiTile('Ideas created', k.ideasCreated.value, ideasSub, formatDashDelta(k.ideasCreated.delta, data.days), { dot: 'var(--accent)' }),
+			kpiTile('Median PR lead time', formatDashDuration(k.prLeadTime.medianMs), leadSub, leadDelta)
 		),
-		h('div', { class: 'dash-grid-3' }, stageCard, ageCard, trendCard),
-		h('div', { class: 'dash-grid-2', style: 'margin-top:16px' },
-			h('section', { class: 'card list-card' },
-				h('div', { class: 'card-head' },
-					h('h2', {}, 'Waiting on you', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, waitingItems.length)),
-					yours.length ? h('a', { class: 'sec-link', style: 'font-size:12.5px', href: issueHref(yours[0]) }, `Start triaging (${yours.length})`, icon('arrowR', 'sm')) : null
-				),
-				h('div', { class: 'list-card-body', style: 'padding:8px' },
-					waitingItems.length ? waitingItems.slice(0, 6).map((i) => {
-						const s = i.derived
-						const next = inOrder(i.decisions || []).find(isOpenDec)
-						return h('a', { class: 'lc-item', href: issueHref(i) },
-							h('div', { class: 'lc-item-top', style: 'justify-content:space-between' },
-								h('div', { class: 'lc-item-top', style: 'flex:1' }, repoChip(i.repo), h('span', { class: 'lc-item-title' }, i.title)),
-								chip(i.needsYou ? s.actionLabel : statusLabel(s), i.needsYou ? 'warn' : 'bad')
-							),
-							h('div', { class: 'lc-item-sub' }, next ? splitQuestion(next.question)[0] : statusLabel(s))
-						)
-					}) : h('p', { class: 'lc-empty' }, 'Nothing waiting on you right now.')
-				)
-			),
-			h('section', { class: 'card chart-card' },
-				h('div', { class: 'chart-top' },
-					h('div', {}, h('h3', {}, `Outcomes (last ${dashDays} days)`), h('p', {}, closed.length ? `${count(closed.length, 'closed issue')} · ${shipped.length} shipped (${verifiedDeploys} verified deploys).` : 'No closed issues in this window.')),
-					h('a', { class: 'btn icon-only', href: '#/done', title: 'View Done' }, icon('arrowUR', 'sm'))
-				),
-				outcomeCounts.length ? h('div', { class: 'hbar-list' }, ...outcomeCounts.map(({ o, n }) =>
-					h('div', { class: 'hbar-row' },
-						h('span', {}, outcomeName(o)),
-						h('div', { class: 'hbar-track' }, h('div', { class: 'hbar-fill', style: `width:${(n / maxOut) * 100}%;background:${o === 'shipped' ? 'var(--series-3)' : 'var(--fg-subtle)'}` })),
-						h('span', { class: 'hbar-val' }, n)
-					)
-				)) : h('p', { class: 'muted', style: 'font-size:12.5px' }, 'Shipped and closed issues will appear here.'),
-				shipped.length ? h('div', { class: 'row', style: 'margin-top:auto;padding-top:6px' },
-					chip(`${autoMerged} auto-merged`, 'accent'),
-					chip(`${humanMerged} human-merged`),
-					verifiedDeploys ? chip(`${verifiedDeploys} deploy verified`, 'ok') : null
-				) : null
-			)
+		h('div', { class: 'dash-hero' },
+			buildVelocityCard(data),
+			buildReviewsCard(data)
+		),
+		buildIssuesFunnelCard(data),
+		h('div', { class: 'dash-grid-2 dash-section' },
+			buildPrFunnelCard(data),
+			buildIdeasFunnelCard(data)
+		),
+		h('div', { class: 'dash-split dash-section' },
+			buildIssueTypesCard(data),
+			buildDeliveryHealthCard(data)
 		)
 	)
 	putCachedView('dashboard', dashSig, dashRoot)
@@ -7241,7 +8439,7 @@ function drawBoard() {
 	const boardSig = () => `${boardVersion}|${repoScope}|${boardFilter.quick}|${boardFilter.stage}|${boardFilter.sort}|${boardFilter.query}`
 	const cachedView = getCachedView('board', boardSig())
 	if (cachedView) return render(cachedView)
-	const scoped = board.issues.filter(inScope)
+	const scoped = board.issues.filter((i) => inScope(i))
 	const scopedDoneShipped = board.done.filter((i) => inScope(i) && i.outcome === 'shipped').length
 	const withStatus = scoped.map((i) => ({ i, s: i.derived }))
 
@@ -7453,15 +8651,15 @@ async function drawDone() {
 	const cachedView = getCachedView('done', doneSig())
 	if (cachedView) {
 		render(cachedView)
-		scheduleDoneWarm(board.done.filter(inScope))
+		scheduleDoneWarm(board.done.filter((i) => inScope(i)))
 		return
 	}
 
 	const allDone = local
-		? board.done.filter(inScope)
+		? board.done.filter((i) => inScope(i))
 		: (() => {
 			const histById = new Map((hist.issues || []).map((i) => [i.id, i]))
-			return board.done.filter(inScope).map((i) => ({ ...i, ...(histById.get(i.id) || {}) }))
+			return board.done.filter((i) => inScope(i)).map((i) => ({ ...i, ...(histById.get(i.id) || {}) }))
 		})()
 	const outcomes = [...new Set(allDone.map((i) => i.outcome).filter(Boolean))].sort()
 	const shipped = allDone.filter((i) => i.outcome === 'shipped')
@@ -7516,7 +8714,7 @@ async function drawDone() {
 		h('div', { class: 'page-head' },
 			h('div', {},
 				h('h1', {}, 'Done', h('span', { class: 'count-pill' }, allDone.length)),
-				h('p', { class: 'sub' }, 'Issues shipped and closed in the last 30 days.')
+				h('p', { class: 'sub' }, repoScope ? `Issues shipped and closed in ${scopeLabel(repoScope)} over the last 30 days.` : 'Issues shipped and closed in the last 30 days.')
 			)
 		),
 		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Done summary' },
@@ -11619,7 +12817,8 @@ async function flushLiveUpdate(forceAll = false) {
 	await refreshBoard()
 	const { page, id, tab } = route()
 	if (page === 'cockpit') { scheduleCockpitRefetch(300); return }
-	if (page === 'board' || page === 'dashboard' || page === 'done') return draw()
+	if (page === 'dashboard') { scheduleDashboardRefetch(200); return }
+	if (page === 'board' || page === 'done') return draw()
 	if (page === 'issue' && (hadGlobal || changedIssues.has(id))) {
 		markIssueDirty(id)
 		return drawIssue(id, tab, { force: true })
@@ -11656,8 +12855,9 @@ function connectLongPoll() {
 					for (const ev of res.events) invalidateForEvent(ev)
 					await flushLiveUpdate(false)
 				}
-				if (prevCockpitSeq !== null && cockpitSeq !== null && cockpitSeq > prevCockpitSeq && route().page === 'cockpit' && typeof scheduleCockpitRefetch === 'function') {
-					scheduleCockpitRefetch(120)
+				if (prevCockpitSeq !== null && cockpitSeq !== null && cockpitSeq > prevCockpitSeq) {
+					if (route().page === 'cockpit' && typeof scheduleCockpitRefetch === 'function') scheduleCockpitRefetch(120)
+					else if (route().page === 'dashboard' && typeof scheduleDashboardRefetch === 'function') scheduleDashboardRefetch(150)
 				}
 			}
 			setTimeout(step, 50)
@@ -11699,6 +12899,7 @@ function connect() {
 	})
 	source.addEventListener('cockpit', () => {
 		if (route().page === 'cockpit') scheduleCockpitRefetch(120)
+		else if (route().page === 'dashboard') scheduleDashboardRefetch(150)
 	})
 }
 
@@ -12100,12 +13301,17 @@ if (loaded) {
 			if (route().page !== 'cockpit') draw()
 		}
 	})
-} else if (route().page === 'cockpit') {
-	// Don't block Cockpit first paint on /api/board; Cockpit consumes window.__boot.cockpit directly.
+} else if (route().page === 'cockpit' || route().page === 'dashboard') {
+	// Don't block Cockpit or Dashboard first paint on /api/board; both consume their own boot prefetch directly.
 	draw()
 	refreshBoard().then((changed) => {
 		if (changed) syncIntakeFromBoard()
-		if (route().page !== 'cockpit') draw()
+		if (route().page === 'dashboard') {
+			dashState.rev++
+			drawDashboard()
+		} else if (route().page !== 'cockpit') {
+			draw()
+		}
 	}).then(() => requestAnimationFrame(warmApp))
 } else {
 	refreshBoard().then(() => draw()).then(() => requestAnimationFrame(warmApp))

@@ -17,9 +17,19 @@ export type FakeLinearIssue = {
 	stateType: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
 	priorityLabel?: string | null
 	project?: string | null
-	labels?: string[]
+	labels?: (string | { name: string; color?: string | null; group?: string | null })[]
 	assigneeName?: string | null
 	assignedToMe?: boolean
+	createdByMe?: boolean
+	startedAt?: string | null
+	completedAt?: string | null
+	canceledAt?: string | null
+	history?: {
+		createdAt: string
+		fromState?: { name: string; type: string } | null
+		toState?: { name: string; type: string } | null
+		toAssigneeIsMe?: boolean
+	}[]
 	blockedBy?: { identifier: string; title: string; url: string; stateName: string; stateType: string; assigneeName?: string | null }[]
 	attachments?: { url: string; sourceType?: string; title?: string }[]
 	updatedAt?: string
@@ -192,12 +202,29 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		url: i.url,
 		createdAt: i.createdAt ?? '2026-12-01T08:00:00Z',
 		updatedAt: i.updatedAt ?? '2026-12-02T09:00:00Z',
+		startedAt: i.startedAt ?? null,
+		completedAt: i.completedAt ?? null,
+		canceledAt: i.canceledAt ?? null,
 		priorityLabel: i.priorityLabel ?? 'Medium',
 		state: { name: i.stateName, type: i.stateType },
 		team: { key: i.teamKey },
-		labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
+		labels: {
+			nodes: (i.labels ?? []).map((l) =>
+				typeof l === 'string'
+					? { name: l, color: null, parent: null }
+					: { name: l.name, color: l.color ?? null, parent: l.group ? { name: l.group } : null }
+			)
+		},
 		assignee: i.assigneeName || i.assignedToMe ? { name: i.assigneeName ?? viewerName, isMe: i.assignedToMe === true } : null,
-		creator: { name: i.creatorName ?? 'person-9' },
+		creator: { name: i.creatorName ?? (i.createdByMe ? viewerName : 'person-9'), isMe: i.createdByMe === true },
+		history: {
+			nodes: (i.history ?? []).map((h) => ({
+				createdAt: h.createdAt,
+				fromState: h.fromState ?? null,
+				toState: h.toState ?? null,
+				toAssignee: h.toAssigneeIsMe ? { isMe: true } : null
+			}))
+		},
 		comments: { nodes: [...(i.comments ?? [])].reverse().map((c) => toGraphComment(i, c)) },
 		project: i.project ? { name: i.project } : null,
 		attachments: { nodes: (i.attachments ?? []).map((a) => ({ url: a.url, sourceType: a.sourceType ?? 'github', title: a.title ?? a.url })) },
@@ -392,6 +419,23 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				// As Linear does: an `and` element needs every part; a flat `{ team, number }` element matches either field.
 				const part = (c: any, i: FakeLinearIssue): boolean | null => {
 					if (Array.isArray(c?.and)) return c.and.every((x: any) => part(x, i) !== false)
+					if (c?.assignee?.isMe?.eq === true) {
+						if (i.assignedToMe !== true) return false
+						if (c?.state?.type?.nin && Array.isArray(c.state.type.nin)) {
+							return !c.state.type.nin.includes(i.stateType)
+						}
+						if (typeof c?.updatedAt?.gte === 'string') {
+							return Date.parse(i.updatedAt ?? '2026-12-02T09:00:00Z') >= Date.parse(c.updatedAt.gte)
+						}
+						return true
+					}
+					if (c?.creator?.isMe?.eq === true) {
+						if (i.createdByMe !== true) return false
+						if (typeof c?.createdAt?.gte === 'string') {
+							return Date.parse(i.createdAt ?? '2026-12-01T08:00:00Z') >= Date.parse(c.createdAt.gte)
+						}
+						return true
+					}
 					const key = c?.team?.key?.eq
 					const num = c?.number?.eq
 					if (key === undefined && num === undefined) return null
