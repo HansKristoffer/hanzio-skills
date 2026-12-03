@@ -277,10 +277,28 @@ export type AgentgateHealth = {
 }
 
 export type SourceStatus = {
-	github: { ok: boolean; fetchedAt: number | null; error: string | null; login: string | null; rateRemaining: number | null; reviewsTruncated: boolean }
-	linear: { ok: boolean; connected: boolean; fetchedAt: number | null; error: string | null; viewer: string | null; notificationsError: string | null }
+	/** `stale`: the last sync failed and the rows show what the sync at `fetchedAt` read. With `ok`, `error` names lists kept from it. */
+	github: {
+		ok: boolean
+		stale: boolean
+		fetchedAt: number | null
+		error: string | null
+		login: string | null
+		rateRemaining: number | null
+		reviewsTruncated: boolean
+	}
+	linear: {
+		ok: boolean
+		stale: boolean
+		connected: boolean
+		fetchedAt: number | null
+		error: string | null
+		viewer: string | null
+		notificationsError: string | null
+	}
 	t3: {
 		ok: boolean
+		stale: boolean
 		fetchedAt: number | null
 		error: string | null
 		environments: { id: string; label: string; local: boolean; reachable: boolean; error: string | null }[]
@@ -1415,6 +1433,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		sources: {
 			github: {
 				ok: input.github ? input.github.ok : false,
+				stale: !!input.github && !input.github.ok && input.github.openPrs.length + input.github.mergedPrs.length + input.github.reviewHits.length > 0,
 				fetchedAt: input.github?.fetchedAt ?? null,
 				error: input.github?.error ?? null,
 				login: input.github?.login ?? null,
@@ -1423,6 +1442,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			},
 			linear: {
 				ok: input.linear ? input.linear.ok : true,
+				stale: !!input.linear && !input.linear.ok && input.linear.issues.length + input.linear.teams.length > 0,
 				connected: input.linear ? input.linear.connected : false,
 				fetchedAt: input.linear?.fetchedAt ?? null,
 				error: input.linear?.error ?? null,
@@ -1431,6 +1451,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			},
 			t3: {
 				ok: input.t3 ? input.t3.ok : false,
+				stale: !!input.t3 && !input.t3.ok && input.t3.threads.length > 0,
 				fetchedAt: input.t3?.fetchedAt ?? null,
 				error: input.t3?.error ?? null,
 				environments: input.t3?.environments ?? []

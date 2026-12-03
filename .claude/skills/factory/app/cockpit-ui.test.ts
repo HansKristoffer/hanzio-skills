@@ -99,6 +99,17 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		})
 		expect(banners.map((b: any) => b.tone)).toEqual(['bad', 'warn', 'quiet'])
 		expect(banners[2].text).toContain('Offline Box')
+
+		// A failed sync that kept the last rows says so; a sync that worked but kept some lists is a warning, not a failure.
+		const kept = ctx.cockpitSourceBanners({
+			github: { ok: false, stale: true, fetchedAt: 1, error: 'gh: HTTP 502' },
+			linear: { ok: true, stale: false, connected: true, fetchedAt: 1, error: 'linked issues kept from the last sync (Linear answered 500: Internal server error)' },
+			t3: { ok: true, fetchedAt: 1, error: null, environments: [] }
+		})
+		expect(kept).toEqual([
+			{ tone: 'bad', text: 'GitHub sync issue: gh: HTTP 502 · showing the last sync that worked' },
+			{ tone: 'warn', text: 'Linear partly synced: linked issues kept from the last sync (Linear answered 500: Internal server error)' }
+		])
 	})
 
 	test('formatCockpitNudge produces direct, linked review nudges and wrap-up updates', () => {

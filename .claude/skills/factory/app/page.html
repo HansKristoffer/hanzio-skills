@@ -2205,17 +2205,23 @@ function cockpitReadinessBadge(item) {
 function cockpitSourceBanners(sources) {
 	if (!sources) return []
 	const out = []
-	if (sources.github && sources.github.fetchedAt && !sources.github.ok && sources.github.error) {
-		out.push({ tone: 'bad', text: `GitHub sync issue: ${sources.github.error}` })
+	// A failed sync keeps the rows of the last one that worked (stale); a sync that worked can still name lists it kept.
+	const kept = (source) => (source.stale ? ' · showing the last sync that worked' : '')
+	if (sources.github && sources.github.fetchedAt && sources.github.error) {
+		out.push(sources.github.ok
+			? { tone: 'warn', text: `GitHub partly synced: ${sources.github.error}` }
+			: { tone: 'bad', text: `GitHub sync issue: ${sources.github.error}${kept(sources.github)}` })
 	}
-	if (sources.linear && sources.linear.connected && sources.linear.fetchedAt && !sources.linear.ok && sources.linear.error) {
-		out.push({ tone: 'warn', text: `Linear sync issue: ${sources.linear.error}` })
+	if (sources.linear && sources.linear.connected && sources.linear.fetchedAt && sources.linear.error) {
+		out.push({ tone: 'warn', text: sources.linear.ok
+			? `Linear partly synced: ${sources.linear.error}`
+			: `Linear sync issue: ${sources.linear.error}${kept(sources.linear)}` })
 	}
 	if (sources.linear?.notificationsError) {
 		out.push({ tone: 'warn', text: `Linear notifications unavailable: ${sources.linear.notificationsError}` })
 	}
 	if (sources.t3 && sources.t3.fetchedAt && !sources.t3.ok && sources.t3.error) {
-		out.push({ tone: 'warn', text: `T3 Code sync issue: ${sources.t3.error}` })
+		out.push({ tone: 'warn', text: `T3 Code sync issue: ${sources.t3.error}${kept(sources.t3)}` })
 	}
 	const unreachable = (sources.t3?.environments || []).filter((e) => !e.reachable)
 	if (unreachable.length) {

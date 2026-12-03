@@ -50,6 +50,67 @@ export type FakeLinearOptions = {
 	failNotifications?: boolean
 }
 
+/** Linear refuses a query above this many complexity points with a 400 "Query too complex". */
+export const LINEAR_MAX_COMPLEXITY = 10_000
+
+/**
+ * A query's complexity by Linear's documented rule: a scalar costs 0.1, an object 1, and a connection (a field
+ * with `nodes` under it) multiplies what is under it by its `first` or `last`, 50 when it gives neither.
+ * Linear counts some fields lower (labels and attachments under an issue are not multiplied), never higher in
+ * what was measured on 2026-12-03: the teams query 3,567 there and here, the attachment lookup 826 and 826, the
+ * old core query 15,841 there and 18,022 here. So a query that passes here passed there, and one that nests
+ * large pages fails in tests as it does against Linear.
+ */
+export function linearComplexity(query: string): number {
+	const tokens = query.replace(/#[^\n]*/g, '').match(/\.\.\.|[A-Za-z_]\w*|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|\S/g) ?? []
+	let i = 0
+	/** Steps over a parenthesized argument list and returns its `first` or `last`, when it has one as a number. */
+	const args = (): number | null => {
+		let depth = 0
+		let page: number | null = null
+		do {
+			const token = tokens[i]
+			if (token === '(') depth++
+			else if (token === ')') depth--
+			else if (depth === 1 && (token === 'first' || token === 'last') && tokens[i + 1] === ':' && /^\d+$/.test(tokens[i + 2] ?? '')) page = Number(tokens[i + 2])
+			i++
+		} while (depth > 0 && i < tokens.length)
+		return page
+	}
+	const selection = (): { cost: number; connection: boolean } => {
+		i++
+		let cost = 0
+		let connection = false
+		while (i < tokens.length && tokens[i] !== '}') {
+			if (tokens[i] === '...') {
+				// An inline fragment costs what is in it.
+				i += tokens[i + 1] === 'on' ? 3 : 1
+				if (tokens[i] === '{') cost += selection().cost
+				continue
+			}
+			const name = tokens[i]
+			i++
+			if (tokens[i] === ':') i += 2
+			const page = tokens[i] === '(' ? args() : null
+			if (tokens[i] !== '{') {
+				cost += 0.1
+				continue
+			}
+			if (name === 'nodes' || name === 'edges') connection = true
+			const under = selection()
+			cost += under.connection ? (page ?? 50) * under.cost : 1 + under.cost
+		}
+		i++
+		return { cost, connection }
+	}
+	// The operation's own header (its name and variables) costs nothing.
+	while (i < tokens.length && tokens[i] !== '{') {
+		if (tokens[i] === '(') args()
+		else i++
+	}
+	return i < tokens.length ? Math.ceil(selection().cost) : 0
+}
+
 export function fakeLinearServer(options: FakeLinearOptions = {}) {
 	const apiKey = options.apiKey ?? 'lin_api_test'
 	let readOnly = options.readOnly ?? false
@@ -82,6 +143,8 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 	const notifications: FakeLinearNotification[] = [...(options.notifications ?? [])]
 	const failLinkUrls = new Set(options.failLinkUrls ?? [])
 	let failNotifications = options.failNotifications ?? false
+	/** A query matching this is answered 500, as when Linear is down for one kind of read. */
+	let failQueries: RegExp | null = null
 	const calls: { query: string; variables: Record<string, unknown>; mutation: boolean }[] = []
 	let nextNum = 500
 
@@ -126,6 +189,27 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 			}
 			if (isMutation && readOnly) {
 				return Response.json({ errors: [{ message: 'Forbidden: API key lacks write scope', extensions: { code: 'FORBIDDEN' } }] }, { status: 403 })
+			}
+			if (failQueries?.test(query)) {
+				return Response.json({ errors: [{ message: 'Internal server error' }] }, { status: 500 })
+			}
+			const complexity = linearComplexity(query)
+			if (complexity > LINEAR_MAX_COMPLEXITY) {
+				return Response.json(
+					{
+						errors: [
+							{
+								message: 'Query too complex',
+								extensions: {
+									code: 'INPUT_ERROR',
+									statusCode: 400,
+									userPresentableMessage: `The query is too complex. Complexity: ${complexity}. Maximum allowed complexity: ${LINEAR_MAX_COMPLEXITY}.`
+								}
+							}
+						]
+					},
+					{ status: 400 }
+				)
 			}
 
 			if (query.includes('issueCreate')) {
@@ -231,7 +315,7 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				})
 			}
 
-			if (query.includes('attachments(first: 50, filter:')) {
+			if (/\battachments\(first: \d+, filter:/.test(query)) {
 				const urls = new Set<string>(Array.isArray(variables.urls) ? (variables.urls as string[]) : [])
 				const nodes: { url: string; issue: ReturnType<typeof toGraphIssue> }[] = []
 				for (const issue of issues) {
@@ -298,6 +382,9 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		},
 		setFailNotifications(v: boolean) {
 			failNotifications = v
+		},
+		setFailQueries(matching: RegExp | null) {
+			failQueries = matching
 		},
 		mutations() {
 			return calls.filter((c) => c.mutation)

@@ -226,13 +226,18 @@ export async function linearRequest<T>(key: string, query: string, variables: Re
 	} catch (error) {
 		throw new LinearApiError(502, `Linear could not be reached: ${(error as Error).message}`)
 	}
-	const json = (await res.json().catch(() => null)) as { data?: T; errors?: { message: string; extensions?: { code?: string; statusCode?: number } }[] } | null
+	const json = (await res.json().catch(() => null)) as {
+		data?: T
+		errors?: { message: string; extensions?: { code?: string; statusCode?: number; userPresentableMessage?: string } }[]
+	} | null
 	if (res.status === 401) throw new LinearApiError(401, 'Linear refused the API key; connect it again')
 	if (res.status === 403) throw new LinearApiError(403, 'Linear API key lacks write permission for this action')
 	const forbiddenErr = json?.errors?.find((e) => e.extensions?.code === 'FORBIDDEN' || e.extensions?.statusCode === 403 || /forbidden|permission/i.test(e.message))
 	if (forbiddenErr) throw new LinearApiError(403, `Linear API key lacks permission: ${forbiddenErr.message}`)
 	if (!res.ok || !json || json.errors?.length || !json.data) {
-		throw new LinearApiError(502, `Linear answered ${res.status}: ${json?.errors?.map((e) => e.message).join('; ') || 'no data'}`)
+		// Linear's own sentence says more than its message: "Query too complex" there names the complexity and the limit.
+		const said = json?.errors?.map((e) => e.extensions?.userPresentableMessage || e.message).join('; ')
+		throw new LinearApiError(502, `Linear answered ${res.status}: ${said || 'no data'}`)
 	}
 	return json.data
 }
