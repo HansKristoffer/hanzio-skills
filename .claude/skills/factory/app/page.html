@@ -1537,6 +1537,8 @@
 	.ck-stack-line > :not(.ck-stack-title) { flex: none; }
 	.ck-stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
 	.ck-stack-branch { font: 400 11px/1.2 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ck-stack-branch a { color: var(--fg-muted); text-decoration: underline; text-underline-offset: 2px; }
+	.ck-stack-branch a:hover { color: var(--fg); }
 	/* A layer's T3 button ends the line and sits under the row's T3 column: past it come the row tray's note, snooze
 	 * and more slots (3 x 28px + 3 x 2px gaps), less the drawer's 1px border and 12px padding. */
 	.ck-stack-acts { display: flex; align-items: center; gap: 6px; flex: none; margin-right: calc(3 * 28px + 3 * 2px - 13px); }
@@ -2258,7 +2260,22 @@ function stackPillState(pr) {
 		: pr.mergeReadiness === 'needs-update' ? ['p-fix', 'approved, update branch to merge']
 		: pr.state === 'approved' ? ['p-ok', 'approved']
 		: ['p-review', 'in review']
-	return { cls, tip: `Open #${pr.number} on GitHub · ${status}` }
+	const mentions = (pr.mentions || []).map((m) => m.id)
+	return { cls, tip: `Open #${pr.number} on GitHub · ${status}${mentions.length ? ` · mentions ${mentions.join(', ')}` : ''}` }
+}
+
+// Linear issues a PR body names that its row doesn't own, as links when the URL is known.
+function renderPrMentions(pr) {
+	const mentions = pr.mentions || []
+	if (!mentions.length) return null
+	return h('div', { class: 'ck-stack-branch' }, 'Mentions ',
+		...mentions.flatMap((m, i) => [
+			i ? ', ' : null,
+			isUrl(m.url)
+				? h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, m.id)
+				: m.id
+		])
+	)
 }
 
 // Total size of every PR in a stack; null when no PR has a size yet (snapshots saved before sizes).
@@ -3133,6 +3150,9 @@ function syncCockpitSnapshotTimes(data) {
 	}
 }
 
+/** COCKPIT_POLL_MS in cockpit-service.ts: the page asks for a full sync once a source is this old. */
+const COCKPIT_POLL_MS = 2 * 60_000
+
 function cockpitOldestSourceAgeMs(data) {
 	const at = cockpitOldestSourceAt(data?.sources)
 	return at ? Math.max(0, Date.now() - at) : Infinity
@@ -3189,8 +3209,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 				cockpitState.coldTriggered = true
 				api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
 			} else if (!data.cold && !data.refreshing) {
-				const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
-				if (cockpitOldestSourceAgeMs(data) >= intervalMs && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
+				if (cockpitOldestSourceAgeMs(data) >= COCKPIT_POLL_MS && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
 					cockpitState.staleTriggeredAt = Date.now()
 					void triggerCockpitRefresh({ auto: true })
 				}
@@ -4985,7 +5004,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 						chip(st.text, st.tone),
 						renderPrDiff(p.size)
 					),
-					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null
+					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null,
+					renderPrMentions(p)
 				),
 				h('div', { class: 'ck-stack-acts' },
 					layerPrimary,
@@ -5316,7 +5336,6 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 				item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
 				item.mergeReadyPr && item.mergeReadyPr.unresolvedThreads > 0 ? chip(`${item.mergeReadyPr.unresolvedThreads} open comment${item.mergeReadyPr.unresolvedThreads === 1 ? '' : 's'}`, 'warn') : null,
 				renderWokeChip(item.wokeFromSnooze),
-				...(item.mentionedLinearIds || []).slice(0, 2).map((id) => chip(`ref ${id}`)),
 				...links.filter((l) => l.kind === 'thread' && isThreadUrl(l.url)).slice(0, 2).map((l) => h('a', { class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': l.tip, 'aria-label': l.tip }, l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), l.label)),
 				item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory') : null
 			),
@@ -5414,7 +5433,7 @@ function renderDirectReviewRow(rev) {
 		}
 	}
 
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const primary = rev.factoryIssueId
 		? pendingReview
@@ -5738,7 +5757,7 @@ function ensureCockpitNowShell() {
 function renderTopTeamPickRow(rev) {
 	const busyKey = `review:${rev.key}`
 	const revBusy = cockpitBusyKeys.has(busyKey)
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const row = h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, rev.title),
@@ -6048,7 +6067,7 @@ function renderReviewQueueRow(rev) {
 		}
 	}
 
-	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const menu = renderRowOverflowMenu(menuKey, more)
 	const actions = rev.snooze
 		? buildCockpitSnoozedActions(rev, { thread: renderReviewThreadButton(rev), more: menu })
@@ -9946,7 +9965,7 @@ function browserTimezone() {
 function renderWorkspacesSettings() {
 	const list = workspacesMeta.workspaces || []
 	const allRepos = [...new Set([...(workspacesMeta.repos || []), ...knownRepoList()])].sort()
-	const cfg = workspacesMeta.config || { pollEverySec: 180, includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
+	const cfg = workspacesMeta.config || { includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
 	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
 
 	const openEditor = (ws) => {
@@ -10070,7 +10089,6 @@ function renderWorkspacesSettings() {
 
 	const cfgErr = h('p', { class: 'error', style: 'margin-top:8px' })
 	const cfgDraft = {
-		pollEverySec: cfg.pollEverySec,
 		includeLinkedMachines: cfg.includeLinkedMachines,
 		maxThreadReadsPerPass: cfg.maxThreadReadsPerPass,
 		digestEnabled: !!cfg.digest?.enabled,
@@ -10082,7 +10100,6 @@ function renderWorkspacesSettings() {
 		cfgErr.textContent = ''
 		try {
 			const updated = await api('PUT', '/api/cockpit/config', {
-				pollEverySec: Number(cfgDraft.pollEverySec),
 				includeLinkedMachines: !!cfgDraft.includeLinkedMachines,
 				maxThreadReadsPerPass: Number(cfgDraft.maxThreadReadsPerPass),
 				digest: {
@@ -10134,10 +10151,7 @@ function renderWorkspacesSettings() {
 			h('div', { class: 'part' },
 				h('h3', {}, 'Cockpit refresh & Standup digest'),
 				h('div', { class: 'stack', style: 'margin-top:12px;gap:10px' },
-					h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' },
-						field('Refresh interval (seconds, 60-1800)', h('input', { type: 'number', min: 60, max: 1800, value: String(cfgDraft.pollEverySec), oninput: (e) => { cfgDraft.pollEverySec = e.target.value } })),
-						field('Max T3 thread reads per pass (0-50)', h('input', { type: 'number', min: 0, max: 50, value: String(cfgDraft.maxThreadReadsPerPass), oninput: (e) => { cfgDraft.maxThreadReadsPerPass = e.target.value } }))
-					),
+					field('Max T3 thread reads per pass (0-50)', h('input', { type: 'number', min: 0, max: 50, value: String(cfgDraft.maxThreadReadsPerPass), oninput: (e) => { cfgDraft.maxThreadReadsPerPass = e.target.value } })),
 					h('label', { class: 'ws-check' },
 						h('input', { type: 'checkbox', checked: cfgDraft.includeLinkedMachines, onchange: (e) => { cfgDraft.includeLinkedMachines = e.target.checked } }),
 						h('span', {}, 'Read T3 Code threads across reachable linked machines')
@@ -11069,8 +11083,7 @@ function startVisibleCockpitPolling() {
 		if (document.visibilityState !== 'visible') return
 		if (route().page !== 'cockpit') return
 		if (!cockpitState.data || cockpitState.data.cold || cockpitState.data.refreshing) return
-		const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
-		if (cockpitOldestSourceAgeMs(cockpitState.data) >= intervalMs - 2000) {
+		if (cockpitOldestSourceAgeMs(cockpitState.data) >= COCKPIT_POLL_MS - 2000) {
 			void triggerCockpitRefresh({ auto: true })
 		}
 	}

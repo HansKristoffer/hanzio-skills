@@ -304,4 +304,27 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.counts.react).toBe(2)
 		expect(res.counts.motion).toBe(1)
 	})
+
+	test('a PR with one approval stays in review while GitHub still requires more reviews', () => {
+		const queue = buildReviewQueue({
+			reviewHits: [
+				makeHit({ number: 501, humanApprovals: ['person-2'], reviewDecision: 'REVIEW_REQUIRED' }),
+				makeHit({ number: 502, humanApprovals: ['person-2'], reviewDecision: 'APPROVED' }),
+				makeHit({ number: 503, humanApprovals: ['person-2'], reviewDecision: '' }),
+				makeHit({ number: 504, humanApprovals: ['person-2'] })
+			],
+			scopeReposSet: null,
+			workspaceLinearTeams: [],
+			allLinearTeamKeys: [],
+			factoryIssues: [],
+			reviewSkips: new Set(),
+			snoozesByAlias: new Map(),
+			now: NOW
+		})
+		const stateOf = (n: number) => queue.find((r) => r.prs[0]!.number === n)!.prs[0]!.state
+		expect(stateOf(501)).toBe('review')
+		expect(stateOf(502)).toBe('approved')
+		expect(stateOf(503)).toBe('approved')
+		expect(stateOf(504)).toBe('approved')
+	})
 })

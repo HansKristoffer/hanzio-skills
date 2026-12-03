@@ -210,7 +210,7 @@ What the user asked for decides how far it goes:
 | The user asked | Do |
 | --- | --- |
 | to review the PR | Run it as above, which saves a **pending review**. Only the user's account sees it. They edit it, pick the verdict and submit it from the PR's Files changed tab. |
-| to post or submit the review, or the run is unattended and its prompt allows posting | `--submit comment`: the review is public at once, with the recommendation in its first line. |
+| to post or submit the review, or the run is unattended and its prompt allows posting | `--submit comment`: the review is public at once, with the verdict in its first line. |
 | to approve or to request changes on this PR, in those words | `--submit approve` or `--submit request-changes`. An approval under the user's login counts toward branch protection, so it takes their word for this PR. |
 | only what you think of it | Reply in the conversation. Nothing goes to GitHub. |
 

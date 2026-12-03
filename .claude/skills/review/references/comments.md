@@ -1,6 +1,6 @@
 # Write the review
 
-Two people read it: the author, who needs to know what to change and whether they must, and the user, under whose name it is posted. Write in the language and with the labels of the **house style** from the frame. The defaults below apply where the repository has none.
+The review is written to the author: what to change, whether they must, and what they can skip. It is posted under the user's login, so it says only what the user would say to the author's face. Your report to the user (how you checked it, why you trust it, what you dropped) goes in your chat reply, never in the review. Write in the language and with the labels of the **house style** from the frame. The defaults below apply where the repository has none.
 
 ## Tone and language
 
@@ -54,7 +54,17 @@ How the good ones read:
 
 ## The summary
 
-Match the summary's weight to the verdict. Put the full verification log (per-thread outcomes, exact test commands, seeded browser fixtures, and dropped or merged reviewer findings) in your chat reply to the user, keeping the GitHub summary focused on what the author needs to know.
+Match the summary's weight to the verdict. Write it to the author, as the teammate who read their PR: "you" and "your change", a verdict they can act on, and only what they would miss without it. Your evidence for the verdict belongs in the chat reply: the call paths you traced to convince yourself, which ticket items are already on `main`, the full verification log (per-thread outcomes, exact test commands, seeded browser fixtures) and dropped or merged reviewer findings.
+
+Test each sentence by asking whether the author does anything with it. "I traced the count through `loadPending`, the same call the update uses, so the number matches" tells the user why you approved; the author wrote that code and learns nothing. "Tried a double-clicked delete in the browser: one delete, and the toast shows" saves them a manual check, so it stays.
+
+```md
+<!-- Reads as a report to the user -->
+**Recommendation: approve.** I ran the seed locally and clicked through a double-clicked delete. The count uses the same `loadPending` call as the update function from #120, so the number shown matches. Items 6 to 10 of the ticket are already on main through that function. One non-blocking question inline.
+
+<!-- Written to the author -->
+**Good to merge.** Tried a double-clicked delete in the browser: it deletes once and lands on the list with the toast. One non-blocking question inline about modules the form hides, so take it or leave it.
+```
 
 ### Approving (first round or re-review)
 
@@ -64,7 +74,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 > [!NOTE]
 > 🤖 **<model> reviewing on behalf of <login>**
 
-**Recommendation: approve.** <One or two sentences: on round 1, what you verified and that it looks good; on a re-review, that earlier blockers are fixed and how you checked them. Mention any non-blocking inline comments in a short phrase.>
+**Good to merge.** <One or two sentences to the author: on round 1, what you tried that they would otherwise check by hand; on a re-review, that their fixes for the earlier blockers hold. Mention any non-blocking inline comments in a short phrase, so they know they can skip them.>
 
 - **Still open (non-blocking):** <only if an earlier thread remains open, linked>
 - **Not checked:** <only if a material risk or browser pass was skipped, one line>
@@ -79,9 +89,9 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 > [!NOTE]
 > 🤖 **<model> reviewing on behalf of <login>**
 
-**Recommendation: request changes.** <The one reason, in a sentence.>
+**Needs changes before merge.** <The one reason, in a sentence.> (On a comment review: **One question before this can merge.** <The question, in a sentence.>)
 
-<What the change does, in one or two sentences of your own. Omit on a re-review unless the scope changed.>
+<What your change does, in one or two sentences of your own, so the author sees it was understood. Omit on a re-review unless the scope changed.>
 
 **Blocking**
 - <claim> (`path:line`)
@@ -108,7 +118,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 ### Summary rules (all verdicts)
 
 - `<model>` is the model the harness reports, and `<login>` is `gh api user --jq .login`.
-- The recommendation comes first, with its reason. If the PR is headed in the wrong direction (solves the wrong problem, contradicts a decision, or duplicates an existing system), call that out right after the recommendation before line-level details so the author can pivot early.
+- The verdict comes first, with its reason, in words the author acts on ("Good to merge", "Needs changes before merge"), not a recommendation to the user. If the PR is headed in the wrong direction (solves the wrong problem, contradicts a decision, or duplicates an existing system), call that out right after the verdict before line-level details so the author can pivot early.
 - On round 1 of a request-changes or comment review, the second paragraph shows the author that the change was understood, in plain words (when it differs from the PR's description, that difference is the first finding); under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue.
 - On a re-review, **Still open** replaces **Blocking** for unresolved earlier threads (with links), paired with any new blockers; omit resolved threads, omit **The ask** unless a requirement is still `partial` or `missing`, and note a rebase or force push in one short phrase rather than walking through each commit.
 - Leave out any section with nothing in it. Keep **Checked** concise (one to three short bullets, or folded into the opening sentence on an approval).
