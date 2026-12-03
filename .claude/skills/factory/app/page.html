@@ -1522,6 +1522,8 @@
 	.ck-stack-line > :not(.ck-stack-title) { flex: none; }
 	.ck-stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
 	.ck-stack-branch { font: 400 11px/1.2 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ck-stack-branch a { color: var(--fg-muted); text-decoration: underline; text-underline-offset: 2px; }
+	.ck-stack-branch a:hover { color: var(--fg); }
 	.ck-stack-acts { display: flex; align-items: center; gap: 5px; flex: none; }
 	@container (max-width: 680px) {
 		.ck-stack-layer { grid-template-columns: 28px minmax(0, 1fr); }
@@ -2200,7 +2202,22 @@ function stackPillState(pr) {
 		: pr.mergeReadiness === 'needs-update' ? ['p-fix', 'approved, update branch to merge']
 		: pr.state === 'approved' ? ['p-ok', 'approved']
 		: ['p-review', 'in review']
-	return { cls, tip: `Open #${pr.number} on GitHub · ${status}` }
+	const mentions = (pr.mentions || []).map((m) => m.id)
+	return { cls, tip: `Open #${pr.number} on GitHub · ${status}${mentions.length ? ` · mentions ${mentions.join(', ')}` : ''}` }
+}
+
+// Linear issues a PR body names that its row doesn't own, as links when the URL is known.
+function renderPrMentions(pr) {
+	const mentions = pr.mentions || []
+	if (!mentions.length) return null
+	return h('div', { class: 'ck-stack-branch' }, 'Mentions ',
+		...mentions.flatMap((m, i) => [
+			i ? ', ' : null,
+			isUrl(m.url)
+				? h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, m.id)
+				: m.id
+		])
+	)
 }
 
 // Total size of every PR in a stack; null when no PR has a size yet (snapshots saved before sizes).
@@ -4448,7 +4465,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 						chip(st.text, st.tone),
 						renderPrDiff(p.size)
 					),
-					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null
+					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null,
+					renderPrMentions(p)
 				),
 				h('div', { class: 'ck-stack-acts' },
 					renderThreadButton({
@@ -4651,7 +4669,6 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 				item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
 				item.mergeReadyPr && item.mergeReadyPr.unresolvedThreads > 0 ? chip(`${item.mergeReadyPr.unresolvedThreads} open comment${item.mergeReadyPr.unresolvedThreads === 1 ? '' : 's'}`, 'warn') : null,
 				renderWokeChip(item.wokeFromSnooze),
-				...(item.mentionedLinearIds || []).slice(0, 2).map((id) => chip(`ref ${id}`)),
 				...links.filter((l) => l.kind === 'thread' && isThreadUrl(l.url)).slice(0, 2).map((l) => h('a', { class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': l.tip, 'aria-label': l.tip }, l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), l.label)),
 				item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory') : null
 			),
