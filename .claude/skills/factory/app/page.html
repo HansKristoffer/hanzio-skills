@@ -6434,11 +6434,13 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				hasActiveFilters, live
 			}))
 		}
-		if (followingSpecs.length) {
+		if (followingSpecs.length || (!q && !cockpitFilter.quick && !cockpitFilter.bucket)) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'now:following', {
 				title: 'Following', dotColor: 'var(--fg-subtle)', countVal: followingSpecs.length,
 				hint: 'Threads you take part in that someone moved',
 				specs: followingSpecs,
+				defaultCollapsed: !followingSpecs.length,
+				empty: 'Nothing new on threads you follow. A comment, review or merge on one lands here.',
 				hasActiveFilters, live
 			}))
 		}
