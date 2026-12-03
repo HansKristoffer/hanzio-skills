@@ -84,15 +84,20 @@ import {
 	type Target
 } from './settings.ts'
 import {
-	deleteReviewComment,
+	cachedLogin,
+	deleteReviewComments,
+	forgetReviewNode,
 	gh,
+	isDirectApiEnabled,
 	login,
 	onlyMergeCommits,
 	openAuthorPrs,
 	prDiffHash,
+	prHost,
 	readPr,
 	reviewById,
 	reviewCommentIds,
+	reviewCommentIdsBatch,
 	reviewDetail,
 	reviewState,
 	submitPendingReview,
@@ -172,6 +177,8 @@ export type ServerOptions = {
 	/** How often the server checks whether GitHub and Linear are due a Cockpit refresh; 0 turns the check off. */
 	cockpitPollTickMs?: number
 	cockpitDigestSettingsPath?: string
+	/** Fresh TTL (ms) for server-side review detail caching/prefetching; 0 disables it (default in FACTORY_GH tests). */
+	reviewCacheTtlMs?: number
 	agentgateFetcher?: AgentgateFetch
 	onShutdown?: () => void
 }
@@ -210,8 +217,14 @@ const PROBE_MS = 2500
 const REASK_MS = 10 * 60 * 1000
 const PREVIEW_START =
 	"Factory: the reviewer asked on the factory page for this issue's dev environment, to try the change. Start it in this worktree as the factory skill's **The reviewer's dev environment** says (`factory preview up`, with a 10-minute timeout), and answer in one line. Change no code for it."
+// A review thread's worktree sits on a detached PR head between rounds, so it follows the review pipeline's own steps.
+const PREVIEW_START_REVIEW =
+	"Factory: the reviewer asked on the factory page for this PR's dev environment, to try the change. Start it as the factory skill's `references/review-pipeline.md` **The dev environment** says (`factory preview up`, with a 10-minute timeout), answer in one line, and settle. Change no code for it."
 const PREVIEW_STOP =
 	"Factory: the reviewer asked on the factory page to stop this issue's dev environment. Run `factory preview down`, and answer in one line."
+// On a stack the review thread runs it in a checkout of the top PR, where `factory preview down` has to run.
+const PREVIEW_STOP_REVIEW =
+	"Factory: the reviewer asked on the factory page to stop this PR's dev environment. Stop it as the factory skill's `references/review-pipeline.md` **The dev environment** says (`factory preview down`), answer in one line, and settle."
 const ROUND_OPTIONS = ['Go on', 'Stop'] as const
 /** How every comment the factory writes starts its marker (`MARKER`), so its own comments on an item are not news. */
 const OWN_COMMENT = MARKER('').slice(0, -' -->'.length)
@@ -2574,7 +2587,9 @@ export function startServer(options: ServerOptions) {
 				title: issue.title,
 				pipeline: issue.pipeline,
 				stage: stageFrom(runs, issue.pipeline),
-				prUrl: issue.pr_url,
+				// A review issue's source is its PR. Its own `factory start --pr` sets pr_url only once the thread's worktree
+				// setup ends, which can take many seconds; until then the cockpit would not tie the review row to it.
+				prUrl: issue.pr_url ?? (issue.pipeline === 'review' && issue.source ? normalizePrUrl(issue.source) : null),
 				prStackUrls,
 				needsYou: needsYouFrom(issue, decisions, undeliv),
 				running,
@@ -4118,11 +4133,15 @@ export function startServer(options: ServerOptions) {
 			? `Review is in the thread: your pending draft on GitHub blocked saving it (${prUrl})`
 			: `Review ready to submit: ${prUrl}`
 		notify('decision', issue.id, summary, { review: { prUrl, round, recommend, blocking, comments, url: reviewUrl, files: `${prUrl}/files` } })
+		invalidateReviewCache(issue.id, prUrl)
+		if (!chat && reviewId !== null && reviewCacheTtlMs > 0) {
+			prefetchReviewIssue(issue.id, prUrl)
+		}
 		return stack.length > 1 ? { pr: prUrl, round, since } : { round, since }
 	}
 
-	/** The latest round for one PR (or all pending rounds in a stack when `all: true`), owned by `login`. */
-	function pendingRound(issue: IssueRow, loginValue: unknown, prArg?: unknown) {
+	/** The latest pending round for one PR, before checking who `gh` is logged in as. */
+	function pendingRoundRow(issue: IssueRow, prArg?: unknown) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		const prUrl = resolveReviewPr(issue, prArg)
 		const entry = trackedPrs(issue).find((p) => samePr(p.url, prUrl))
@@ -4131,11 +4150,17 @@ export function startServer(options: ServerOptions) {
 		if (last.state !== 'pending' || last.review_id === null) {
 			fail(409, `round ${last.round} is ${last.state}, not pending: there is no pending review on GitHub for it`)
 		}
+		return { url: prUrl, reviewId: last.review_id, round: last }
+	}
+
+	/** The latest round for one PR (or all pending rounds in a stack when `all: true`), owned by `login`. */
+	function pendingRound(issue: IssueRow, loginValue: unknown, prArg?: unknown) {
+		const { url, reviewId, round: last } = pendingRoundRow(issue, prArg)
 		const who = text(loginValue, 'login', { required: true, max: 100 })!
 		if (!sameLogin(who, last.login)) {
 			fail(409, `round ${last.round}'s pending review was saved by @${last.login}, and gh here reads GitHub as @${who}, which cannot see it`)
 		}
-		return { url: prUrl, reviewId: last.review_id }
+		return { url, reviewId }
 	}
 
 	function pendingRoundsAll(issue: IssueRow, loginValue: unknown) {
@@ -4167,9 +4192,11 @@ export function startServer(options: ServerOptions) {
 	function recordSubmitted(issue: IssueRow, round: PrReviewRow, as: PrReviewRow['submitted_as'], at: number) {
 		db.query(`update pr_reviews set state = 'submitted', submitted_as = $as, submitted_at = $at where id = $id`).run({ as, at, id: round.id })
 		db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
+		invalidateReviewCache(issue.id, round.pr_url || issue.pr_url || undefined)
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
 		cockpit.onReviewSubmitted(round.pr_url || issue.pr_url || '', as)
+		emitCockpit()
 	}
 
 	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */
@@ -4179,8 +4206,10 @@ export function startServer(options: ServerOptions) {
 			db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
 			if (redo) startRound(issue.id)
 		})()
+		invalidateReviewCache(issue.id, round.pr_url || issue.pr_url || undefined)
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag}'s pending review ${why}`)
+		emitCockpit()
 	}
 
 	function reviewWritten(issue: IssueRow, body: Record<string, unknown>) {
@@ -4201,16 +4230,154 @@ export function startServer(options: ServerOptions) {
 		return { round: round.round, state: 'discarded', next: round.round + 1 }
 	}
 
+	const reviewCacheTtlMs = options.reviewCacheTtlMs ?? (isDirectApiEnabled() ? 15_000 : 0)
+	const REVIEW_STALE_MAX_MS = 10 * 60 * 1000
+	const REVIEW_CACHE_MAX = 100
+	type PageReviewPayload = {
+		pr: string
+		reviewId: number
+		round: number
+		head: string
+		missing: false
+		state: string
+		body: string
+		comments: Awaited<ReturnType<typeof reviewDetail>> extends infer D ? (D extends { missing: false; comments: infer C } ? C : never) : never
+		more: number
+		files: Awaited<ReturnType<typeof reviewDetail>> extends infer D ? (D extends { missing: false; files: infer F } ? F : never) : never
+		moreFiles: number
+		prState: string
+		prHead: string
+		prTitle: string
+		stale?: boolean
+	}
+	const reviewDetailCache = new Map<string, { payload: PageReviewPayload; fetchedAt: number }>()
+	const reviewDetailInflight = new Map<string, Promise<PageReviewPayload>>()
+	let reviewCacheEpoch = 0
+	const reviewCacheKey = (issueId: string, prUrl: string, reviewId: number) => `${issueId}::${prUrl.toLowerCase()}::${reviewId}`
+
+	function storeReviewCache(key: string, payload: PageReviewPayload) {
+		if (reviewCacheTtlMs <= 0) return
+		if (reviewDetailCache.has(key)) reviewDetailCache.delete(key)
+		reviewDetailCache.set(key, { payload, fetchedAt: Date.now() })
+		if (reviewDetailCache.size > REVIEW_CACHE_MAX) {
+			const oldest = reviewDetailCache.keys().next().value
+			if (oldest !== undefined) reviewDetailCache.delete(oldest)
+		}
+	}
+
+	function invalidateReviewCache(issueId: string, prUrl?: string) {
+		reviewCacheEpoch++
+		const prefix = prUrl ? `${issueId}::${prUrl.toLowerCase()}::` : `${issueId}::`
+		for (const k of [...reviewDetailCache.keys()]) if (k.startsWith(prefix)) reviewDetailCache.delete(k)
+		for (const k of [...reviewDetailInflight.keys()]) if (k.startsWith(prefix)) reviewDetailInflight.delete(k)
+	}
+
+	function fetchLiveReviewDetail(
+		issueId: string,
+		url: string,
+		reviewId: number,
+		round: PrReviewRow,
+		opts: { bypassFilesCache?: boolean } = {}
+	): Promise<PageReviewPayload> {
+		const key = reviewCacheKey(issueId, url, reviewId)
+		if (!opts.bypassFilesCache) {
+			const pending = reviewDetailInflight.get(key)
+			if (pending) return pending
+		}
+		const epoch = reviewCacheEpoch
+		const req = (async (): Promise<PageReviewPayload> => {
+			const host = prHost(url)
+			const cachedMe = cachedLogin(host)
+			if (cachedMe && !sameLogin(cachedMe, round.login)) {
+				fail(409, `round ${round.round}'s pending review was saved by @${round.login}, and gh here reads GitHub as @${cachedMe}, which cannot see it`)
+			}
+			if (!cachedMe && !isDirectApiEnabled()) {
+				const me = await login(host).catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+				if (!sameLogin(me, round.login)) {
+					fail(409, `round ${round.round}'s pending review was saved by @${round.login}, and gh here reads GitHub as @${me}, which cannot see it`)
+				}
+			}
+			const rawDetail = await reviewDetail(url, reviewId, {
+				expectedHead: round.head,
+				bypassFilesCache: opts.bypassFilesCache === true
+			}).catch((error: Error) => fail(502, error.message.slice(0, 300)))
+			if (!cachedMe && isDirectApiEnabled()) {
+				const me =
+					rawDetail.viewerLogin ??
+					(await login(host).catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`)))
+				if (!sameLogin(me, round.login)) {
+					fail(409, `round ${round.round}'s pending review was saved by @${round.login}, and gh here reads GitHub as @${me}, which cannot see it`)
+				}
+			}
+			if (rawDetail.missing) {
+				reviewDetailCache.delete(key)
+				fail(409, `GitHub no longer shows review ${reviewId} on ${url}; run Check GitHub`)
+			}
+			const { viewerLogin: _viewerLogin, ...detail } = rawDetail
+			const payload: PageReviewPayload = { pr: url, reviewId, round: round.round, head: round.head, ...detail }
+			if (epoch === reviewCacheEpoch) storeReviewCache(key, payload)
+			return payload
+		})().finally(() => {
+			if (reviewDetailInflight.get(key) === req) reviewDetailInflight.delete(key)
+		})
+		if (!opts.bypassFilesCache) reviewDetailInflight.set(key, req)
+		return req
+	}
+
+	/** Warms the review detail cache for one PR or every open pending PR of an issue in the background. */
+	function prefetchReviewIssue(issueId: string, prArg?: string | null) {
+		if (reviewCacheTtlMs <= 0) return { ok: true, warmed: 0 }
+		const issue = getIssue(issueId)
+		if (!issue || issue.state !== 'open' || issue.pipeline !== 'review') return { ok: true, warmed: 0 }
+		const byPr = latestRoundsByPr(issue)
+		const targets = prArg
+			? (() => {
+					try {
+						const row = pendingRoundRow(issue, prArg)
+						return [row]
+					} catch {
+						return []
+					}
+				})()
+			: trackedPrs(issue)
+					.filter((p) => p.state === 'open')
+					.flatMap((p) => {
+						const last = byPr.get(p.url.toLowerCase())
+						return last && last.state === 'pending' && last.review_id !== null ? [{ url: p.url, reviewId: last.review_id, round: last }] : []
+					})
+		const now = Date.now()
+		let warmed = 0
+		for (const target of targets) {
+			const key = reviewCacheKey(issue.id, target.url, target.reviewId)
+			const cached = reviewDetailCache.get(key)
+			if (cached && now - cached.fetchedAt < reviewCacheTtlMs / 2) continue
+			if (reviewDetailInflight.has(key)) continue
+			warmed++
+			fetchLiveReviewDetail(issue.id, target.url, target.reviewId, target.round).catch(() => {})
+		}
+		return { ok: true, warmed }
+	}
+
 	/** The page's Read: a pending round's summary and inline comments as GitHub holds them, read under the service's
-	 * login, which must be the one that saved it. */
-	async function pageReviewDetail(issueId: string, pr: string | null) {
+	 * login, which must be the one that saved it. Serves fresh cached entries immediately, returns warm stale entries
+	 * with `stale: true` while kicking off a background revalidation, and deduplicates in-flight reads. */
+	async function pageReviewDetail(issueId: string, pr: string | null, opts: { fresh?: boolean; revalidate?: boolean } = {}) {
 		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
-		const { url, reviewId } = pendingRound(issue, me, pr ?? undefined)
-		const detail = await reviewDetail(url, reviewId).catch((error: Error) => fail(502, error.message.slice(0, 300)))
-		if (detail.missing) fail(409, `GitHub no longer shows review ${reviewId} on ${url}; run Check GitHub`)
-		const round = roundOfReview(issue, reviewId)
-		return { pr: url, reviewId, round: round.round, head: round.head, ...detail }
+		const { url, reviewId, round } = pendingRoundRow(issue, pr ?? undefined)
+		const key = reviewCacheKey(issue.id, url, reviewId)
+		if (reviewCacheTtlMs > 0 && !opts.fresh) {
+			const cached = reviewDetailCache.get(key)
+			if (cached) {
+				const age = Date.now() - cached.fetchedAt
+				// If a background SWR refresh already landed a fresh entry before `revalidate=1` arrived, return it without a second GitHub call.
+				if (age <= reviewCacheTtlMs) return cached.payload
+				if (!opts.revalidate && age <= REVIEW_STALE_MAX_MS) {
+					fetchLiveReviewDetail(issue.id, url, reviewId, round).catch(() => {})
+					return { ...cached.payload, stale: true }
+				}
+			}
+		}
+		return fetchLiveReviewDetail(issue.id, url, reviewId, round, { bypassFilesCache: opts.fresh === true })
 	}
 
 	const GH_EVENTS = { approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' } as const
@@ -4278,7 +4445,8 @@ export function startServer(options: ServerOptions) {
 		if (pageSubmits.has(issue.id)) fail(409, 'a submit for this issue is still running')
 		pageSubmits.add(issue.id)
 		try {
-			const me = await login().catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+			const host = prHost(issue.pr_url ?? undefined)
+			const me = await login(host).catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
 			const items = body.all === true ? pendingRoundsAll(issue, me) : [pendingRound(issue, me, body.pr)]
 			if (Array.isArray(seen)) {
 				const now = items.map((item) => item.reviewId).sort()
@@ -4288,6 +4456,12 @@ export function startServer(options: ServerOptions) {
 			for (const id of overrides.keys()) {
 				if (!itemIds.has(id)) fail(400, `overrides: review ${id} is not among the pending reviews being submitted`)
 			}
+			const itemsWithRemovals = items.filter((item) => {
+				const ov = overrides.get(item.reviewId)
+				return (ov?.removeComments ?? singleRemove).length > 0
+			})
+			// Read-only pre-check in parallel (or a single `nodes(ids: [...])` query) when multiple PRs in a stack remove comments.
+			const batchChecks = itemsWithRemovals.length > 1 ? await reviewCommentIdsBatch(itemsWithRemovals) : null
 			const submitted: { pr: string; round: number; submittedAs: string; url: string }[] = []
 			for (const item of items) {
 				const prNum = item.url.split('/').pop()
@@ -4298,9 +4472,14 @@ export function startServer(options: ServerOptions) {
 				const itemBody = ov?.body !== undefined ? ov.body : singleBody
 				const itemRemove = ov?.removeComments ?? singleRemove
 				if (itemRemove.length > 0) {
-					const check = await reviewCommentIds(item.url, item.reviewId).catch((error: Error) =>
-						fail(502, `${before()}GitHub could not read comments on #${prNum}: ${error.message.slice(0, 300)}`)
-					)
+					const pre = batchChecks?.get(item.reviewId)
+					const check = pre
+						? pre.ok
+							? pre.value
+							: fail(502, `${before()}GitHub could not read comments on #${prNum}: ${pre.error.message.slice(0, 300)}`)
+						: await reviewCommentIds(item.url, item.reviewId).catch((error: Error) =>
+								fail(502, `${before()}GitHub could not read comments on #${prNum}: ${error.message.slice(0, 300)}`)
+							)
 					if (check.missing || check.state !== 'PENDING') {
 						fail(409, `${before()}GitHub no longer shows pending review ${item.reviewId} on #${prNum}; run Check GitHub`)
 					}
@@ -4309,12 +4488,11 @@ export function startServer(options: ServerOptions) {
 							fail(409, `${before()}comment ${cid} is no longer on #${prNum}'s pending review; reopen the review and try again`)
 						}
 					}
-					for (const cid of itemRemove) {
-						try {
-							await deleteReviewComment(cid)
-						} catch (error) {
-							fail(502, `${before()}GitHub refused removing a comment on #${prNum}: ${(error as Error).message.slice(0, 300)}`)
-						}
+					try {
+						invalidateReviewCache(issue.id, item.url)
+						await deleteReviewComments(itemRemove, prHost(item.url))
+					} catch (error) {
+						fail(502, `${before()}GitHub refused removing a comment on #${prNum}: ${(error as Error).message.slice(0, 300)}`)
 					}
 				}
 				const ghEvent = GH_EVENTS[itemEvent]
@@ -4322,8 +4500,11 @@ export function startServer(options: ServerOptions) {
 				try {
 					done = await submitPendingReview(item.url, item.reviewId, ghEvent, itemBody)
 				} catch (error) {
+					invalidateReviewCache(issue.id, item.url)
 					fail(502, `${before()}GitHub refused #${prNum}: ${(error as Error).message.slice(0, 300)}`)
 				}
+				forgetReviewNode(item.url, item.reviewId)
+				invalidateReviewCache(issue.id, item.url)
 				if (itemRemove.length > 0) {
 					db.query('update pr_reviews set comments = max(0, comments - $n) where id = $id').run({ n: itemRemove.length, id: round.id })
 				}
@@ -4433,6 +4614,7 @@ export function startServer(options: ServerOptions) {
 	async function reviewCheck(id: string) {
 		const issue = getIssue(id) ?? fail(404, `no issue ${id}`)
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		invalidateReviewCache(issue.id)
 		await readPendingRounds([issue])
 		const fresh = getIssue(issue.id)
 		if (fresh?.state === 'open') await advanceRounds(Date.now(), [fresh])
@@ -4918,7 +5100,8 @@ export function startServer(options: ServerOptions) {
 		if (!(await threadShow(issue.id))) fail(409, "T3 Code cannot find this issue's thread, so nothing here can start its dev environment")
 		setPreview(issue.id, { state: asking, urls: action === 'stop' ? (before?.urls ?? []) : [], head: before?.head ?? null, error: null, at: Date.now() })
 		try {
-			await sendTo(issue.id, 'preview', action === 'start' ? PREVIEW_START : PREVIEW_STOP)
+			const review = issue.pipeline === 'review'
+			await sendTo(issue.id, 'preview', action === 'stop' ? (review ? PREVIEW_STOP_REVIEW : PREVIEW_STOP) : review ? PREVIEW_START_REVIEW : PREVIEW_START)
 		} catch (error) {
 			setPreview(issue.id, before)
 			return fail(502, `could not reach the thread: ${(error as Error).message}`)
@@ -5774,7 +5957,15 @@ export function startServer(options: ServerOptions) {
 			return pageMessage(decodeURIComponent(parts[2]), await body())
 		}
 		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[2] && parts.length === 4) {
-			return pageReviewDetail(decodeURIComponent(parts[2]), url.searchParams.get('pr'))
+			return pageReviewDetail(decodeURIComponent(parts[2]), url.searchParams.get('pr'), {
+				fresh: url.searchParams.get('fresh') === '1',
+				revalidate: url.searchParams.get('revalidate') === '1'
+			})
+		}
+		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'prefetch' && parts[2] && parts.length === 5) {
+			const input = await body()
+			const prArg = typeof input.pr === 'string' ? input.pr : null
+			return prefetchReviewIssue(decodeURIComponent(parts[2]), prArg)
 		}
 		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'submit' && parts[2] && parts.length === 5) {
 			return pageReviewSubmit(decodeURIComponent(parts[2]), await body())

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { computeMergeReadiness, joinWorkItems, prAliasOf } from './cockpit.ts'
+import { computeMergeReadiness, joinWorkItems, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from './cockpit.ts'
 import {
 	extractLinearIds,
 	summarizeChecks,
@@ -467,6 +467,203 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			[203, 'cross-team'],
 			[204, 'untagged']
 		])
+	})
+
+	test('a stack that moves from one Linear issue to the next shows each issue its own PRs, and a snooze stays on its row', () => {
+		// #11 TEAM-11 on main, #12 and #13 TEAM-12 stacked on it, #14 names nothing and stays with #13. TEAM-13 is blocked
+		// work that Linear also attached #11 to; it keeps its own row. One thread opened all four PRs.
+		const pr11 = makePr({ number: 11, title: 'refactor: share the drawer code (TEAM-11)', headRef: 'hk/team-11-shared' })
+		const pr12 = makePr({ number: 12, title: 'feat: drawer parts (TEAM-12)', baseRef: 'hk/team-11-shared', headRef: 'hk/team-12-parts' })
+		const pr13 = makePr({ number: 13, title: 'feat: switch to the drawer', baseRef: 'hk/team-12-parts', headRef: 'hk/team-12-switch' })
+		const pr14 = makePr({ number: 14, title: 'refactor: tidy up', baseRef: 'hk/team-12-switch', headRef: 'tidy' })
+		const prs = [pr11, pr12, pr13, pr14]
+		const thread: T3CockpitSnapshot['threads'][number] = {
+			environmentId: 'local',
+			environmentLabel: 'Local',
+			isLocal: true,
+			threadId: 'th-stack',
+			projectId: 'p1',
+			repo: 'acme/app',
+			title: 'TEAM-10: drill-down drawer',
+			link: 'https://app.t3.codes/threads/local/th-stack',
+			status: 'completed',
+			running: false,
+			settled: false,
+			snoozed: false,
+			pinned: false,
+			blockedOnThreadWait: false,
+			pendingBackgroundTasks: 0,
+			pendingRequestCount: 0,
+			branch: 'hk/team-10-wiring',
+			latestRunRequestedAt: null,
+			lastAssistantExcerpt: null,
+			pullRequests: prs.map((p) => ({ repository: 'acme/app', number: p.number, url: p.url, state: 'open', watching: true })),
+			createdAt: NOW - 9000,
+			updatedAt: NOW - 5000
+		}
+		const snoozeOf = (groupId: string, aliases: string[]): StoredSnoozeRecord[] =>
+			aliases.map((aliasKey) => ({
+				aliasKey,
+				groupId,
+				originalBucket: 'waiting',
+				snoozedAt: NOW - 600_000,
+				untilAt: NOW + 7200_000,
+				wakeOnActivity: true,
+				wakeSnapshot: {},
+				presetLabel: 'Tomorrow 09:00',
+				note: null,
+				wokeAt: null,
+				wokeReason: null,
+				dismissedWokeAt: null
+			}))
+		const threadAlias = 'thread:local:th-stack'
+		const join = (
+			snoozes: StoredSnoozeRecord[],
+			notes: StoredNoteRecord[] = [],
+			over: { openPrs?: CockpitPr[]; issues?: CockpitLinearIssue[]; threads?: T3CockpitSnapshot['threads'] } = {}
+		) =>
+			joinWorkItems({
+				scope: { kind: 'workspace', id: WS.id },
+				workspaces: [WS],
+				github: {
+					ok: true,
+					fetchedAt: NOW,
+					error: null,
+					login: 'person-0',
+					rateRemaining: 4500,
+					rateResetAt: null,
+					reviewsTruncated: false,
+					openPrs: over.openPrs ?? prs,
+					mergedPrs: [],
+					mentions: [],
+					reviewsGiven: [],
+					reviewHits: []
+				},
+				linear: {
+					ok: true,
+					connected: true,
+					fetchedAt: NOW,
+					error: null,
+					notificationsError: null,
+					viewerId: 'v1',
+					viewer: 'person-0',
+					teams: [{ id: 't1', key: 'TEAM', name: 'Team' }],
+					issues: over.issues ?? [
+						makeLinear({ identifier: 'TEAM-11', linkedPrUrls: [pr11.url] }),
+						makeLinear({ identifier: 'TEAM-12', linkedPrUrls: [pr12.url, pr13.url] }),
+						makeLinear({ identifier: 'TEAM-13', linkedPrUrls: [pr11.url] })
+					],
+					notifications: []
+				},
+				t3: { ok: true, fetchedAt: NOW, error: null, environments: [], threads: over.threads ?? [thread] },
+				factoryIssues: [],
+				reviewSkips: new Set(),
+				unconfiguredReviewRepos: [],
+				ackedIds: new Set(),
+				snoozes,
+				notes,
+				agentgate: null,
+				digestEnabled: false,
+				cold: false,
+				refreshing: false,
+				now: NOW
+			})
+		const rowsOf = (res: ReturnType<typeof joinWorkItems>) => [...Object.values(res.buckets).flat(), ...res.snoozed]
+		const row = (res: ReturnType<typeof joinWorkItems>, key: string) => rowsOf(res).find((w) => w.key === key)!
+
+		// TEAM-13 is snoozed, as on the page: only its own row hides.
+		const res = join(snoozeOf('snz_team13', ['linear:TEAM-13']))
+		expect(row(res, 'linear:TEAM-11').prs.map((p) => p.number)).toEqual([11])
+		expect(row(res, 'linear:TEAM-12').prs.map((p) => p.number)).toEqual([12, 13, 14])
+		expect(row(res, 'linear:TEAM-13').prs).toEqual([])
+		expect(rowsOf(res).filter((w) => w.prs.some((p) => p.number === 12)).length).toBe(1)
+		expect(res.snoozed.map((w) => w.key)).toEqual(['linear:TEAM-13'])
+		// The thread shows on both rows that hold its PRs; the alias they share and TEAM-13's key name neither.
+		expect(row(res, 'linear:TEAM-11').threads.map((t) => t.threadId)).toEqual(['th-stack'])
+		expect(row(res, 'linear:TEAM-12').threads.map((t) => t.threadId)).toEqual(['th-stack'])
+		expect(row(res, 'linear:TEAM-11').aliases).toEqual(['linear:TEAM-11', prAliasOf('acme/app', 11)])
+		// #12 still waits on #11 in the other row.
+		const pill12 = row(res, 'linear:TEAM-12').prs[0]!
+		expect([pill12.mergeReadiness, pill12.isBottomOpen]).toEqual(['waiting-on-base', false])
+
+		// Even when TEAM-13 has no row of its own (e.g. unassigned), its cross-attachment on #11 never leaks onto TEAM-11.
+		const unassignedTeam13 = join(snoozeOf('snz_team13', ['linear:TEAM-13']), [], {
+			issues: [
+				makeLinear({ identifier: 'TEAM-11', linkedPrUrls: [pr11.url] }),
+				makeLinear({ identifier: 'TEAM-12', linkedPrUrls: [pr12.url, pr13.url] }),
+				makeLinear({ identifier: 'TEAM-13', assignedToMe: false, linkedPrUrls: [pr11.url] })
+			]
+		})
+		expect(row(unassignedTeam13, 'linear:TEAM-11').aliases).toEqual(['linear:TEAM-11', prAliasOf('acme/app', 11)])
+		expect(unassignedTeam13.snoozed).toEqual([])
+
+		// A snooze and a note saved on TEAM-11's row while #12 sat in it stay with TEAM-11 once #12 moves to TEAM-12.
+		const before = ['linear:TEAM-11', prAliasOf('acme/app', 11), prAliasOf('acme/app', 12), threadAlias]
+		const beforeNotes = before.map((aliasKey) => ({ aliasKey, groupId: 'note_old', body: 'Rebase after #11', updatedAt: NOW - 1000, updatedBy: 'you' as const }))
+		const moved = join(snoozeOf('snz_old', before), beforeNotes)
+		expect(moved.snoozed.map((w) => w.key)).toEqual(['linear:TEAM-11'])
+		expect(row(moved, 'linear:TEAM-11').note?.body).toBe('Rebase after #11')
+		expect(row(moved, 'linear:TEAM-12').note).toBeNull()
+		// Even after TEAM-11 drops out of clusters (completed/merged), TEAM-11's old snooze and note still never leak onto TEAM-12.
+		const afterTeam11Gone = join(snoozeOf('snz_old', before), beforeNotes, {
+			openPrs: [pr12, pr13, pr14],
+			issues: [makeLinear({ identifier: 'TEAM-12', linkedPrUrls: [pr12.url, pr13.url] })]
+		})
+		expect(afterTeam11Gone.snoozed).toEqual([])
+		expect(row(afterTeam11Gone, 'linear:TEAM-12').note).toBeNull()
+
+		// One saved on a row that named both issues was meant for both, and keeps both rows snoozed.
+		const both = join(snoozeOf('snz_both', ['linear:TEAM-11', 'linear:TEAM-12', ...prs.map((p) => prAliasOf('acme/app', p.number))]))
+		expect(both.snoozed.map((w) => w.key).sort()).toEqual(['linear:TEAM-11', 'linear:TEAM-12'])
+
+		// A snooze saved under a PR's alias before the PR's row had a Linear key still follows the PR.
+		expect(join(snoozeOf('snz_pr', [prAliasOf('acme/app', 13)])).snoozed.map((w) => w.key)).toEqual(['linear:TEAM-12'])
+
+		// A thread whose linked PR sits on TEAM-11 still attaches to TEAM-12 when its checked-out branch matches a TEAM-12 PR.
+		const branchThread = {
+			...thread,
+			threadId: 'th-branch',
+			branch: pr13.headRef,
+			pullRequests: [{ repository: 'acme/app', number: pr11.number, url: pr11.url, state: 'open' as const, watching: true }]
+		}
+		const withBranchThread = join([], [], { threads: [branchThread] })
+		expect(row(withBranchThread, 'linear:TEAM-11').threads.map((t) => t.threadId)).toEqual(['th-branch'])
+		expect(row(withBranchThread, 'linear:TEAM-12').threads.map((t) => t.threadId)).toEqual(['th-branch'])
+
+		// A thread named for TEAM-12 still attaches to TEAM-12 when it only links a follow-up PR on TEAM-11.
+		const titledThread = {
+			...thread,
+			threadId: 'th-titled',
+			title: 'TEAM-12: drill-down drawer',
+			pullRequests: [{ repository: 'acme/app', number: pr11.number, url: pr11.url, state: 'open' as const, watching: true }]
+		}
+		const withTitledThread = join([], [], { threads: [titledThread] })
+		expect(row(withTitledThread, 'linear:TEAM-11').threads.map((t) => t.threadId)).toEqual(['th-titled'])
+		expect(row(withTitledThread, 'linear:TEAM-12').threads.map((t) => t.threadId)).toEqual(['th-titled'])
+
+		// When a row holds PRs from two stacks (one blocked on another row's PR, one rooted on main with a child),
+		// the unblocked stack comes first and stays contiguous so mergeReadyPr picks its root PR.
+		const pr20 = makePr({
+			number: 20,
+			title: 'feat: standalone drawer root (TEAM-12)',
+			headRef: 'hk/team-12-root',
+			reviewDecision: 'APPROVED',
+			mergeStateStatus: 'CLEAN',
+			approvedBy: [{ login: 'person-1', at: NOW - 1000 }],
+			createdAt: NOW - 1000
+		})
+		const pr21 = makePr({
+			number: 21,
+			title: 'feat: standalone drawer follow-up (TEAM-12)',
+			baseRef: 'hk/team-12-root',
+			headRef: 'hk/team-12-followup',
+			createdAt: NOW - 500
+		})
+		const twoStacks = join([], [], { openPrs: [pr11, pr12, pr13, pr20, pr21] })
+		const team12 = row(twoStacks, 'linear:TEAM-12')
+		expect(team12.prs.map((p) => p.number)).toEqual([20, 21, 12, 13])
+		expect(team12.prs.map((p) => p.isBottomOpen)).toEqual([true, false, false, false])
+		expect(team12.mergeReadyPr?.number).toBe(20)
 	})
 
 	test('T3 threads join the cockpit while active or snoozed in T3, and a settled standalone one is gone', () => {

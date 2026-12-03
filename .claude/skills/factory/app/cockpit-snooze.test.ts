@@ -315,6 +315,77 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(timerWake[0]?.reason).toBe('Snooze timer ended')
 	})
 
+	test('wakes when a PR is opened for the snoozed work, never for one that predates the snooze', () => {
+		const snoozedAt = NOW - 600_000
+		const base = makePr({ number: 301, title: 'feat: drawer parts (TEAM-301)', linearIds: ['TEAM-301'], headRef: 'feat/team-301-parts', createdAt: snoozedAt - 60_000 })
+		const gh = (openPrs: CockpitPr[]): GitHubCockpitSnapshot => ({
+			ok: true,
+			fetchedAt: NOW,
+			error: null,
+			login: 'person-0',
+			rateRemaining: 4500,
+			rateResetAt: null,
+			reviewsTruncated: false,
+			openPrs,
+			mergedPrs: [],
+			mentions: [],
+			reviewsGiven: [],
+			reviewHits: []
+		})
+		const lin = (issues: CockpitLinearIssue[]): LinearCockpitSnapshot => ({
+			ok: true,
+			connected: true,
+			fetchedAt: NOW,
+			error: null,
+			notificationsError: null,
+			viewerId: 'v1',
+			viewer: 'person-0',
+			teams: [],
+			issues,
+			notifications: []
+		})
+		const wake = (stored: StoredSnoozeRecord[], openPrs: CockpitPr[], issues: CockpitLinearIssue[] = [], linearOk = true) =>
+			evaluateSnoozeWakes(stored, { github: gh(openPrs), linear: { ...lin(issues), ok: linearOk }, t3: null, factoryIssues: [] }, NOW).map((w) => w.reason)
+
+		// A Linear issue snoozed with no PR yet wakes on the first PR whose title names it (even when p.linearIds is empty on cold start).
+		const issueOnly = makeStored(['linear:TEAM-302'], {}, { snoozedAt })
+		const named = makePr({ number: 302, title: 'feat: drawer (TEAM-302)', linearIds: ['TEAM-302'], createdAt: snoozedAt + 60_000 })
+		expect(wake(issueOnly, [named])).toEqual(['New PR #302'])
+		expect(wake(issueOnly, [{ ...named, linearIds: [] }])).toEqual(['New PR #302'])
+		// ... or one Linear attaches to it (only when Linear is fresh).
+		const attached = makePr({ number: 303, title: 'feat: no id', createdAt: snoozedAt + 60_000 })
+		expect(wake(issueOnly, [attached], [makeLinear({ identifier: 'TEAM-302', linkedPrUrls: [attached.url] })])).toEqual(['New PR #303'])
+		expect(wake(issueOnly, [attached], [makeLinear({ identifier: 'TEAM-302', linkedPrUrls: [attached.url] })], false)).toEqual([])
+		// A PR that was already open when the work was snoozed, or that names other work (even if cross-attached in Linear), wakes nothing.
+		expect(wake(issueOnly, [{ ...named, createdAt: snoozedAt - 1 }])).toEqual([])
+		const otherIssuePr = makePr({ number: 306, title: 'feat: shared (TEAM-999)', linearIds: ['TEAM-999'], createdAt: snoozedAt + 60_000 })
+		expect(wake(issueOnly, [otherIssuePr])).toEqual([])
+		expect(wake(issueOnly, [otherIssuePr], [makeLinear({ identifier: 'TEAM-302', linkedPrUrls: [otherIssuePr.url] })])).toEqual([])
+
+		// A snoozed stack wakes when an untagged PR stacks on one of its PRs, never when a stacked PR belongs to a different Linear issue.
+		const stack = makeStored([prAliasOf('acme/app', 301)], {}, { snoozedAt })
+		const child = makePr({ number: 304, title: 'refactor: split it', baseRef: base.headRef, createdAt: snoozedAt + 60_000 })
+		expect(wake(stack, [base, child])).toEqual(['New PR #304'])
+		expect(wake(makeStored([prAliasOf('acme/app', 301)], {}, { snoozedAt, wakeOnActivity: false }), [base, child])).toEqual([])
+
+		const nextIssueChild = makePr({
+			number: 305,
+			title: 'feat: next issue (TEAM-302)',
+			linearIds: ['TEAM-302'],
+			baseRef: base.headRef,
+			createdAt: snoozedAt + 60_000
+		})
+		expect(wake(makeStored(['linear:TEAM-301', prAliasOf('acme/app', 301)], {}, { snoozedAt }), [base, nextIssueChild])).toEqual([])
+		expect(wake(stack, [base, nextIssueChild])).toEqual([])
+
+		// A legacy snooze group that still holds a moved PR does not wake TEAM-301 on activity for that PR.
+		const legacyAliases = ['linear:TEAM-301', prAliasOf('acme/app', 301), prAliasOf('acme/app', 305)]
+		const legacySnap = buildWakeSnapshot(legacyAliases, { github: gh([base, nextIssueChild]), linear: lin([]), t3: null, factoryIssues: [] })
+		const legacyStored = makeStored(legacyAliases, legacySnap, { snoozedAt })
+		const approvedMoved = { ...nextIssueChild, mergeStateStatus: 'CLEAN', mergeReadiness: 'ready' as const, approvedBy: [{ login: 'person-1', at: NOW }] }
+		expect(wake(legacyStored, [base, approvedMoved])).toEqual([])
+	})
+
 	test('pickToStart excludes active snoozed PRs under both direct and all auto modes', () => {
 		const items: ReviewItem[] = [
 			{
@@ -518,5 +589,160 @@ describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake lat
 		const afterUnsnooze = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
 		expect(afterUnsnooze.snoozed).toHaveLength(0)
 		expect(afterUnsnooze.buckets.react.some((w) => w.key === 'linear:TEAM-42')).toBe(true)
+	})
+
+	test('snoozing, unsnoozing, or saving a note on a split-out row leaves the original row snooze and note intact', async () => {
+		lin = fakeLinearServer({
+			issues: [
+				{
+					id: 'lin-11',
+					identifier: 'TEAM-11',
+					teamKey: 'TEAM',
+					title: 'Shared drawer code',
+					url: 'https://linear.app/acme/issue/TEAM-11',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true
+				},
+				{
+					id: 'lin-12',
+					identifier: 'TEAM-12',
+					teamKey: 'TEAM',
+					title: 'New order drawer',
+					url: 'https://linear.app/acme/issue/TEAM-12',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true
+				}
+			]
+		})
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_LINEAR_URL = lin.url
+		process.env.FACTORY_T3_URL = t3.url
+
+		const prNode = (number: number, title: string, baseRefName: string, headRefName: string) => ({
+			number,
+			url: `https://github.com/acme/app/pull/${number}`,
+			title,
+			body: '',
+			isDraft: false,
+			baseRefName,
+			headRefName,
+			headRefOid: String(number).padEnd(40, 'a'),
+			createdAt: '2026-12-02T08:00:00Z',
+			updatedAt: '2026-12-02T10:00:00Z',
+			reviewDecision: 'REVIEW_REQUIRED',
+			mergeStateStatus: 'BLOCKED',
+			mergeable: 'MERGEABLE',
+			isInMergeQueue: false,
+			viewerCanUpdateBranch: false,
+			autoMergeRequest: null,
+			repository: {
+				nameWithOwner: 'acme/app',
+				defaultBranchRef: { name: 'main' },
+				squashMergeAllowed: true,
+				mergeCommitAllowed: false,
+				rebaseMergeAllowed: false,
+				viewerDefaultMergeMethod: 'SQUASH',
+				deleteBranchOnMerge: true
+			},
+			commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+			reviewRequests: { nodes: [] },
+			latestOpinionatedReviews: { nodes: [] },
+			reviews: { nodes: [] },
+			reviewThreads: { nodes: [] }
+		})
+
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+
+		// Step 1: #12 starts without a Linear ID, stacked on #11 (TEAM-11), so both share TEAM-11's row.
+		const setOpenPrs = (nodes: unknown[]) => {
+			h!.gh.replies({
+				user: { out: 'person-0' },
+				'cockpit-open': {
+					out: {
+						data: {
+							rateLimit: { cost: 1, remaining: 4700, resetAt: '2026-12-03T00:00:00Z' },
+							search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes }
+						}
+					}
+				},
+				'cockpit-merged': { out: { data: { rateLimit: { cost: 1, remaining: 4699 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+				'cockpit-given': { out: { data: { rateLimit: { cost: 1, remaining: 4698 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+				'cockpit-mentions': { out: { data: { rateLimit: { cost: 1, remaining: 4697 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+				'cockpit-reviews-direct': { out: { data: { rateLimit: { cost: 1, remaining: 4696 }, search: { issueCount: 0, nodes: [] } } } }
+			})
+		}
+		setOpenPrs([
+			prNode(11, 'refactor: share code (TEAM-11)', 'main', 'hk/team-11'),
+			prNode(12, 'feat: drawer parts', 'hk/team-11', 'hk/drawer-parts')
+		])
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+
+		const allRows = (data: CockpitResponse) => [...Object.values(data.buckets).flat(), ...data.snoozed]
+		const combined = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		const team11Before = allRows(combined).find((w) => w.key === 'linear:TEAM-11')!
+		expect(team11Before.prs.map((p) => p.number)).toEqual([11, 12])
+
+		// Snooze and note TEAM-11 while #12 is still on TEAM-11's row.
+		await h.call('POST', '/api/cockpit/snooze', {
+			aliases: team11Before.aliases,
+			originalBucket: 'waiting',
+			preset: 'until-activity',
+			wakeOnActivity: false
+		})
+		await h.call('POST', '/api/cockpit/note', { aliases: team11Before.aliases, body: 'Rebase after #11' })
+
+		// Step 2: #12 is retitled to TEAM-12 and synced; #12 moves onto TEAM-12's row.
+		setOpenPrs([
+			prNode(11, 'refactor: share code (TEAM-11)', 'main', 'hk/team-11'),
+			prNode(12, 'feat: drawer parts (TEAM-12)', 'hk/team-11', 'hk/drawer-parts')
+		])
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+
+		const split = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(split.snoozed.map((w) => w.key)).toEqual(['linear:TEAM-11'])
+		const team12 = allRows(split).find((w) => w.key === 'linear:TEAM-12')!
+		expect(team12.prs.map((p) => p.number)).toEqual([12])
+		expect(team12.note).toBeNull()
+
+		// Snooze TEAM-12: TEAM-11 must stay snoozed.
+		const snz12 = await h.call('POST', '/api/cockpit/snooze', {
+			aliases: team12.aliases,
+			originalBucket: 'waiting',
+			preset: 'until-activity',
+			wakeOnActivity: false
+		})
+		expect(snz12.status).toBe(200)
+		const bothSnoozed = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(bothSnoozed.snoozed.map((w) => w.key).sort()).toEqual(['linear:TEAM-11', 'linear:TEAM-12'])
+
+		// Unsnooze TEAM-12 (passing both groupId and aliases, as page.html does): TEAM-11 must stay snoozed.
+		await h.call('POST', '/api/cockpit/unsnooze', { groupId: snz12.body.groupId, aliases: team12.aliases })
+		const afterUnsnooze12 = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(afterUnsnooze12.snoozed.map((w) => w.key)).toEqual(['linear:TEAM-11'])
+
+		// Write a note on TEAM-12: TEAM-11's note must stay untouched and replaced must be null.
+		const note12 = await h.call('POST', '/api/cockpit/note', { aliases: team12.aliases, body: 'Wait for QA' })
+		expect(note12.status).toBe(200)
+		expect(note12.body.replaced).toBeNull()
+		const afterNote12 = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(allRows(afterNote12).find((w) => w.key === 'linear:TEAM-11')?.note?.body).toBe('Rebase after #11')
+		expect(allRows(afterNote12).find((w) => w.key === 'linear:TEAM-12')?.note?.body).toBe('Wait for QA')
+
+		// Delete TEAM-12's note and refresh (triggers extendNoteAliases): TEAM-11 keeps its note and TEAM-12 stays empty.
+		await h.call('POST', '/api/cockpit/note', { aliases: team12.aliases, body: '' })
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+		const afterDelete = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(allRows(afterDelete).find((w) => w.key === 'linear:TEAM-11')?.note?.body).toBe('Rebase after #11')
+		expect(allRows(afterDelete).find((w) => w.key === 'linear:TEAM-12')?.note).toBeNull()
 	})
 })

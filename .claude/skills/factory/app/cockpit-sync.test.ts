@@ -688,6 +688,44 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		expect(afterApprove.counts.directReviews).toBe(1)
 		expect(afterApprove.reviewQueue.map((r) => r.prs[0]?.number)).toEqual([402])
 	})
+
+	test('Start review moves the review row to running before the thread itself registers the PR', async () => {
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 60_000, cockpitManualCooldownMs: 0 })
+		const work = scratchRepo(h.dir, 'acme/app').work
+		h.projects([{ id: 'p1', title: 'app', root: work }])
+		const reviewNode = prNode(401, {
+			author: { login: 'person-1' },
+			reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [{ asCodeOwner: false, requestedReviewer: { login: 'person-0' } }] }
+		})
+		const reviews = { out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: 1, nodes: [reviewNode] } } } }
+		h.gh.replies({
+			user: { out: 'person-0' },
+			view: { out: { number: 401, title: 'PR 401', state: 'OPEN', isDraft: false, author: { login: 'person-1' } } },
+			'cockpit-open': openReply([]),
+			'cockpit-merged': empty,
+			'cockpit-mentions': empty,
+			'cockpit-given': empty,
+			'cockpit-reviews-direct': reviews,
+			'cockpit-reviews-any': reviews
+		})
+		expect((await h.call('POST', '/api/cockpit/refresh', { force: true })).body.ok).toBe(true)
+
+		const started = await h.call('POST', '/api/intake/reviews/start', { repo: 'acme/app', pr: 'https://github.com/acme/app/pull/401' })
+		expect(started.status, JSON.stringify(started.body)).toBe(200)
+
+		// No `factory start --pr` from the thread yet: the row is tied to the issue by its source alone.
+		const view = (await h.call('GET', '/api/cockpit')).body as { reviewQueue: { factoryIssueId: string | null; factoryReviewState: string | null }[] }
+		expect(view.reviewQueue.map((r) => [r.factoryIssueId, r.factoryReviewState])).toEqual([[started.body.issue, 'running']])
+	})
 })
 
 describe('the server keeps GitHub and Linear fresh with no page open', () => {
