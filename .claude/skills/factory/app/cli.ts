@@ -61,7 +61,7 @@ The review on GitHub (gh runs here, as this thread's login):
   pr review                      post the last internal review's findings on the PR as one review comment
   pr reply <item> --fixed <commit> [-] | --declined - | --answered -
   pr ignore <item> [<reason | ->]
-  pr round -                     post the round's summary, ask again who requested changes, close the round
+  pr round -                     post the round's summary, ask again each reviewer who has not approved, close the round
   gate                           sync, then print the merge gate
   risk --head <sha> --none | --rule <text>
   wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear

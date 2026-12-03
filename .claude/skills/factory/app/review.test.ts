@@ -287,6 +287,28 @@ test('round posts one summary, asks again who requested changes, and leaves noth
 	expect(after.round).toBeNull()
 })
 
+test('round asks again a reviewer who only commented, once each of their conversations has our reply', async () => {
+	const fixed = thread([comment(member('anna'), 'Close the stream', 1)])
+	const declined = thread([comment(member('anna'), 'Rename it', 2)])
+	h.gh.pr(rawPr({ threads: [fixed, declined], reviews: [review(member('anna'), 'COMMENTED', 2, 'Just a few comments')] }))
+	await cli(['pr', 'sync'])
+	await cli(['pr', 'reply', fixed.id, '--fixed', 'abc1234'])
+	await cli(['pr', 'reply', declined.id, '--declined', '-'], '`total` is the domain term')
+	const res = await cli(['pr', 'round', '-'], 'Round 1: closed the stream.')
+	expect(res.code).toBe(0)
+	expect(ghCalls('requested_reviewers').map((c) => c.args)).toEqual([expect.arrayContaining(['reviewers[]=anna'])])
+})
+
+test('round does not ask again a reviewer whose conversation has no reply yet', async () => {
+	const fixed = thread([comment(member('anna'), 'Close the stream', 1)])
+	const open = thread([comment(member('anna'), 'Rename it', 2)])
+	h.gh.pr(rawPr({ threads: [fixed, open], reviews: [review(member('anna'), 'COMMENTED', 2)] }))
+	await cli(['pr', 'sync'])
+	await cli(['pr', 'reply', fixed.id, '--fixed', 'abc1234'])
+	expect((await cli(['pr', 'round', '-'], 'Round 1: closed the stream.')).code).toBe(0)
+	expect(ghCalls('requested_reviewers')).toEqual([])
+})
+
 test('a fourth push in a round blocks the gate and round, until the user says go on', async () => {
 	const ask = thread([comment(member('anna'), 'Close the stream', 1)])
 	for (const head of [HEAD, 'b1', 'b2', 'b3', 'b4'].map((h) => h.padEnd(40, '0'))) {
