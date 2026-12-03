@@ -5,6 +5,14 @@ import { createHash } from 'node:crypto'
 
 type Stream = { body: Record<string, any>; send: (message: unknown) => void; close: () => void }
 
+/** Returned from `onTool` to answer the way T3 Code refuses a tool's arguments: a 200 result with `isError` set. */
+export class FakeT3ToolError {
+	constructor(
+		public readonly code: string,
+		public readonly message: string
+	) {}
+}
+
 export type FakeT3ToolHandler = (name: string, args: Record<string, unknown>, token: string) => unknown
 
 export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: number; noEvents?: boolean; onTool?: FakeT3ToolHandler } = {}) {
@@ -74,6 +82,10 @@ export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: num
 					if (!onTool) return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: `Unknown tool ${name}` } })
 					try {
 						const out = await onTool(name, args, token)
+						if (out instanceof FakeT3ToolError) {
+							const text = JSON.stringify({ _tag: 'OrchestratorMcpFailure', code: out.code, message: out.message })
+							return json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text }], isError: true } })
+						}
 						return json({ jsonrpc: '2.0', id: body.id, result: { structuredContent: out, content: [{ type: 'text', text: JSON.stringify(out) }] } })
 					} catch (err) {
 						return json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: (err as Error).message } })

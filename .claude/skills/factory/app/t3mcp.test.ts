@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { fakeT3Server } from './fixtures/fake-t3-server.ts'
+import { FakeT3ToolError, fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
 import { readT3CockpitSnapshot } from './t3mcp.ts'
 
@@ -168,5 +168,78 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 		})
 		expect(readCalls).toEqual(['th-local-2'])
 		expect(snap2.threads.find((t) => t.threadId === 'th-local-1')?.pendingRequestCount).toBe(1)
+	})
+
+	test('readT3CockpitSnapshot lists every project, names this machine, and gives linked threads a web link', async () => {
+		t3 = fakeT3Server({
+			onTool(name, args) {
+				// Shaped as T3 Code 0.1.14-nightly answers an MCP client that is not running inside a thread.
+				if (name === 't3_environment_links') {
+					return { environmentId: 'env-here', links: [{ environmentId: 'env-mini', label: 'Mac mini', status: 'reachable' }] }
+				}
+				if (name === 't3_project_list') return { projects: [{ id: 'p1', repositoryIdentity: { canonicalKey: 'github.com/acme/app' } }] }
+				if (name === 't3_thread_list') {
+					if (args.allProjects !== true) {
+						return new FakeT3ToolError('target_required', 'Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.')
+					}
+					if (args.environmentId === 'env-mini') {
+						return {
+							threads: [
+								{ threadId: 'th-mini', projectId: 'p1', title: 'Remote work', status: 'completed', link: '[Remote work](t3-thread://v2/env-mini/th-mini)', updatedAt: '2026-12-02T10:00:00Z' }
+							]
+						}
+					}
+					return {
+						threads: [
+							{
+								threadId: 'th-here',
+								projectId: 'p1',
+								title: 'Admin speed',
+								status: 'completed',
+								link: 'https://app.t3.codes/threads/env-here/th-here',
+								updatedAt: '2026-12-02T11:00:00Z',
+								pullRequests: [{ repository: 'acme/app', number: 7, url: 'https://github.com/Acme/app/pull/7', state: 'open' }]
+							}
+						]
+					}
+				}
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false })
+
+		const snap = await readT3CockpitSnapshot({ callTool: h.server.t3events.callTool, includeLinkedMachines: true, maxThreadReadsPerPass: 0 })
+
+		expect(snap.ok).toBe(true)
+		expect(snap.environments.map((e) => [e.id, e.reachable])).toEqual([
+			['env-here', true],
+			['env-mini', true]
+		])
+		expect(snap.threads.map((t) => [t.environmentId, t.threadId, t.link, t.repo])).toEqual([
+			['env-here', 'th-here', 'https://app.t3.codes/threads/env-here/th-here', 'acme/app'],
+			['env-mini', 'th-mini', 'https://app.t3.codes/threads/env-mini/th-mini', 'acme/app']
+		])
+		expect(snap.threads[0]!.pullRequests.map((p) => p.number)).toEqual([7])
+	})
+
+	test('a tool that refuses its arguments marks the machine unreachable instead of reading as no threads', async () => {
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { environmentId: 'env-here', links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return new FakeT3ToolError('target_required', 'Pass projectId, or allProjects: true for every project.')
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false })
+
+		const res = await h.server.t3events.callTool('t3_thread_list', {})
+		expect(res).toEqual({ ok: false, error: 'Pass projectId, or allProjects: true for every project.' })
+
+		const snap = await readT3CockpitSnapshot({ callTool: h.server.t3events.callTool, includeLinkedMachines: false, maxThreadReadsPerPass: 0 })
+		expect(snap.ok).toBe(false)
+		expect(snap.error).toBe('Pass projectId, or allProjects: true for every project.')
 	})
 })
