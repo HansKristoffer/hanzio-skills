@@ -4553,7 +4553,7 @@ function renderDirectReviewRow(rev) {
 	const primary = rev.factoryIssueId
 		? rev.factoryReviewState === 'pending'
 			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
-			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, 'View review')
+			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
 		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : rev.prs.length > 1 ? 'Start stack' : 'Start review')
 
 	return h('div', { class: `ck-row t-direct${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
@@ -4703,15 +4703,17 @@ function drawCockpitNow(data) {
 		)
 	}
 
-	const reactRows = [
-		...reactItems.map((it) => renderWorkItemRow(it)),
-		...(!cockpitFilter.quick ? filteredDirectReviews.map(renderDirectReviewRow) : [])
-	]
+	// A direct review the Factory is still running has nothing for you yet, so it sits under Running.
+	const directReviewRows = (running) => !cockpitFilter.quick
+		? filteredDirectReviews.filter((r) => (r.factoryReviewState === 'running') === running).map(renderDirectReviewRow)
+		: []
+	const reactRows = [...reactItems.map((it) => renderWorkItemRow(it)), ...directReviewRows(false)]
+	const runningRows = [...motionItems.map((it) => renderWorkItemRow(it, { calm: true })), ...directReviewRows(true)]
 	const visibleCount = cockpitFilter.bucket === 'snoozed'
 		? snoozedItems.length
 		: (showBucket('react') ? reactRows.length : 0)
 			+ (showBucket('wrapup') ? wrapupItems.length : 0)
-			+ (showBucket('motion') ? motionItems.length : 0)
+			+ (showBucket('motion') ? runningRows.length : 0)
 			+ (showBucket('waiting') ? waitingItems.length : 0)
 			+ (showBucket('pickup') ? pickupItems.length + topTeamPicks.length : 0)
 
@@ -4728,7 +4730,7 @@ function drawCockpitNow(data) {
 					h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${data.counts.react ? ' warn' : ''}` }, data.counts.react))
 				),
 				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'motion' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'motion' ? 'true' : 'false', onclick: () => toggleBucket('motion') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'In motion'),
+					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'Running'),
 					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, data.counts.motion))
 				),
 				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'waiting' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'waiting' ? 'true' : 'false', onclick: () => toggleBucket('waiting') },
@@ -4782,7 +4784,7 @@ function drawCockpitNow(data) {
 					: [
 						showBucket('react') ? section('now:react', 'React now', 'var(--warn-dot)', reactRows.length, 'Ready-to-merge PRs pinned first', reactRows) : null,
 						showBucket('wrapup') ? section('now:wrapup', 'Wrap up', 'var(--ok)', wrapupItems.length, 'Recently merged PRs with open Linear follow-up', wrapupItems.map((it) => renderWorkItemRow(it))) : null,
-						showBucket('motion') ? section('now:motion', 'In motion', 'var(--accent)', motionItems.length, 'Running threads, Factory stages, and active CI', motionItems.map((it) => renderWorkItemRow(it, { calm: true }))) : null,
+						showBucket('motion') ? section('now:motion', 'Running', 'var(--accent)', runningRows.length, 'Agents, Factory reviews and CI still working', runningRows) : null,
 						showBucket('waiting') ? section('now:waiting', 'Waiting on others', 'var(--fg-subtle)', waitingItems.length, 'Waiting on required reviews or Linear blockers', waitingItems.map((it) => renderWorkItemRow(it, { calm: true }))) : null,
 						showBucket('pickup') && (topTeamPicks.length || pickupItems.length || !cockpitFilter.quick) ? h('div', { class: 'ck-split' },
 							h('section', { class: 'q-group', style: 'margin-top:0' },
