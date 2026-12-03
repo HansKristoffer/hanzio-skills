@@ -1,0 +1,522 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import {
+	buildWakeSnapshot,
+	evaluateSnoozeWakes,
+	prAliasOf,
+	resolveSnoozePreset,
+	zonedParts,
+	type CockpitResponse,
+	type StoredSnoozeRecord
+} from './cockpit.ts'
+import type { CockpitLinearIssue, CockpitPr, GitHubCockpitSnapshot, LinearCockpitSnapshot } from './cockpit-sources.ts'
+import { openDatabase } from './db.ts'
+import { fakeLinearServer } from './fixtures/fake-linear.ts'
+import { fakeT3Server } from './fixtures/fake-t3-server.ts'
+import { setup, type Harness } from './fixtures/harness.ts'
+import { pickToStart, type ReviewItem } from './review-intake.ts'
+import type { T3CockpitSnapshot } from './t3mcp.ts'
+
+const NOW = Date.parse('2026-12-02T12:00:00Z')
+
+function makePr(over: Partial<CockpitPr> = {}): CockpitPr {
+	const repo = over.repo ?? 'acme/app'
+	const number = over.number ?? 101
+	return {
+		repo,
+		defaultBranch: 'main',
+		number,
+		url: `https://github.com/${repo}/pull/${number}`,
+		title: `PR ${number}`,
+		bodyExcerpt: '',
+		state: 'open',
+		isDraft: false,
+		baseRef: 'main',
+		headRef: `feat/pr-${number}`,
+		headOid: 'a'.repeat(40),
+		createdAt: NOW - 3600_000,
+		updatedAt: NOW - 1000_000,
+		mergedAt: null,
+		reviewDecision: 'REVIEW_REQUIRED',
+		mergeStateStatus: 'BLOCKED',
+		isInMergeQueue: false,
+		viewerCanUpdateBranch: false,
+		autoMergeEnabled: false,
+		deleteBranchOnMerge: true,
+		allowedMergeMethods: ['squash'],
+		defaultMergeMethod: 'squash',
+		mergeReadiness: 'blocked',
+		mergeWarning: null,
+		mergeBlockedReason: null,
+		hasConflict: false,
+		checksState: 'passing',
+		failingChecks: [],
+		requestedReviewers: ['person-1'],
+		approvedBy: [],
+		approvalComments: [],
+		changesRequestedBy: [],
+		dismissedApprovals: [],
+		unresolvedHumanThreads: 0,
+		latestHumanComment: null,
+		linearIds: [],
+		mentionedLinearIds: [],
+		...over
+	}
+}
+
+function makeLinear(over: Partial<CockpitLinearIssue> = {}): CockpitLinearIssue {
+	return {
+		id: 'lin-101',
+		identifier: 'TEAM-101',
+		teamKey: 'TEAM',
+		title: 'Checkout refactor',
+		url: 'https://linear.app/acme/issue/TEAM-101',
+		stateName: 'In Progress',
+		stateType: 'started',
+		priority: 'High',
+		project: null,
+		labels: [],
+		assigneeName: 'person-0',
+		assignedToMe: true,
+		blockedBy: [],
+		linkedPrUrls: [],
+		updatedAt: NOW - 1000_000,
+		...over
+	}
+}
+
+describe('cockpit snooze: resolveSnoozePreset DST & timezone math', () => {
+	test('computes 2h, tomorrow 09:00 across spring/autumn Europe/Copenhagen DST, next-week (Monday -> +7d), and until-activity', () => {
+		const twoH = resolveSnoozePreset('2h', NOW, 'Europe/Copenhagen')
+		expect(twoH.untilAt).toBe(NOW + 2 * 3600_000)
+		expect(twoH.label).toBe('2 hours')
+
+		const untilAct = resolveSnoozePreset('until-activity', NOW, 'Europe/Copenhagen')
+		expect(untilAct.untilAt).toBeNull()
+		expect(untilAct.label).toBe('Until activity')
+
+		// Spring DST transition in Europe/Copenhagen: Sunday 2026-03-29 shifts CET (+1) -> CEST (+2) at 02:00.
+		const satBeforeSpring = Date.parse('2026-03-28T14:00:00Z') // 15:00 CET
+		const springTomorrow = resolveSnoozePreset('tomorrow', satBeforeSpring, 'Europe/Copenhagen')
+		expect(springTomorrow.untilAt).toBe(Date.parse('2026-03-29T07:00:00Z')) // 09:00 CEST (+2)
+		const sp = zonedParts(springTomorrow.untilAt!, 'Europe/Copenhagen')
+		expect([sp.year, sp.month, sp.day, sp.hour, sp.minute]).toEqual([2026, 3, 29, 9, 0])
+
+		// Autumn DST transition in Europe/Copenhagen: Sunday 2026-10-25 shifts CEST (+2) -> CET (+1) at 03:00.
+		const satBeforeAutumn = Date.parse('2026-10-24T13:00:00Z') // 15:00 CEST
+		const autumnTomorrow = resolveSnoozePreset('tomorrow', satBeforeAutumn, 'Europe/Copenhagen')
+		expect(autumnTomorrow.untilAt).toBe(Date.parse('2026-10-25T08:00:00Z')) // 09:00 CET (+1)
+		const ap = zonedParts(autumnTomorrow.untilAt!, 'Europe/Copenhagen')
+		expect([ap.year, ap.month, ap.day, ap.hour, ap.minute]).toEqual([2026, 10, 25, 9, 0])
+
+		// Monday -> next-week lands on +7d Monday 09:00.
+		const mon = Date.parse('2026-11-30T10:00:00Z') // Monday in Copenhagen
+		const monNextWeek = resolveSnoozePreset('next-week', mon, 'Europe/Copenhagen')
+		expect(monNextWeek.untilAt).toBe(Date.parse('2026-12-07T08:00:00Z')) // Next Monday 09:00 CET
+
+		// Friday -> next-week lands on +3d Monday 09:00.
+		const fri = Date.parse('2026-12-04T10:00:00Z')
+		const friNextWeek = resolveSnoozePreset('next-week', fri, 'Europe/Copenhagen')
+		expect(friNextWeek.untilAt).toBe(Date.parse('2026-12-07T08:00:00Z'))
+
+		// Client TZ fallback works even if process TZ is UTC (e.g. America/New_York EST = UTC-5 in December).
+		const nyTomorrow = resolveSnoozePreset('tomorrow', Date.parse('2026-12-02T20:00:00Z'), 'America/New_York')
+		expect(nyTomorrow.untilAt).toBe(Date.parse('2026-12-03T14:00:00Z')) // 09:00 EST
+	})
+})
+
+describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWakes', () => {
+	function makeStored(aliases: string[], snap: ReturnType<typeof buildWakeSnapshot>, over: Partial<StoredSnoozeRecord> = {}): StoredSnoozeRecord[] {
+		return aliases.map((aliasKey) => ({
+			aliasKey,
+			groupId: over.groupId ?? 'snz_1',
+			originalBucket: 'waiting',
+			snoozedAt: NOW - 600_000,
+			untilAt: NOW + 7200_000,
+			wakeOnActivity: true,
+			wakeSnapshot: snap,
+			presetLabel: '2 hours',
+			note: null,
+			wokeAt: null,
+			wokeReason: null,
+			dismissedWokeAt: null,
+			...over
+		}))
+	}
+
+	test('wakes on exact rising edges and ignores UNKNOWN, outages, own pushes, and null pendingRequestCount', () => {
+		const pr101 = makePr({ number: 101, mergeReadiness: 'blocked', headOid: '1'.repeat(40) })
+		const lin101 = makeLinear({
+			blockedBy: [{ identifier: 'TEAM-19', title: 'Schema', url: 'https://linear.app/acme/issue/TEAM-19', stateName: 'In Progress', assigneeName: 'person-2' }]
+		})
+		const t3Base: T3CockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW - 600_000,
+			error: null,
+			environments: [],
+			threads: [
+				{
+					environmentId: 'local',
+					environmentLabel: 'Local',
+					isLocal: true,
+					threadId: 'th-1',
+					projectId: 'p1',
+					repo: 'acme/app',
+					title: 'TEAM-101 work',
+					branch: 'feat/pr-101',
+					link: 'http://localhost:3773/t/th-1',
+					status: 'idle',
+					running: false,
+					settled: true,
+					snoozed: false,
+					pinned: false,
+					updatedAt: NOW - 600_000,
+					latestRunRequestedAt: NOW - 700_000,
+					pendingRequestCount: null, // capped enrichment at snooze time!
+					pendingBackgroundTasks: 0,
+					blockedOnThreadWait: false,
+					pullRequests: []
+				}
+			]
+		}
+		const ghBase: GitHubCockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW - 600_000,
+			error: null,
+			login: 'person-0',
+			rateRemaining: 4500,
+			rateResetAt: null,
+			reviewsTruncated: false,
+			openPrs: [pr101],
+			mergedPrs: [],
+			mentions: [],
+			reviewsGiven: [],
+			reviewHits: []
+		}
+		const linBase: LinearCockpitSnapshot = {
+			ok: true,
+			connected: true,
+			fetchedAt: NOW - 600_000,
+			error: null,
+			notificationsError: null,
+			viewerId: 'v1',
+			viewer: 'person-0',
+			teams: [],
+			issues: [lin101],
+			notifications: []
+		}
+
+		const aliases = ['linear:TEAM-101', prAliasOf('acme/app', 101), 'thread:local:th-1']
+		const snap = buildWakeSnapshot(aliases, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] })
+		expect(snap.t3?.pendingRequestCount).toBeUndefined()
+		const stored = makeStored(aliases, snap)
+
+		// 1. Own push (headOid changed on own PR) + UNKNOWN mergeStateStatus + capped T3 pendingRequestCount becoming 1 -> ZERO wake!
+		const noWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: { ...ghBase, fetchedAt: NOW, openPrs: [{ ...pr101, headOid: '2'.repeat(40), mergeStateStatus: 'UNKNOWN', mergeReadiness: 'ready' }] },
+				linear: { ...linBase, fetchedAt: NOW },
+				t3: { ...t3Base, fetchedAt: NOW, threads: [{ ...t3Base.threads[0]!, pendingRequestCount: 1 }] },
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(noWake).toEqual([])
+
+		// 2. Transient GitHub outage (ok: false) -> ZERO wake!
+		const outageWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: { ...ghBase, ok: false, error: '503' },
+				linear: { ...linBase, fetchedAt: NOW },
+				t3: { ...t3Base, fetchedAt: NOW },
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(outageWake).toEqual([])
+
+		// 3. PR becomes ready to merge -> wakes with exact reason.
+		const readyWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: {
+					...ghBase,
+					fetchedAt: NOW,
+					openPrs: [{ ...pr101, mergeStateStatus: 'CLEAN', mergeReadiness: 'ready', approvedBy: [{ login: 'person-1', at: NOW }] }]
+				},
+				linear: linBase,
+				t3: t3Base,
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(readyWake).toEqual([{ groupId: 'snz_1', reason: 'Ready to merge #101', wokeAt: NOW }])
+
+		// 4. New human approval while still partial -> wakes with 'New review from person-1'.
+		const reviewWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: {
+					...ghBase,
+					fetchedAt: NOW,
+					openPrs: [{ ...pr101, mergeReadiness: 'partial-approval', approvedBy: [{ login: 'person-1', at: NOW }] }]
+				},
+				linear: linBase,
+				t3: t3Base,
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(reviewWake[0]?.reason).toBe('New review from person-1')
+
+		// 5. Newly failing CI -> wakes with 'CI failed on #101'.
+		const ciWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: { ...ghBase, fetchedAt: NOW, openPrs: [{ ...pr101, checksState: 'failing', failingChecks: ['ci/unit'] }] },
+				linear: linBase,
+				t3: t3Base,
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(ciWake[0]?.reason).toBe('CI failed on #101')
+
+		// 6. Blocker resolved -> wakes with 'Blocker TEAM-19 done'.
+		const blockerWake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: ghBase,
+				linear: { ...linBase, fetchedAt: NOW, issues: [{ ...lin101, blockedBy: [] }] },
+				t3: t3Base,
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(blockerWake[0]?.reason).toBe('Blocker TEAM-19 done')
+
+		// 7. T3 turn advanced -> wakes with 'T3 turn finished'.
+		const t3Wake = evaluateSnoozeWakes(
+			stored,
+			{
+				github: ghBase,
+				linear: linBase,
+				t3: { ...t3Base, fetchedAt: NOW, threads: [{ ...t3Base.threads[0]!, latestRunRequestedAt: NOW - 10_000 }] },
+				factoryIssues: []
+			},
+			NOW
+		)
+		expect(t3Wake[0]?.reason).toBe('T3 turn finished')
+
+		// 8. Timer expiry wakes even with wakeOnActivity: false.
+		const timerStored = makeStored(aliases, snap, { untilAt: NOW - 1_000, wakeOnActivity: false })
+		const timerWake = evaluateSnoozeWakes(timerStored, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] }, NOW)
+		expect(timerWake[0]?.reason).toBe('Snooze timer ended')
+	})
+
+	test('pickToStart excludes active snoozed PRs under both direct and all auto modes', () => {
+		const items: ReviewItem[] = [
+			{
+				number: 201,
+				url: 'https://github.com/acme/app/pull/201',
+				title: 'Direct PR',
+				author: 'person-1',
+				baseRef: 'main',
+				headRef: 'feat/a',
+				via: 'direct',
+				createdAt: NOW - 10_000
+			},
+			{
+				number: 202,
+				url: 'https://github.com/acme/app/pull/202',
+				title: 'Team PR',
+				author: 'person-2',
+				baseRef: 'main',
+				headRef: 'feat/b',
+				via: 'team:core',
+				createdAt: NOW - 5_000
+			}
+		]
+		const picked = pickToStart({
+			items,
+			intake: { teams: ['core'], auto: 'all', cap: 3 },
+			busy: 0,
+			open: new Set(),
+			skips: [],
+			snoozed: new Set([201])
+		})
+		expect(picked.map((p) => p.number)).toEqual([202])
+	})
+})
+
+describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake latching across restart', () => {
+	let h: Harness | null = null
+	let lin: ReturnType<typeof fakeLinearServer> | null = null
+	let t3: ReturnType<typeof fakeT3Server> | null = null
+
+	afterEach(() => {
+		h?.close()
+		lin?.stop()
+		t3?.stop()
+		h = null
+		lin = null
+		t3 = null
+		delete process.env.FACTORY_LINEAR_URL
+		delete process.env.FACTORY_T3_URL
+	})
+
+	function replyPr(harness: Harness, approved: boolean) {
+		harness.gh.replies({
+			user: { out: 'person-0' },
+			'cockpit-open': {
+				out: {
+					data: {
+						rateLimit: { cost: 1, remaining: 4700, resetAt: '2026-12-03T00:00:00Z' },
+						search: {
+							pageInfo: { hasNextPage: false, endCursor: null },
+							nodes: [
+								{
+									number: 101,
+									url: 'https://github.com/acme/app/pull/101',
+									title: 'TEAM-42 checkout fix',
+									body: '',
+									isDraft: false,
+									baseRefName: 'main',
+									headRefName: 'feat/team-42',
+									headRefOid: 'a'.repeat(40),
+									createdAt: '2026-12-02T08:00:00Z',
+									updatedAt: '2026-12-02T10:00:00Z',
+									reviewDecision: approved ? 'APPROVED' : 'REVIEW_REQUIRED',
+									mergeStateStatus: approved ? 'CLEAN' : 'BLOCKED',
+									mergeable: 'MERGEABLE',
+									isInMergeQueue: false,
+									viewerCanUpdateBranch: false,
+									autoMergeRequest: null,
+									repository: {
+										nameWithOwner: 'acme/app',
+										defaultBranchRef: { name: 'main' },
+										squashMergeAllowed: true,
+										mergeCommitAllowed: false,
+										rebaseMergeAllowed: false,
+										viewerDefaultMergeMethod: 'SQUASH',
+										deleteBranchOnMerge: true
+									},
+									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									reviewRequests: { nodes: [] },
+									latestOpinionatedReviews: {
+										nodes: approved ? [{ state: 'APPROVED', submittedAt: '2026-12-02T10:30:00Z', author: { login: 'person-1', __typename: 'User' } }] : []
+									},
+									reviews: { nodes: [] },
+									reviewThreads: { nodes: [] }
+								}
+							]
+						}
+					}
+				}
+			},
+			'cockpit-merged': { out: { data: { rateLimit: { cost: 1, remaining: 4699 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-given': { out: { data: { rateLimit: { cost: 1, remaining: 4698 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-mentions': { out: { data: { rateLimit: { cost: 1, remaining: 4697 }, search: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+			'cockpit-reviews-direct': { out: { data: { rateLimit: { cost: 1, remaining: 4696 }, search: { issueCount: 0, nodes: [] } } } }
+		})
+	}
+
+	test('snooze, atomic re-snooze, latched activity wake, dismissWokeOnly, and full unsnooze', async () => {
+		lin = fakeLinearServer({
+			issues: [
+				{
+					id: 'lin-42',
+					identifier: 'TEAM-42',
+					teamKey: 'TEAM',
+					title: 'Checkout fix',
+					url: 'https://linear.app/acme/issue/TEAM-42',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true
+				}
+			]
+		})
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_LINEAR_URL = lin.url
+		process.env.FACTORY_T3_URL = t3.url
+
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		replyPr(h, false)
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+
+		const before = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		const waitingItem = before.buckets.waiting.find((w) => w.key === 'linear:TEAM-42')
+		expect(waitingItem).toBeDefined()
+
+		// Snooze for 2h.
+		const snz1 = await h.call('POST', '/api/cockpit/snooze', {
+			aliases: waitingItem!.aliases,
+			originalBucket: 'waiting',
+			preset: '2h',
+			wakeOnActivity: true,
+			tz: 'Europe/Copenhagen'
+		})
+		expect(snz1.status).toBe(200)
+		const viewSnoozed = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(viewSnoozed.buckets.waiting.some((w) => w.key === 'linear:TEAM-42')).toBe(false)
+		expect(viewSnoozed.snoozed.some((w) => w.key === 'linear:TEAM-42')).toBe(true)
+
+		// Atomic re-snooze replaces previous group cleanly (no orphan group rows left behind).
+		const snz2 = await h.call('POST', '/api/cockpit/snooze', {
+			aliases: waitingItem!.aliases,
+			originalBucket: 'waiting',
+			preset: 'until-activity',
+			wakeOnActivity: true
+		})
+		expect(snz2.status).toBe(200)
+		expect(snz2.body.groupId).not.toBe(snz1.body.groupId)
+		const db = openDatabase(h.home)
+		try {
+			const groupIds = db.query('select distinct group_id from cockpit_snoozes').all() as { group_id: string }[]
+			expect(groupIds.map((g) => g.group_id)).toEqual([snz2.body.groupId])
+		} finally {
+			db.close()
+		}
+
+		// PR gets approved & ready -> refresh latches wake in SQLite!
+		replyPr(h, true)
+		await h.call('POST', '/api/cockpit/refresh', { sources: ['github'], force: true })
+
+		const wokeView = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(wokeView.snoozed).toHaveLength(0)
+		const reactItem = wokeView.buckets.react.find((w) => w.key === 'linear:TEAM-42')
+		expect(reactItem?.wokeFromSnooze?.reason).toBe('Ready to merge #101')
+
+		// Dismiss Woke chip only -> item stays in react, chip clears.
+		const dismissed = await h.call('POST', '/api/cockpit/unsnooze', {
+			groupId: snz2.body.groupId,
+			dismissWokeOnly: true
+		})
+		expect(dismissed.status).toBe(200)
+		const afterDismiss = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		const reactAfter = afterDismiss.buckets.react.find((w) => w.key === 'linear:TEAM-42')
+		expect(reactAfter?.wokeFromSnooze).toBeNull()
+
+		// Snooze again then full unsnooze deletes rows cleanly.
+		const snz3 = await h.call('POST', '/api/cockpit/snooze', {
+			aliases: waitingItem!.aliases,
+			originalBucket: 'react',
+			preset: 'tomorrow',
+			tz: 'Europe/Copenhagen'
+		})
+		expect(snz3.status).toBe(200)
+		await h.call('POST', '/api/cockpit/unsnooze', { groupId: snz3.body.groupId })
+		const afterUnsnooze = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
+		expect(afterUnsnooze.snoozed).toHaveLength(0)
+		expect(afterUnsnooze.buckets.react.some((w) => w.key === 'linear:TEAM-42')).toBe(true)
+	})
+})

@@ -38,8 +38,16 @@ export type Settled = { threadId: string | null; parentThreadId: string | null; 
 
 export type T3EventsState = 'off' | 'starting' | 'live' | 'retrying' | 'unsupported'
 export type T3EventsStatus = { state: T3EventsState; since: number; error: string | null; signedInUntil: number | null; lastEventAt: number | null }
+export type T3McpCallResult = { ok: true; data: unknown } | { ok: false; error: string; unsupported?: boolean }
 
-class Unauthorized extends Error {}
+class Unauthorized extends Error {
+	constructor(
+		message: string,
+		public readonly failedToken: string | null = null
+	) {
+		super(message)
+	}
+}
 class Unsupported extends Error {}
 
 export type T3EventsOptions = {
@@ -61,6 +69,8 @@ export function createT3Events(options: T3EventsOptions) {
 	let stopped = true
 	let abort: AbortController | null = null
 	let wake: (() => void) | null = null
+	let signInInflight: Promise<Stored> | null = null
+	let mcpCallId = 100
 
 	const setState = (state: T3EventsState, error: string | null = null) => {
 		if (status.state !== state || status.error !== error) status = { ...status, state, since: now(), error }
@@ -77,14 +87,26 @@ export function createT3Events(options: T3EventsOptions) {
 		})
 		status = { ...status, signedInUntil: stored.token ? stored.expiresAt : null }
 	}
+	/** Compare-and-clear so a stale 401 never wipes a newer token minted by another caller. */
+	const clearTokenIf = (failedToken: string | null) => {
+		const stored = load()
+		if (!stored || !stored.token) return
+		if (failedToken && stored.token !== failedToken) return
+		save({ ...stored, token: null, expiresAt: null })
+	}
 
-	/** A signed-in session with time left, signing in again when it has too little. */
+	/** A signed-in session with time left, coalescing concurrent sign-ins via one single-flight lock. */
 	async function session(): Promise<Stored> {
 		const origin = t3Origin()
 		if (!origin) throw new Unsupported('T3 Code is not running on this machine')
 		const stored = load()
 		if (stored?.origin === origin && stored.token && stored.expiresAt && stored.expiresAt - now() > RENEW_MS) return stored
-		return signIn(origin, stored?.origin === origin ? stored : null)
+		if (signInInflight) return signInInflight
+		const run = signIn(origin, stored?.origin === origin ? stored : null).finally(() => {
+			if (signInInflight === run) signInInflight = null
+		})
+		signInInflight = run
+		return run
 	}
 
 	async function signIn(origin: string, before: Stored | null): Promise<Stored> {
@@ -179,14 +201,14 @@ export function createT3Events(options: T3EventsOptions) {
 				params: { name: EVENT, arguments: { includeSubagentChildren: true }, cursor: stored.cursor, heartbeatMs: HEARTBEAT_MS, _meta: meta }
 			})
 		})
-		if (res.status === 401 || res.status === 403) throw new Unauthorized(`T3 Code answered ${res.status} to the token`)
+		if (res.status === 401 || res.status === 403) throw new Unauthorized(`T3 Code answered ${res.status} to the token`, stored.token)
 		if (!(res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')) {
 			const body = (await res.json().catch(() => ({}))) as { error?: { code?: number; message?: string } }
 			const code = body.error?.code
 			const message = body.error?.message ?? `answered ${res.status}`
 			// No such method or event type, or not this protocol revision: this T3 Code serves no events.
 			if (code === -32601 || code === -32023 || code === -32022 || res.status === 404) throw new Unsupported(`T3 Code serves no ${EVENT} events: ${message}`)
-			if (code === -32024) throw new Unauthorized(message)
+			if (code === -32024) throw new Unauthorized(message, stored.token)
 			throw new Error(`events/stream: ${message}`)
 		}
 
@@ -243,7 +265,7 @@ export function createT3Events(options: T3EventsOptions) {
 							break
 						case 'notifications/events/terminated': {
 							const error = params.error as { code?: number; message?: string } | undefined
-							if (error?.code === -32024) throw new Unauthorized(error.message ?? 'Forbidden')
+							if (error?.code === -32024) throw new Unauthorized(error.message ?? 'Forbidden', stored.token)
 							throw new Error(`T3 Code ended the stream: ${error?.message ?? 'no reason given'}`)
 						}
 						default:
@@ -284,9 +306,8 @@ export function createT3Events(options: T3EventsOptions) {
 				if (stopped) break
 				const message = (error as Error).message
 				if (error instanceof Unauthorized) {
-					// The next try signs in again.
-					const stored = load()
-					if (stored) save({ ...stored, token: null, expiresAt: null })
+					// Clear only when the stored token is still the one that failed, so a concurrent callTool sign-in is preserved.
+					clearTokenIf(error.failedToken)
 					setState('retrying', message)
 					await pause(Math.min(retry, RETRY_MS.max))
 					retry = Math.min(retry * 2, RETRY_MS.max)
@@ -305,6 +326,60 @@ export function createT3Events(options: T3EventsOptions) {
 		}
 	}
 
+	async function invokeMcpTool(stored: Stored, name: string, args: Record<string, unknown>, timeoutMs: number): Promise<T3McpCallResult> {
+		const meta = {
+			'io.modelcontextprotocol/protocolVersion': VERSION,
+			'io.modelcontextprotocol/clientCapabilities': {},
+			'io.modelcontextprotocol/clientInfo': { name: 'factory', version: '1' }
+		}
+		const res = await fetcher(`${stored.origin}/mcp`, {
+			method: 'POST',
+			signal: AbortSignal.timeout(timeoutMs),
+			headers: {
+				authorization: `Bearer ${stored.token}`,
+				'content-type': 'application/json',
+				accept: 'application/json, text/event-stream',
+				'mcp-protocol-version': VERSION,
+				'mcp-method': 'tools/call',
+				'mcp-name': name
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: ++mcpCallId,
+				method: 'tools/call',
+				params: { name, arguments: args, _meta: meta }
+			})
+		})
+		if (res.status === 401 || res.status === 403) throw new Unauthorized(`T3 Code answered ${res.status}`, stored.token)
+		if (res.status === 404) return { ok: false, error: `T3 Code at ${stored.origin} does not expose /mcp`, unsupported: true }
+		const json = (await res.json().catch(() => null)) as { result?: unknown; error?: { code?: number; message?: string } } | null
+		if (!res.ok || !json) return { ok: false, error: `T3 MCP ${name} answered ${res.status}` }
+		if (json.error) {
+			if (json.error.code === -32024) throw new Unauthorized(json.error.message ?? 'Forbidden', stored.token)
+			const unsupported = json.error.code === -32601 || json.error.code === -32022
+			return { ok: false, error: json.error.message ?? `T3 MCP ${name} failed`, ...(unsupported && { unsupported: true }) }
+		}
+		return { ok: true, data: json.result }
+	}
+
+	/** Calls a read-only T3 MCP tool via the shared single-flight OAuth session; works even when start() was not called. */
+	async function callTool(name: string, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T3McpCallResult> {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				const stored = await session()
+				return await invokeMcpTool(stored, name, args, timeoutMs)
+			} catch (error) {
+				if (error instanceof Unauthorized && attempt === 0) {
+					clearTokenIf(error.failedToken)
+					continue
+				}
+				if (error instanceof Unsupported) return { ok: false, error: error.message, unsupported: true }
+				return { ok: false, error: (error as Error).message }
+			}
+		}
+		return { ok: false, error: `T3 MCP ${name} unauthorized after re-sign-in` }
+	}
+
 	return {
 		start() {
 			if (!stopped) return
@@ -317,7 +392,8 @@ export function createT3Events(options: T3EventsOptions) {
 			wake?.()
 			setState('off')
 		},
-		status: () => status
+		status: () => status,
+		callTool
 	}
 }
 

@@ -20,17 +20,17 @@ A person can merge or close the PR at any stage, whatever the setting; the servi
 
 ## The closing overview
 
-The report file for `factory close`, readable in a minute:
+The report file for `factory close`, readable in a minute. Omit any line that does not apply (`Cause`, `Review`, `Be aware of`) instead of writing "None" or "Nothing", and use clickable links:
 
 ```markdown
 **<title>** (new / came back / a PR taken in): Shipped / Reviewed / Waiting for your merge / Stopped, needs an answer / Not ours to fix
-**What happened:** what failed or what was asked, for whom and how often, in one or two sentences.
-**Cause:** the root cause in plain words. "None" for a feature.
-**Fix:** what changed, in behavior terms, not file names. "None" if you stopped.
-**Review:** who reviewed, how many rounds, what was declined and why. "None" if nobody reviewed.
+**What happened:** what failed or what was asked, for whom and how often, in one or two plain sentences.
+**Cause:** the root cause in plain words.
+**Fix:** what changed, in behavior terms, not file names.
+**Review:** who reviewed, how many rounds, what was declined and why.
 **Deploy:** verified / unverified (what was not checked) / none.
-**Be aware of:** what was left out, what a reviewer should check, anything unverified. "Nothing" if there is nothing.
-**Links:** the PR, the item, any earlier PR.
+**Be aware of:** what was left out, what a reviewer should check, anything unverified.
+**Links:** clickable links to the PR, the source item, and any earlier PR.
 
 | Asked for | Evidence | Level |
 | --- | --- | --- |

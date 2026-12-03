@@ -202,7 +202,18 @@ export async function githubViewer(): Promise<{ ok: true; login: string } | { ok
 
 // ---- Linear ----
 
-async function linear<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export class LinearApiError extends Error {
+	constructor(
+		public readonly status: number,
+		message: string
+	) {
+		super(message)
+		this.name = 'LinearApiError'
+	}
+}
+
+/** Shared Linear GraphQL request helper distinguishing 401 (invalid key) from 403 (missing write scope). */
+export async function linearRequest<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
 	let res: Response
 	try {
 		res = await fetch(linearUrl(), {
@@ -213,14 +224,29 @@ async function linear<T>(key: string, query: string, variables: Record<string, u
 			signal: AbortSignal.timeout(TIMEOUT_MS)
 		})
 	} catch (error) {
-		return fail(502, `Linear could not be reached: ${(error as Error).message}`)
+		throw new LinearApiError(502, `Linear could not be reached: ${(error as Error).message}`)
 	}
-	const json = (await res.json().catch(() => null)) as { data?: T; errors?: { message: string }[] } | null
-	if (res.status === 401 || res.status === 403) fail(401, 'Linear refused the API key; connect it again')
+	const json = (await res.json().catch(() => null)) as { data?: T; errors?: { message: string; extensions?: { code?: string; statusCode?: number } }[] } | null
+	if (res.status === 401) throw new LinearApiError(401, 'Linear refused the API key; connect it again')
+	if (res.status === 403) throw new LinearApiError(403, 'Linear API key lacks write permission for this action')
+	const forbiddenErr = json?.errors?.find((e) => e.extensions?.code === 'FORBIDDEN' || e.extensions?.statusCode === 403 || /forbidden|permission/i.test(e.message))
+	if (forbiddenErr) throw new LinearApiError(403, `Linear API key lacks permission: ${forbiddenErr.message}`)
 	if (!res.ok || !json || json.errors?.length || !json.data) {
-		fail(502, `Linear answered ${res.status}: ${json?.errors?.map((e) => e.message).join('; ') || 'no data'}`)
+		throw new LinearApiError(502, `Linear answered ${res.status}: ${json?.errors?.map((e) => e.message).join('; ') || 'no data'}`)
 	}
-	return json!.data!
+	return json.data
+}
+
+async function linear<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+	try {
+		return await linearRequest<T>(key, query, variables)
+	} catch (error) {
+		if (error instanceof LinearApiError) {
+			if (error.status === 401 || error.status === 403) fail(401, 'Linear refused the API key; connect it again')
+			fail(error.status, error.message)
+		}
+		throw error
+	}
 }
 
 const LINEAR_ISSUE = `id identifier title url createdAt updatedAt priorityLabel

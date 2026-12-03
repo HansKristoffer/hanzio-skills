@@ -192,6 +192,137 @@ export function slugify(title: string, fallback = 'issue') {
 	return slug || fallback
 }
 
+const UNSAFE_BRANCH_RE = /[\x00-\x20\x7f~^:?*[\]\\]|\.\.|@\{|\/\.|\.$|\/\/|\.lock$/
+
+/** Strict git ref sanity check preventing flag injection and malformed branch names. */
+export function isSafeBranchName(raw: string | null | undefined): raw is string {
+	if (!raw || raw.length > 200) return false
+	if (raw.startsWith('-') || raw.startsWith('/') || raw.endsWith('/')) return false
+	return !UNSAFE_BRANCH_RE.test(raw)
+}
+
+function escapeRegExp(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Finds an existing branch (remote or local, newest commit first) matching a Linear identifier like TEAM-120. */
+export function findIssueBranch(root: string, identifier: string): { branch: string; remote: boolean } | null {
+	const id = identifier.trim().toUpperCase()
+	if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(id)) return null
+	const matcher = new RegExp(`(?:^|[/_.\\-])${escapeRegExp(id)}(?:$|[/_.\\-])`, 'i')
+	const skip = new Set(['main', 'master', 'head', 'origin/head', 'origin/main', 'origin/master'])
+
+	// Check local & already-fetched remote tracking refs sorted newest commit first.
+	const refs = git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin'])
+	if (refs.ok && refs.out) {
+		for (const raw of refs.out.split('\n').map((s) => s.trim()).filter(Boolean)) {
+			if (skip.has(raw.toLowerCase())) continue
+			const remote = raw.startsWith('origin/')
+			const branch = remote ? raw.slice('origin/'.length) : raw
+			if (!isSafeBranchName(branch)) continue
+			if (matcher.test(branch)) return { branch, remote }
+		}
+	}
+
+	// Also check un-fetched branches on origin so remote-only branches created on another machine are found.
+	const listed = git(root, ['ls-remote', '--heads', 'origin'])
+	if (listed.ok && listed.out) {
+		for (const line of listed.out.split('\n')) {
+			const ref = line.split('\t')[1]?.trim() ?? ''
+			if (!ref.startsWith('refs/heads/')) continue
+			const branch = ref.slice('refs/heads/'.length)
+			if (!isSafeBranchName(branch) || skip.has(branch.toLowerCase())) continue
+			if (matcher.test(branch)) return { branch, remote: true }
+		}
+	}
+	return null
+}
+
+export type ResolvedWorktreeBranch = {
+	base: string
+	branch: string
+	strategy: 'existing-branch' | 'from-main' | 'stacked'
+	sourceBranch: string | null
+	existingLocalConflict: boolean
+	offline: boolean
+}
+
+/**
+ * Resolves the base ref and branch name for launching a T3 worktree thread:
+ * - `stack`: branches a fresh PR branch on top of `targetBranch` (preferring `origin/<targetBranch>`).
+ * - `main`: fetches default branch and creates a fresh branch from `origin/<default>`.
+ * - `auto` / `existing`: reuses `targetBranch` (e.g. PR headRef) or a branch matching `linearIdentifier`;
+ *   when `auto` finds no existing branch, falls back cleanly to a fresh branch from `origin/<default>`.
+ */
+export function resolveWorktreeBranch(
+	root: string,
+	opts: {
+		mode: 'auto' | 'existing' | 'main' | 'stack'
+		targetBranch?: string | null
+		linearIdentifier?: string | null
+		title: string
+	}
+): ResolvedWorktreeBranch {
+	const hasOrigin = git(root, ['remote', 'get-url', 'origin']).ok
+	const slugSeed = opts.linearIdentifier ? `${opts.linearIdentifier}-${opts.title}` : opts.title
+	const fetchBranch = (name: string): boolean => {
+		if (!hasOrigin) return true
+		return git(root, ['fetch', '--quiet', 'origin', `refs/heads/${name}:refs/remotes/origin/${name}`]).ok
+	}
+	const refExists = (ref: string) => git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok
+
+	if (opts.mode === 'stack') {
+		const parent = opts.targetBranch?.trim() ?? ''
+		if (!isSafeBranchName(parent)) throw new Error('targetBranch is required to stack a new PR')
+		const fetched = fetchBranch(parent)
+		const base = refExists(`refs/remotes/origin/${parent}`)
+			? `origin/${parent}`
+			: refExists(`refs/heads/${parent}`)
+				? parent
+				: null
+		if (!base) throw new Error(`Base branch "${parent}" was not found locally or on origin`)
+		const branch = freeBranch(root, slugify(slugSeed, 'stack'), 't3')
+		return { base, branch, strategy: 'stacked', sourceBranch: parent, existingLocalConflict: false, offline: !fetched }
+	}
+
+	if (opts.mode !== 'main') {
+		let candidate: string | null = opts.targetBranch?.trim() || null
+		if (candidate && !isSafeBranchName(candidate)) throw new Error(`Invalid branch name "${candidate}"`)
+		if (!candidate && opts.linearIdentifier) {
+			candidate = findIssueBranch(root, opts.linearIdentifier)?.branch ?? null
+		}
+		if (candidate) {
+			const fetched = fetchBranch(candidate)
+			const hasRemote = refExists(`refs/remotes/origin/${candidate}`)
+			const hasLocal = refExists(`refs/heads/${candidate}`)
+			if (hasRemote || hasLocal) {
+				const base = hasRemote ? `origin/${candidate}` : candidate
+				// If a local branch with the exact same name already exists, allocate a fresh local branch name
+				// so `t3 thread start --worktree <base> --branch <name>` never fails with "branch already exists".
+				const branch = hasLocal ? freeBranch(root, slugify(candidate.replace(/^t3\//, ''), 'thread'), 't3') : candidate
+				return {
+					base,
+					branch,
+					strategy: 'existing-branch',
+					sourceBranch: candidate,
+					existingLocalConflict: hasLocal,
+					offline: !fetched
+				}
+			}
+			if (opts.mode === 'existing') {
+				throw new Error(`Branch "${candidate}" was not found locally or on origin`)
+			}
+		} else if (opts.mode === 'existing') {
+			throw new Error('No existing branch found for this issue')
+		}
+	}
+
+	const fetched = fetchDefault(root)
+	const base = defaultRef(root)
+	const branch = freeBranch(root, slugify(slugSeed, 'thread'), 't3')
+	return { base, branch, strategy: 'from-main', sourceBranch: null, existingLocalConflict: false, offline: !fetched }
+}
+
 const MAX_BASE_MERGES = 10
 
 /** True when `head` was reached from `fromCommit` strictly through one or more clean, conflict-free

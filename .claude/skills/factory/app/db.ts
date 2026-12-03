@@ -327,7 +327,51 @@ export const MIGRATIONS = [
 	alter table pr_reviews_new rename to pr_reviews;
 	create index pr_reviews_issue on pr_reviews (issue_id);`,
 	// The merged or closed state the thread has seen, so the service tells it of each one once.
-	`alter table issues add column pr_end_known text;`
+	`alter table issues add column pr_end_known text;`,
+	// Last good external-source snapshot for Factory Cockpit warm restarts (4 rows max: github, linear, t3, agentgate).
+	`create table cockpit_cache (
+		source text primary key,
+		fetched_at integer not null,
+		payload_json text not null
+	);`,
+	// Cockpit inbox acknowledgements and post-merge wrap-up dismissals.
+	`create table cockpit_acks (
+		item_id text primary key,
+		pr_alias text,
+		kind text not null check (kind in ('inbox', 'wrapup')),
+		at integer not null
+	);
+	create index cockpit_acks_pr on cockpit_acks (pr_alias);`,
+	// Cockpit snoozed Work Items and review queue entries, keyed by alias for stable join survival.
+	`create table cockpit_snoozes (
+		alias_key text primary key,
+		group_id text not null,
+		original_bucket text not null,
+		snoozed_at integer not null,
+		until_at integer,
+		wake_on_activity integer not null default 1,
+		wake_snapshot_json text not null,
+		preset_label text not null,
+		note text,
+		woke_at integer,
+		woke_reason text,
+		dismissed_woke_at integer
+	);
+	create index cockpit_snoozes_group on cockpit_snoozes (group_id);`,
+	// Cached AI Standup item digests and daily headlines.
+	`create table cockpit_digests (
+		item_key text primary key,
+		fingerprint text not null,
+		digest_json text not null,
+		updated_at integer not null
+	);
+	create table cockpit_headlines (
+		scope_key text not null,
+		window_key text not null,
+		headline text not null,
+		generated_at integer not null,
+		primary key (scope_key, window_key)
+	);`
 ]
 
 export const MAX_EVENT = 2000

@@ -240,10 +240,10 @@ test('reply --fixed posts the commit with the note and the marker, resolves, and
 	expect(refused.err).toContain('is not in the PR')
 	expect(ghCalls('addPullRequestReviewThreadReply')).toHaveLength(0)
 	h.gh.replies({})
-	const res = await cli(['pr', 'reply', ask.id, '--fixed', 'abc1234'])
+	const res = await cli(['pr', 'reply', ask.id, '--fixed', 'abc1234', '-'], 'Closed the stream in finally.')
 	expect(res.code).toBe(0)
 	const body = ghCalls('addPullRequestReviewThreadReply')[0]!.args.find((a) => a.startsWith('body='))!
-	expect(body).toContain('Fixed in abc1234.')
+	expect(body).toContain('Fixed in [`abc1234`](https://github.com/acme/api/commit/abc1234). Closed the stream in finally.')
 	expect(body).toContain('responding on behalf of factory-user')
 	expect(body).toContain('<!-- factory:t1 -->')
 	expect(ghCalls('resolveReviewThread')).toHaveLength(1)

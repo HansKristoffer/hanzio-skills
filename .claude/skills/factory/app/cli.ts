@@ -105,6 +105,7 @@ Anywhere:
       With --stack, resolves the full stack chained from that PR and tracks all ready PRs in one thread.
   drop <issue> [<reason | ->]   close an open issue as dropped, from outside its thread
   board
+  cockpit [--scope <raw>] [--refresh] [--cached]
   history [--days <n>]
   mcp                            the MCP server's addresses, on this machine and the tailnet, and the
                                  commands that add it to Claude Code and Codex, with the webhook's state
@@ -153,7 +154,7 @@ const transientUnit = () => `factory-${port}`
 
 function serverEnv() {
 	const env: Record<string, string> = { FACTORY_HOME: factoryHome(), FACTORY_PORT: String(port) }
-	for (const key of ['FACTORY_VERSION', 'FACTORY_T3', 'FACTORY_GH', 'FACTORY_T3_EVENTS', 'FACTORY_LINEAR_URL', 'FACTORY_BUNCARGO', 'T3CODE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PATH', 'HOME']) {
+	for (const key of ['FACTORY_VERSION', 'FACTORY_T3', 'FACTORY_T3_URL', 'FACTORY_GH', 'FACTORY_T3_EVENTS', 'FACTORY_LINEAR_URL', 'FACTORY_AGENTGATE_URL', 'FACTORY_DIGEST_CMD', 'FACTORY_BUNCARGO', 'T3CODE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PATH', 'HOME']) {
 		const value = process.env[key]
 		if (value) env[key] = value
 	}
@@ -539,6 +540,18 @@ async function main(argv: string[]) {
 			const reason = await textOf(words)
 			await ensureServer()
 			return print(await call('POST', `/api/issues/${encodeURIComponent(issue)}/drop`, { reason: reason || undefined }))
+		}
+		case 'cockpit': {
+			const { values } = args(rest, { scope: { type: 'string' }, refresh: { type: 'boolean' }, cached: { type: 'boolean' } })
+			await ensureServer()
+			const qs = values.scope ? `?scope=${encodeURIComponent(values.scope)}` : ''
+			if (values.refresh) await call('POST', '/api/cockpit/refresh', { force: true })
+			let data = await call('GET', `/api/cockpit${qs}`)
+			if (data.cold === true && !values.cached && !values.refresh) {
+				await call('POST', '/api/cockpit/refresh', { force: true })
+				data = await call('GET', `/api/cockpit${qs}`)
+			}
+			return print(data)
 		}
 		case 'board': {
 			await ensureServer()

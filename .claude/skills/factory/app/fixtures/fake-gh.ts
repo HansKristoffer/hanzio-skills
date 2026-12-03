@@ -14,13 +14,23 @@ const pr = read(process.env.FAKE_GH_PR) as Record<string, any> | null
 const replies = (read(process.env.FAKE_GH_REPLY) ?? {}) as Record<string, { code?: number; out?: unknown; err?: string }>
 
 const query = args.find((a) => a.startsWith('query=')) ?? ''
+const qParam = args.find((a) => a.startsWith('q='))?.slice(2) ?? ''
 const path = args[0] === 'api' ? (args.find((a) => a.startsWith('repos/')) ?? '') : ''
 const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
 // The first key whose test holds. The review keys come before `reviews` and `compare`, which match more broadly.
+const isCockpitSearch = query.includes('search(') && query.includes('rateLimit')
 const keys: [string, boolean][] = [
 	[args[1]!, args[0] === 'pr'],
 	[`issue-${args[1]}`, args[0] === 'issue'],
+	['cockpit-open', isCockpitSearch && qParam.includes('is:open author:@me')],
+	['cockpit-merged', isCockpitSearch && qParam.includes('is:merged author:@me')],
+	['cockpit-mentions', isCockpitSearch && qParam.includes('mentions:@me')],
+	['cockpit-given', isCockpitSearch && qParam.includes('reviewed-by:@me')],
+	['cockpit-reviews-direct', isCockpitSearch && qParam.includes('user-review-requested:@me')],
+	['cockpit-reviews-team', isCockpitSearch && qParam.includes('team-review-requested:')],
+	['cockpit-live-search', isCockpitSearch && query.includes('... on Issue')],
 	['search-reviews', query.includes('search(')],
+	['update-branch', method === 'PUT' && /\/pulls\/\d+\/update-branch$/.test(path)],
 	['review-comment-delete', query.includes('deletePullRequestReviewComment')],
 	['review-detail', query.includes('on PullRequestReview')],
 	['review-state', query.includes('timelineItems(')],
@@ -72,8 +82,9 @@ const defaults: Record<string, unknown> = {
 	reply: { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${Date.now()}`, url: 'https://github.com/acme/api/pull/1#r' } } } }
 }
 
-// `<key> <path>` answers one API path before `<key>` answers them all.
-const reply = replies[`${key} ${path}`] ?? replies[key]
+// `<key> <path>`, `<key> <qParam>`, or `<key> <jsonFields>` answers one specific target before `<key>` answers them all.
+const jsonFields = args.includes('--json') ? (args[args.indexOf('--json') + 1] ?? '') : ''
+const reply = replies[`${key} ${path}`] ?? replies[`${key} ${qParam}`] ?? (jsonFields ? replies[`${key} ${jsonFields}`] : undefined) ?? replies[key]
 if (reply) {
 	if (reply.out !== undefined) console.log(typeof reply.out === 'string' ? reply.out : JSON.stringify(reply.out))
 	if (reply.err !== undefined) console.error(reply.err)
