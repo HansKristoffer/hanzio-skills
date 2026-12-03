@@ -187,6 +187,7 @@ export type CockpitReviewQueueItem = {
 	skipped: boolean
 	snooze: SnoozeState | null
 	wokeFromSnooze: WokeFromSnooze | null
+	note: WorkItemNote | null
 }
 
 /** The longest note the page and the CLI accept. Notes are shown whole on every row, so they stay short. */
@@ -666,6 +667,7 @@ export type BuildReviewQueueInput = {
 	factoryIssues: CockpitFactoryIssue[]
 	reviewSkips: Set<string> // `repo#number`
 	snoozesByAlias: Map<string, StoredSnoozeRecord>
+	notesByAlias?: Map<string, StoredNoteRecord>
 	linearUrlById?: Map<string, string>
 	linearOrgSlug?: string | null
 	now: number
@@ -805,7 +807,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				factoryReviewState,
 				skipped,
 				snooze,
-				wokeFromSnooze
+				wokeFromSnooze,
+				note: input.notesByAlias ? matchNoteForAliases(aliases, input.notesByAlias) : null
 			})
 		}
 	}
@@ -1554,6 +1557,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		factoryIssues: input.factoryIssues,
 		reviewSkips: input.reviewSkips,
 		snoozesByAlias,
+		notesByAlias,
 		linearUrlById,
 		linearOrgSlug,
 		now

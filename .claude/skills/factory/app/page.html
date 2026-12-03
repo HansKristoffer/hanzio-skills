@@ -1493,21 +1493,24 @@
 	.ck-next-h.warn { color: var(--warn); }
 	.ck-next-h.live { color: var(--accent-text); }
 	.ck-next-sub { margin-top: 2px; padding-left: 12px; font-size: 11.5px; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.ck-act { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
+	.ck-act { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: nowrap; flex: none; }
+	.ck-act .ck-primary { min-width: 104px; }
+	.ck-compact .ck-act .ck-primary { min-width: 96px; }
+	/* The same icon columns on every row: T3 thread, note, snooze, more. An empty slot keeps its width. */
+	.ck-tray { display: flex; align-items: center; gap: 2px; flex: none; }
+	.ck-slot { width: 28px; height: 28px; flex: none; }
 	.ck-ext-btn { position: relative; color: var(--fg-subtle); text-decoration: none; }
-	.ck-ext-btn.has-thread { color: var(--accent-text); }
+	.ck-ext-btn.has-thread, .ck-note-btn.has-note, .ck-snooze-btn.has-snooze { color: var(--accent-text); }
 	.ck-t3-dot {
 		position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%;
 		background: var(--ok); box-shadow: 0 0 0 1.5px var(--panel);
 		animation: pulse-soft 2.2s ease-in-out infinite;
 	}
-	.ck-t3-plus {
-		position: absolute; bottom: 2px; right: 2px; font: 700 9px/1 var(--mono);
-		color: var(--fg-subtle); pointer-events: none;
-	}
 	@media (hover: hover) and (pointer: fine) {
-		.ck-ext-btn:hover { color: var(--fg); background: var(--hover); }
-		.ck-ext-btn.has-thread:hover { color: var(--accent-text); background: var(--accent-soft); }
+		.btn.icon-only.ck-ext-btn:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+		.btn.icon-only.ck-ext-btn.has-thread:hover:not(:disabled),
+		.btn.icon-only.ck-note-btn.has-note:hover:not(:disabled),
+		.btn.icon-only.ck-snooze-btn.has-snooze:hover:not(:disabled) { color: var(--accent-text); background: var(--accent-soft); }
 	}
 	.ck-stack-toggle {
 		display: inline-flex; align-items: center; gap: 3px; height: 16px; margin-left: 4px; padding: 0 5px;
@@ -1536,14 +1539,16 @@
 	.ck-stack-branch { font: 400 11px/1.2 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ck-stack-branch a { color: var(--fg-muted); text-decoration: underline; text-underline-offset: 2px; }
 	.ck-stack-branch a:hover { color: var(--fg); }
-	.ck-stack-acts { display: flex; align-items: center; gap: 5px; flex: none; }
+	/* A layer's T3 button ends the line and sits under the row's T3 column: past it come the row tray's note, snooze
+	 * and more slots (3 x 28px + 3 x 2px gaps), less the drawer's 1px border and 12px padding. */
+	.ck-stack-acts { display: flex; align-items: center; gap: 6px; flex: none; margin-right: calc(3 * 28px + 3 * 2px - 13px); }
 	@container (max-width: 680px) {
 		.ck-stack-layer { grid-template-columns: 28px minmax(0, 1fr); }
-		.ck-stack-acts { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
+		.ck-stack-acts { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; margin-right: 0; }
 	}
 	.ck-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
 	.ck-compact {
-		display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px;
+		display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px;
 		border-bottom: 1px solid var(--border); transition: background-color 140ms var(--ease);
 		contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 56px;
 	}
@@ -1617,6 +1622,7 @@
 	@container (max-width: 620px) {
 		.ck-row { grid-template-columns: minmax(0, 1fr); }
 		.ck-act { justify-content: flex-start; flex-wrap: wrap; }
+		.ck-slot { display: none; }
 		.filter-row { flex-direction: column; align-items: stretch; }
 		.filter-row .search-box { width: 100%; min-width: 0; }
 		.q-group-head { flex-direction: column; align-items: flex-start; gap: 2px; }
@@ -1679,7 +1685,8 @@ const ICONS = {
 	settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 	repo: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
 	pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>',
-	thread: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+	thread: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M13 15h3.5"/>',
+	threadPlus: '<path d="M11.5 20H5.5A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5V11.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M17.5 14v7"/><path d="M14 17.5h7"/>',
 	source: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
 	play: '<path d="m7 4 13 8-13 8z"/>',
 	out: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -2392,7 +2399,8 @@ function cockpitReviewSig(r) {
 		r.factoryIssueId || '', r.factoryReviewState || '', r.skipped ? 1 : 0,
 		r.snooze ? `${r.snooze.groupId}:${r.snooze.presetLabel}` : '',
 		r.wokeFromSnooze ? `${r.wokeFromSnooze.groupId}:${r.wokeFromSnooze.reason}` : '',
-		r.linearId || '', r.additions, r.deletions, r.asCodeOwner ? 1 : 0, prs
+		r.linearId || '', r.additions, r.deletions, r.asCodeOwner ? 1 : 0, prs,
+		r.note ? `${r.note.updatedAt || 0}:${r.note.updatedBy || ''}:${r.note.body || ''}` : ''
 	].join('|')
 }
 
@@ -3286,9 +3294,28 @@ async function triggerCockpitRefresh({ auto = false, force = false, sources, loc
 	}
 }
 
+const reviewPrefetchAt = new Map()
+function prefetchReviewIssue(issueId, pr = null, includeIssue = false) {
+	if (!issueId) return
+	if (includeIssue && typeof prefetchIssue === 'function') prefetchIssue(issueId)
+	const key = `${issueId}::${pr || ''}`
+	const now = Date.now()
+	if (now - (reviewPrefetchAt.get(key) || 0) < 7000) return
+	reviewPrefetchAt.set(key, now)
+	api('POST', `/api/issues/${encodeURIComponent(issueId)}/review/prefetch`, pr ? { pr } : {}).catch(() => {})
+}
+const reviewPrefetchProps = (issueId, pr = null, includeIssue = false) => ({
+	onpointerenter: () => prefetchReviewIssue(issueId, pr, includeIssue),
+	onfocus: () => prefetchReviewIssue(issueId, pr, includeIssue),
+	onpointerdown: () => prefetchReviewIssue(issueId, pr, includeIssue)
+})
+
 async function openCockpitReviewSheet(factoryIssueId) {
 	try {
-		const data = await api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
+		if (typeof prefetchReviewIssue === 'function') prefetchReviewIssue(factoryIssueId, null, false)
+		const cached = typeof issueCache !== 'undefined' ? issueCache.get(factoryIssueId) : null
+		const data = cached && !cached.dirty ? cached.data : await api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
+		if ((!cached || cached.dirty) && typeof storeIssueCache === 'function') storeIssueCache(factoryIssueId, data)
 		const reviews = data.reviews || []
 		const latestByPr = new Map()
 		for (const r of reviews) {
@@ -3314,8 +3341,9 @@ async function openCockpitReviewSheet(factoryIssueId) {
 				try {
 					const out = await api('POST', `/api/issues/${encodeURIComponent(factoryIssueId)}/review/submit`, payload)
 					const n = (out.submitted || []).length
+					if (typeof markIssueDirty === 'function') markIssueDirty(factoryIssueId)
 					toast(n === 1 ? 'Review submitted' : `Submitted ${n} reviews`)
-					scheduleCockpitRefetch(100)
+					scheduleCockpitRefetch(50)
 					return { ok: true, error: '' }
 				} catch (e) {
 					return { ok: false, error: e.message }
@@ -3366,9 +3394,8 @@ function syncCockpitBusyDom(key) {
 	for (const root of roots) {
 		for (const el of root.querySelectorAll(sel)) {
 			el.disabled = busy
-			const plus = el.querySelector('.ck-t3-plus')
-			if (plus) {
-				plus.textContent = busy ? '·' : '+'
+			if (el.dataset.busyIcon === 'thread') {
+				fill(el, icon(busy ? 'refresh' : 'threadPlus', busy ? 'sm spin-icon' : 'sm'))
 			} else if (el.dataset.busyIdle !== undefined) {
 				el.textContent = busy ? (el.dataset.busyText || el.dataset.busyIdle) : el.dataset.busyIdle
 			}
@@ -3831,7 +3858,7 @@ function renderThreadButton({ threadUrl, threadLabel, threadRunning, onStartT3, 
 			href: threadUrl,
 			target: '_blank',
 			rel: 'noopener noreferrer',
-			title: tip,
+			'data-tip': tip,
 			'aria-label': tip,
 			onclick: (e) => e.stopPropagation()
 		}, icon('thread', 'sm'), threadRunning ? h('span', { class: 'ck-t3-dot', 'aria-hidden': 'true' }) : null)
@@ -3842,11 +3869,12 @@ function renderThreadButton({ threadUrl, threadLabel, threadRunning, onStartT3, 
 		type: 'button',
 		class: 'btn quiet sm icon-only ck-ext-btn',
 		'data-busy-key': startT3BusyKey || undefined,
+		'data-busy-icon': 'thread',
 		disabled: !!startT3Busy,
-		title: tip,
+		'data-tip': tip,
 		'aria-label': tip,
 		onclick: (e) => { e.stopPropagation(); onStartT3() }
-	}, icon('thread', 'sm'), h('span', { class: 'ck-t3-plus', 'aria-hidden': 'true' }, startT3Busy ? '·' : '+'))
+	}, icon(startT3Busy ? 'refresh' : 'threadPlus', startT3Busy ? 'sm spin-icon' : 'sm'))
 }
 
 function closeCockpitPopovers({ except = null } = {}) {
@@ -3909,6 +3937,19 @@ function buildOverflowMenuPop(list) {
 	)
 }
 
+/** A row's actions: extras, then the primary button, then the icon tray. Every list row uses it, so the primary
+ * buttons end at one edge and each icon sits in the same column down the page. Pass `more: false` on half-width
+ * compact cards that never carry an overflow menu. */
+function cockpitActions({ lead = [], primary = null, thread = null, note = null, snooze = null, more = null }) {
+	const slot = (el) => el || h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
+	if (primary) primary.classList.add('ck-primary')
+	return [
+		...[lead].flat(2).filter(Boolean),
+		primary,
+		h('div', { class: 'ck-tray' }, slot(thread), slot(note), slot(snooze), more === false ? null : slot(more))
+	].filter(Boolean)
+}
+
 /** Secondary link to the factory issue, for rows whose main button does something else (Submit review, Merge, View PR). */
 function showFactoryButton(factoryIssueId) {
 	return factoryIssueId
@@ -3928,7 +3969,7 @@ function renderRowOverflowMenu(menuKey, entries) {
 		'aria-label': 'More actions',
 		'aria-haspopup': 'menu',
 		'aria-expanded': isOpen ? 'true' : 'false',
-		title: 'More actions',
+		'data-tip': 'More actions',
 		onclick: (e) => {
 			e.stopPropagation()
 			const wasOpen = cockpitState.openMenuKey === menuKey
@@ -3946,8 +3987,29 @@ function renderRowOverflowMenu(menuKey, entries) {
 	return wrap
 }
 
+/** The T3 thread button of a work item row: opens the best thread, or starts one when not already the primary button. */
+function renderWorkThreadButton(item, { allowOpen = true, allowStart = true } = {}) {
+	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed')
+	const primaryPr = openPrs[0] || item.prs?.[0] || null
+	const bestThread = pickBestCockpitThread(item)
+	const startT3Tip = primaryPr?.headRef
+		? `Start T3 thread on branch ${primaryPr.headRef}`
+		: item.linear?.identifier
+			? `Start T3 thread on ${item.linear.identifier} branch or main`
+			: 'Start T3 thread (existing branch or main)'
+	return renderThreadButton({
+		threadUrl: allowOpen ? bestThread?.link : null,
+		threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
+		threadRunning: !!bestThread?.running,
+		onStartT3: !bestThread && allowStart ? () => quickStartCockpitT3(item) : null,
+		startT3Label: startT3Tip,
+		startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`),
+		startT3BusyKey: `t3:${item.key}`
+	})
+}
+
 function buildCockpitRowActions(item, openIssueBtn) {
-	if (item.snooze) return buildCockpitSnoozedActions(item)
+	if (item.snooze) return buildCockpitSnoozedActions(item, { thread: renderWorkThreadButton(item) })
 	const localThreads = (item.threads || []).filter((t) => t.isLocal)
 	const bestThread = pickBestCockpitThread(item)
 	let primary = null
@@ -4009,10 +4071,9 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	}
 
 	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed')
-	const primaryPr = openPrs[0] || item.prs?.[0] || null
 	const topStackPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
 
-	const more = [{ label: item.note?.body ? 'Edit note' : 'Add note', onclick: () => startNoteEdit(item) }]
+	const more = []
 	if (item.missingLinear && primaryKind !== 'linear') {
 		more.push({ label: 'Attach Linear issue', onclick: () => openCreateLinkLinearModal(item) })
 	}
@@ -4041,31 +4102,15 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		}
 	}
 
-	const t3Busy = cockpitBusyKeys.has(`t3:${item.key}`)
-	const startT3Tip = primaryPr?.headRef
-		? `Start T3 thread on branch ${primaryPr.headRef}`
-		: item.linear?.identifier
-			? `Start T3 thread on ${item.linear.identifier} branch or main`
-			: 'Start T3 thread (existing branch or main)'
-
-	const quickLinks = renderThreadButton({
-		threadUrl: primaryKind !== 'open-thread' ? bestThread?.link : null,
-		threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
-		threadRunning: !!bestThread?.running,
-		onStartT3: !bestThread && primaryKind !== 'launch' ? () => quickStartCockpitT3(item) : null,
-		startT3Label: startT3Tip,
-		startT3Busy: t3Busy,
-		startT3BusyKey: `t3:${item.key}`
-	})
-
 	const primaryOpensFactory = primary?.getAttribute?.('href')?.startsWith('#/issue/')
-	return [
-		quickLinks,
-		primaryOpensFactory ? null : showFactoryButton(item.factoryIssueId),
+	return cockpitActions({
+		lead: primaryOpensFactory ? null : showFactoryButton(item.factoryIssueId),
 		primary,
-		buildCockpitSnoozeButton(item),
-		renderRowOverflowMenu(`work:${item.key}`, more)
-	].filter(Boolean)
+		thread: renderWorkThreadButton(item, { allowOpen: primaryKind !== 'open-thread', allowStart: primaryKind !== 'launch' }),
+		note: buildCockpitNoteButton(item),
+		snooze: buildCockpitSnoozeButton(item),
+		more: renderRowOverflowMenu(`work:${item.key}`, more)
+	})
 }
 
 async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }) {
@@ -4181,12 +4226,12 @@ function openCockpitSnoozeDialog(target) {
 	})
 }
 
-function buildCockpitSnoozeButton(item) {
+function buildCockpitSnoozeButton(item, { label = 'Snooze' } = {}) {
 	return h('button', {
 		type: 'button',
-		class: 'btn quiet sm icon-only',
-		'aria-label': 'Snooze',
-		title: 'Snooze (h)',
+		class: `btn quiet sm icon-only ck-snooze-btn${item.snooze ? ' has-snooze' : ''}`,
+		'aria-label': label,
+		'data-tip': `${label} (h)`,
 		onclick: (e) => { e.stopPropagation(); openCockpitSnoozeDialog(item) }
 	}, icon('clock', 'sm'))
 }
@@ -4202,7 +4247,7 @@ let noteRev = 0
  * service files under the work the issue belongs to. */
 const noteIdOf = (target) => (target.issue ? `issue:${target.issue}` : `work:${target.key}`)
 
-function patchNoteSlot(id) {
+function patchNoteSlot(id, nextNote = undefined) {
 	if (!id) return false
 	const sel = `[data-note-id="${CSS.escape(id)}"]`
 	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
@@ -4210,6 +4255,7 @@ function patchNoteSlot(id) {
 	for (const root of roots) {
 		for (const slot of root.querySelectorAll(sel)) {
 			if (!slot._noteTarget) continue
+			if (nextNote !== undefined) slot._noteTarget.note = nextNote
 			const inner = renderOwnNoteInner(slot._noteTarget, slot._noteOpts)
 			if (inner) fill(slot, inner)
 			else slot.replaceChildren()
@@ -4219,19 +4265,22 @@ function patchNoteSlot(id) {
 		}
 		const btnSel = `[data-note-btn-id="${CSS.escape(id)}"]`
 		for (const btn of root.querySelectorAll(btnSel)) {
+			if (nextNote !== undefined && btn._noteTarget) btn._noteTarget.note = nextNote
 			const hasBody = !!btn._noteTarget?.note?.body
 			const lbl = hasBody ? 'Edit note' : 'Add note'
 			btn.setAttribute('aria-label', lbl)
-			btn.dataset.tip = `${lbl} (m)`
+			btn.removeAttribute('title')
+			btn.dataset.tip = btn.dataset.noteShortcut === '0' ? lbl : `${lbl} (m)`
+			btn.classList.toggle('has-note', hasBody)
 		}
 	}
 	return patched
 }
 
-function redrawNoteHost(id) {
+function redrawNoteHost(id, nextNote = undefined) {
 	const r = route()
 	if (r.page === 'cockpit') {
-		if (id && patchNoteSlot(id)) return
+		if (id && patchNoteSlot(id, nextNote)) return
 		drawCockpit()
 	} else if (r.page === 'issue' && currentIssueData) {
 		noteRev++
@@ -4283,7 +4332,7 @@ async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
 	cockpitState.etag = ''
 	cockpitState.contentKey = ''
 	if (noteEdit === edit) noteEdit = null
-	redrawNoteHost(edit.id)
+	redrawNoteHost(edit.id, saved)
 	try {
 		const where = target.issue ? { issue: target.issue } : { aliases: target.aliases?.length ? target.aliases : [target.key] }
 		await api('POST', '/api/cockpit/note', { ...where, body: text })
@@ -4302,10 +4351,10 @@ async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
 		edit.error = e.message
 		if (!noteEdit) {
 			noteEdit = edit
-			redrawNoteHost(edit.id)
+			redrawNoteHost(edit.id, prevNote)
 			focusNoteField(edit.id)
 		} else {
-			redrawNoteHost(edit.id)
+			redrawNoteHost(edit.id, prevNote)
 			toast(`Note not saved: ${e.message}`)
 		}
 	}
@@ -4386,34 +4435,34 @@ function renderOwnNote(target, opts) {
 function buildCockpitNoteButton(target, opts) {
 	const id = noteIdOf(target)
 	const label = target.note?.body ? 'Edit note' : 'Add note'
+	const shortcut = opts?.shortcut !== false
 	const btn = h('button', {
 		type: 'button',
-		class: 'btn quiet sm icon-only',
+		class: `btn quiet sm icon-only ck-note-btn${target.note?.body ? ' has-note' : ''}`,
 		'data-note-btn-id': id,
+		'data-note-shortcut': shortcut ? '1' : '0',
 		'aria-label': label,
-		title: `${label} (m)`,
+		'data-tip': shortcut ? `${label} (m)` : label,
 		onclick: (e) => { e.stopPropagation(); startNoteEdit(target, opts) }
 	}, icon('note', 'sm'))
 	btn._noteTarget = target
 	return btn
 }
 
-function buildCockpitSnoozedActions(item) {
-	return [
-		h('button', {
+function buildCockpitSnoozedActions(item, { thread = null, more = null } = {}) {
+	return cockpitActions({
+		lead: showFactoryButton(item.factoryIssueId),
+		primary: h('button', {
 			type: 'button',
 			class: 'btn primary sm',
 			'data-primary-act': '1',
 			onclick: () => unsnoozeCockpitItem({ groupId: item.snooze.groupId, aliases: item.aliases })
 		}, 'Unsnooze'),
-		h('button', {
-			type: 'button',
-			class: 'btn sm',
-			onclick: () => openCockpitSnoozeDialog(item)
-		}, 'Change time'),
-		showFactoryButton(item.factoryIssueId),
-		buildCockpitNoteButton(item)
-	].filter(Boolean)
+		thread,
+		note: buildCockpitNoteButton(item),
+		snooze: buildCockpitSnoozeButton(item, { label: 'Change snooze time' }),
+		more
+	})
 }
 
 function findCockpitTargetByKey(workKey, reviewKey) {
@@ -5005,6 +5054,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 					renderPrMentions(p)
 				),
 				h('div', { class: 'ck-stack-acts' },
+					layerPrimary,
+					stackBtn,
 					renderThreadButton({
 						threadUrl: p.threadLink,
 						threadLabel: p.threadIsLocal ? `#${p.number} · local` : `#${p.number}`,
@@ -5019,9 +5070,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 						startT3Label: p.headRef ? `Start T3 thread on ${p.headRef}` : `Start T3 thread for #${p.number}`,
 						startT3Busy: cockpitBusyKeys.has(busyKey),
 						startT3BusyKey: busyKey
-					}),
-					layerPrimary,
-					stackBtn
+					}) || h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
 				)
 			)
 		})
@@ -5264,7 +5313,7 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment')
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
-			? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
 			: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
@@ -5359,7 +5408,6 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 
 function renderCompactWorkItemRow(item) {
 	const isDraft = (item.prs || []).some((p) => p.state === 'draft')
-	const bestThread = pickBestCockpitThread(item)
 	const launchBtn = buildCockpitLaunchAction(item)
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const fallback = !launchBtn
@@ -5382,23 +5430,36 @@ function renderCompactWorkItemRow(item) {
 			),
 			renderOwnNote(item)
 		),
-		h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
-			renderThreadButton({
-				threadUrl: bestThread?.link,
-				threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
-				threadRunning: !!bestThread?.running,
-				onStartT3: !bestThread && !launchBtn ? () => quickStartCockpitT3(item) : null,
-				startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`),
-				startT3BusyKey: `t3:${item.key}`
-			}),
-			showFactoryButton(item.factoryIssueId),
-			launchBtn || fallback,
-			buildCockpitNoteButton(item),
-			buildCockpitSnoozeButton(item)
-		)
+		h('div', { class: 'ck-act' }, ...cockpitActions({
+			lead: showFactoryButton(item.factoryIssueId),
+			primary: launchBtn || fallback,
+			thread: renderWorkThreadButton(item, { allowStart: !launchBtn }),
+			note: buildCockpitNoteButton(item),
+			snooze: buildCockpitSnoozeButton(item),
+			more: false
+		}))
 	)
 	row._ckItem = item
 	return row
+}
+
+/** The T3 thread button of a review row: opens the thread on a PR of the stack, or starts one on the PR branch. */
+function renderReviewThreadButton(rev) {
+	const revThreadPr = (rev.prs || []).find((p) => p.threadLink)
+	return renderThreadButton({
+		threadUrl: revThreadPr?.threadLink,
+		threadRunning: !!revThreadPr?.threadRunning,
+		onStartT3: !revThreadPr ? () => quickStartCockpitT3(rev, {
+			repo: rev.repo,
+			prUrl: rev.prs?.[0]?.url,
+			targetBranch: rev.prs?.[0]?.headRef || undefined,
+			linearIdentifier: rev.linearId || undefined,
+			title: rev.title
+		}) : null,
+		startT3Label: rev.prs?.[0]?.headRef ? `Start T3 thread on ${rev.prs[0].headRef}` : 'Start T3 thread on PR branch',
+		startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
+		startT3BusyKey: `t3:${rev.key}`
+	})
 }
 
 function renderDirectReviewRow(rev) {
@@ -5408,7 +5469,6 @@ function renderDirectReviewRow(rev) {
 	const stackKey = `rev:${rev.key}`
 	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
 	const menuOpen = cockpitState.openMenuKey === menuKey
-	const revThreadPr = (rev.prs || []).find((p) => p.threadLink)
 	const more = []
 	if (!rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
@@ -5420,9 +5480,10 @@ function renderDirectReviewRow(rev) {
 	}
 
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
+	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const primary = rev.factoryIssueId
-		? rev.factoryReviewState === 'pending'
-			? [showFactoryButton(rev.factoryIssueId), h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')]
+		? pendingReview
+			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
 		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 
@@ -5437,7 +5498,8 @@ function renderDirectReviewRow(rev) {
 				renderPrDiff(rev),
 				rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null,
 				renderWokeChip(rev.wokeFromSnooze)
-			)
+			),
+			renderOwnNote(rev)
 		),
 		h('div', { class: 'ck-next' },
 			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : 'ok'}` },
@@ -5446,25 +5508,14 @@ function renderDirectReviewRow(rev) {
 			),
 			h('div', { class: 'ck-next-sub' }, 'Requested directly · ', when(rev.oldestCreatedAt))
 		),
-		h('div', { class: 'ck-act' },
-			renderThreadButton({
-				threadUrl: revThreadPr?.threadLink,
-				threadRunning: !!revThreadPr?.threadRunning,
-				onStartT3: !revThreadPr ? () => quickStartCockpitT3(rev, {
-					repo: rev.repo,
-					prUrl: rev.prs?.[0]?.url,
-					targetBranch: rev.prs?.[0]?.headRef || undefined,
-					linearIdentifier: rev.linearId || undefined,
-					title: rev.title
-				}) : null,
-				startT3Label: rev.prs?.[0]?.headRef ? `Start T3 thread on ${rev.prs[0].headRef}` : 'Start T3 thread on PR branch',
-				startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
-				startT3BusyKey: `t3:${rev.key}`
-			}),
+		h('div', { class: 'ck-act' }, ...cockpitActions({
+			lead: pendingReview ? showFactoryButton(rev.factoryIssueId) : null,
 			primary,
-			buildCockpitSnoozeButton(rev),
-			renderRowOverflowMenu(menuKey, more)
-		),
+			thread: renderReviewThreadButton(rev),
+			note: buildCockpitNoteButton(rev),
+			snooze: buildCockpitSnoozeButton(rev),
+			more: renderRowOverflowMenu(menuKey, more)
+		})),
 		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
 	)
 	row._ckItem = rev
@@ -5495,6 +5546,7 @@ function renderCockpitFooter(data) {
 			h('span', { class: 'ck-kbd-hint' },
 				h('span', {}, h('kbd', {}, 'j'), ' ', h('kbd', {}, 'k'), ' move'),
 				h('span', {}, h('kbd', {}, '↵'), ' act'),
+				h('span', {}, h('kbd', {}, 'm'), ' note'),
 				h('span', {}, h('kbd', {}, 'h'), ' snooze'),
 				h('span', {}, h('kbd', {}, '/'), ' filter')
 			),
@@ -5752,21 +5804,29 @@ function renderTopTeamPickRow(rev) {
 	const busyKey = `review:${rev.key}`
 	const revBusy = cockpitBusyKeys.has(busyKey)
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
-	return h('div', { class: 'ck-compact' },
+	const row = h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { style: 'min-width:0;flex:1' },
-			h('div', { class: 'ck-title', title: rev.title }, rev.title),
+			h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, rev.title),
 			h('div', { class: 'ck-meta' },
 				chip(rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? 'Cross-team' : 'Other', rev.origin === 'own-team' ? 'accent' : ''),
 				linearChip(rev.linearId, rev.linearUrl),
 				renderPrStack(rev.prs),
 				h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`)),
 				rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null
-			)
+			),
+			renderOwnNote(rev)
 		),
-		h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
-			h('button', { type: 'button', class: 'btn sm', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : idleLabel)
-		)
+		h('div', { class: 'ck-act' }, ...cockpitActions({
+			primary: h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : idleLabel),
+			thread: renderReviewThreadButton(rev),
+			note: buildCockpitNoteButton(rev),
+			snooze: buildCockpitSnoozeButton(rev),
+			more: false
+		}))
 	)
+	row._ckItem = rev
+	row._ckReviewMode = true
+	return row
 }
 
 function patchCockpitNowResults(data, { live = false } = {}) {
@@ -5911,6 +5971,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				title: 'Running', dotColor: 'var(--accent)', countVal: runningSpecs.length,
 				hint: 'Agents, Factory reviews and CI still working',
 				specs: runningSpecs,
+				defaultCollapsed: true,
 				hasActiveFilters, live
 			}))
 		}
@@ -5919,6 +5980,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				title: 'Waiting on others', dotColor: 'var(--fg-subtle)', countVal: waitingSpecs.length,
 				hint: 'Waiting on required reviews or Linear blockers',
 				specs: waitingSpecs,
+				defaultCollapsed: true,
 				empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.',
 				hasActiveFilters, live
 			}))
@@ -6043,7 +6105,6 @@ function renderReviewQueueRow(rev) {
 	const stackKey = `revq:${rev.key}`
 	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
 	const menuOpen = cockpitState.openMenuKey === menuKey
-	const revThreadPr = (rev.prs || []).find((p) => p.threadLink)
 	const more = []
 	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
@@ -6054,21 +6115,22 @@ function renderReviewQueueRow(rev) {
 		}
 	}
 
-	const quickLinks = renderThreadButton({
-		threadUrl: revThreadPr?.threadLink,
-		threadRunning: !!revThreadPr?.threadRunning,
-		onStartT3: !revThreadPr ? () => quickStartCockpitT3(rev, {
-			repo: rev.repo,
-			prUrl: rev.prs?.[0]?.url,
-			targetBranch: rev.prs?.[0]?.headRef || undefined,
-			linearIdentifier: rev.linearId || undefined,
-			title: rev.title
-		}) : null,
-		startT3Label: rev.prs?.[0]?.headRef ? `Start T3 thread on ${rev.prs[0].headRef}` : 'Start T3 thread on PR branch',
-		startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
-		startT3BusyKey: `t3:${rev.key}`
-	})
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
+	const menu = renderRowOverflowMenu(menuKey, more)
+	const actions = rev.snooze
+		? buildCockpitSnoozedActions(rev, { thread: renderReviewThreadButton(rev), more: menu })
+		: cockpitActions({
+			lead: rev.factoryReviewState === 'pending' ? showFactoryButton(rev.factoryIssueId) : null,
+			primary: !rev.factoryIssueId
+				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
+				: rev.factoryReviewState === 'pending'
+					? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+			thread: renderReviewThreadButton(rev),
+			note: buildCockpitNoteButton(rev),
+			snooze: buildCockpitSnoozeButton(rev),
+			more: menu
+		})
 
 	const row = h('div', { class: `ck-row ${rowTone}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { class: 'ck-main' },
@@ -6084,7 +6146,8 @@ function renderReviewQueueRow(rev) {
 				rev.snooze ? chip(`Snoozed · ${rev.snooze.presetLabel}`, 'accent') : null,
 				rev.skipped ? chip('Skipped') : null,
 				renderWokeChip(rev.wokeFromSnooze)
-			)
+			),
+			renderOwnNote(rev)
 		),
 		h('div', { class: 'ck-next' },
 			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : rev.checksState === 'passing' ? 'ok' : ''}` },
@@ -6096,26 +6159,7 @@ function renderReviewQueueRow(rev) {
 				when(rev.oldestCreatedAt)
 			)
 		),
-		h('div', { class: 'ck-act' },
-			quickLinks,
-			rev.snooze
-				? [
-					h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => unsnoozeCockpitItem({ groupId: rev.snooze.groupId, aliases: rev.aliases }) }, 'Unsnooze'),
-					h('button', { type: 'button', class: 'btn sm', onclick: () => openCockpitSnoozeDialog(rev) }, 'Change time')
-				]
-				: rev.factoryIssueId
-					? [
-						rev.factoryReviewState === 'pending'
-							? [showFactoryButton(rev.factoryIssueId), h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')]
-							: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
-						renderRowOverflowMenu(menuKey, more)
-					]
-					: [
-						h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel),
-						buildCockpitSnoozeButton(rev),
-						renderRowOverflowMenu(menuKey, more)
-					]
-		),
+		h('div', { class: 'ck-act' }, ...actions),
 		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
 	)
 	row._ckItem = rev
@@ -6328,7 +6372,7 @@ function patchCockpitReviews(data, { live = false } = {}) {
 					runningFactory.length ? chip(`${runningFactory.length} running`, 'accent') : null
 				),
 				h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
+					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(r.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
 					runningFactory.length ? h('a', { class: 'btn sm', href: '#/board' }, 'View running') : null
 				)
 			))
@@ -6557,7 +6601,7 @@ function renderStandupView() {
 									startT3Busy: cockpitBusyKeys.has(`t3:standup:${item.key}`),
 									startT3BusyKey: `t3:standup:${item.key}`
 								}),
-								buildCockpitNoteButton(item)
+								buildCockpitNoteButton(item, { shortcut: false })
 							)
 						),
 						h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Did: '), item.did),
@@ -6590,10 +6634,10 @@ function renderStandupView() {
 					),
 					renderOwnNote(row)
 				),
-				buildCockpitNoteButton(row),
 				row.linkUrl
 					? h('a', { class: 'chip mono', href: row.linkUrl, target: '_blank', rel: 'noopener noreferrer' }, row.linkLabel)
-					: chip(row.linkLabel)
+					: chip(row.linkLabel),
+				buildCockpitNoteButton(row, { shortcut: false })
 			))
 		)
 	) : null
@@ -7864,8 +7908,9 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 	const current = () => el.open && reviewSheet.seq === seq
 	const states = entries.map((entry) => ({
 		entry,
-		loading: false,
+		loading: true,
 		loaded: false,
+		revalidating: false,
 		error: '',
 		detail: null,
 		verdict: entry.r.recommend,
@@ -7902,26 +7947,55 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		))
 	)
 	const where = (c) => `${c.path}${c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}-` : ''}${c.line}` : ''}`
-
-	async function loadState(idx) {
-		const st = states[idx]
-		if (!st || st.loading || st.loaded || st.submitted) return
-		st.loading = true
-		st.error = ''
-		draw()
-		try {
-			const detail = await api('GET', `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`)
-			if (!current()) return
-			st.detail = detail
-			st.body = detail.body ?? ''
-			st.originalBody = detail.body ?? ''
-			st.loaded = true
+	const applyDetail = (st, detail) => {
+		const wasLoaded = st.loaded
+		const untouched = !wasLoaded || st.body === st.originalBody
+		st.detail = detail
+		st.originalBody = detail.body ?? ''
+		if (untouched) st.body = st.originalBody
+		st.loaded = true
+		if (!wasLoaded) {
 			// Open files automatically when the diff is compact so changes are immediately visible.
 			st.filesOpen = new Set()
 			if (detail.files?.length && detail.files.length <= 5) {
 				for (const f of detail.files) {
 					if (f.patch && f.patch.split('\n').length <= 160) st.filesOpen.add(f.path)
 				}
+			}
+		}
+	}
+
+	async function loadState(idx, { forceFresh = false, initial = false } = {}) {
+		const st = states[idx]
+		if (!st || st.submitted) return
+		if (!initial && (st.loading || st.loaded)) return
+		st.loading = true
+		st.revalidating = false
+		st.error = ''
+		if (!initial) draw()
+		const baseUrl = `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`
+		try {
+			const detail = await api('GET', forceFresh ? `${baseUrl}&fresh=1` : baseUrl)
+			if (!current()) return
+			applyDetail(st, detail)
+			st.loading = false
+			if (detail.stale) {
+				st.revalidating = true
+				draw()
+				try {
+					const fresh = await api('GET', `${baseUrl}&revalidate=1`)
+					if (!current() || st.submitted) return
+					applyDetail(st, fresh)
+				} catch (e) {
+					if (!current() || st.submitted) return
+					st.loaded = false
+					st.detail = null
+					st.error = e.message
+				} finally {
+					st.revalidating = false
+					if (current()) draw()
+				}
+				return
 			}
 		} catch (e) {
 			if (!current()) return
@@ -7985,7 +8059,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		if (active && !active.submitted && active.removed.size > 0) {
 			active.loaded = false
 			active.removed.clear()
-			loadState(activeIdx)
+			loadState(activeIdx, { forceFresh: true })
 		}
 		draw()
 	}
@@ -8044,7 +8118,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		} else if (st.error) {
 			bodyNodes = [
 				h('div', { class: 'error', role: 'alert' }, st.error),
-				h('div', {}, h('button', { type: 'button', class: 'btn sm', onclick: () => { st.error = ''; loadState(activeIdx) } }, icon('refresh', 'sm'), 'Try again'))
+				h('div', {}, h('button', { type: 'button', class: 'btn sm', onclick: () => { st.error = ''; loadState(activeIdx, { forceFresh: true }) } }, icon('refresh', 'sm'), 'Try again'))
 			]
 		} else if (st.detail) {
 			const d = st.detail
@@ -8186,12 +8260,21 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 						const statusMeta = FILE_STATUS_CHIP[f.status]
 						const fileComments = commentsByFile.get(f.path) || 0
 						const label = f.previousPath ? `${f.previousPath} -> ${f.path}` : f.path
+						const renderFileBody = () => f.patch
+							? renderDiff(f.patch, 'rv-file-diff')
+							: h('p', { class: 'rv-file-empty muted' }, 'Binary file or diff too large to display here.')
+						let rendered = isOpen
 						const det = h('details', {
 							class: 'rv-file',
 							open: isOpen,
 							ontoggle: (e) => {
-								if (e.target.open) st.filesOpen.add(f.path)
-								else st.filesOpen.delete(f.path)
+								if (e.target.open) {
+									st.filesOpen.add(f.path)
+									if (!rendered) {
+										rendered = true
+										det.append(renderFileBody())
+									}
+								} else st.filesOpen.delete(f.path)
 								if (toggleAllBtn) toggleAllBtn.textContent = files.every((x) => st.filesOpen.has(x.path)) ? 'Collapse all' : 'Expand all'
 							}
 						},
@@ -8202,9 +8285,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 								fileComments ? chip(count(fileComments, 'comment'), 'accent') : null,
 								h('span', { class: 'diffstat' }, h('span', { class: 'add' }, `+${f.additions}`), h('span', { class: 'del' }, `−${f.deletions}`))
 							),
-							f.patch
-								? renderDiff(f.patch, 'rv-file-diff')
-								: h('p', { class: 'rv-file-empty muted' }, 'Binary file or diff too large to display here.')
+							isOpen ? renderFileBody() : null
 						)
 						return det
 					}))
@@ -8223,6 +8304,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 
 		// Footer: verdict selector for active PR + Submit button.
 		const noteParts = [`Round ${st.entry.r.round} recommends ${RECOMMEND_NAMES[st.entry.r.recommend]}`]
+		if (st.revalidating) noteParts.push('Refreshing from GitHub...')
 		if (st.removed.size > 0) noteParts.push(`${count(st.removed.size, 'comment')} will be removed`)
 		const verdictSeg = !st.submitted
 			? h('div', { class: 'seg rv-verdict', role: 'radiogroup', 'aria-label': `Verdict for ${st.entry.name}` },
@@ -8237,7 +8319,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			)
 			: null
 		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
-		const anyNotLoaded = remaining.some((s) => s.loading || !!s.error || !s.loaded)
+		const anyNotLoaded = remaining.some((s) => s.loading || s.revalidating || !!s.error || !s.loaded)
 		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
 		const submitLabel = submitting
 			? 'Submitting...'
@@ -8263,15 +8345,29 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		)
 
 		const prevScroll = resetScroll ? 0 : el.querySelector('.sheet-body')?.scrollTop || 0
+		const activeEl = typeof document.activeElement !== 'undefined' ? document.activeElement : null
+		const restoreTextarea =
+			!resetScroll && activeEl && activeEl.classList?.contains?.('rv-body-input')
+				? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
+				: null
 		fill(el, head, h('div', { class: 'sheet-body' }, ...bodyNodes), foot)
 		const nextBody = el.querySelector('.sheet-body')
 		if (nextBody && prevScroll) nextBody.scrollTop = prevScroll
+		if (restoreTextarea) {
+			const nextInput = el.querySelector('.rv-body-input')
+			if (nextInput) {
+				nextInput.focus()
+				if (typeof nextInput.setSelectionRange === 'function' && typeof restoreTextarea.start === 'number') {
+					nextInput.setSelectionRange(restoreTextarea.start, restoreTextarea.end)
+				}
+			}
+		}
 	}
 
 	draw()
 	showSheet(el)
-	// Submit waits on every remaining PR's read, so a stack reads them all now rather than as each tab opens.
-	for (let idx = 0; idx < states.length; idx++) loadState(idx)
+	// Submit waits on every remaining PR's read, so a stack reads them all in parallel without redundant initial redraws.
+	for (let idx = 0; idx < states.length; idx++) loadState(idx, { initial: true })
 }
 
 /** A review issue's view in place of the stage rail: each round, the PR's files, the thread, Submit (which opens the
@@ -8296,8 +8392,7 @@ function reviewView(data, status) {
 	const reload = async () => {
 		markIssueDirty(i.id)
 		// The header's Needs you count comes from the board, which the issue's own refresh leaves alone.
-		await refreshBoard()
-		await drawIssue(i.id, route().tab, { force: true })
+		await Promise.all([refreshBoard(), drawIssue(i.id, route().tab, { force: true })])
 	}
 	const btn = control(h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub'))
 	const check = async () => {
@@ -8325,7 +8420,12 @@ function reviewView(data, status) {
 			res = { ok: false, error: e.message }
 		}
 		setBusy(false)
-		// Part of a stack can have gone in before GitHub refused one, so the card reloads either way.
+		// On success, let the drawer close immediately while the board and issue view refresh in parallel.
+		if (res.ok) {
+			reload().catch(() => {})
+			return res
+		}
+		// Part of a stack can have gone in before GitHub refused one, so reload before updating the open drawer.
 		await reload()
 		return res
 	}
@@ -8338,6 +8438,7 @@ function reviewView(data, status) {
 		type: 'button',
 		class: 'btn primary sm',
 		'aria-label': `Submit review of ${entry.name}`,
+		...reviewPrefetchProps(i.id, entry.r.prUrl, false),
 		onclick: () => openSheet([entry], false)
 	}, 'Submit'))
 	const movedChip = (r) => r?.state === 'pending' && r.headSeen ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
@@ -8356,12 +8457,14 @@ function reviewView(data, status) {
 				return r?.state === 'pending' ? { r, name: `#${s.number}`, title: s.title, number: s.number } : null
 			})
 			.filter(Boolean)
+		if (i.state === 'open' && pendingEntries.length) prefetchReviewIssue(i.id, null, false)
 		// A stack's saved PRs can go in while the thread still reviews the rest.
 		const canSubmit = i.state === 'open'
 		const all = canSubmit && pendingEntries.length > 1
 			? control(h('button', {
 				type: 'button',
 				class: 'btn primary sm',
+				...reviewPrefetchProps(i.id, null, false),
 				onclick: () => openSheet(pendingEntries, true)
 			}, `Submit all ${pendingEntries.length}`))
 			: null
@@ -8399,6 +8502,10 @@ function reviewView(data, status) {
 			})),
 			error
 		)
+	}
+
+	if (i.state === 'open' && rounds[0]?.state === 'pending' && !status?.running) {
+		prefetchReviewIssue(i.id, rounds[0].prUrl || i.prUrl || null, false)
 	}
 
 	return h('section', { class: 'card review-view', 'aria-label': 'Review rounds' },
@@ -11226,7 +11333,7 @@ window.addEventListener('keydown', (e) => {
 	}
 	if (e.key === 'm' && route().page === 'cockpit') {
 		const row = document.activeElement?.closest('[data-list-row]')
-		const target = row ? findCockpitTargetByKey(row.getAttribute('data-work-key'), null) : null
+		const target = row ? findCockpitTargetByKey(row.getAttribute('data-work-key'), row.getAttribute('data-review-key')) : null
 		if (target) { e.preventDefault(); startNoteEdit(target); return }
 	}
 	if (e.key === 'j' || e.key === 'k') {

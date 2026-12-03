@@ -739,7 +739,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function rowOwnership(aliases: string[]): { targetKey: string; liveRowKeys: Set<string> } {
-		const items = everyWorkItem(view(null))
+		const data = view(null)
+		const items = [...everyWorkItem(data), ...data.reviewQueue]
 		const liveRowKeys = new Set(items.map((w) => w.key))
 		const wanted = new Set(aliases)
 		const targetKey =
@@ -775,7 +776,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const notes = loadNotes()
 		if (!notes.length) return
 		const known = new Set(notes.map((n) => n.aliasKey))
-		const items = everyWorkItem(view(null))
+		const data = view(null)
+		const items = [...everyWorkItem(data), ...data.reviewQueue]
 		const notesByAlias = notesByAliasOf(notes)
 		const noteAliasesByGroup = aliasesByGroupOf(notes)
 		const liveRowKeys = new Set(items.map((w) => w.key))
