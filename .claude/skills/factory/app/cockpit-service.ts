@@ -33,6 +33,7 @@ import {
 	joinWorkItems,
 	NOTE_MAX,
 	prAliasOf,
+	prUrlKey,
 	resolveSnoozePreset,
 	resolveStandupWindow,
 	type AgentgateHealth,
@@ -1716,7 +1717,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const localOnly = opts.localOnly === true
 		const now = Date.now()
 		const rateLow = cache.github?.rateRemaining !== null && cache.github?.rateRemaining !== undefined && cache.github.rateRemaining < 500
-		const autoCooldown = (deps.options.autoCooldownMs ?? 60_000) * (rateLow ? 2 : 1)
+		const autoCooldown = (deps.options.autoCooldownMs ?? 30_000) * (rateLow ? 2 : 1)
 		const manualCooldown = deps.options.manualCooldownMs ?? 10_000
 		const baseCooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
 		const isLocalT3Only = localOnly && sources.length === 1 && sources[0] === 't3'
@@ -1752,6 +1753,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 		await refreshInflight
 		return { ok: true, refreshing: false, sources: sourcesSummary() }
+	}
+
+	function onReviewSubmitted(prUrl: string, submittedAs: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null) {
+		if (stopped || !prUrl || (submittedAs !== 'APPROVED' && submittedAs !== 'CHANGES_REQUESTED')) return
+		if (!cache.github || !cache.github.reviewHits.length) return
+		const key = prUrlKey(prUrl)
+		const nextHits = cache.github.reviewHits.filter((h) => prUrlKey(h.url) !== key)
+		if (nextHits.length === cache.github.reviewHits.length) return
+		cache.github = { ...cache.github, reviewHits: nextHits }
+		saveCache('github', cache.github.fetchedAt, cache.github)
+		emitCockpit()
 	}
 
 	/** The server's own clock for GitHub and Linear, so they stay fresh with no Cockpit page open. It starts once the
@@ -1811,6 +1823,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		checkMorningDigest,
 		latchSnoozeWakes,
 		activeSnoozedPrNumbers,
+		onReviewSubmitted,
 		pollSources,
 		onThreadSettled,
 		stop

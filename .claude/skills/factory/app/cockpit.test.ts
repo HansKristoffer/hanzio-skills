@@ -468,6 +468,84 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			[204, 'untagged']
 		])
 	})
+
+	test('T3 threads join the cockpit while active or snoozed in T3, and a settled standalone one is gone', () => {
+		const DAY = 24 * 60 * 60 * 1000
+		const thread = (threadId: string, over: Partial<T3CockpitSnapshot['threads'][number]>): T3CockpitSnapshot['threads'][number] => ({
+			environmentId: 'local',
+			environmentLabel: 'Local',
+			isLocal: true,
+			threadId,
+			projectId: 'p1',
+			repo: 'acme/app',
+			title: `Idea ${threadId}`,
+			link: `https://app.t3.codes/threads/local/${threadId}`,
+			status: 'completed',
+			running: false,
+			settled: false,
+			snoozed: false,
+			pinned: false,
+			blockedOnThreadWait: false,
+			pendingBackgroundTasks: 0,
+			pendingRequestCount: 0,
+			branch: null,
+			latestRunRequestedAt: null,
+			lastAssistantExcerpt: null,
+			pullRequests: [],
+			createdAt: NOW - 30 * DAY,
+			updatedAt: NOW - DAY,
+			...over
+		})
+		const draft = makePr({ number: 106, isDraft: true, title: 'Draft idea' })
+		const res = joinWorkItems({
+			scope: { kind: 'workspace', id: WS.id },
+			workspaces: [WS],
+			github: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				login: 'person-0',
+				rateRemaining: 4500,
+				rateResetAt: null,
+				reviewsTruncated: false,
+				openPrs: [draft],
+				mergedPrs: [],
+				mentions: [],
+				reviewsGiven: [],
+				reviewHits: []
+			},
+			linear: null,
+			t3: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				environments: [],
+				threads: [
+					thread('settled-yesterday', { settled: true }),
+					thread('settled-pinned', { settled: true, pinned: true }),
+					thread('active-old', { updatedAt: NOW - 20 * DAY }),
+					thread('snoozed', { settled: true, snoozed: true }),
+					thread('snoozed-on-draft', {
+						snoozed: true,
+						pullRequests: [{ repository: 'acme/app', number: 106, url: draft.url, state: 'open', watching: false }]
+					})
+				]
+			},
+			factoryIssues: [],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: NOW
+		})
+
+		expect(res.buckets.pickup.map((w) => w.threads[0]?.threadId).sort()).toEqual(['active-old', 'snoozed', 'snoozed-on-draft'])
+		expect(res.buckets.pickup.find((w) => w.key === prAliasOf('acme/app', 106))!.threads.map((t) => t.threadId)).toEqual(['snoozed-on-draft'])
+	})
 })
 
 describe('cockpit server routes, cockpit_cache warm restart, SSE isolation, and CLI', () => {

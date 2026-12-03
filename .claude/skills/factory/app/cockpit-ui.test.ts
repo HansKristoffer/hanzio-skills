@@ -222,4 +222,108 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		const withReviewNote = { ...base, reviewQueue: [{ ...revBase, note: { body: 'Check migration', updatedAt: 5000, updatedBy: 'you' } }] }
 		expect(ctx.cockpitContentSignature(withReview)).not.toBe(ctx.cockpitContentSignature(withReviewNote))
 	})
+
+	test('cockpitReactivationPlan refreshes GitHub right away after returning from an outbound GitHub click', () => {
+		const { ctx } = loadCockpitUi()
+		const now = 1_000_000
+
+		expect(ctx.isGithubExternalUrl('https://github.com/Kanpla/kanpla/pull/11038')).toBe(true)
+		expect(ctx.isGithubExternalUrl('https://linear.app/acme/issue/TEAM-1')).toBe(false)
+		expect(ctx.isGithubExternalUrl('#/issue/t1')).toBe(false)
+
+		// Returning 17s after clicking a GitHub link with a fresh cache triggers a silent forced GitHub-only refresh.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 17_000, t3Age: 17_000, outboundGithubAt: now - 17_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: { auto: false, force: true, silent: true, sources: ['github'] }
+		})
+
+		// Returning after 35s with an outbound GitHub click refreshes all sources silently without auto-cooldown throttling.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 35_000, t3Age: 35_000, outboundGithubAt: now - 20_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: { auto: false, force: true, silent: true }
+		})
+
+		// Immediate same-click focus bounce (<1.5s) keeps outboundGithubAt intact for the real return.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 5_000, t3Age: 5_000, outboundGithubAt: now - 400, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: null
+		})
+
+		// Expired outbound click (>10m) clears itself and falls back to normal age rules.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 5_000, t3Age: 5_000, outboundGithubAt: now - 11 * 60_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: null
+		})
+
+		// Normal tab focus without an outbound GitHub click: >=30s full auto, >=20s local T3, <20s noop.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 32_000, t3Age: 10_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: { auto: true }
+		})
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 22_000, t3Age: 22_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: { auto: true, sources: ['t3'], localOnly: true }
+		})
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 10_000, t3Age: 10_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: null
+		})
+	})
+})
+
+describe('page.html Cockpit row actions', () => {
+	type El = { attrs: Record<string, unknown>; text: string; kids: El[] }
+	function rowActions(item: Record<string, unknown>): El[] {
+		const ctx: Record<string, unknown> = {
+			h: (_tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
+				const el = {
+					attrs: { ...attrs },
+					text: children.flat().filter((c) => typeof c === 'string').join(''),
+					kids: children.flat().filter((c) => c && typeof c === 'object'),
+					classList: { add: () => {} },
+					setAttribute: (k: string, v: string) => { el.attrs[k] = v },
+					getAttribute: (k: string) => el.attrs[k]
+				}
+				return el
+			},
+			icon: () => null,
+			cockpitBusyKeys: new Set(),
+			showFactoryButton: () => null,
+			buildCockpitSnoozeButton: () => null,
+			buildCockpitNoteButton: () => null,
+			quickStartCockpitT3: () => {},
+			renderRowOverflowMenu: () => null,
+			shortThreadTitle: (t: { title: string }) => t.title
+		}
+		const code = [
+			html.match(/const isThreadUrl = .*\n/)![0],
+			slice('function cockpitOpenableThreads(item) {', 'function resolveCockpitRepo('),
+			slice("// The row's T3 thread button:", 'function closeCockpitPopovers('),
+			slice("/** A row's actions:", '/** Secondary link to the factory issue'),
+			slice('/** The T3 thread button of a work item row', 'function buildCockpitRowActions(item, openIssueBtn) {'),
+			slice('function buildCockpitRowActions(item, openIssueBtn) {', 'async function unsnoozeCockpitItem('),
+			slice('function buildCockpitLaunchAction(item) {', 'function openCockpitSteerModal(')
+		].join('\n\n')
+		vm.runInNewContext(code, ctx)
+		const top = (ctx.buildCockpitRowActions as (item: unknown, btn: unknown) => El[])({ snooze: null, missingLinear: null, waitingOn: null, linear: null, factoryIssueId: null, note: null, ...item }, null)
+		// The icon tray holds the T3 thread button, so look inside it too.
+		return top.flatMap((el) => [el, ...el.kids])
+	}
+
+	const draftPr = { number: 106, state: 'draft', headRef: 't3/idea', url: 'https://github.com/acme/app/pull/106' }
+	const thread = { threadId: 'th-1', title: 'Idea', isLocal: true, running: false, link: 'https://app.t3.codes/threads/local/th-1' }
+
+	test('a Pick up row whose PR already has a thread opens that thread instead of starting one', () => {
+		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [thread] })
+		const primary = actions.find((a) => a.attrs['data-primary-act'])!
+		expect(primary.text).toBe('Open T3')
+		expect(primary.attrs.href).toBe(thread.link)
+		expect(actions.some((a) => a.text.includes('Start T3') || String(a.attrs['aria-label'] ?? '').startsWith('Start T3'))).toBe(false)
+		expect(actions.some((a) => a.attrs.href === thread.link && !a.attrs['data-primary-act'])).toBe(false)
+	})
+
+	test('a Pick up row with no thread still offers Start T3', () => {
+		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [] })
+		expect(actions.find((a) => a.attrs['data-primary-act'])!.text).toBe('Start T3')
+	})
 })
