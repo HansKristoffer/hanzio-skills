@@ -8,6 +8,7 @@ import { buildBrief, buildOverviewBrief, fenced, stageFile } from './brief.ts'
 import {
 	normalizeCockpitConfig,
 	normalizeWorkspaces,
+	REPO_SLUG_RE,
 	validateCockpitConfigPatch,
 	validateNewWorkspace,
 	validateWorkspacePatch,
@@ -5554,7 +5555,41 @@ export function startServer(options: ServerOptions) {
 		testWebhook,
 		retryWebhook: (id) => webhook.retry(id) && { ok: true, retrying: id },
 		webhookPost: (id) => webhook.delivery(id),
+		cockpit: cockpitOverview
 	})
+
+	/** How long cockpit_overview waits for a sync before it answers with what it has, still refreshing. */
+	const COCKPIT_SYNC_WAIT_MS = 20_000
+
+	/** The Cockpit page's data for an agent. With no page open nothing syncs the sources, so it syncs them when the
+	 * oldest is older than the page's poll interval, as the page does when it opens. */
+	async function cockpitOverview(scope: string | null, sync: boolean | undefined, standup: boolean) {
+		const raw = scope?.trim() || null
+		if (raw?.startsWith('ws:')) {
+			const workspaces = loadWorkspaces()
+			if (!workspaces.some((w) => w.id === raw.slice(3).trim()))
+				fail(404, `no workspace ${raw}: the workspaces are ${workspaces.map((w) => `ws:${w.id} (${w.name})`).join(', ') || 'none yet'}`)
+		} else if (raw && !REPO_SLUG_RE.test(raw)) fail(400, `scope: ${raw} is neither ws:<id> nor owner/name`)
+
+		const { sources, cold } = cockpit.view(raw)
+		const fetched = [sources.github.fetchedAt, sources.t3.fetchedAt, sources.linear.connected ? sources.linear.fetchedAt : null].filter((at): at is number => !!at)
+		const oldest = fetched.length ? Math.min(...fetched) : 0
+		const stale = cold || Date.now() - oldest >= loadCockpitConfig().pollEverySec * 1000
+		let syncError: string | null = null
+		if (sync === true || (sync === undefined && stale)) {
+			const run = cockpit.refresh({ auto: sync !== true }).catch((e: Error) => {
+				syncError = e.message
+			})
+			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
+		}
+		const data = cockpit.view(raw)
+		return {
+			...data,
+			...(syncError && { syncError }),
+			...(data.refreshing && { syncNote: 'A sync is still running: call again in a few seconds for fresher rows.' }),
+			...(standup && { standup: cockpit.standupView(raw, null, null) })
+		}
+	}
 
 	// ---- HTTP ----
 
