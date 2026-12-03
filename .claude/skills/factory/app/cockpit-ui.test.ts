@@ -42,6 +42,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(ctx.cockpitRoute('#/cockpit')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
 		expect(ctx.cockpitRoute('#/reviews')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' })
 		expect(ctx.cockpitRoute('#/standup')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'standup' })
+		expect(ctx.cockpitRoute('#/following')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'following' })
 		expect(ctx.cockpitRoute('#/board')).toEqual({ page: 'board', id: null, tab: 'overview', lens: 'factory' })
 		expect(ctx.cockpitRoute('#/dashboard')).toEqual({ page: 'dashboard', id: null, tab: 'overview', lens: null })
 		expect(ctx.cockpitRoute('#/issue/t1/checks')).toEqual({ page: 'issue', id: 't1', tab: 'checks', lens: null })
@@ -244,7 +245,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		const { ctx } = loadCockpitUi()
 		const now = 1_000_000
 
-		expect(ctx.isGithubExternalUrl('https://github.com/Kanpla/kanpla/pull/11038')).toBe(true)
+		expect(ctx.isGithubExternalUrl('https://github.com/acme/app/pull/11038')).toBe(true)
 		expect(ctx.isGithubExternalUrl('https://linear.app/acme/issue/TEAM-1')).toBe(false)
 		expect(ctx.isGithubExternalUrl('#/issue/t1')).toBe(false)
 
@@ -350,6 +351,48 @@ describe('page.html Cockpit row actions', () => {
 	test('a Pick up row with no thread still offers Start T3', () => {
 		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [] })
 		expect(actions.find((a) => a.attrs['data-primary-act'])!.text).toBe('Start T3')
+	})
+
+	test('the Now filter finds a followed thread by its title, repository, number or Linear identifier', () => {
+		const { ctx } = loadCockpitUi()
+		const linear = { alias: 'linear:TEAM-12', repo: null, number: null, title: 'Retention policy', author: 'ben' }
+		const pr = { alias: 'pr:acme/decisions#62', repo: 'acme/decisions', number: 62, title: 'Data handling', author: 'ana' }
+		expect(ctx.followingMatchesFilter(linear, 'team-12')).toBe(true)
+		expect(ctx.followingMatchesFilter(linear, 'retention')).toBe(true)
+		expect(ctx.followingMatchesFilter(pr, 'acme/decisions')).toBe(true)
+		expect(ctx.followingMatchesFilter(pr, '#62')).toBe(true)
+		expect(ctx.followingMatchesFilter(pr, 'team-12')).toBe(false)
+		expect(ctx.followingMatchesFilter(pr, '')).toBe(true)
+	})
+
+	test('followingRowModel shows one fact, the newest words, and opens where the news is', () => {
+		const { ctx } = loadCockpitUi()
+		const f = {
+			alias: 'pr:acme/decisions#7',
+			repo: 'acme/decisions',
+			number: 7,
+			title: 'Decision record: <script>alert(1)</script>',
+			url: 'https://github.com/acme/decisions/pull/7',
+			state: 'merged',
+			headline: 'ana replied to you',
+			direct: true,
+			unseenCount: 2,
+			lastActivityAt: 1,
+			unseen: [
+				{ id: 'e1', kind: 'merged', who: 'ana', at: 3, excerpt: '', url: 'https://github.com/acme/decisions/pull/7' },
+				{ id: 'c1', kind: 'reply', who: 'ana', at: 2, excerpt: 'Good point, changed it.', url: 'https://github.com/acme/decisions/pull/7#discussion_r1' }
+			]
+		}
+		const m = ctx.followingRowModel(f)
+		expect(m).toMatchObject({ ref: 'acme/decisions#7', stateLabel: 'Merged', headline: 'ana replied to you', excerpt: 'Good point, changed it.', direct: true, count: 2 })
+		// Text, not markup: the renderer puts it in a text node.
+		expect(m.title).toBe('Decision record: <script>alert(1)</script>')
+		expect(m.openUrl).toBe('https://github.com/acme/decisions/pull/7')
+		expect(ctx.followingRowModel({ ...f, state: 'open', unseen: [], unseenCount: 0 })).toMatchObject({ stateLabel: '', excerpt: '', openUrl: f.url, count: 0 })
+		expect(ctx.followingSig(f)).not.toBe(ctx.followingSig({ ...f, unseenCount: 0 }))
+		// A redraw follows the Following list.
+		const base = { counts: {}, sources: {}, buckets: {}, reviewQueue: [], following: [f] }
+		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature({ ...base, following: [] }))
 	})
 
 	test('the icon tray holds only snooze and more: the thread and note moved to the row tags', () => {

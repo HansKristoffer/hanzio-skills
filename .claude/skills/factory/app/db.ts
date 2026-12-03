@@ -381,7 +381,23 @@ export const MIGRATIONS = [
 		updated_at integer not null,
 		updated_by text not null check (updated_by in ('you', 'thread'))
 	);
-	create index cockpit_notes_group on cockpit_notes (group_id);`
+	create index cockpit_notes_group on cockpit_notes (group_id);`,
+	// The Cockpit's Following: threads the person takes part in but does not own. What is new on one is worked out
+	// from the thread itself against `seen_at` and his own last activity, never from GitHub's read state.
+	// `muted_at` is an unfollow kept as a tombstone, so finding the thread again does not bring it back.
+	`create table cockpit_follows (
+		alias_key text primary key,
+		source text not null check (source in ('github', 'linear')),
+		node_id text,
+		url text not null,
+		via text not null check (via in ('commented', 'reviewed', 'mentioned', 'subscribed', 'manual')),
+		followed_at integer not null,
+		seen_at integer not null default 0,
+		seen_head_oid text,
+		pushed_event_at integer not null default 0,
+		muted_at integer,
+		closed_seen_at integer
+	);`
 ]
 
 export const MAX_EVENT = 2000

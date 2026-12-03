@@ -21,10 +21,20 @@ export type CockpitDigestConfig = {
 	maxItemsPerPass: number
 }
 
+/** Which news on a followed thread is posted to the updates webhook as a `follow` event: nothing, only what is
+ * addressed to him (a tag, a reply, merged or closed on a thread he did not approve), or every unseen event. */
+export const FOLLOW_PUSH_MODES = ['off', 'direct', 'all'] as const
+export type FollowPushMode = (typeof FOLLOW_PUSH_MODES)[number]
+
+export type CockpitFollowingConfig = {
+	push: FollowPushMode
+}
+
 export type CockpitConfig = {
 	includeLinkedMachines: boolean
 	maxThreadReadsPerPass: number
 	digest: CockpitDigestConfig
+	following: CockpitFollowingConfig
 }
 
 export type ScopeSpec = { kind: 'all' } | { kind: 'workspace'; id: string } | { kind: 'repo'; repo: string }
@@ -44,6 +54,11 @@ export const DEFAULT_COCKPIT_CONFIG: CockpitConfig = {
 		model: 'claude-haiku-5-5',
 		morningAuto: true,
 		maxItemsPerPass: 12
+	},
+	following: {
+		// Off until the person turns it on: the updates webhook may already take every event (`*`), and its receiver
+		// should be checked with one real post before news on followed threads reaches it.
+		push: 'off'
 	}
 }
 
@@ -113,8 +128,9 @@ const WORKSPACE_KEYS = new Set([
 	'standupTimezone'
 ])
 
-const CONFIG_KEYS = new Set(['includeLinkedMachines', 'maxThreadReadsPerPass', 'digest'])
+const CONFIG_KEYS = new Set(['includeLinkedMachines', 'maxThreadReadsPerPass', 'digest', 'following'])
 const DIGEST_KEYS = new Set(['enabled', 'model', 'morningAuto', 'maxItemsPerPass'])
+const FOLLOWING_KEYS = new Set(['push'])
 
 export class WorkspaceValidationError extends Error {
 	constructor(message: string) {
@@ -296,7 +312,21 @@ export function validateCockpitConfigPatch(raw: unknown, current: CockpitConfig)
 			d.maxItemsPerPass === undefined ? current.digest.maxItemsPerPass : validateInt(d.maxItemsPerPass, 'digest.maxItemsPerPass', 1, 30)
 		digest = { enabled, model, morningAuto, maxItemsPerPass }
 	}
-	return { includeLinkedMachines, maxThreadReadsPerPass, digest }
+
+	let following = current.following
+	if (obj.following !== undefined) {
+		const f = assertObject(obj.following, 'following')
+		rejectUnknownKeys(f, FOLLOWING_KEYS, 'following')
+		let push = current.following.push
+		if (f.push !== undefined) {
+			if (typeof f.push !== 'string' || !(FOLLOW_PUSH_MODES as readonly string[]).includes(f.push)) {
+				throw new WorkspaceValidationError(`following.push must be one of ${FOLLOW_PUSH_MODES.join(', ')}`)
+			}
+			push = f.push as FollowPushMode
+		}
+		following = { push }
+	}
+	return { includeLinkedMachines, maxThreadReadsPerPass, digest, following }
 }
 
 /** Defensive normalization when reading stored JSON from SQLite settings. */
@@ -344,6 +374,7 @@ export function normalizeCockpitConfig(raw: unknown): CockpitConfig {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return structuredClone(DEFAULT_COCKPIT_CONFIG)
 	const e = raw as Record<string, unknown>
 	const d = e.digest && typeof e.digest === 'object' && !Array.isArray(e.digest) ? (e.digest as Record<string, unknown>) : {}
+	const f = e.following && typeof e.following === 'object' && !Array.isArray(e.following) ? (e.following as Record<string, unknown>) : {}
 	const clamp = (v: unknown, def: number, min: number, max: number) =>
 		typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : def
 	return {
@@ -355,6 +386,9 @@ export function normalizeCockpitConfig(raw: unknown): CockpitConfig {
 				typeof d.model === 'string' && DIGEST_MODEL_RE.test(d.model.trim()) ? d.model.trim() : DEFAULT_COCKPIT_CONFIG.digest.model,
 			morningAuto: typeof d.morningAuto === 'boolean' ? d.morningAuto : DEFAULT_COCKPIT_CONFIG.digest.morningAuto,
 			maxItemsPerPass: clamp(d.maxItemsPerPass, DEFAULT_COCKPIT_CONFIG.digest.maxItemsPerPass, 1, 30)
+		},
+		following: {
+			push: typeof f.push === 'string' && (FOLLOW_PUSH_MODES as readonly string[]).includes(f.push) ? (f.push as FollowPushMode) : DEFAULT_COCKPIT_CONFIG.following.push
 		}
 	}
 }

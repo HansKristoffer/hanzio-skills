@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { buildStandup, joinWorkItems, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from './cockpit.ts'
-import type { CockpitLinearIssue, CockpitPr, GitHubCockpitSnapshot, LinearCockpitSnapshot } from './cockpit-sources.ts'
+import type { CockpitFollowedThread, CockpitLinearIssue, CockpitPr, FollowEvent, GitHubCockpitSnapshot, LinearCockpitSnapshot } from './cockpit-sources.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
@@ -318,6 +318,85 @@ describe('cockpit standup: windowing, ranking, caps, snooze visibility, and quie
 		expect(st.fullItems).toHaveLength(0)
 		expect(st.headline).toContain('0 new')
 		expect(st.other.some((o) => o.kind === 'next-issue' && o.linkLabel === 'TEAM-50')).toBe(true)
+	})
+
+	test('followed threads that moved in the window are Other lines with their link, the ones addressed to him first', () => {
+		const HOUR = 3600_000
+		const event = (id: string, kind: FollowEvent['kind'], who: string, at: number): FollowEvent => ({ id, kind, who, at, excerpt: '', url: `https://github.com/acme/decisions/pull/1#${id}` })
+		const thread = (number: number, events: FollowEvent[]): CockpitFollowedThread => ({
+			alias: `pr:acme/decisions#${number}`,
+			kind: 'pr',
+			nodeId: `PR_${number}`,
+			repo: 'acme/decisions',
+			number,
+			title: `Decision record ${number}`,
+			url: `https://github.com/acme/decisions/pull/${number}`,
+			author: 'author-1',
+			state: 'open',
+			head: null,
+			viewerSubscription: 'SUBSCRIBED',
+			myLastActivityAt: TUE - 4 * 24 * HOUR,
+			myLatestReviewState: null,
+			lastActivity: events[0] ? { who: events[0].who, at: events[0].at, byViewer: false } : null,
+			events,
+			updatedAt: events[0]?.at ?? TUE - 5 * 24 * HOUR,
+			readAt: TUE
+		})
+		const threads = [
+			thread(1, [event('c-ambient', 'comment', 'ben', TUE - HOUR)]),
+			thread(2, [event('c-tag', 'mention', 'ana', TUE - 3 * HOUR)]),
+			// Moved before the window.
+			thread(3, [event('c-old', 'mention', 'ana', TUE - 3 * 24 * HOUR)]),
+			// Moved in the window, but he has seen it.
+			thread(4, [event('c-seen', 'mention', 'ana', TUE - 2 * HOUR)])
+		]
+		const follows = threads.map((t) => ({
+			alias: t.alias,
+			via: 'commented' as const,
+			followedAt: TUE - 5 * 24 * HOUR,
+			seenAt: t.number === 4 ? TUE - HOUR : 0,
+			seenHeadOid: null,
+			pushedEventAt: 0,
+			mutedAt: null
+		}))
+		const github: GitHubCockpitSnapshot = {
+			ok: true,
+			fetchedAt: TUE,
+			error: null,
+			login: 'person-0',
+			rateRemaining: 4800,
+			rateResetAt: null,
+			reviewsTruncated: false,
+			openPrs: [],
+			mergedPrs: [],
+			mentions: [],
+			reviewsGiven: [],
+			reviewHits: [],
+			followed: threads
+		}
+		const cockpit = joinWorkItems({
+			scope: { kind: 'all' },
+			workspaces: [WS],
+			github,
+			linear: null,
+			t3: null,
+			factoryIssues: [],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			follows,
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: TUE
+		})
+		const st = buildStandup({ cockpit, github, linear: null, t3: null, windowMode: '24h', now: TUE })
+		expect(st.other.filter((o) => o.kind === 'follow')).toEqual([
+			{ kind: 'follow', text: 'Decision record 2 (ana mentioned you)', url: 'https://github.com/acme/decisions/pull/1#c-tag', linkLabel: '#2' },
+			{ kind: 'follow', text: expect.stringMatching(/^Decision record 1 \(/), url: 'https://github.com/acme/decisions/pull/1#c-ambient', linkLabel: '#1' }
+		])
 	})
 })
 

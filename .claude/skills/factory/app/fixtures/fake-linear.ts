@@ -24,6 +24,27 @@ export type FakeLinearIssue = {
 	attachments?: { url: string; sourceType?: string; title?: string }[]
 	updatedAt?: string
 	createdAt?: string
+	/** The viewer is subscribed to it (the Following's discovery read). */
+	subscribed?: boolean
+	creatorName?: string
+	/** Oldest first; the fake answers them newest first, as Linear does with `orderBy: createdAt`. */
+	comments?: FakeLinearComment[]
+}
+
+/** A comment on an issue. `byMe`: the viewer wrote it. `tags`: user ids its rich body mentions ('viewer-1' is the viewer). */
+export type FakeLinearComment = {
+	id: string
+	body: string
+	createdAt: string
+	editedAt?: string | null
+	userName?: string
+	byMe?: boolean
+	app?: boolean
+	bot?: boolean
+	externalName?: string
+	tags?: string[]
+	/** It answers a comment by the viewer. */
+	replyToMine?: boolean
 }
 
 export type FakeLinearNotification = {
@@ -148,6 +169,22 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 	const calls: { query: string; variables: Record<string, unknown>; mutation: boolean }[] = []
 	let nextNum = 500
 
+	const toGraphComment = (i: FakeLinearIssue, c: FakeLinearComment) => ({
+		id: c.id,
+		url: `${i.url}#comment-${c.id}`,
+		createdAt: c.createdAt,
+		editedAt: c.editedAt ?? null,
+		body: c.body,
+		bodyData: JSON.stringify({
+			type: 'doc',
+			content: [{ type: 'paragraph', content: [...(c.tags ?? []).map((id) => ({ type: 'suggestion_userMentions', attrs: { id, label: id } })), { type: 'text', text: c.body }] }]
+		}),
+		parent: c.replyToMine ? { user: { isMe: true } } : null,
+		user: c.bot || c.externalName ? null : { id: c.byMe ? 'viewer-1' : `user-${c.userName ?? 'x'}`, name: c.byMe ? viewerName : (c.userName ?? 'person-1'), isMe: !!c.byMe, app: !!c.app },
+		botActor: c.bot ? { id: 'bot-1' } : null,
+		externalUser: c.externalName ? { name: c.externalName } : null
+	})
+
 	const toGraphIssue = (i: FakeLinearIssue) => ({
 		id: i.id,
 		identifier: i.identifier,
@@ -159,7 +196,9 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		state: { name: i.stateName, type: i.stateType },
 		team: { key: i.teamKey },
 		labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
-		assignee: i.assigneeName ? { name: i.assigneeName } : null,
+		assignee: i.assigneeName || i.assignedToMe ? { name: i.assigneeName ?? viewerName, isMe: i.assignedToMe === true } : null,
+		creator: { name: i.creatorName ?? 'person-9' },
+		comments: { nodes: [...(i.comments ?? [])].reverse().map((c) => toGraphComment(i, c)) },
 		project: i.project ? { name: i.project } : null,
 		attachments: { nodes: (i.attachments ?? []).map((a) => ({ url: a.url, sourceType: a.sourceType ?? 'github', title: a.title ?? a.url })) },
 		inverseRelations: {
@@ -341,19 +380,25 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				})
 			}
 
+			if (query.includes('issues(') && (variables.filter as Record<string, any> | undefined)?.subscribers) {
+				// The Following's discovery: subscribed, not assigned to him, open.
+				const matched = issues.filter((i) => i.subscribed && i.assignedToMe !== true && i.stateType !== 'completed' && i.stateType !== 'canceled')
+				return Response.json({ data: { issues: { nodes: matched.map((i) => ({ identifier: i.identifier, url: i.url })) } } })
+			}
+
 			if (query.includes('issues(')) {
 				const filter = (variables.filter ?? {}) as Record<string, any>
 				const orList = Array.isArray(filter.or) ? filter.or : null
-				const matched = orList
-					? issues.filter((i) =>
-							orList.some((clause: any) => {
-								const key = clause?.team?.key?.eq
-								const num = clause?.number?.eq
-								return key === i.teamKey && Number(i.identifier.split('-')[1]) === num
-							})
-						)
-					: issues
-				return Response.json({ data: { issues: { nodes: matched.map(toGraphIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
+				// As Linear does: an `and` element needs every part; a flat `{ team, number }` element matches either field.
+				const part = (c: any, i: FakeLinearIssue): boolean | null => {
+					if (Array.isArray(c?.and)) return c.and.every((x: any) => part(x, i) !== false)
+					const key = c?.team?.key?.eq
+					const num = c?.number?.eq
+					if (key === undefined && num === undefined) return null
+					return (key !== undefined && key === i.teamKey) || (num !== undefined && Number(i.identifier.split('-')[1]) === num)
+				}
+				const matched = orList ? issues.filter((i) => orList.some((clause: any) => part(clause, i) === true)) : issues
+				return Response.json({ data: { viewer: { id: 'viewer-1' }, issues: { nodes: matched.map(toGraphIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
 			}
 
 			if (query.includes('viewer')) {
