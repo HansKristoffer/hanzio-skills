@@ -134,6 +134,7 @@ import {
 	needsAction,
 	normalize,
 	printable,
+	rerequestable,
 	type Gate,
 	type Handling,
 	type Item,
@@ -4211,7 +4212,7 @@ export function startServer(options: ServerOptions) {
 		return {
 			url,
 			body: [noteFor(issue, who), summary, marker].join('\n\n'),
-			rerequest: pr.changesRequestedBy.filter((l) => !sameLogin(l, pr.author))
+			rerequest: rerequestable(pr, loadItems(issue.id), parseResolved(issue).settings)
 		}
 	}
 

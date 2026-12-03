@@ -1,10 +1,10 @@
 // The PR as read from GitHub: state from recorded answers, trust per comment, the two rules, and the gate.
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RawPr } from './gh.ts'
 import { HEAD, bot, comment, member, minute, outsider, rawPr, review, thread } from './fixtures/pr-builder.ts'
-import { HIDDEN, MARKER, blocksMerge, computeGate, needsAction, normalize, printable, withSections, type Blocker, type GateInput, type Handling } from './pr.ts'
+import { HIDDEN, MARKER, blocksMerge, computeGate, needsAction, normalize, printable, rerequestable, withSections, type Blocker, type GateInput, type Handling } from './pr.ts'
 import { defaults, type Settings } from './settings.ts'
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'gh', `${name}.json`), 'utf8')) as RawPr
@@ -175,4 +175,55 @@ test('a repository that runs no workflow is not held by checks; a head whose che
 		expect(codes(waiting)).toEqual(['checks'])
 		expect(waiting.blockers[0]!.text).toBe('no checks reported for the head')
 	}
+})
+
+describe('who pr round asks again', () => {
+	const asked = (raw: RawPr, handled: Record<string, Handling> = {}, extra: Partial<Settings> = {}) => {
+		const set = settings(extra)
+		const { pr, items } = normalize(raw, set)
+		return rerequestable(pr, items.map((item) => ({ item, handling: handled[item.id] ?? fresh })), set)
+	}
+	const replied = (at = Date.now()): Handling => ({ handled: 'declined', handledAt: at, seenAt: at })
+
+	test('a reviewer who only commented is asked once each of their conversations is resolved or has our reply', () => {
+		const fixed = thread([comment(member('anna'), 'Close the stream', 1)], { resolved: true })
+		const answered = thread([comment(member('anna'), 'Why 500?', 2), comment(member('maintainer'), 'It fits one page', 3)])
+		const declined = thread([comment(member('anna'), 'Rename it', 4)])
+		const raw = rawPr({ threads: [fixed, answered, declined], reviews: [review(member('anna'), 'COMMENTED', 4, 'Just a few comments')] })
+		expect(asked(raw, { [declined.id]: replied() })).toEqual(['anna'])
+	})
+
+	test('a reviewer with a conversation still unanswered is not asked', () => {
+		const open = thread([comment(member('anna'), 'Rename it', 1)])
+		const answeredBefore = thread([comment(member('anna'), 'Why 500?', 2), comment(member('maintainer'), 'It fits one page', 3), comment(member('anna'), 'Make it 1000', 4)])
+		const reviews = [review(member('anna'), 'COMMENTED', 4)]
+		expect(asked(rawPr({ threads: [open], reviews }))).toEqual([])
+		expect(asked(rawPr({ threads: [open], reviews }), { [open.id]: { handled: 'ignored', handledAt: Date.now(), seenAt: null } })).toEqual([])
+		expect(asked(rawPr({ threads: [answeredBefore], reviews }))).toEqual([])
+		expect(asked(rawPr({ threads: [open], reviews }), { [open.id]: replied(minute(0)) })).toEqual([])
+	})
+
+	test('an approval stands, even under a later comment-only review; one a push dismissed is asked again', () => {
+		expect(asked(rawPr({ reviews: [review(member('anna'), 'APPROVED', 1)] }))).toEqual([])
+		expect(asked(rawPr({ reviews: [review(member('anna'), 'APPROVED', 1), review(member('anna'), 'COMMENTED', 2, 'One nit')] }))).toEqual([])
+		expect(asked(rawPr({ reviews: [review(member('anna'), 'DISMISSED', 1)] }))).toEqual(['anna'])
+		expect(asked(rawPr({ reviews: [review(member('anna'), 'COMMENTED', 1), review(member('anna'), 'APPROVED', 2)] }))).toEqual([])
+	})
+
+	test('a changes request is asked again as before, and nobody already asked is asked twice', () => {
+		const open = thread([comment(member('ben'), 'Rename it', 1)])
+		const reviews = [review(member('ben'), 'CHANGES_REQUESTED', 1), review(member('anna'), 'COMMENTED', 2)]
+		expect(asked(rawPr({ threads: [open], reviews }))).toEqual(['ben', 'anna'])
+		expect(asked(rawPr({ threads: [open], reviews, view: { reviewRequests: [{ login: 'Anna' }] } }))).toEqual(['ben'])
+	})
+
+	test('bots, the PR author and outsiders are never asked', () => {
+		const reviews = [
+			review(bot(), 'CHANGES_REQUESTED', 1),
+			review(member('copilot-like'), 'COMMENTED', 1),
+			review(member('maintainer'), 'COMMENTED', 1),
+			review(outsider(), 'CHANGES_REQUESTED', 1)
+		]
+		expect(asked(rawPr({ reviews }), {}, { bots: ['copilot-like'] })).toEqual([])
+	})
 })

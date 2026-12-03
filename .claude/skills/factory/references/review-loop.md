@@ -62,13 +62,15 @@ EOF
 
 A reply gives its verdict first in casual, direct teammate voice (one to three short sentences, no filler, sycophancy or em dashes), then a concrete reason the reader can check in the code with clickable links for any referenced commit, issue or PR. `--fixed` writes a linked `Fixed in [\`<sha>\`](...)` prefix for you and resolves the conversation: add what changed and the test that now covers it. A decline says what the code does today, with the file, or that the base already behaves this way. A finding taken in part says which part. `--fixed` is refused when the commit is not in the PR's head yet: push first. A declined bot conversation is resolved; a person's stays open for them, and keeps blocking the merge until they resolve it or approve. Every reply starts with the note that a model wrote it on the user's behalf, and carries a hidden marker so the service never mistakes it for work.
 
-When a person's item was among them, close the round with one scannable summary (short one-line bullets with clickable commit links; omit sections that do not apply), which also asks again everyone whose review requested changes:
+When a person's item was among them, close the round with one scannable summary (short one-line bullets with clickable commit links; omit sections that do not apply), which also asks again each person whose approval is still missing:
 
 ```bash
 factory pr round - <<'EOF'
 <what changed, by commit; what was declined, and why>
 EOF
 ```
+
+`pr round` asks again each reviewer who is a person (never a bot or the PR's author), is not asked already, and whose latest standing review is not an approval: one whose changes request stands, always; one who only commented or whose approval a push dismissed, once every conversation they wrote in is resolved or has your reply. Reply to all of a reviewer's conversations before the round, or they are not asked. The round asks once; a push does not ask again.
 
 A round allows three pushes, and an issue three rounds. Past that, `factory gate` says `round-budget` and `pr round` is refused: ask `factory ask --kind blocked --round` whether to go on.
 
