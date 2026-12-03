@@ -305,6 +305,78 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.counts.motion).toBe(1)
 	})
 
+	test('a team review waiting on submit counts under React now beside the direct reviews', () => {
+		const res = joinWorkItems({
+			scope: { kind: 'all' },
+			workspaces: [],
+			github: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				login: 'person-0',
+				rateRemaining: 4500,
+				rateResetAt: null,
+				reviewsTruncated: false,
+				openPrs: [],
+				mergedPrs: [],
+				mentions: [],
+				reviewsGiven: [],
+				reviewHits: [makeHit({ number: 411, via: 'team:core' }), makeHit({ number: 412, via: 'team:core' }), makeHit({ number: 413, via: 'team:core' })]
+			},
+			linear: null,
+			t3: null,
+			factoryIssues: [
+				{
+					id: 'iss_pending_team',
+					repo: 'acme/app',
+					title: 'PR 411',
+					pipeline: 'review',
+					stage: 'review',
+					prUrl: 'https://github.com/acme/app/pull/411',
+					prStackUrls: [],
+					needsYou: true,
+					running: false,
+					actionLabel: null,
+					openDecisionIds: [],
+					pendingReviewRoundIds: ['rnd_1'],
+					hasMergeDecision: false,
+					mergeGateHeld: false,
+					updatedAt: NOW
+				},
+				{
+					id: 'iss_running_team',
+					repo: 'acme/app',
+					title: 'PR 412',
+					pipeline: 'review',
+					stage: 'review',
+					prUrl: 'https://github.com/acme/app/pull/412',
+					prStackUrls: [],
+					needsYou: false,
+					running: true,
+					actionLabel: null,
+					openDecisionIds: [],
+					pendingReviewRoundIds: [],
+					hasMergeDecision: false,
+					mergeGateHeld: false,
+					updatedAt: NOW
+				}
+			],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: NOW
+		})
+		expect(res.reviewQueue.every((r) => r.origin !== 'direct')).toBe(true)
+		expect(res.counts.directReviews).toBe(0)
+		expect(res.counts.react).toBe(1)
+		expect(res.counts.motion).toBe(0)
+	})
+
 	test('a PR with one approval stays in review while GitHub still requires more reviews', () => {
 		const queue = buildReviewQueue({
 			reviewHits: [

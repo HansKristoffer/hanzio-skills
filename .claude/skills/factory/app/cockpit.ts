@@ -1565,6 +1565,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	const activeReviews = reviewQueue.filter((r) => !r.skipped && !r.snooze)
 	const directReviews = activeReviews.filter((r) => r.origin === 'direct').length
 	const runningDirectReviews = activeReviews.filter((r) => r.origin === 'direct' && r.factoryReviewState === 'running').length
+	// A team review the Factory finished waits on the viewer's submit, so React now lists it beside the direct ones.
+	const pendingTeamReviews = activeReviews.filter((r) => r.origin !== 'direct' && r.factoryIssueId && r.factoryReviewState === 'pending').length
 	const ownTeamReviews = activeReviews.filter((r) => r.origin === 'own-team').length
 	const crossTeamReviews = activeReviews.filter((r) => r.origin === 'cross-team').length
 	const untaggedReviews = activeReviews.filter((r) => r.origin === 'untagged').length
@@ -1577,7 +1579,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		cold: input.cold,
 		refreshing: input.refreshing,
 		counts: {
-			react: buckets.react.length + directReviews - runningDirectReviews,
+			react: buckets.react.length + directReviews - runningDirectReviews + pendingTeamReviews,
 			motion: buckets.motion.length + runningDirectReviews,
 			waiting: buckets.waiting.length,
 			pickup: buckets.pickup.length,

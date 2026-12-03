@@ -5401,7 +5401,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment')
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
-			? h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
 			: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
@@ -5564,7 +5564,7 @@ function renderDirectReviewRow(rev, { showRepo = false } = {}) {
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const primary = rev.factoryIssueId
 		? pendingReview
-			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
 		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 
@@ -5972,7 +5972,9 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		)
 	}
 
-	const activeDirectReviews = (data.reviewQueue || []).filter((r) => r.origin === 'direct' && !r.skipped && !r.snooze)
+	// Direct requests plus team reviews the Factory finished and the viewer still has to submit.
+	const activeDirectReviews = (data.reviewQueue || []).filter((r) => !r.skipped && !r.snooze
+		&& (r.origin === 'direct' || (r.factoryIssueId && r.factoryReviewState === 'pending')))
 	const filteredDirectReviews = !q
 		? activeDirectReviews
 		: activeDirectReviews.filter((r) => `${r.title} ${r.repo} ${r.author} ${r.linearId || ''} ${(r.prs || []).map((p) => `#${p.number}`).join(' ')}`.toLowerCase().includes(q))
@@ -5992,6 +5994,8 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const directReviewSpecs = (running) => !cockpitFilter.quick
 		? filteredDirectReviews
 			.filter((r) => (r.factoryReviewState === 'running') === running)
+			// Reviews ready to submit go above the ones still to start.
+			.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending'))
 			.map((rev) => ({ key: `rev:${rev.key}`, sig: `drev|${showRepo ? 1 : 0}|${cockpitReviewSig(rev)}`, item: rev, render: () => renderDirectReviewRow(rev, { showRepo }) }))
 		: []
 	const workSpec = (it, calm = false) => ({
@@ -6010,12 +6014,12 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		reactSpecs.push(
 			cockpitSubheadSpec('react-work', { label: allMergeReady ? 'Ready to merge' : 'Your work', dotColor: allMergeReady ? 'var(--ok)' : 'var(--warn-dot)', count: reactWorkSpecs.length, statusLabel: 'Status' }),
 			...reactWorkSpecs,
-			cockpitSubheadSpec('react-direct', { label: 'Direct reviews', dotColor: 'var(--agent)', count: reactDirectSpecs.length, showCols: false }),
+			cockpitSubheadSpec('react-direct', { label: 'Reviews', dotColor: 'var(--agent)', count: reactDirectSpecs.length, showCols: false }),
 			...reactDirectSpecs
 		)
 	} else if (reactDirectSpecs.length) {
 		reactSpecs.push(
-			cockpitSubheadSpec('react-direct', { label: 'Direct reviews', dotColor: 'var(--agent)', count: reactDirectSpecs.length, statusLabel: 'CI · Reviews' }),
+			cockpitSubheadSpec('react-direct', { label: 'Reviews', dotColor: 'var(--agent)', count: reactDirectSpecs.length, statusLabel: 'CI · Reviews' }),
 			...reactDirectSpecs
 		)
 	} else if (reactWorkSpecs.length) {
@@ -6030,12 +6034,12 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		runningSpecs.push(
 			cockpitSubheadSpec('run-work', { label: 'Your work', dotColor: 'var(--accent)', count: runningWorkSpecs.length, statusLabel: 'Status' }),
 			...runningWorkSpecs,
-			cockpitSubheadSpec('run-direct', { label: 'Direct reviews', dotColor: 'var(--agent)', count: runningDirectSpecs.length, showCols: false }),
+			cockpitSubheadSpec('run-direct', { label: 'Reviews', dotColor: 'var(--agent)', count: runningDirectSpecs.length, showCols: false }),
 			...runningDirectSpecs
 		)
 	} else if (runningDirectSpecs.length) {
 		runningSpecs.push(
-			cockpitSubheadSpec('run-direct', { label: 'Direct reviews', dotColor: 'var(--agent)', count: runningDirectSpecs.length, statusLabel: 'CI · Reviews' }),
+			cockpitSubheadSpec('run-direct', { label: 'Reviews', dotColor: 'var(--agent)', count: runningDirectSpecs.length, statusLabel: 'CI · Reviews' }),
 			...runningDirectSpecs
 		)
 	} else if (runningWorkSpecs.length) {
@@ -6267,7 +6271,7 @@ function renderReviewQueueRow(rev, { showRepo = false, showOrigin = false } = {}
 			primary: !rev.factoryIssueId
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: pendingReview
-					? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: menu
