@@ -436,6 +436,7 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 				author { login }
 				additions deletions changedFiles
 				reviewRequests(first: 20) {
+					pageInfo { hasNextPage }
 					nodes {
 						asCodeOwner
 						requestedReviewer {
@@ -444,7 +445,7 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 						}
 					}
 				}
-				latestOpinionatedReviews(first: 10) {
+				latestOpinionatedReviews(first: 20) {
 					nodes { state author { login __typename } }
 				}
 				commits(last: 1) {
@@ -746,6 +747,10 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 	const number = Number(node.number ?? 0)
 	if (!repo || !number || node.isDraft === true) return null
 	const reqNodes = Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : []
+	const requestsTruncated = node.reviewRequests?.pageInfo?.hasNextPage === true
+	const viewerRequestedDirectly = Boolean(viewer && reqNodes.some((req: any) => req?.requestedReviewer?.login && sameLogin(req.requestedReviewer.login, viewer)))
+	// GitHub's search index can lag behind live PR state right after a review is submitted or a request is removed.
+	if (via === 'direct' && viewer && !requestsTruncated && !viewerRequestedDirectly) return null
 	let asCodeOwner = false
 	for (const req of reqNodes) {
 		if (!req?.asCodeOwner) continue
@@ -761,6 +766,9 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 		humanReviewCount++
 		if (r.state === 'APPROVED' && r.author?.login) humanApprovals.push(String(r.author.login))
 	}
+	// Drop PRs the viewer already approved unless they were directly re-requested (which puts them back in reviewRequests).
+	const viewerApproved = Boolean(viewer && humanApprovals.some((login) => sameLogin(login, viewer)))
+	if (viewerApproved && !viewerRequestedDirectly && !requestsTruncated) return null
 	return {
 		repo,
 		number,

@@ -4157,6 +4157,7 @@ export function startServer(options: ServerOptions) {
 		db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
+		cockpit.onReviewSubmitted(round.pr_url || issue.pr_url || '', as)
 	}
 
 	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */

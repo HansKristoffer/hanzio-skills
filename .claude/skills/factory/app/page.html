@@ -1775,7 +1775,7 @@ let dashDays = 14
 let settingsScope = 'global'
 const cockpitState = {
 	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
-	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
+	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
 	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
@@ -2403,6 +2403,28 @@ function cockpitContentSignature(data) {
 	}
 	parts.push((data.reviewQueue || []).map(cockpitReviewSig).join(';'))
 	return parts.join('\n')
+}
+
+function isGithubExternalUrl(url) {
+	return /^https:\/\/github\.com\//i.test(String(url || '').trim())
+}
+
+function cockpitReactivationPlan({ oldestAge, t3Age, outboundGithubAt, now }) {
+	const outboundAge = outboundGithubAt > 0 ? now - outboundGithubAt : -1
+	if (outboundAge >= 1_500 && outboundAge <= 10 * 60_000) {
+		if (oldestAge >= 30_000) {
+			return { clearOutboundGithub: true, refresh: { auto: false, force: true, silent: true } }
+		}
+		return { clearOutboundGithub: true, refresh: { auto: false, force: true, silent: true, sources: ['github'] } }
+	}
+	const clearOutboundGithub = outboundGithubAt > 0 && outboundAge > 10 * 60_000
+	if (oldestAge >= 30_000) {
+		return { clearOutboundGithub, refresh: { auto: true } }
+	}
+	if (t3Age >= 20_000) {
+		return { clearOutboundGithub, refresh: { auto: true, sources: ['t3'], localOnly: true } }
+	}
+	return { clearOutboundGithub, refresh: null }
 }
 
 // ---- End Cockpit pure helpers ----
@@ -3220,25 +3242,25 @@ function scheduleCockpitRefetch(delayMs = 150) {
 	}, delayMs)
 }
 
-async function triggerCockpitRefresh({ auto = false, force = false, sources, localOnly = false } = {}) {
-	if (!auto) {
+async function triggerCockpitRefresh({ auto = false, force = false, sources, localOnly = false, silent = auto } = {}) {
+	if (!silent) {
 		cockpitState.manualSyncing = true
 		syncCockpitRefreshButtons()
 	}
 	try {
-		const body = { async: auto, auto, force }
+		const body = { async: silent, auto, force }
 		if (sources?.length) body.sources = sources
 		if (localOnly) body.localOnly = true
 		await api('POST', '/api/cockpit/refresh', body)
-		if (!auto) {
+		if (!silent) {
 			cockpitState.manualSyncing = false
 			syncCockpitRefreshButtons()
 			await loadCockpit({ force: true, live: true })
 		}
 	} catch (e) {
-		if (!auto) toast(e.message)
+		if (!silent) toast(e.message)
 	} finally {
-		if (!auto && cockpitState.manualSyncing) {
+		if (!silent && cockpitState.manualSyncing) {
 			cockpitState.manualSyncing = false
 			syncCockpitRefreshButtons()
 		}
@@ -10423,6 +10445,7 @@ async function drawNew() {
 const cmdModal = { el: null, query: '', idx: 0, timer: null, seq: 0, remote: null, loading: false, lastRemoteQuery: '' }
 function openExternalUrl(url) {
 	if (!url || !isThreadUrl(url)) return
+	if (isGithubExternalUrl(url)) cockpitState.outboundGithubAt = Date.now()
 	if (EMBED) postParent({ type: 'factory:open', url })
 	else window.open(url, '_blank', 'noopener,noreferrer')
 }
@@ -11065,13 +11088,17 @@ function startVisibleCockpitPolling() {
 		const oldestAge = cockpitOldestSourceAgeMs(data)
 		const t3FetchedAt = data.sources?.t3?.fetchedAt || 0
 		const t3Age = t3FetchedAt ? Math.max(0, now - t3FetchedAt) : Infinity
-		if (oldestAge >= 45_000) {
-			void triggerCockpitRefresh({ auto: true })
-		} else if (t3Age >= 20_000) {
-			void triggerCockpitRefresh({ auto: true, sources: ['t3'], localOnly: true })
-		}
+		const plan = cockpitReactivationPlan({ oldestAge, t3Age, outboundGithubAt: cockpitState.outboundGithubAt, now })
+		if (plan.clearOutboundGithub) cockpitState.outboundGithubAt = 0
+		if (plan.refresh) void triggerCockpitRefresh(plan.refresh)
+	}
+	const noteGithubOutbound = (e) => {
+		const a = e.target?.closest?.('a[href]')
+		if (a && isGithubExternalUrl(a.href)) cockpitState.outboundGithubAt = Date.now()
 	}
 	cockpitPollTimer = setInterval(tick, 30_000)
+	document.addEventListener('click', noteGithubOutbound, true)
+	document.addEventListener('auxclick', noteGithubOutbound, true)
 	document.addEventListener('visibilitychange', onReactivate)
 	window.addEventListener('focus', onReactivate)
 }

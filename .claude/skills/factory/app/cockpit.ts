@@ -380,7 +380,7 @@ const WOKE_BADGE_TTL_MS = 24 * 60 * 60 * 1000
 const OVERDUE_WAIT_MS = 24 * 60 * 60 * 1000
 
 export const prAliasOf = (repo: string, number: number) => `pr:${repo.toLowerCase()}#${number}`
-const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
+export const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
 
 /**
  * Computes multi-reviewer, stack-aware GitHub merge readiness for one open PR:
