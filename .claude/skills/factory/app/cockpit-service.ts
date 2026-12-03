@@ -1336,17 +1336,23 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						trackedRepos,
 						reviewTeamConfigs: reviewTeamConfigs(),
 						knownTeamKeys,
-						viewerLogin: cache.github?.login ?? null
+						viewerLogin: cache.github?.login ?? null,
+						previous: cache.github
 					})
-					cache.github = snap
 					if (snap.ok) {
+						cache.github = snap
 						saveCache('github', snap.fetchedAt, snap)
 						const activePrAliases = new Set<string>([
 							...snap.openPrs.map((p) => prAliasOf(p.repo, p.number)),
 							...snap.mergedPrs.map((p) => prAliasOf(p.repo, p.number))
 						])
 						pruneAcks(activePrAliases, snap.fetchedAt)
+					} else {
+						// A failed sync keeps what the last one read, marked failed: the page shows it under the error.
+						cache.github = cache.github ? { ...cache.github, ok: false, error: snap.error } : snap
 					}
+					// GitHub is what most rows are made of: the page draws it now, without waiting for Linear.
+					if (want.has('linear')) emitCockpit()
 				})()
 			)
 		}
@@ -1369,6 +1375,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 							environments: [...snap.environments.filter((e) => e.local), ...remoteEnvs],
 							threads: [...snap.threads, ...remoteThreads].sort((a, b) => b.updatedAt - a.updatedAt)
 						}
+					} else if (!snap.ok && cache.t3?.threads.length) {
+						cache.t3 = { ...cache.t3, ok: false, error: snap.error }
 					} else {
 						cache.t3 = snap
 					}
@@ -1386,10 +1394,16 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const snap = await fetchLinearCockpitSnapshot({
 				apiKey: linearKey(),
 				prUrls,
-				prAndThreadTexts: texts
+				prAndThreadTexts: texts,
+				previous: cache.linear
 			})
-			cache.linear = snap
-			if (snap.ok) saveCache('linear', snap.fetchedAt, snap)
+			if (snap.ok) {
+				cache.linear = snap
+				saveCache('linear', snap.fetchedAt, snap)
+			} else {
+				// The issues and teams of the last sync stay, so rows keep their tickets while Linear fails.
+				cache.linear = cache.linear ? { ...cache.linear, ok: false, connected: true, error: snap.error } : snap
+			}
 		}
 
 		lastRefreshAt = Date.now()

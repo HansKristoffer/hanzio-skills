@@ -3,6 +3,9 @@
 // FAKE_GH_LOG. Reads are answered from FAKE_GH_PR, a RawPr as `readPr` returns it (paged as `--paginate
 // --slurp` pages them); anything else from FAKE_GH_REPLY: { <key>: { code?, out?, err? } }, err going to stderr.
 // A `<key> <api path>` entry answers that path alone.
+// The Cockpit lists its open pull requests (`cockpit-open`) and reads their details by id (`cockpit-pr-details`).
+// A test gives the full nodes once, under `cockpit-open`: each gets an id made from its url when it has none, and
+// the details are answered from the same nodes unless a `cockpit-pr-details` reply says otherwise.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
@@ -19,7 +22,9 @@ const path = args[0] === 'api' ? (args.find((a) => a.startsWith('repos/')) ?? ''
 const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
 // The first key whose test holds. The review keys come before `reviews` and `compare`, which match more broadly.
 const isCockpitSearch = query.includes('search(') && query.includes('rateLimit')
+const detailIds = query.match(/\bnodes\(ids: \[([^\]]*)\]\)/)
 const keys: [string, boolean][] = [
+	['cockpit-pr-details', !!detailIds],
 	[args[1]!, args[0] === 'pr'],
 	[`issue-${args[1]}`, args[0] === 'issue'],
 	['cockpit-open', isCockpitSearch && qParam.includes('is:open author:@me')],
@@ -85,6 +90,23 @@ const defaults: Record<string, unknown> = {
 // `<key> <path>`, `<key> <qParam>`, or `<key> <jsonFields>` answers one specific target before `<key>` answers them all.
 const jsonFields = args.includes('--json') ? (args[args.indexOf('--json') + 1] ?? '') : ''
 const reply = replies[`${key} ${path}`] ?? replies[`${key} ${qParam}`] ?? (jsonFields ? replies[`${key} ${jsonFields}`] : undefined) ?? replies[key]
+
+const nodeId = (node: Record<string, any>) => String(node.id ?? `PR_${Buffer.from(String(node.url ?? '')).toString('base64url')}`)
+const openNodes = (): Record<string, any>[] => {
+	const out = replies['cockpit-open']?.out as { data?: { search?: { nodes?: Record<string, any>[] } } } | undefined
+	return (out?.data?.search?.nodes ?? []).map((node) => ({ ...node, id: nodeId(node) }))
+}
+if (key === 'cockpit-open' && reply && typeof reply.out === 'object' && reply.out !== null && !reply.code) {
+	const out = reply.out as { data?: { search?: Record<string, unknown> } }
+	console.log(JSON.stringify({ ...out, data: { ...out.data, search: { ...out.data?.search, nodes: openNodes() } } }))
+	process.exit(0)
+}
+if (key === 'cockpit-pr-details' && !reply) {
+	const wanted = JSON.parse(`[${detailIds![1]}]`) as string[]
+	const byId = new Map(openNodes().map((node) => [node.id as string, node]))
+	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, nodes: wanted.map((id) => byId.get(id) ?? null) } }))
+	process.exit(0)
+}
 if (reply) {
 	if (reply.out !== undefined) console.log(typeof reply.out === 'string' ? reply.out : JSON.stringify(reply.out))
 	if (reply.err !== undefined) console.error(reply.err)
