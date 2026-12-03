@@ -50,6 +50,15 @@ export type CockpitPr = {
 	mentionedLinearIds: string[]
 	/** GitHub's global id, which the details are read by. Absent on merged PRs and on snapshots saved before 2026-12-03. */
 	nodeId?: string
+	/** Lines added and deleted and files changed. Absent on snapshots saved before 2026-12-03. */
+	size?: PrSize
+}
+
+export type PrSize = { additions: number; deletions: number; changedFiles: number }
+
+function prSizeOf(node: Record<string, any>): { size: PrSize } | Record<string, never> {
+	if (typeof node.additions !== 'number') return {}
+	return { size: { additions: node.additions, deletions: Number(node.deletions ?? 0), changedFiles: Number(node.changedFiles ?? 0) } }
 }
 
 export type CockpitLinearIssue = {
@@ -293,6 +302,7 @@ const OPEN_PR_FIELDS = `
 		viewerDefaultMergeMethod
 	}
 	number title url body state isDraft createdAt updatedAt baseRefName headRefName headRefOid
+	additions deletions changedFiles
 	reviewDecision mergeable mergeStateStatus isInMergeQueue viewerCanUpdateBranch
 	autoMergeRequest { enabledAt }
 	reviewRequests(first: 20) {
@@ -353,6 +363,7 @@ const MERGED_PRS_QUERY = `query($q: String!, $cursor: String) {
 			... on PullRequest {
 				repository { nameWithOwner defaultBranchRef { name } }
 				number title url body state isDraft createdAt updatedAt mergedAt baseRefName headRefName headRefOid
+				additions deletions changedFiles
 			}
 		}
 	}
@@ -636,7 +647,8 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 		latestHumanComment,
 		linearIds,
 		mentionedLinearIds,
-		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {})
+		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {}),
+		...prSizeOf(node)
 	}
 }
 
@@ -687,7 +699,8 @@ function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): 
 		unresolvedHumanThreads: 0,
 		latestHumanComment: null,
 		linearIds,
-		mentionedLinearIds
+		mentionedLinearIds,
+		...prSizeOf(node)
 	}
 }
 

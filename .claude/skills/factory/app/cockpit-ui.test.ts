@@ -58,12 +58,19 @@ describe('page.html Cockpit pure helpers and routing', () => {
 
 	test('stackPillState, cockpitRowLinks, cockpitReadinessBadge, and cockpitSourceBanners produce accurate UI models', () => {
 		const { ctx } = loadCockpitUi()
-		expect(ctx.stackPillState({ number: 101, state: 'approved', mergeReadiness: 'ready' })).toEqual({ cls: 'p-ok', tip: '#101: ready to merge' })
+		expect(ctx.stackPillState({ number: 101, state: 'approved', mergeReadiness: 'ready' })).toEqual({ cls: 'p-ok', tip: 'Open #101 on GitHub · ready to merge' })
 		expect(ctx.stackPillState({ number: 102, state: 'review', mergeReadiness: 'partial-approval' })).toEqual({
 			cls: 'p-review',
-			tip: '#102: partially approved, more reviews required'
+			tip: 'Open #102 on GitHub · partially approved, more reviews required'
 		})
-		expect(ctx.stackPillState({ number: 103, state: 'draft', mergeReadiness: 'blocked' })).toEqual({ cls: 'p-draft', tip: '#103: draft' })
+		expect(ctx.stackPillState({ number: 103, state: 'draft', mergeReadiness: 'blocked' })).toEqual({ cls: 'p-draft', tip: 'Open #103 on GitHub · draft' })
+
+		expect(ctx.sumPrSizes([
+			{ size: { additions: 40, deletions: 10, changedFiles: 3 } },
+			{ size: null },
+			{ size: { additions: 5, deletions: 1, changedFiles: 2 } }
+		])).toEqual({ additions: 45, deletions: 11, changedFiles: 5 })
+		expect(ctx.sumPrSizes([{ size: null }])).toBeNull()
 
 		const links = ctx.cockpitRowLinks({
 			linear: { identifier: 'TEAM-42', url: 'https://linear.app/acme/issue/TEAM-42' },
