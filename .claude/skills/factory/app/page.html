@@ -1585,6 +1585,29 @@
 		.ck-stack-toggle:hover { background: var(--hover); color: var(--fg); }
 	}
 	.ck-stack-toggle.on { background: var(--accent-soft); color: var(--accent-text); }
+	.ck-stack-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+	/* In-review PRs a ready row's stack moved to their own row: a quiet count that jumps there. */
+	.ck-moved {
+		display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 3px 0 6px;
+		border: 1px dashed var(--border-strong); border-radius: 4px; background: transparent;
+		color: var(--fg-muted); font: 500 11px/1 var(--sans); white-space: nowrap; cursor: pointer;
+		transition: background-color 120ms var(--ease), color 120ms var(--ease);
+	}
+	.ck-moved-go {
+		display: inline-flex; align-items: center; height: 14px; padding: 0 5px; border-radius: 3px;
+		background: var(--muted); color: var(--fg);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.ck-moved:hover { background: var(--hover); color: var(--fg); }
+		.ck-moved:hover .ck-moved-go { background: var(--accent-soft); color: var(--accent-text); }
+	}
+	button.chip.ck-stacked-on { border: 0; font-family: inherit; cursor: pointer; }
+	.ck-stacked-on { font-variant-numeric: tabular-nums; }
+	@keyframes ck-jump {
+		0%, 45% { background: color-mix(in oklab, var(--accent-soft) 80%, var(--panel)); box-shadow: inset 0 0 0 1px var(--accent); }
+		100% { background: transparent; box-shadow: inset 0 0 0 1px transparent; }
+	}
+	.ck-jump-hit { animation: ck-jump 1.6s var(--ease); }
 	.ck-stack-drawer {
 		grid-column: 1 / -1; margin-top: 10px; border-radius: 8px;
 		border: 1px solid var(--border); background: var(--surface); overflow: hidden;
@@ -1594,6 +1617,8 @@
 		padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px;
 	}
 	.ck-stack-layer:last-child { border-bottom: 0; }
+	.ck-stack-layer.moved { padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
+	.ck-stack-layer.moved .ck-stack-title { color: var(--fg-muted); font-weight: 400; }
 	.ck-stack-idx { font: 600 11px/1 var(--mono); color: var(--fg-subtle); }
 	.ck-stack-info { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 	.ck-stack-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1900,7 +1925,7 @@ let settingsScope = 'global'
 const cockpitState = {
 	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
 	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
-	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
+	collapsed: new Map(), expandedStacks: new Set(), collapsedStacks: new Set(), wrapupExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
@@ -2395,6 +2420,13 @@ function renderPrMentions(pr) {
 }
 
 // Total size of every PR in a stack; null when no PR has a size yet (snapshots saved before sizes).
+/** A row's PRs to show: its open ones when it has any. A merged base shows as the row's "Stacked on" tag instead. */
+function rowStackPrs(item) {
+	const prs = item?.prs || []
+	const open = prs.filter((p) => p.state !== 'merged' && p.state !== 'closed')
+	return open.length ? open : prs
+}
+
 function sumPrSizes(prs) {
 	const sized = (prs || []).filter((p) => p.size)
 	if (!sized.length) return null
@@ -2508,11 +2540,13 @@ function cockpitItemSig(it) {
 	const wk = it.wokeFromSnooze ? `${it.wokeFromSnooze.groupId}:${it.wokeFromSnooze.reason}` : ''
 	const mr = it.mergeReadyPr ? `${it.mergeReadyPr.number}:${it.mergeReadyPr.factoryMergeHeld ? 1 : 0}:${it.mergeReadyPr.isInMergeQueue ? 1 : 0}:${it.mergeReadyPr.warning || ''}:${it.mergeReadyPr.unresolvedThreads || 0}` : ''
 	const ub = it.updateBranchPr ? `${it.updateBranchPr.number}:${it.updateBranchPr.canUpdate ? 1 : 0}` : ''
+	const on = it.stackedOn ? `${it.stackedOn.number}:${it.stackedOn.state}:${it.stackedOn.rowKey || ''}` : ''
+	const split = (it.splitRows || []).map((r) => `${r.rowKey}=${r.prs.map((p) => `${p.number}:${p.state}`).join('+')}`).join(',')
 	return [
 		it.key, it.bucket, it.tone, it.title, it.nextStep, it.updatedAt,
 		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '',
 		it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
-		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub
+		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub, on, split
 	].join('|')
 }
 
@@ -5154,9 +5188,9 @@ function renderCockpitSubhead({ label = '', dotColor = '', count = null, statusL
 	)
 }
 
-function renderPrStack(prs, stackKey, { showRepo = false, compact = false } = {}) {
+function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0, defaultOpen = false } = {}) {
 	if (!prs || !prs.length) return null
-	if (prs.length === 1) {
+	if (prs.length === 1 && !(stackKey && toggleCount > 1)) {
 		const p = prs[0]
 		const st = stackPillState(p)
 		const prefix = showRepo && p.repo ? repoShort(p.repo) : ''
@@ -5200,13 +5234,24 @@ function renderPrStack(prs, stackKey, { showRepo = false, compact = false } = {}
 	return h('span', { class: 'ck-stack', 'data-tip': 'Stacked PRs (bottom-up merge order)' },
 		icon('github', 'sm'),
 		...nodes,
-		stackKey ? renderStackToggle(stackKey, prs.length) : null
+		stackKey ? renderStackToggle(stackKey, toggleCount, defaultOpen) : null
 	)
 }
 
-function renderStackToggle(stackKey, count) {
+/** A stack drawer is shut until opened, or open until shut where it is open by default. */
+function isStackOpen(stackKey, defaultOpen = false) {
+	return defaultOpen ? !cockpitState.collapsedStacks.has(stackKey) : cockpitState.expandedStacks.has(stackKey)
+}
+
+function setStackOpen(stackKey, open, defaultOpen = false) {
+	const set = defaultOpen ? cockpitState.collapsedStacks : cockpitState.expandedStacks
+	if (open !== defaultOpen) set.add(stackKey)
+	else set.delete(stackKey)
+}
+
+function renderStackToggle(stackKey, count, defaultOpen = false) {
 	if (!count || count < 2) return null
-	const open = cockpitState.expandedStacks.has(stackKey)
+	const open = isStackOpen(stackKey, defaultOpen)
 	const btn = h('button', {
 		type: 'button',
 		class: `ck-stack-toggle${open ? ' on' : ''}`,
@@ -5214,9 +5259,8 @@ function renderStackToggle(stackKey, count) {
 		'data-tip': open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
 		onclick: (e) => {
 			e.stopPropagation()
-			const nextOpen = !cockpitState.expandedStacks.has(stackKey)
-			if (nextOpen) cockpitState.expandedStacks.add(stackKey)
-			else cockpitState.expandedStacks.delete(stackKey)
+			const nextOpen = !isStackOpen(stackKey, defaultOpen)
+			setStackOpen(stackKey, nextOpen, defaultOpen)
 			const row = btn.closest('.ck-row')
 			if (row && row._ckItem) {
 				btn.classList.toggle('on', nextOpen)
@@ -5266,10 +5310,12 @@ function renderPrDiff(size) {
 }
 
 function renderStackLayers(item, { reviewMode = false } = {}) {
-	const prs = item?.prs || []
-	if (prs.length < 2) return null
+	const prs = reviewMode ? (item?.prs || []) : rowStackPrs(item)
+	const moved = reviewMode ? [] : (item?.splitRows || []).flatMap((r) => r.prs.map((p) => ({ p, rowKey: r.rowKey })))
+	const total = prs.length + moved.length
+	if (total < 2) return null
 	const openPrs = prs.filter((p) => p.state !== 'merged' && p.state !== 'closed')
-	const topOpenPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
+	const topOpenPr = !moved.length ? (openPrs.filter((p) => p.headRef).slice(-1)[0] || null) : null
 
 	return h('div', { class: 'ck-stack-drawer', 'aria-label': 'Stacked PR layers' },
 		...prs.map((p, idx) => {
@@ -5308,7 +5354,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				: null
 
 			return h('div', { class: 'ck-stack-layer', 'data-stack-pr': String(p.number) },
-				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${prs.length}`),
+				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${total}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
 						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
@@ -5339,8 +5385,93 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 					}) || h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
 				)
 			)
+		}),
+		// In-review PRs that moved to their own row: one line each, and Show jumps to that row.
+		...moved.map(({ p, rowKey }, idx) => {
+			const pill = stackPillState(p)
+			const st = stackLayerStatus(p, [...prs, ...moved.map((m) => m.p)])
+			return h('div', { class: 'ck-stack-layer moved', 'data-stack-pr': String(p.number) },
+				h('span', { class: 'ck-stack-idx' }, `${prs.length + idx + 1}/${total}`),
+				h('div', { class: 'ck-stack-info' },
+					h('div', { class: 'ck-stack-line' },
+						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
+						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
+						chip(st.text, st.tone)
+					)
+				),
+				h('div', { class: 'ck-stack-acts' },
+					h('button', {
+						type: 'button',
+						class: 'btn quiet sm',
+						'data-tip': `#${p.number} waits on review on its own row`,
+						onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(rowKey) }
+					}, 'Show'),
+					h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
+				)
+			)
 		})
 	)
+}
+
+const STACKED_ON_STATE = { merged: 'merged', approved: 'approved', review: 'in review', draft: 'draft', fix: 'needs a fix', closed: 'closed' }
+
+/** "Stacked on #N · approved": the PR under this row's stack. It jumps to that PR's row when it has one. */
+function renderStackedOnChip(item) {
+	const on = item.stackedOn
+	if (!on) return null
+	const tone = on.state === 'merged' || on.state === 'approved' ? 'ok' : on.state === 'fix' ? 'bad' : ''
+	const text = `Stacked on #${on.number} · ${STACKED_ON_STATE[on.state] || on.state}`
+	const cls = `chip${tone ? ` ${tone}` : ''} ck-stacked-on`
+	return on.rowKey
+		? h('button', { type: 'button', class: cls, 'data-tip': `Show #${on.number} on its row`, onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(on.rowKey) } }, text)
+		: h('a', { class: cls, href: on.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': on.title || `Open #${on.number}`, onclick: (e) => e.stopPropagation() }, text)
+}
+
+/** "2 in review · Show" on a ready row whose stack above still waits on review on its own row. */
+function renderMovedButton(item) {
+	const rows = item.splitRows || []
+	const count = rows.reduce((n, r) => n + r.prs.length, 0)
+	if (!count) return null
+	const numbers = rows.flatMap((r) => r.prs.map((p) => `#${p.number}`)).join(', ')
+	return h('button', {
+		type: 'button',
+		class: 'ck-moved',
+		'data-tip': `${numbers} ${count === 1 ? 'waits' : 'wait'} on review on ${rows.length === 1 ? 'its own row' : 'their own rows'}`,
+		onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(rows[0].rowKey) }
+	}, `${count} in review`, h('span', { class: 'ck-moved-go' }, 'Show'))
+}
+
+/**
+ * Scrolls to a work row and flashes it. A row in a shut section opens it; one hidden by a filter clears the filters.
+ */
+function jumpToCockpitRow(key) {
+	const data = cockpitState.data
+	if (!data || !key) return
+	const find = () => document.querySelector(`[data-list-row][data-work-key="${CSS.escape(key)}"]`)
+	let row = find()
+	if (!row) {
+		const bucket = Object.keys(data.buckets || {}).find((b) => (data.buckets[b] || []).some((it) => it.key === key))
+		if (!bucket) {
+			toast((data.snoozed || []).some((it) => it.key === key) ? 'That row is snoozed' : 'That row is not in this view')
+			return
+		}
+		cockpitState.collapsed.set(`now:${bucket}`, false)
+		if (cockpitFilter.bucket || cockpitFilter.quick || cockpitFilter.query) {
+			cockpitFilter.bucket = ''
+			cockpitFilter.quick = ''
+			cockpitFilter.query = ''
+		}
+		if (bucket === 'wrapup') cockpitState.wrapupExpanded = true
+		patchCockpitNow(data)
+		row = find()
+	}
+	if (!row) return
+	const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+	row.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
+	row.classList.remove('ck-jump-hit')
+	void row.offsetWidth
+	row.classList.add('ck-jump-hit')
+	row.addEventListener('animationend', () => row.classList.remove('ck-jump-hit'), { once: true })
 }
 
 function agentgatePillModel(health) {
@@ -5642,10 +5773,15 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 				: [when(item.updatedAt)]
 
 	const stackKey = `work:${item.key}`
-	const stackExpanded = (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
+	const shownPrs = rowStackPrs(item)
+	const stackCount = shownPrs.length + (item.splitRows || []).reduce((n, r) => n + r.prs.length, 0)
+	// A stack waiting on others shows its layers open, so what each one waits on reads without a click.
+	const stackDefaultOpen = item.bucket === 'waiting' && shownPrs.length > 1
+	const stackExpanded = stackCount > 1 && isStackOpen(stackKey, stackDefaultOpen)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
 	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
 	const titleAlerts = [
+		renderStackedOnChip(item),
 		baseMergedPr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 		hasChangesReq ? chip('Changes requested', 'bad') : null,
 		hasCiFail ? chip('CI failing', 'bad') : null,
@@ -5660,7 +5796,9 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
 	const noteChip = buildCockpitNoteChip(item)
 	const workspaceFixed = [...threadChips, factoryChip].filter(Boolean)
-	const prEl = renderPrStack(item.prs, stackKey, { showRepo })
+	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount, defaultOpen: stackDefaultOpen })
+	const movedBtn = renderMovedButton(item)
+	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
 	const metaNodes = workspaceFixed.length
 		? [...joinCockpitMeta(prEl, workspaceFixed), noteChip]
 		: [prEl, noteChip].filter(Boolean)
@@ -5679,7 +5817,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			) : null,
 			renderOwnNote(item)
 		),
-		renderSizeCol(sumPrSizes(item.prs)),
+		renderSizeCol(sumPrSizes(shownPrs)),
 		h('div', { class: 'ck-next' },
 			h('div', { class: `ck-next-h ${item.tone}` },
 				h('span', { class: 'dot', style: `background:${item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'}` }),
