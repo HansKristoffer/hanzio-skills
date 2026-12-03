@@ -101,6 +101,17 @@ function normalizePrs(raw: unknown): T3ThreadPr[] {
 	return out
 }
 
+/**
+ * A web link to the thread. T3 Code gives one for this machine's threads, but for a linked machine's threads it
+ * gives a Markdown link to a `t3-thread://` address, which a browser cannot open.
+ */
+export function threadLink(raw: unknown, environmentId: string, threadId: string): string {
+	const text = typeof raw === 'string' ? raw.trim() : ''
+	const url = text.match(/^\[[^\]]*\]\((.+)\)$/)?.[1] ?? text
+	if (/^https?:\/\//i.test(url)) return url
+	return `https://app.t3.codes/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`
+}
+
 function extractMcpPayload(data: unknown): Record<string, unknown> {
 	if (!data || typeof data !== 'object') return {}
 	const d = data as Record<string, unknown>
@@ -178,8 +189,9 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 	}
 
 	const envPayload = extractMcpPayload(envRes.data)
+	// T3 Code names this machine with a top-level `environmentId`; thread links need it, so `local` is a last resort.
 	const localEnvId = String(
-		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ?? envPayload.localEnvironmentId ?? 'local'
+		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ?? envPayload.localEnvironmentId ?? envPayload.environmentId ?? 'local'
 	)
 	const localLabel = String((envPayload.local as Record<string, unknown> | undefined)?.label ?? envPayload.localLabel ?? 'This machine')
 
@@ -212,7 +224,8 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 		const envArgs = env.local ? {} : { environmentId: env.id }
 		const [projRes, listRes] = await Promise.all([
 			options.callTool('t3_project_list', envArgs),
-			options.callTool('t3_thread_list', { ...envArgs, limit: 100 })
+			// Outside a thread, T3 Code lists nothing without a project or `allProjects`.
+			options.callTool('t3_thread_list', { ...envArgs, allProjects: true, limit: 100 })
 		])
 
 		if (!projRes.ok || !listRes.ok) {
@@ -250,7 +263,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 			const prev = prevByKey.get(`${env.id}:${threadId}`)
 			const canReuseEnrichment = !!prev && prev.updatedAt === updatedAt && updatedAt > 0
 			const envIdVal = String(t.environmentId ?? env.id)
-			const link = typeof t.link === 'string' && t.link ? t.link : `https://app.t3.codes/threads/${encodeURIComponent(envIdVal)}/${encodeURIComponent(threadId)}`
+			const link = threadLink(t.link, envIdVal, threadId)
 			const pullRequests = normalizePrs(t.pullRequests)
 			const repoFromPr = pullRequests[0]?.repository ?? null
 
