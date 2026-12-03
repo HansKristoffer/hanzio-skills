@@ -630,6 +630,17 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(row(withBranchThread, 'linear:TEAM-11').threads.map((t) => t.threadId)).toEqual(['th-branch'])
 		expect(row(withBranchThread, 'linear:TEAM-12').threads.map((t) => t.threadId)).toEqual(['th-branch'])
 
+		// A thread named for TEAM-12 still attaches to TEAM-12 when it only links a follow-up PR on TEAM-11.
+		const titledThread = {
+			...thread,
+			threadId: 'th-titled',
+			title: 'TEAM-12: drill-down drawer',
+			pullRequests: [{ repository: 'acme/app', number: pr11.number, url: pr11.url, state: 'open' as const, watching: true }]
+		}
+		const withTitledThread = join([], [], { threads: [titledThread] })
+		expect(row(withTitledThread, 'linear:TEAM-11').threads.map((t) => t.threadId)).toEqual(['th-titled'])
+		expect(row(withTitledThread, 'linear:TEAM-12').threads.map((t) => t.threadId)).toEqual(['th-titled'])
+
 		// When a row holds PRs from two stacks (one blocked on another row's PR, one rooted on main with a child),
 		// the unblocked stack comes first and stays contiguous so mergeReadyPr picks its root PR.
 		const pr20 = makePr({

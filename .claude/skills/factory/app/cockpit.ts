@@ -1120,12 +1120,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const hit = clusterByBranch.get(`${thread.repo}:${thread.branch}`)
 			if (hit) targets.add(hit)
 		}
-		if (!targets.size) {
-			const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''}`, allLinearTeamKeys)
-			if (titleIds[0]) {
-				const hit = clusters.get(`linear:${titleIds[0]}`)
-				if (hit) targets.add(hit)
-			}
+		// The issue a thread names in its title or branch is its own, even when its linked PRs are follow-ups on other rows.
+		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''}`, allLinearTeamKeys)
+		if (titleIds[0]) {
+			const hit = clusters.get(`linear:${titleIds[0]}`)
+			if (hit) targets.add(hit)
 		}
 		if (targets.size) {
 			for (const c of targets) {
