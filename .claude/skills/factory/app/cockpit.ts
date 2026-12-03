@@ -317,8 +317,22 @@ export type WorkItem = {
 	factoryPlanned?: string | null
 	digest: WorkItemDigest | null
 	note: WorkItemNote | null
+	/** The PR under this row's stack when it is not on this row: open on another row, or merged. */
+	stackedOn: StackedOn | null
+	/** Stacks above this row's ready PR that still wait on review. Each moved to its own row, `rowKey`. */
+	splitRows: { rowKey: string; prs: StackPrPill[] }[]
 	updatedAt: number
 	movedSinceMs: number
+}
+
+export type StackedOn = {
+	repo: string
+	number: number
+	url: string
+	title: string
+	state: StackPrPill['state']
+	/** The row that holds that PR, or null when it is on no row. */
+	rowKey: string | null
 }
 
 export type AgentgateAlert = {
@@ -1257,6 +1271,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		stackChildren: Map<string, number[]> // prAlias -> child PR numbers
 		threads: T3ThreadSummary[]
 		factory: CockpitFactoryIssue | null
+		/** Set on a row split off a ready row: that row's key. */
+		splitFrom?: string
+		/** The rows split off this one, each with the open PRs it took. */
+		splitRows?: { rowKey: string; prs: CockpitPr[] }[]
 	}
 
 	const clusters = new Map<string, Cluster>()
@@ -1278,6 +1296,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// moves from one issue to the next shows each issue's PRs on that issue's row. A PR naming none stays with the PR
 	// below it, or with the issue the rest of the stack names.
 	const hasOpenStackParent = new Set<string>()
+	const openParentOf = new Map<string, CockpitPr>()
 	const prStackId = new Map<string, string>()
 	for (const group of stackGroups) {
 		const attachedOf = (p: CockpitPr) => (linearByPrUrl.get(prUrlKey(p.url)) ?? []).map((li) => li.identifier)
@@ -1287,7 +1306,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const pAlias = prAliasOf(p.repo, p.number)
 			prStackId.set(pAlias, group.id)
 			const parent = group.parentOf.get(p.number)
-			if (parent) hasOpenStackParent.add(pAlias)
+			if (parent) {
+				hasOpenStackParent.add(pAlias)
+				openParentOf.set(pAlias, group.prs.find((x) => x.number === parent.number) ?? parent)
+			}
 			const ownId = primaryLinearIdOf([p], attachedOf(p), allLinearTeamKeys)
 			const primaryId = ownId ?? (parent && idOf.get(parent.number)) ?? stackId
 			idOf.set(p.number, primaryId)
@@ -1424,6 +1446,74 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 	}
 
+	// A ready row holds what can merge. A stack above it still in review waits on reviewers, so it moves to its own row,
+	// cut where an approved PR has an in-review child: each such child starts a row, and the in-review PRs above it
+	// come along. The ready row keeps them as `splitRows`, so the page can point at the row they moved to.
+	for (const c of [...clusters.values()]) {
+		const open = c.prs.filter((p) => p.state === 'open')
+		if (!open.some((p) => p.mergeReadiness === 'ready')) continue
+		const inRow = new Set(open.map((p) => prAliasOf(p.repo, p.number)))
+		const parentInRow = (p: CockpitPr) => {
+			const parent = openParentOf.get(prAliasOf(p.repo, p.number))
+			return parent && inRow.has(prAliasOf(parent.repo, parent.number)) ? parent : null
+		}
+		const rootOf = new Map<string, CockpitPr | null>()
+		const splitRootOf = (p: CockpitPr): CockpitPr | null => {
+			const alias = prAliasOf(p.repo, p.number)
+			if (rootOf.has(alias)) return rootOf.get(alias)!
+			const parent = parentInRow(p)
+			const root = pillStateOf(p) === 'review' && (!parent || pillStateOf(parent) === 'approved')
+				? p
+				: parent
+					? splitRootOf(parent)
+					: null
+			rootOf.set(alias, root)
+			return root
+		}
+		const groups = new Map<string, CockpitPr[]>()
+		for (const p of open) {
+			const root = splitRootOf(p)
+			if (!root) continue
+			const key = prAliasOf(root.repo, root.number)
+			if (clusters.has(key)) continue
+			const list = groups.get(key) ?? []
+			list.push(p)
+			groups.set(key, list)
+		}
+		if (!groups.size) continue
+
+		const touches = (t: T3ThreadSummary, prs: CockpitPr[]) =>
+			prs.some((p) => t.pullRequests.some((tp) => prUrlKey(tp.url) === prUrlKey(p.url)) || (!!p.headRef && t.repo === p.repo && t.branch === p.headRef))
+		const moved = [...groups.values()].flat()
+		const movedUrls = new Set(moved.map((p) => prUrlKey(p.url)))
+		const rowThreads = c.threads
+		c.prs = c.prs.filter((p) => !movedUrls.has(prUrlKey(p.url)))
+		c.threads = c.threads.filter((t) => !touches(t, moved) || touches(t, c.prs))
+		c.splitRows = []
+		// Stacks over this row's own PRs come before ones whose base sits on another row.
+		const ordered = [...groups].sort(([, a], [, b]) => Number(!parentInRow(a[0]!)) - Number(!parentInRow(b[0]!)))
+		for (const [key, prs] of ordered) {
+			const split: Cluster = {
+				key,
+				repo: prs[0]!.repo,
+				linear: c.linear,
+				extraLinearIds: new Set(c.extraLinearIds),
+				prs,
+				stackChildren: new Map(prs.flatMap((p) => {
+					const alias = prAliasOf(p.repo, p.number)
+					const kids = c.stackChildren.get(alias)
+					return kids ? [[alias, kids] as const] : []
+				})),
+				threads: rowThreads.filter((t) => touches(t, prs)),
+				factory: null,
+				splitFrom: c.key
+			}
+			clusters.set(key, split)
+			for (const p of prs) clusterByPrUrl.set(prUrlKey(p.url), split)
+			c.splitRows.push({ rowKey: key, prs })
+		}
+	}
+
 	// Step 2: Build canonical Inbox (GitHub for PR review updates, Linear for IssueNotification updates).
 	const inbox: CockpitInboxItem[] = []
 	const inboxByClusterKey = new Map<string, CockpitInboxItem[]>()
@@ -1525,6 +1615,39 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	const mergedHeadRefs = new Set<string>(
 		(input.github?.mergedPrs ?? []).filter((m) => m.headRef).map((m) => `${m.repo}:${m.headRef}`)
 	)
+	const mergedByHead = new Map<string, CockpitPr>()
+	for (const m of rawMerged) {
+		const k = `${m.repo}:${m.headRef}`
+		const prev = mergedByHead.get(k)
+		if (m.headRef && (!prev || (m.mergedAt ?? 0) > (prev.mergedAt ?? 0))) mergedByHead.set(k, m)
+	}
+	/** The PR a row's bottom open PR is stacked on when that PR is not on the row: still open elsewhere, or merged. */
+	const stackedOnOf = (c: Cluster, bottom: CockpitPr | undefined): StackedOn | null => {
+		if (!bottom) return null
+		const alias = prAliasOf(bottom.repo, bottom.number)
+		const open = openParentOf.get(alias)
+		const rowKeyOf = (p: CockpitPr) => {
+			const key = clusterByPrUrl.get(prUrlKey(p.url))?.key ?? null
+			return key === c.key ? null : key
+		}
+		const of = (p: CockpitPr): StackedOn => ({
+			repo: p.repo, number: p.number, url: p.url, title: p.title, state: pillStateOf(p), rowKey: rowKeyOf(p)
+		})
+		if (open) return c.prs.includes(open) ? null : of(open)
+		if (bottom.baseRef === bottom.defaultBranch || !bottom.baseRef) {
+			// GitHub moves a PR onto the default branch once its base merges. The snapshot before still names the old base;
+			// without one, a PR of the same issue that merged while this one was open is the base it sat on.
+			const prevBase = input.previousPrs?.get(alias)?.baseRef
+			const viaPrev = prevBase && prevBase !== bottom.baseRef ? mergedByHead.get(`${bottom.repo}:${prevBase}`) : undefined
+			if (viaPrev) return of(viaPrev)
+			const sameIssue = [...c.prs, ...(c.splitFrom ? (clusters.get(c.splitFrom)?.prs ?? []) : [])]
+				.filter((m) => m.state === 'merged' && m.repo === bottom.repo && m.createdAt < bottom.createdAt && (m.mergedAt ?? 0) > bottom.createdAt)
+				.sort((a, b) => (b.mergedAt ?? 0) - (a.mergedAt ?? 0))[0]
+			return sameIssue ? of(sameIssue) : null
+		}
+		const merged = mergedByHead.get(`${bottom.repo}:${bottom.baseRef}`)
+		return merged ? of(merged) : null
+	}
 	const buckets: CockpitResponse['buckets'] = { react: [], motion: [], waiting: [], pickup: [], wrapup: [] }
 	const snoozedItems: WorkItem[] = []
 	let missingLinearCount = 0
@@ -1584,7 +1707,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		// Tiered missing-Linear check.
 		let missingLinear: WorkItem['missingLinear'] = null
 		const hasLinear = !!c.linear || c.key.startsWith('linear:')
-		if (!hasLinear && openPrs.length > 0) {
+		// A row split off a ready row leaves the Linear check to that row.
+		if (!hasLinear && openPrs.length > 0 && !c.splitFrom) {
 			const hasReadyPr = openPrs.some((p) => !p.isDraft)
 			if (hasReadyPr && requireLinearOnPr) {
 				missingLinear = 'required'
@@ -1652,11 +1776,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					reason: `Blocked by ${blockedLinear.blockedBy.map((b) => b.identifier).join(', ')}`
 				}
 			} else if (waitingPr) {
+				const reviewWait = waitingPr.requestedReviewers.length ? `Waiting on ${waitingPr.requestedReviewers.join(', ')}` : 'Waiting for review'
 				waitingOn = {
 					who: waitingPr.requestedReviewers,
 					since: waitingPr.updatedAt,
 					overdue: now - waitingPr.updatedAt > OVERDUE_WAIT_MS,
-					reason: waitingPr.mergeBlockedReason || (waitingPr.requestedReviewers.length ? `Waiting on ${waitingPr.requestedReviewers.join(', ')}` : 'Waiting for review')
+					// A split row's base is approved, so its head waits on its own reviewers, not on the base.
+					reason: (c.splitFrom && waitingPr === openPrs[0] ? null : waitingPr.mergeBlockedReason) || reviewWait
 				}
 			}
 		}
@@ -1755,7 +1881,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			nextStep = `${runningStep} · ${nextStep}`
 		}
 
-		const title = c.linear?.title || openPrs[0]?.title || mergedPrs[0]?.title || c.factory?.title || c.threads[0]?.title || c.key
+		const title = (c.splitFrom && openPrs[0]?.title) || c.linear?.title || openPrs[0]?.title || mergedPrs[0]?.title || c.factory?.title || c.threads[0]?.title || c.key
 		const kind: WorkItem['kind'] = !c.linear && (openPrs.every((p) => p.isDraft) || !allPrs.length) && !c.factory ? 'idea' : 'work'
 		const updatedAt = Math.max(
 			c.linear?.updatedAt ?? 0,
@@ -1826,6 +1952,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			...(c.factory?.planned ? { factoryPlanned: c.factory.planned } : {}),
 			digest,
 			note: matchNoteForAliases(matchableAliases(c.key, uniqueAliases, notesByAlias, noteAliasesByGroup, liveRowKeys), notesByAlias),
+			stackedOn: stackedOnOf(c, openPrs[0]),
+			splitRows: (c.splitRows ?? []).map((r) => {
+				const threads = clusters.get(r.rowKey)?.threads ?? []
+				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedHeadRefs, mentionsOf(p))) }
+			}),
 			updatedAt,
 			movedSinceMs
 		}
@@ -2776,6 +2907,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			factoryActionLabel: null,
 			digest: null,
 			note: matchNoteForAliases(mergedAliases, notesByAlias),
+			stackedOn: null,
+			splitRows: [],
 			updatedAt: grp.mergedAt,
 			movedSinceMs: Math.max(0, now - grp.mergedAt)
 		})
@@ -2821,6 +2954,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			factoryActionLabel: null,
 			digest: null,
 			note: matchNoteForAliases(aliases, notesByAlias),
+			stackedOn: null,
+			splitRows: [],
 			updatedAt: doneAt,
 			movedSinceMs: Math.max(0, now - doneAt)
 		})

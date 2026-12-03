@@ -289,4 +289,24 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 		expect(snap.ok).toBe(false)
 		expect(snap.error).toBe('Pass projectId, or allProjects: true for every project.')
 	})
+
+	test('only a turn in progress reads as running: cancelled, idle and rolled-back threads do not', async () => {
+		const statuses = ['running', 'waiting', 'queued', 'cancelled', 'idle', 'rolled_back', 'completed', 'interrupted']
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') {
+					return { threads: statuses.map((status) => ({ threadId: status, projectId: 'p', title: status, status, updatedAt: '2026-12-02T10:00:00Z' })) }
+				}
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false })
+
+		const snap = await readT3CockpitSnapshot({ callTool: h.server.t3events.callTool, includeLinkedMachines: false, maxThreadReadsPerPass: 0 })
+
+		expect(snap.threads.filter((t) => t.running).map((t) => t.status)).toEqual(['running', 'waiting', 'queued'])
+	})
 })

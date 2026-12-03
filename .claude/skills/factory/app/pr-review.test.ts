@@ -580,6 +580,9 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	expect(first.code).toBe(0)
 	expect(first.json).toEqual({ pr: PR1, round: 1, since: null })
 	expect((await boardItem()).derived.label).toBe('Reviewing stack (1/2)')
+	// The cockpit keeps the stack as running, not ready to submit, until its last PR is saved.
+	const cockpitIssue = () => h.server.factoryCockpitIssues().find((f) => f.id === THREAD)!
+	expect(cockpitIssue()).toMatchObject({ running: true, pendingReviewRoundIds: [] })
 
 	// Saving PR #8 completes the stack round and moves the issue to Needs you.
 	const second = await cli(['review', 'saved', '--pr', PR2, '--head', NEXT, '--recommend', 'request-changes', '--blocking', '1', '--comments', '2', '--review-id', '12', '--review-url', `${PR2}#pullrequestreview-12`])
@@ -588,6 +591,8 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	const item = await boardItem()
 	expect(item.needsYou).toBe(true)
 	expect(item.derived.label).toBe('Submit 2 reviews')
+	expect(cockpitIssue()).toMatchObject({ running: false })
+	expect(cockpitIssue().pendingReviewRoundIds).toHaveLength(2)
 
 	// `review status` includes the stack array with per-PR latest round.
 	const st = await cli(['review', 'status'])

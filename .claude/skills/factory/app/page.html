@@ -1585,6 +1585,29 @@
 		.ck-stack-toggle:hover { background: var(--hover); color: var(--fg); }
 	}
 	.ck-stack-toggle.on { background: var(--accent-soft); color: var(--accent-text); }
+	.ck-stack-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+	/* In-review PRs a ready row's stack moved to their own row: a quiet count that jumps there. */
+	.ck-moved {
+		display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 3px 0 6px;
+		border: 1px dashed var(--border-strong); border-radius: 4px; background: transparent;
+		color: var(--fg-muted); font: 500 11px/1 var(--sans); white-space: nowrap; cursor: pointer;
+		transition: background-color 120ms var(--ease), color 120ms var(--ease);
+	}
+	.ck-moved-go {
+		display: inline-flex; align-items: center; height: 14px; padding: 0 5px; border-radius: 3px;
+		background: var(--muted); color: var(--fg);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.ck-moved:hover { background: var(--hover); color: var(--fg); }
+		.ck-moved:hover .ck-moved-go { background: var(--accent-soft); color: var(--accent-text); }
+	}
+	button.chip.ck-stacked-on { border: 0; font-family: inherit; cursor: pointer; }
+	.ck-stacked-on { font-variant-numeric: tabular-nums; }
+	@keyframes ck-jump {
+		0%, 45% { background: color-mix(in oklab, var(--accent-soft) 80%, var(--panel)); box-shadow: inset 0 0 0 1px var(--accent); }
+		100% { background: transparent; box-shadow: inset 0 0 0 1px transparent; }
+	}
+	.ck-jump-hit { animation: ck-jump 1.6s var(--ease); }
 	.ck-stack-drawer {
 		grid-column: 1 / -1; margin-top: 10px; border-radius: 8px;
 		border: 1px solid var(--border); background: var(--surface); overflow: hidden;
@@ -1594,6 +1617,8 @@
 		padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px;
 	}
 	.ck-stack-layer:last-child { border-bottom: 0; }
+	.ck-stack-layer.moved { padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
+	.ck-stack-layer.moved .ck-stack-title { color: var(--fg-muted); font-weight: 400; }
 	.ck-stack-idx { font: 600 11px/1 var(--mono); color: var(--fg-subtle); }
 	.ck-stack-info { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 	.ck-stack-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1670,6 +1695,23 @@
 	@media (hover: hover) and (pointer: fine) {
 		.ck-more-item:hover { background: var(--hover); }
 	}
+	.ck-snooze-pop {
+		position: fixed; inset: auto; margin: 0; width: 264px; padding: 4px; overflow: visible;
+		border-radius: 10px; background: var(--panel); color: var(--fg); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+		opacity: 0; transform: scale(0.96);
+		transition: opacity 130ms cubic-bezier(0.23, 1, 0.32, 1), transform 130ms cubic-bezier(0.23, 1, 0.32, 1), display 130ms allow-discrete, overlay 130ms allow-discrete;
+	}
+	.ck-snooze-pop:popover-open { opacity: 1; transform: none; }
+	@starting-style { .ck-snooze-pop:popover-open { opacity: 0; transform: scale(0.96); } }
+	@media (prefers-reduced-motion: reduce) { .ck-snooze-pop { transition: none; transform: none; } }
+	.ck-sp-head { padding: 6px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--fg-subtle); }
+	.ck-sp-list { display: flex; flex-direction: column; gap: 2px; }
+	.ck-sp-list .ck-more-item { justify-content: space-between; }
+	.ck-more-item:focus-visible { outline: none; background: var(--hover); }
+	.ck-sp-hint { color: var(--fg-subtle); font: 500 11.5px/1 var(--sans); font-variant-numeric: tabular-nums; }
+	.ck-sp-opts { display: grid; gap: 8px; margin: 4px -4px -4px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }
+	.ck-sp-note { height: 28px; padding: 0 9px; font-size: 12.5px; }
+	.ck-sp-wake { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-muted); cursor: pointer; width: max-content; }
 	.ck-sec-btn {
 		display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px;
 		background: transparent; color: inherit; font: inherit; cursor: pointer;
@@ -1940,7 +1982,7 @@ let settingsScope = 'global'
 const cockpitState = {
 	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
 	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
-	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
+	collapsed: new Map(), expandedStacks: new Set(), collapsedStacks: new Set(), wrapupExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
@@ -2435,6 +2477,13 @@ function renderPrMentions(pr) {
 }
 
 // Total size of every PR in a stack; null when no PR has a size yet (snapshots saved before sizes).
+/** A row's PRs to show: its open ones when it has any. A merged base shows as the row's "Stacked on" tag instead. */
+function rowStackPrs(item) {
+	const prs = item?.prs || []
+	const open = prs.filter((p) => p.state !== 'merged' && p.state !== 'closed')
+	return open.length ? open : prs
+}
+
 function sumPrSizes(prs) {
 	const sized = (prs || []).filter((p) => p.size)
 	if (!sized.length) return null
@@ -2548,11 +2597,13 @@ function cockpitItemSig(it) {
 	const wk = it.wokeFromSnooze ? `${it.wokeFromSnooze.groupId}:${it.wokeFromSnooze.reason}` : ''
 	const mr = it.mergeReadyPr ? `${it.mergeReadyPr.number}:${it.mergeReadyPr.factoryMergeHeld ? 1 : 0}:${it.mergeReadyPr.isInMergeQueue ? 1 : 0}:${it.mergeReadyPr.warning || ''}:${it.mergeReadyPr.unresolvedThreads || 0}` : ''
 	const ub = it.updateBranchPr ? `${it.updateBranchPr.number}:${it.updateBranchPr.canUpdate ? 1 : 0}` : ''
+	const on = it.stackedOn ? `${it.stackedOn.number}:${it.stackedOn.state}:${it.stackedOn.rowKey || ''}` : ''
+	const split = (it.splitRows || []).map((r) => `${r.rowKey}=${r.prs.map((p) => `${p.number}:${p.state}`).join('+')}`).join(',')
 	return [
 		it.key, it.bucket, it.tone, it.title, it.nextStep, it.updatedAt,
 		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '',
 		it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
-		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub
+		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub, on, split
 	].join('|')
 }
 
@@ -4383,89 +4434,161 @@ async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }
 	}
 }
 
-function openCockpitSnoozeDialog(target) {
+/** Where each snooze preset lands, worked out in the browser's timezone the way the service resolves it. */
+function snoozePresetHints(now = new Date()) {
+	const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+	const day = (d) => d.toLocaleDateString([], { weekday: 'short' })
+	const monday = new Date(now)
+	monday.setDate(now.getDate() + (((8 - now.getDay()) % 7) || 7))
+	const tomorrow = new Date(now)
+	tomorrow.setDate(now.getDate() + 1)
+	return {
+		'2h': time(new Date(now.getTime() + 2 * 3600_000)),
+		tomorrow: `${day(tomorrow)} 09:00`,
+		'next-week': `${day(monday)} ${monday.toLocaleDateString([], { day: 'numeric', month: 'short' })}`,
+		'until-activity': 'No timer'
+	}
+}
+
+// One snooze popover for the page. It lives on <body> in the top layer, so a row redraw (a sync, a live event)
+// keeps it and the note being typed; the browser closes it on Esc or a click outside.
+const snoozePop = { el: null, key: '', anchor: null, closedAt: 0 }
+
+function placeSnoozePop() {
+	const { el, anchor } = snoozePop
+	if (!el || !anchor?.isConnected) return
+	const r = anchor.getBoundingClientRect()
+	// offset sizes, not the rect: the rect is still scaled down while the popover animates in.
+	const width = el.offsetWidth
+	const height = el.offsetHeight
+	const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.right - width))
+	const below = r.bottom + 6
+	const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, r.top - height - 6)
+	el.style.left = `${left}px`
+	el.style.top = `${top}px`
+	el.style.transformOrigin = `${top < r.top ? 'bottom' : 'top'} right`
+}
+
+function openCockpitSnoozePopover(target, anchor) {
 	const aliases = target.aliases?.length ? target.aliases : [target.key]
 	const originalBucket = target.bucket || 'react'
 	let wakeOnActivity = target.snooze ? target.snooze.wakeOnActivity : true
 	let note = target.snooze?.note || ''
-	let busy = false
-	let error = ''
 
-	const presets = [
-		['2h', '2 hours', 'Back on your radar in 2 hours'],
-		['tomorrow', 'Tomorrow 09:00', 'Next morning at 09:00'],
-		['next-week', 'Next Monday 09:00', 'Next week at 09:00'],
-		['until-activity', 'Until activity', 'Stays tucked away until a human review, CI fail, or blocker clears']
-	]
-
-	openCockpitDialog(target.snooze ? 'Change snooze' : 'Snooze item', target.title, ({ close, redraw }) => {
-		const submit = async (chosenPreset) => {
-			busy = true; error = ''
-			const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
-			const isReview = !target.bucket && target.origin !== undefined
-			const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
-			const rollback = applyOptimisticCockpit((d) => {
-				if (isReview) {
-					d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
-					if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
-				} else {
-					for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
-						const before = d.buckets[bName].length
-						d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
-						if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
-					}
-					if (!target.snooze) {
-						d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
-						d.counts.snoozed = (d.counts.snoozed || 0) + 1
-					} else {
-						d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
-					}
-				}
-			})
-			close()
-			try {
-				const res = await api('POST', '/api/cockpit/snooze', {
-					aliases,
-					originalBucket,
-					preset: chosenPreset,
-					wakeOnActivity,
-					note: note.trim() || undefined,
-					scope: repoScope || '',
-					tz: browserTimezone()
-				})
-				toast(`Snoozed (${res.snooze.presetLabel})`)
-				cockpitLastReloadAt = Date.now()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				rollback()
-				toast(`Snooze failed: ${e.message}`)
+	if (!snoozePop.el) {
+		snoozePop.el = h('div', {
+			class: 'ck-snooze-pop',
+			popover: 'auto',
+			role: 'dialog',
+			// beforetoggle runs inside the light dismiss, before the click that caused it; toggle runs after.
+			onbeforetoggle: (e) => { if (e.newState === 'closed') snoozePop.closedAt = Date.now() },
+			ontoggle: (e) => {
+				if (e.newState !== 'closed') return
+				const { el, anchor: from } = snoozePop
+				if ((el.contains(document.activeElement) || document.activeElement === document.body) && from?.isConnected) from.focus()
+			},
+			onkeydown: (e) => {
+				if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+				const items = [...snoozePop.el.querySelectorAll('.ck-more-item')]
+				const at = items.indexOf(document.activeElement)
+				if (at < 0 && document.activeElement?.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return
+				e.preventDefault()
+				const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1)
+				items[next]?.focus()
 			}
-		}
+		})
+		document.body.append(snoozePop.el)
+		const reposition = () => { if (snoozePop.el.matches(':popover-open')) placeSnoozePop() }
+		window.addEventListener('resize', reposition, { passive: true })
+		window.addEventListener('scroll', reposition, { passive: true, capture: true })
+	}
+	const el = snoozePop.el
+	if (el.matches(':popover-open')) el.hidePopover()
+	snoozePop.key = target.key
+	snoozePop.anchor = anchor || null
+	const close = () => { if (el.matches(':popover-open')) el.hidePopover() }
 
-		return [
-			h('label', { style: 'display:flex;align-items:center;gap:8px;font-size:12.5px' },
+	const submit = async (chosenPreset) => {
+		const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
+		const isReview = !target.bucket && target.origin !== undefined
+		const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
+		const rollback = applyOptimisticCockpit((d) => {
+			if (isReview) {
+				d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
+				if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
+			} else {
+				for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+					const before = d.buckets[bName].length
+					d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
+					if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
+				}
+				if (!target.snooze) {
+					d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
+					d.counts.snoozed = (d.counts.snoozed || 0) + 1
+				} else {
+					d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
+				}
+			}
+		})
+		close()
+		try {
+			const res = await api('POST', '/api/cockpit/snooze', {
+				aliases,
+				originalBucket,
+				preset: chosenPreset,
+				wakeOnActivity,
+				note: note.trim() || undefined,
+				scope: repoScope || '',
+				tz: browserTimezone()
+			})
+			toast(`Snoozed (${res.snooze.presetLabel})`)
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			rollback()
+			toast(`Snooze failed: ${e.message}`)
+		}
+	}
+
+	const hints = snoozePresetHints()
+	const presets = [
+		['2h', 'In 2 hours'],
+		['tomorrow', 'Tomorrow morning'],
+		['next-week', 'Next week'],
+		['until-activity', 'Until activity']
+	]
+	const title = target.snooze ? 'Change snooze' : 'Snooze'
+	el.setAttribute('aria-label', `${title}: ${target.title}`)
+	fill(el,
+		h('div', { class: 'ck-sp-head' }, title),
+		h('div', { class: 'ck-sp-list' },
+			...presets.map(([id, label]) => h('button', { type: 'button', class: 'ck-more-item', onclick: () => submit(id) },
+				h('span', {}, label),
+				h('span', { class: 'ck-sp-hint' }, hints[id])
+			))
+		),
+		h('div', { class: 'ck-sp-opts' },
+			h('input', {
+				class: 'ck-sp-note',
+				value: note,
+				placeholder: 'Note (optional)',
+				'aria-label': 'Snooze note',
+				maxlength: '280',
+				oninput: (e) => { note = e.target.value }
+			}),
+			h('label', { class: 'ck-sp-wake', 'data-tip': 'A human review, ready to merge, a CI failure or a finished blocker brings it back early' },
 				h('input', { type: 'checkbox', checked: wakeOnActivity, onchange: (e) => { wakeOnActivity = e.target.checked } }),
-				'Wake early on activity (human review, ready to merge, CI fail, blocker done)'
-			),
-			h('label', { class: 'field' },
-				h('span', { class: 'lbl' }, 'Note (optional)'),
-				h('input', { class: 'input', value: note, placeholder: 'Waiting on release freeze...', oninput: (e) => { note = e.target.value } })
-			),
-			h('div', { style: 'display:grid;gap:7px;margin-top:2px' },
-				...presets.map(([id, label, desc]) => h('button', {
-					type: 'button',
-					class: 'btn',
-					style: 'justify-content:space-between;text-align:left;padding:10px 12px;height:auto',
-					disabled: busy,
-					onclick: () => submit(id)
-				},
-					h('span', { style: 'font-weight:600' }, label),
-					h('span', { class: 'subtle', style: 'font-size:11.5px' }, desc)
-				))
-			),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null
-		]
-	})
+				'Wake early on activity'
+			)
+		)
+	)
+	el.showPopover()
+	if (snoozePop.anchor) placeSnoozePop()
+	else {
+		el.style.left = `${Math.max(8, (window.innerWidth - el.offsetWidth) / 2)}px`
+		el.style.top = `${Math.max(8, window.innerHeight * 0.25)}px`
+	}
+	el.querySelector('.ck-more-item')?.focus()
 }
 
 function buildCockpitSnoozeButton(item, { label = 'Snooze' } = {}) {
@@ -4474,7 +4597,13 @@ function buildCockpitSnoozeButton(item, { label = 'Snooze' } = {}) {
 		class: `btn quiet sm icon-only ck-snooze-btn${item.snooze ? ' has-snooze' : ''}`,
 		'aria-label': label,
 		'data-tip': `${label} (h)`,
-		onclick: (e) => { e.stopPropagation(); openCockpitSnoozeDialog(item) }
+		'aria-haspopup': 'dialog',
+		onclick: (e) => {
+			e.stopPropagation()
+			// The popover closes itself on the pointerdown outside it, so a click on the button that opened it closes it.
+			if (snoozePop.key === item.key && Date.now() - snoozePop.closedAt < 150) return
+			openCockpitSnoozePopover(item, e.currentTarget)
+		}
 	}, icon('clock', 'sm'))
 }
 
@@ -5116,9 +5245,9 @@ function renderCockpitSubhead({ label = '', dotColor = '', count = null, statusL
 	)
 }
 
-function renderPrStack(prs, stackKey, { showRepo = false, compact = false } = {}) {
+function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0, defaultOpen = false } = {}) {
 	if (!prs || !prs.length) return null
-	if (prs.length === 1) {
+	if (prs.length === 1 && !(stackKey && toggleCount > 1)) {
 		const p = prs[0]
 		const st = stackPillState(p)
 		const prefix = showRepo && p.repo ? repoShort(p.repo) : ''
@@ -5162,13 +5291,24 @@ function renderPrStack(prs, stackKey, { showRepo = false, compact = false } = {}
 	return h('span', { class: 'ck-stack', 'data-tip': 'Stacked PRs (bottom-up merge order)' },
 		icon('github', 'sm'),
 		...nodes,
-		stackKey ? renderStackToggle(stackKey, prs.length) : null
+		stackKey ? renderStackToggle(stackKey, toggleCount, defaultOpen) : null
 	)
 }
 
-function renderStackToggle(stackKey, count) {
+/** A stack drawer is shut until opened, or open until shut where it is open by default. */
+function isStackOpen(stackKey, defaultOpen = false) {
+	return defaultOpen ? !cockpitState.collapsedStacks.has(stackKey) : cockpitState.expandedStacks.has(stackKey)
+}
+
+function setStackOpen(stackKey, open, defaultOpen = false) {
+	const set = defaultOpen ? cockpitState.collapsedStacks : cockpitState.expandedStacks
+	if (open !== defaultOpen) set.add(stackKey)
+	else set.delete(stackKey)
+}
+
+function renderStackToggle(stackKey, count, defaultOpen = false) {
 	if (!count || count < 2) return null
-	const open = cockpitState.expandedStacks.has(stackKey)
+	const open = isStackOpen(stackKey, defaultOpen)
 	const btn = h('button', {
 		type: 'button',
 		class: `ck-stack-toggle${open ? ' on' : ''}`,
@@ -5176,9 +5316,8 @@ function renderStackToggle(stackKey, count) {
 		'data-tip': open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
 		onclick: (e) => {
 			e.stopPropagation()
-			const nextOpen = !cockpitState.expandedStacks.has(stackKey)
-			if (nextOpen) cockpitState.expandedStacks.add(stackKey)
-			else cockpitState.expandedStacks.delete(stackKey)
+			const nextOpen = !isStackOpen(stackKey, defaultOpen)
+			setStackOpen(stackKey, nextOpen, defaultOpen)
 			const row = btn.closest('.ck-row, .ck-su-row')
 			if (row && row._ckItem) {
 				btn.classList.toggle('on', nextOpen)
@@ -5228,10 +5367,12 @@ function renderPrDiff(size) {
 }
 
 function renderStackLayers(item, { reviewMode = false } = {}) {
-	const prs = item?.prs || []
-	if (prs.length < 2) return null
+	const prs = reviewMode ? (item?.prs || []) : rowStackPrs(item)
+	const moved = reviewMode ? [] : (item?.splitRows || []).flatMap((r) => r.prs.map((p) => ({ p, rowKey: r.rowKey })))
+	const total = prs.length + moved.length
+	if (total < 2) return null
 	const openPrs = prs.filter((p) => p.state !== 'merged' && p.state !== 'closed')
-	const topOpenPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
+	const topOpenPr = !moved.length ? (openPrs.filter((p) => p.headRef).slice(-1)[0] || null) : null
 
 	return h('div', { class: 'ck-stack-drawer', 'aria-label': 'Stacked PR layers' },
 		...prs.map((p, idx) => {
@@ -5270,7 +5411,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				: null
 
 			return h('div', { class: 'ck-stack-layer', 'data-stack-pr': String(p.number) },
-				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${prs.length}`),
+				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${total}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
 						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
@@ -5301,8 +5442,93 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 					}) || h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
 				)
 			)
+		}),
+		// In-review PRs that moved to their own row: one line each, and Show jumps to that row.
+		...moved.map(({ p, rowKey }, idx) => {
+			const pill = stackPillState(p)
+			const st = stackLayerStatus(p, [...prs, ...moved.map((m) => m.p)])
+			return h('div', { class: 'ck-stack-layer moved', 'data-stack-pr': String(p.number) },
+				h('span', { class: 'ck-stack-idx' }, `${prs.length + idx + 1}/${total}`),
+				h('div', { class: 'ck-stack-info' },
+					h('div', { class: 'ck-stack-line' },
+						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
+						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
+						chip(st.text, st.tone)
+					)
+				),
+				h('div', { class: 'ck-stack-acts' },
+					h('button', {
+						type: 'button',
+						class: 'btn quiet sm',
+						'data-tip': `#${p.number} waits on review on its own row`,
+						onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(rowKey) }
+					}, 'Show'),
+					h('span', { class: 'ck-slot', 'aria-hidden': 'true' })
+				)
+			)
 		})
 	)
+}
+
+const STACKED_ON_STATE = { merged: 'merged', approved: 'approved', review: 'in review', draft: 'draft', fix: 'needs a fix', closed: 'closed' }
+
+/** "Stacked on #N · approved": the PR under this row's stack. It jumps to that PR's row when it has one. */
+function renderStackedOnChip(item) {
+	const on = item.stackedOn
+	if (!on) return null
+	const tone = on.state === 'merged' || on.state === 'approved' ? 'ok' : on.state === 'fix' ? 'bad' : ''
+	const text = `Stacked on #${on.number} · ${STACKED_ON_STATE[on.state] || on.state}`
+	const cls = `chip${tone ? ` ${tone}` : ''} ck-stacked-on`
+	return on.rowKey
+		? h('button', { type: 'button', class: cls, 'data-tip': `Show #${on.number} on its row`, onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(on.rowKey) } }, text)
+		: h('a', { class: cls, href: on.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': on.title || `Open #${on.number}`, onclick: (e) => e.stopPropagation() }, text)
+}
+
+/** "2 in review · Show" on a ready row whose stack above still waits on review on its own row. */
+function renderMovedButton(item) {
+	const rows = item.splitRows || []
+	const count = rows.reduce((n, r) => n + r.prs.length, 0)
+	if (!count) return null
+	const numbers = rows.flatMap((r) => r.prs.map((p) => `#${p.number}`)).join(', ')
+	return h('button', {
+		type: 'button',
+		class: 'ck-moved',
+		'data-tip': `${numbers} ${count === 1 ? 'waits' : 'wait'} on review on ${rows.length === 1 ? 'its own row' : 'their own rows'}`,
+		onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(rows[0].rowKey) }
+	}, `${count} in review`, h('span', { class: 'ck-moved-go' }, 'Show'))
+}
+
+/**
+ * Scrolls to a work row and flashes it. A row in a shut section opens it; one hidden by a filter clears the filters.
+ */
+function jumpToCockpitRow(key) {
+	const data = cockpitState.data
+	if (!data || !key) return
+	const find = () => document.querySelector(`[data-list-row][data-work-key="${CSS.escape(key)}"]`)
+	let row = find()
+	if (!row) {
+		const bucket = Object.keys(data.buckets || {}).find((b) => (data.buckets[b] || []).some((it) => it.key === key))
+		if (!bucket) {
+			toast((data.snoozed || []).some((it) => it.key === key) ? 'That row is snoozed' : 'That row is not in this view')
+			return
+		}
+		cockpitState.collapsed.set(`now:${bucket}`, false)
+		if (cockpitFilter.bucket || cockpitFilter.quick || cockpitFilter.query) {
+			cockpitFilter.bucket = ''
+			cockpitFilter.quick = ''
+			cockpitFilter.query = ''
+		}
+		if (bucket === 'wrapup') cockpitState.wrapupExpanded = true
+		patchCockpitNow(data)
+		row = find()
+	}
+	if (!row) return
+	const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+	row.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
+	row.classList.remove('ck-jump-hit')
+	void row.offsetWidth
+	row.classList.add('ck-jump-hit')
+	row.addEventListener('animationend', () => row.classList.remove('ck-jump-hit'), { once: true })
 }
 
 function agentgatePillModel(health) {
@@ -5604,10 +5830,15 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 				: [when(item.updatedAt)]
 
 	const stackKey = `work:${item.key}`
-	const stackExpanded = (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
+	const shownPrs = rowStackPrs(item)
+	const stackCount = shownPrs.length + (item.splitRows || []).reduce((n, r) => n + r.prs.length, 0)
+	// A stack waiting on others shows its layers open, so what each one waits on reads without a click.
+	const stackDefaultOpen = item.bucket === 'waiting' && shownPrs.length > 1
+	const stackExpanded = stackCount > 1 && isStackOpen(stackKey, stackDefaultOpen)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
 	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
 	const titleAlerts = [
+		renderStackedOnChip(item),
 		baseMergedPr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 		hasChangesReq ? chip('Changes requested', 'bad') : null,
 		hasCiFail ? chip('CI failing', 'bad') : null,
@@ -5622,7 +5853,9 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
 	const noteChip = buildCockpitNoteChip(item)
 	const workspaceFixed = [...threadChips, factoryChip].filter(Boolean)
-	const prEl = renderPrStack(item.prs, stackKey, { showRepo })
+	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount, defaultOpen: stackDefaultOpen })
+	const movedBtn = renderMovedButton(item)
+	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
 	const metaNodes = workspaceFixed.length
 		? [...joinCockpitMeta(prEl, workspaceFixed), noteChip]
 		: [prEl, noteChip].filter(Boolean)
@@ -5641,7 +5874,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			) : null,
 			renderOwnNote(item)
 		),
-		renderSizeCol(sumPrSizes(item.prs)),
+		renderSizeCol(sumPrSizes(shownPrs)),
 		h('div', { class: 'ck-next' },
 			h('div', { class: `ck-next-h ${item.tone}` },
 				h('span', { class: 'dot', style: `background:${item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'}` }),
@@ -12302,7 +12535,7 @@ window.addEventListener('keydown', (e) => {
 		e.preventDefault(); openCmdPalette(); return
 	}
 	if (e.metaKey || e.ctrlKey || e.altKey) return
-	if (document.querySelector('dialog[open]')) return
+	if (document.querySelector('dialog[open]') || snoozePop.el?.matches(':popover-open')) return
 	const tag = document.activeElement?.tagName
 	if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
 
@@ -12333,7 +12566,7 @@ window.addEventListener('keydown', (e) => {
 		const row = document.activeElement?.closest('[data-list-row]')
 		if (row) {
 			const target = findCockpitTargetByKey(row.getAttribute('data-work-key'), row.getAttribute('data-review-key'))
-			if (target) { e.preventDefault(); openCockpitSnoozeDialog(target); return }
+			if (target) { e.preventDefault(); openCockpitSnoozePopover(target, row.querySelector('.ck-snooze-btn')); return }
 		}
 	}
 	if (e.key === 'm' && route().page === 'cockpit') {
@@ -12478,7 +12711,8 @@ function showHoverTip(target) {
 	hoverTipFor = target
 	if (hoverTipEl.showPopover) {
 		if (hoverTipEl.matches(':popover-open')) hoverTipEl.hidePopover()
-		hoverTipEl.showPopover()
+		// Throws when focus lands here while another popover (the snooze popover) is still opening; skip the tip then.
+		try { hoverTipEl.showPopover() } catch { hoverTipFor = null; return }
 	}
 	placeHoverTip(target)
 	hoverTipEl.classList.add('on')
