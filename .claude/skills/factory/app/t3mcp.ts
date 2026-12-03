@@ -101,6 +101,17 @@ function normalizePrs(raw: unknown): T3ThreadPr[] {
 	return out
 }
 
+/**
+ * A web link to the thread. T3 Code gives one for this machine's threads, but for a linked machine's threads it
+ * gives a Markdown link to a `t3-thread://` address, which a browser cannot open.
+ */
+export function threadLink(raw: unknown, environmentId: string, threadId: string): string {
+	const text = typeof raw === 'string' ? raw.trim() : ''
+	const url = text.match(/^\[[^\]]*\]\((.+)\)$/)?.[1] ?? text
+	if (/^https?:\/\//i.test(url)) return url
+	return `https://app.t3.codes/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`
+}
+
 function extractMcpPayload(data: unknown): Record<string, unknown> {
 	if (!data || typeof data !== 'object') return {}
 	const d = data as Record<string, unknown>
@@ -196,11 +207,9 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 	}
 
 	const envPayload = extractMcpPayload(envRes.data)
+	// T3 Code names this machine with a top-level `environmentId`; thread links need it, so `local` is a last resort.
 	const localEnvId = String(
-		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ??
-			envPayload.localEnvironmentId ??
-			envPayload.environmentId ??
-			'local'
+		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ?? envPayload.localEnvironmentId ?? envPayload.environmentId ?? 'local'
 	)
 	const localLabel = String((envPayload.local as Record<string, unknown> | undefined)?.label ?? envPayload.localLabel ?? 'This machine')
 

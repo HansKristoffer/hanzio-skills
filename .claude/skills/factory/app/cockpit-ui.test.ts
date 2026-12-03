@@ -76,16 +76,27 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		const links = ctx.cockpitRowLinks({
 			linear: { identifier: 'TEAM-42', url: 'https://linear.app/acme/issue/TEAM-42' },
 			prs: [{ number: 101, url: 'https://github.com/acme/app/pull/101', state: 'approved', mergeReadiness: 'ready' }],
-			threads: [{ isLocal: false, environmentLabel: 'Laptop', link: 'https://app.t3.codes/threads/mac/t1', running: true, threadId: 't1' }],
+			threads: [
+				{
+					isLocal: false,
+					environmentLabel: 'Laptop',
+					title: 'Admin platform speed optimization and bundle trimming',
+					link: 'https://app.t3.codes/threads/mac/t1',
+					running: true,
+					threadId: 't1'
+				}
+			],
 			factoryIssueId: 'f1',
 			factoryStage: 'review'
 		})
 		expect(links.map((l: any) => [l.kind, l.label])).toEqual([
 			['linear', 'TEAM-42'],
 			['pr', '#101'],
-			['thread', 'T3 (Laptop)'],
+			['thread', 'Admin platform speed optimizati…'],
 			['factory', 'Factory · review']
 		])
+		// The chip names the thread; its tooltip gives the full title and where it runs.
+		expect(links[2].tip).toBe('Open in T3 Code: Admin platform speed optimization and bundle trimming · Laptop · running')
 
 		expect(ctx.cockpitReadinessBadge({ mergeReadyPr: { number: 101, factoryMergeHeld: false, isInMergeQueue: false } })).toEqual({
 			text: 'Ready to merge #101',

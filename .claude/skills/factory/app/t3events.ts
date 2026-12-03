@@ -40,6 +40,21 @@ export type T3EventsState = 'off' | 'starting' | 'live' | 'retrying' | 'unsuppor
 export type T3EventsStatus = { state: T3EventsState; since: number; error: string | null; signedInUntil: number | null; lastEventAt: number | null }
 export type T3McpCallResult = { ok: true; data: unknown } | { ok: false; error: string; unsupported?: boolean }
 
+/** The reason in a tool's error result: its first text block, or that block's JSON `message`. */
+function toolErrorMessage(content: unknown): string | null {
+	if (!Array.isArray(content)) return null
+	const block = content.find((c) => c && typeof c === 'object' && (c as { type?: unknown }).type === 'text') as { text?: unknown } | undefined
+	const text = typeof block?.text === 'string' ? block.text.trim() : ''
+	if (!text) return null
+	try {
+		const parsed = JSON.parse(text) as { message?: unknown }
+		if (typeof parsed?.message === 'string' && parsed.message) return parsed.message
+	} catch {
+		// Plain-text reason.
+	}
+	return text.slice(0, 300)
+}
+
 class Unauthorized extends Error {
 	constructor(
 		message: string,
@@ -359,16 +374,9 @@ export function createT3Events(options: T3EventsOptions) {
 			const unsupported = json.error.code === -32601 || json.error.code === -32022
 			return { ok: false, error: json.error.message ?? `T3 MCP ${name} failed`, ...(unsupported && { unsupported: true }) }
 		}
-		const resObj = json.result && typeof json.result === 'object' ? (json.result as Record<string, unknown>) : null
-		if (resObj?.isError === true) {
-			const blocks = Array.isArray(resObj.content) ? resObj.content : []
-			const msg = blocks
-				.map((b) => (b && typeof b === 'object' && typeof (b as Record<string, unknown>).text === 'string' ? String((b as Record<string, unknown>).text) : ''))
-				.filter(Boolean)
-				.join(' ')
-				.trim()
-			return { ok: false, error: msg || `T3 MCP ${name} returned an error` }
-		}
+		// A tool that refuses its arguments still answers 200, with the reason as text and `isError` set.
+		const result = json.result as { isError?: unknown; content?: unknown } | undefined
+		if (result?.isError === true) return { ok: false, error: toolErrorMessage(result.content) ?? `T3 MCP ${name} failed` }
 		return { ok: true, data: json.result }
 	}
 

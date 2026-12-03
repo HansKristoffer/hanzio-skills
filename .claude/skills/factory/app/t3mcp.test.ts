@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { fakeT3Server } from './fixtures/fake-t3-server.ts'
+import { FakeT3ToolError, fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
 import { readT3CockpitSnapshot } from './t3mcp.ts'
 
@@ -204,7 +204,9 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 					peakEnvPolls = Math.max(peakEnvPolls, activeEnvPolls)
 					await Bun.sleep(40)
 					activeEnvPolls--
-					if (args.allProjects !== true) throw new Error('missing allProjects')
+					if (args.allProjects !== true) {
+						return new FakeT3ToolError('target_required', 'Specify projectId or allProjects: true')
+					}
 					const envId = String(args.environmentId ?? 'd308-local')
 					return {
 						threads: [
@@ -230,7 +232,7 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 					}
 				}
 				if (name === 't3_failing_tool') {
-					return { __mcpIsError: true, text: 'Specify projectId or allProjects: true' }
+					return new FakeT3ToolError('target_required', 'Specify projectId or allProjects: true')
 				}
 				return {}
 			}
@@ -266,5 +268,25 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 		const errRes = await h.server.t3events.callTool('t3_failing_tool', {})
 		expect(errRes.ok).toBe(false)
 		expect(errRes.error).toContain('Specify projectId or allProjects: true')
+	})
+
+	test('a tool that refuses its arguments marks the machine unreachable instead of reading as no threads', async () => {
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { environmentId: 'env-here', links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return new FakeT3ToolError('target_required', 'Pass projectId, or allProjects: true for every project.')
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false })
+
+		const res = await h.server.t3events.callTool('t3_thread_list', {})
+		expect(res).toEqual({ ok: false, error: 'Pass projectId, or allProjects: true for every project.' })
+
+		const snap = await readT3CockpitSnapshot({ callTool: h.server.t3events.callTool, includeLinkedMachines: false, maxThreadReadsPerPass: 0 })
+		expect(snap.ok).toBe(false)
+		expect(snap.error).toBe('Pass projectId, or allProjects: true for every project.')
 	})
 })
