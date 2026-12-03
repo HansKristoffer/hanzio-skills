@@ -208,4 +208,51 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		}
 		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature(withUpdatedThread))
 	})
+
+	test('cockpitReactivationPlan refreshes GitHub right away after returning from an outbound GitHub click', () => {
+		const { ctx } = loadCockpitUi()
+		const now = 1_000_000
+
+		expect(ctx.isGithubExternalUrl('https://github.com/Kanpla/kanpla/pull/11038')).toBe(true)
+		expect(ctx.isGithubExternalUrl('https://linear.app/acme/issue/TEAM-1')).toBe(false)
+		expect(ctx.isGithubExternalUrl('#/issue/t1')).toBe(false)
+
+		// Returning 17s after clicking a GitHub link with a fresh cache triggers a silent forced GitHub-only refresh.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 17_000, t3Age: 17_000, outboundGithubAt: now - 17_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: { auto: false, force: true, silent: true, sources: ['github'] }
+		})
+
+		// Returning after 35s with an outbound GitHub click refreshes all sources silently without auto-cooldown throttling.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 35_000, t3Age: 35_000, outboundGithubAt: now - 20_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: { auto: false, force: true, silent: true }
+		})
+
+		// Immediate same-click focus bounce (<1.5s) keeps outboundGithubAt intact for the real return.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 5_000, t3Age: 5_000, outboundGithubAt: now - 400, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: null
+		})
+
+		// Expired outbound click (>10m) clears itself and falls back to normal age rules.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 5_000, t3Age: 5_000, outboundGithubAt: now - 11 * 60_000, now })).toEqual({
+			clearOutboundGithub: true,
+			refresh: null
+		})
+
+		// Normal tab focus without an outbound GitHub click: >=30s full auto, >=20s local T3, <20s noop.
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 32_000, t3Age: 10_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: { auto: true }
+		})
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 22_000, t3Age: 22_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: { auto: true, sources: ['t3'], localOnly: true }
+		})
+		expect(ctx.cockpitReactivationPlan({ oldestAge: 10_000, t3Age: 10_000, outboundGithubAt: 0, now })).toEqual({
+			clearOutboundGithub: false,
+			refresh: null
+		})
+	})
 })

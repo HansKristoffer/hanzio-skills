@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fetchGitHubCockpitSnapshot, fetchLinearCockpitSnapshot, startLinearCockpitPrefetch } from './cockpit-sources.ts'
 import { fakeLinearServer, LINEAR_MAX_COMPLEXITY, linearComplexity } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
-import { FAKE_GH, setup, tempDir, type Harness } from './fixtures/harness.ts'
+import { FAKE_GH, scratchRepo, setup, tempDir, type Harness } from './fixtures/harness.ts'
 import { linearRequest } from './intake.ts'
 
 const empty = { out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } }
@@ -185,6 +185,44 @@ describe('the Cockpit reads GitHub', () => {
 			[203, 'team:your-team']
 		])
 		expect(queries().filter((q) => q.includes('reviewRequests(')).length).toBe(2)
+	})
+
+	test('drops stale direct review hits and already-approved PRs unless the viewer was re-requested directly', async () => {
+		const reviewNode = (
+			number: number,
+			reviewers: Record<string, string>[],
+			opinionated: { state: string; login: string }[] = [],
+			hasNextPage = false
+		) =>
+			prNode(number, {
+				author: { login: 'person-1' },
+				reviewRequests: { pageInfo: { hasNextPage }, nodes: reviewers.map((r) => ({ asCodeOwner: false, requestedReviewer: r })) },
+				latestOpinionatedReviews: { nodes: opinionated.map((r) => ({ state: r.state, author: { login: r.login, __typename: 'User' } })) }
+			})
+		const reviews = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, nodes } } } })
+		// #301: search index lagged (returned by user-review-requested:@me), but viewer is already off reviewRequests and APPROVED.
+		const staleApprovedDirect = reviewNode(301, [{ slug: 'platform' }], [{ state: 'APPROVED', login: 'person-0' }])
+		// #302: search index lagged (viewer's direct request was removed, no approval yet, no team requested).
+		const staleRemovedDirect = reviewNode(302, [{ login: 'person-2' }])
+		// #303: viewer previously approved, then author re-requested viewer directly -> back in reviewRequests, MUST stay direct.
+		const reRequestedAfterApproval = reviewNode(303, [{ login: 'person-0' }], [{ state: 'APPROVED', login: 'person-0' }])
+		// #304: viewer already approved, team is still requested -> dropped from team queue too.
+		const approvedTeamStillRequested = reviewNode(304, [{ slug: 'platform' }], [{ state: 'APPROVED', login: 'person-0' }])
+		// #305: reviewRequests truncated (hasNextPage: true) -> never falsely dropped.
+		const truncatedRequests = reviewNode(305, [{ login: 'person-2' }], [{ state: 'APPROVED', login: 'person-0' }], true)
+		replies({
+			'cockpit-open': openReply([]),
+			'cockpit-reviews-direct': reviews([staleApprovedDirect, staleRemovedDirect, reRequestedAfterApproval, truncatedRequests]),
+			'cockpit-reviews-any': reviews([staleApprovedDirect, reRequestedAfterApproval, approvedTeamStillRequested, truncatedRequests])
+		})
+
+		const snap = await sync({ reviewTeamConfigs: [] })
+
+		expect(snap.error).toBeNull()
+		expect(snap.reviewHits.map((h) => [h.number, h.via])).toEqual([
+			[303, 'direct'],
+			[305, 'direct']
+		])
 	})
 
 	test('without the list of open pull requests the sync failed', async () => {
@@ -473,6 +511,87 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		expect(snap.issues.map((i) => i.identifier).sort()).toEqual(['TEAM-1', 'TEAM-2', 'TEAM-4'])
 		expect(snap.issues.find((i) => i.identifier === 'TEAM-2')!.linkedPrUrls).toEqual(['https://github.com/acme/app/pull/10'])
 		expect(snap.issues.find((i) => i.identifier === 'TEAM-4')!.linkedPrUrls).toEqual(['https://github.com/acme/app/pull/20'])
+	})
+
+	test('recording a submitted approval immediately clears the PR from Cockpit reviewHits without waiting for GitHub sync', async () => {
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 60_000, cockpitManualCooldownMs: 0 })
+		const work = scratchRepo(h.dir, 'acme/app').work
+		const reviewNode = (number: number) =>
+			prNode(number, {
+				author: { login: 'person-1' },
+				reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [{ asCodeOwner: false, requestedReviewer: { login: 'person-0' } }] }
+			})
+		const reviews = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, nodes } } } })
+		h.gh.replies({
+			user: { out: 'person-0' },
+			'cockpit-open': openReply([]),
+			'cockpit-merged': empty,
+			'cockpit-mentions': empty,
+			'cockpit-given': empty,
+			'cockpit-reviews-direct': reviews([reviewNode(401), reviewNode(402)]),
+			'cockpit-reviews-any': reviews([reviewNode(401), reviewNode(402)])
+		})
+
+		const refreshed = await h.call('POST', '/api/cockpit/refresh', { force: true })
+		expect(refreshed.body.ok).toBe(true)
+		const before = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
+		expect(before.counts.directReviews).toBe(2)
+
+		// Start Factory review issues for #401 (will be approved) and #402 (will be commented only).
+		const head = 'a'.repeat(40)
+		for (const [tid, num, revId] of [
+			['rev-401', 401, 1001],
+			['rev-402', 402, 1002]
+		] as const) {
+			const url = `https://github.com/acme/app/pull/${num}`
+			const started = await h.as(tid)('POST', '/api/issue/start', {
+				cwd: work,
+				title: `PR ${num}`,
+				review: true,
+				taken: { url, number: num, title: `PR ${num}`, author: 'person-1', headRef: `feat/pr-${num}`, head, crossRepository: false, canPush: true, mine: false }
+			})
+			expect(started.status, JSON.stringify(started.body)).toBe(200)
+			const saved = await h.as(tid)('POST', '/api/issue/review/saved', {
+				head,
+				recommend: 'approve',
+				blocking: 0,
+				comments: 1,
+				reviewId: revId,
+				reviewUrl: `${url}#pullrequestreview-${revId}`,
+				login: 'person-0'
+			})
+			expect(saved.status, JSON.stringify(saved.body)).toBe(200)
+		}
+
+		// Submitting COMMENTED does NOT clear the direct review request on GitHub, so #402 stays in reviewQueue.
+		const commentRes = await h.as('rev-402')('POST', '/api/issue/review/written', {
+			reviewId: 1002,
+			submittedAs: 'COMMENTED',
+			submittedAt: '2026-12-03T16:45:00Z'
+		})
+		expect(commentRes.status).toBe(200)
+		const afterComment = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
+		expect(afterComment.counts.directReviews).toBe(2)
+
+		// Submitting APPROVED immediately drops #401 from Cockpit's cached reviewHits and React count.
+		const approveRes = await h.as('rev-401')('POST', '/api/issue/review/written', {
+			reviewId: 1001,
+			submittedAs: 'APPROVED',
+			submittedAt: '2026-12-03T16:45:02Z'
+		})
+		expect(approveRes.status).toBe(200)
+		const afterApprove = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
+		expect(afterApprove.counts.directReviews).toBe(1)
+		expect(afterApprove.reviewQueue.map((r) => r.prs[0]?.number)).toEqual([402])
 	})
 })
 
