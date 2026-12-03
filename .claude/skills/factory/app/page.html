@@ -2214,6 +2214,15 @@ function sumPrSizes(prs) {
 	}), { additions: 0, deletions: 0, changedFiles: 0 })
 }
 
+function shortThreadTitle(thread, max = 36) {
+	const title = String(thread?.title || 'T3 thread')
+	return title.length > max ? `${title.slice(0, max - 1).trimEnd()}…` : title
+}
+
+function threadTip(thread) {
+	return [`Open in T3 Code: ${thread.title}`, thread.isLocal ? null : thread.environmentLabel, thread.running ? 'running' : null].filter(Boolean).join(' · ')
+}
+
 function cockpitRowLinks(item) {
 	const links = []
 	if (item.linear?.url) links.push({ kind: 'linear', label: item.linear.identifier, url: item.linear.url, external: true })
@@ -2223,7 +2232,8 @@ function cockpitRowLinks(item) {
 	for (const th of item.threads || []) {
 		links.push({
 			kind: 'thread',
-			label: th.isLocal ? 'T3 thread' : `T3 (${th.environmentLabel})`,
+			label: shortThreadTitle(th, 32),
+			tip: threadTip(th),
 			url: th.link,
 			external: true,
 			isLocal: th.isLocal,
@@ -3351,10 +3361,15 @@ function openWrapUpModal(item) {
 	})
 }
 
+// The T3 threads linked to a work item that can be opened, the one to open first leading: running, then this machine's.
+function cockpitOpenableThreads(item) {
+	return (item?.threads || [])
+		.filter((t) => t && isThreadUrl(t.link))
+		.sort((a, b) => Number(!!b.running) - Number(!!a.running) || Number(!!b.isLocal) - Number(!!a.isLocal))
+}
+
 function pickBestCockpitThread(item) {
-	const list = (item?.threads || []).filter((t) => t && isThreadUrl(t.link))
-	if (!list.length) return null
-	return list.slice().sort((a, b) => Number(!!b.running) - Number(!!a.running) || Number(!!b.isLocal) - Number(!!a.isLocal))[0]
+	return cockpitOpenableThreads(item)[0] || null
 }
 
 function resolveCockpitRepo(target) {
@@ -3596,8 +3611,10 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	if (localThreads.length && primaryKind !== 'steer') {
 		more.push({ label: 'Steer T3 thread', onclick: () => openCockpitSteerModal(item) })
 	}
+	const openable = cockpitOpenableThreads(item)
+	for (const t of openable.slice(0, 3)) more.push({ label: `Open T3: ${shortThreadTitle(t, 24)}`, href: t.link })
 	more.push({
-		label: 'Start T3 / Factory with options...',
+		label: openable.length ? 'Start a new T3 thread...' : 'Start T3 / Factory with options...',
 		onclick: () => openCockpitLaunchModal(item)
 	})
 	if (item.needsWrapUp) {
@@ -3608,9 +3625,6 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		for (const extraPr of item.prs.slice(1)) {
 			if (extraPr?.url) more.push({ label: `Open PR #${extraPr.number}`, href: extraPr.url })
 		}
-	}
-	if (bestThread?.link && primaryKind !== 'open-thread') {
-		more.push({ label: 'Open T3 thread', href: bestThread.link })
 	}
 
 	const t3Busy = cockpitBusyKeys.has(`t3:${item.key}`)
@@ -4048,6 +4062,7 @@ function openCockpitLaunchModal(item, opts = {}) {
 	let error = ''
 
 	const dialogTitle = branchMode === 'stack' && defaultStackPr ? `Stack new PR on #${defaultStackPr.number}` : 'Start thread'
+	const linkedThread = pickBestCockpitThread(item)
 
 	openCockpitDialog(dialogTitle, item.title, ({ close, redraw }) => {
 		const chosenStackPr = openPrs.find((p) => String(p.number) === stackPrNum) || defaultStackPr
@@ -4091,6 +4106,11 @@ function openCockpitLaunchModal(item, opts = {}) {
 		}
 
 		return [
+			linkedThread ? h('div', { class: 'subtle', style: 'font-size:12.5px' },
+				'Already linked: ',
+				h('a', { href: linkedThread.link, target: '_blank', rel: 'noopener noreferrer', title: threadTip(linkedThread) }, linkedThread.title),
+				'. This starts another thread next to it.'
+			) : null,
 			h('div', { class: 'seg', style: 'align-self:flex-start' },
 				h('button', { type: 'button', class: mode === 't3' ? 'on' : '', onclick: () => { mode = 't3'; redraw() } }, 'Plain T3 thread'),
 				h('button', { type: 'button', class: mode === 'factory' ? 'on' : '', onclick: () => { mode = 'factory'; redraw() } }, 'Factory issue')
@@ -4622,7 +4642,7 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 				item.mergeReadyPr && item.mergeReadyPr.unresolvedThreads > 0 ? chip(`${item.mergeReadyPr.unresolvedThreads} open comment${item.mergeReadyPr.unresolvedThreads === 1 ? '' : 's'}`, 'warn') : null,
 				renderWokeChip(item.wokeFromSnooze),
 				...(item.mentionedLinearIds || []).slice(0, 2).map((id) => chip(`ref ${id}`)),
-				...links.filter((l) => l.kind === 'thread').slice(0, 2).map((l) => h('a', { class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.running ? h('span', { class: 'd' }) : null, l.label)),
+				...links.filter((l) => l.kind === 'thread' && isThreadUrl(l.url)).slice(0, 2).map((l) => h('a', { class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': l.tip, 'aria-label': l.tip }, l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), l.label)),
 				item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory') : null
 			),
 			approvalNote ? h('div', { class: 'ck-note' },
