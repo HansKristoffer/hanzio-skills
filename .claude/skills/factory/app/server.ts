@@ -2565,8 +2565,11 @@ export function startServer(options: ServerOptions) {
 			const decisions = decisionsBy.get(issue.id) ?? []
 			const findings = findingsBy.get(issue.id) ?? []
 			const openDecs = decisions.filter(isOpenDecision)
-			const rounds = pendingReviewsBy.get(issue.id) ?? []
-			const prStackUrls = trackedPrs(issue).map((p) => p.url)
+			const prStack = trackedPrs(issue)
+			const prStackUrls = prStack.map((p) => p.url)
+			// A stack's round runs until every open PR in it is saved: the ones saved so far are not ready to submit yet.
+			const stackRunning = prStack.length > 1 && issue.round_started_at !== null
+			const rounds = stackRunning ? [] : (pendingReviewsBy.get(issue.id) ?? [])
 			const running = runs.some((r) => r.state === 'running') || issue.round_started_at !== null
 			const hasMergeDecision = openDecs.some((d) => d.kind === 'merge')
 			const prState = issue.pr_state ? (JSON.parse(issue.pr_state) as PrState) : null
@@ -6366,6 +6369,7 @@ export function startServer(options: ServerOptions) {
 		checkSources,
 		checkMorningDigest: cockpit.checkMorningDigest,
 		pollCockpit: cockpit.pollSources,
+		factoryCockpitIssues: collectFactoryCockpitIssues,
 		db,
 		webhook,
 		t3events,
