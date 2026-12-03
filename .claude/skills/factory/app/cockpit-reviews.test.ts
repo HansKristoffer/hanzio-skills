@@ -219,4 +219,63 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(filterFn(queue, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: true, query: '' }).map((r) => r.prs[0]!.number).sort()).toEqual([306, 307])
 		expect(filterFn(queue, { origin: 'cross-team', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: 'router' }).map((r) => r.prs[0]!.number)).toEqual([304])
 	})
+
+	test('a direct review the Factory is still running counts under Running, not React now', () => {
+		const reviewIssue = (id: string, number: number, over: Partial<CockpitFactoryIssue>): CockpitFactoryIssue => ({
+			id,
+			repo: 'acme/app',
+			title: `PR ${number}`,
+			pipeline: 'review',
+			stage: 'review',
+			prUrl: `https://github.com/acme/app/pull/${number}`,
+			prStackUrls: [],
+			needsYou: false,
+			running: false,
+			actionLabel: null,
+			openDecisionIds: [],
+			pendingReviewRoundIds: [],
+			hasMergeDecision: false,
+			mergeGateHeld: false,
+			updatedAt: NOW,
+			...over
+		})
+		const res = joinWorkItems({
+			scope: { kind: 'all' },
+			workspaces: [],
+			github: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				login: 'person-0',
+				rateRemaining: 4500,
+				rateResetAt: null,
+				reviewsTruncated: false,
+				openPrs: [],
+				mergedPrs: [],
+				mentions: [],
+				reviewsGiven: [],
+				reviewHits: [makeHit({ number: 401, via: 'direct' }), makeHit({ number: 402, via: 'direct' }), makeHit({ number: 403, via: 'direct' })]
+			},
+			linear: null,
+			t3: null,
+			factoryIssues: [reviewIssue('iss_run', 401, { running: true }), reviewIssue('iss_pending', 402, { pendingReviewRoundIds: ['rnd_1'], needsYou: true })],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: NOW
+		})
+		expect(res.reviewQueue.map((r) => [r.prs[0]!.number, r.factoryReviewState])).toEqual([
+			[401, 'running'],
+			[402, 'pending'],
+			[403, null]
+		])
+		expect(res.counts.directReviews).toBe(3)
+		expect(res.counts.react).toBe(2)
+		expect(res.counts.motion).toBe(1)
+	})
 })
