@@ -1925,7 +1925,7 @@ let settingsScope = 'global'
 const cockpitState = {
 	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
 	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
-	collapsed: new Map(), expandedStacks: new Set(), collapsedStacks: new Set(), wrapupExpanded: false, rev: 0
+	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
@@ -5188,7 +5188,7 @@ function renderCockpitSubhead({ label = '', dotColor = '', count = null, statusL
 	)
 }
 
-function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0, defaultOpen = false } = {}) {
+function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0 } = {}) {
 	if (!prs || !prs.length) return null
 	if (prs.length === 1 && !(stackKey && toggleCount > 1)) {
 		const p = prs[0]
@@ -5234,24 +5234,23 @@ function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggl
 	return h('span', { class: 'ck-stack', 'data-tip': 'Stacked PRs (bottom-up merge order)' },
 		icon('github', 'sm'),
 		...nodes,
-		stackKey ? renderStackToggle(stackKey, toggleCount, defaultOpen) : null
+		stackKey ? renderStackToggle(stackKey, toggleCount) : null
 	)
 }
 
-/** A stack drawer is shut until opened, or open until shut where it is open by default. */
-function isStackOpen(stackKey, defaultOpen = false) {
-	return defaultOpen ? !cockpitState.collapsedStacks.has(stackKey) : cockpitState.expandedStacks.has(stackKey)
+/** A stack drawer is shut until opened, in every section. */
+function isStackOpen(stackKey) {
+	return cockpitState.expandedStacks.has(stackKey)
 }
 
-function setStackOpen(stackKey, open, defaultOpen = false) {
-	const set = defaultOpen ? cockpitState.collapsedStacks : cockpitState.expandedStacks
-	if (open !== defaultOpen) set.add(stackKey)
-	else set.delete(stackKey)
+function setStackOpen(stackKey, open) {
+	if (open) cockpitState.expandedStacks.add(stackKey)
+	else cockpitState.expandedStacks.delete(stackKey)
 }
 
-function renderStackToggle(stackKey, count, defaultOpen = false) {
+function renderStackToggle(stackKey, count) {
 	if (!count || count < 2) return null
-	const open = isStackOpen(stackKey, defaultOpen)
+	const open = isStackOpen(stackKey)
 	const btn = h('button', {
 		type: 'button',
 		class: `ck-stack-toggle${open ? ' on' : ''}`,
@@ -5259,8 +5258,8 @@ function renderStackToggle(stackKey, count, defaultOpen = false) {
 		'data-tip': open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
 		onclick: (e) => {
 			e.stopPropagation()
-			const nextOpen = !isStackOpen(stackKey, defaultOpen)
-			setStackOpen(stackKey, nextOpen, defaultOpen)
+			const nextOpen = !isStackOpen(stackKey)
+			setStackOpen(stackKey, nextOpen)
 			const row = btn.closest('.ck-row')
 			if (row && row._ckItem) {
 				btn.classList.toggle('on', nextOpen)
@@ -5775,9 +5774,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const stackKey = `work:${item.key}`
 	const shownPrs = rowStackPrs(item)
 	const stackCount = shownPrs.length + (item.splitRows || []).reduce((n, r) => n + r.prs.length, 0)
-	// A stack waiting on others shows its layers open, so what each one waits on reads without a click.
-	const stackDefaultOpen = item.bucket === 'waiting' && shownPrs.length > 1
-	const stackExpanded = stackCount > 1 && isStackOpen(stackKey, stackDefaultOpen)
+	const stackExpanded = stackCount > 1 && isStackOpen(stackKey)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
 	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
 	const titleAlerts = [
@@ -5796,7 +5793,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
 	const noteChip = buildCockpitNoteChip(item)
 	const workspaceFixed = [...threadChips, factoryChip].filter(Boolean)
-	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount, defaultOpen: stackDefaultOpen })
+	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount })
 	const movedBtn = renderMovedButton(item)
 	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
 	const metaNodes = workspaceFixed.length
