@@ -3256,10 +3256,10 @@ async function openCockpitReviewSheet(factoryIssueId) {
 			const prev = latestByPr.get(key)
 			if (!prev || r.round >= prev.round) latestByPr.set(key, r)
 		}
-		const stack = Array.isArray(data.stack) && data.stack.length ? data.stack : [{ url: data.issue.prUrl, number: prNum(data.issue.prUrl), title: data.issue.title, state: 'open' }]
+		const stack = Array.isArray(data.stack) && data.stack.length ? data.stack : [{ url: data.issue.prUrl, number: prNumber(data.issue.prUrl), title: data.issue.title, state: 'open' }]
 		const entries = stack
 			.map((s) => {
-				const r = s.url ? latestByPr.get(s.url.toLowerCase()) : null
+				const r = s.url && s.state === 'open' ? latestByPr.get(s.url.toLowerCase()) : null
 				return r && r.state === 'pending' ? { r, name: s.number ? `#${s.number}` : 'PR', title: s.title || data.issue.title, number: s.number } : null
 			})
 			.filter(Boolean)
@@ -3868,6 +3868,13 @@ function buildOverflowMenuPop(list) {
 	)
 }
 
+/** Secondary link to the factory issue, for rows whose main button does something else (Submit review, Merge, Open PR). */
+function showFactoryButton(factoryIssueId) {
+	return factoryIssueId
+		? h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(factoryIssueId)}`, onclick: (e) => e.stopPropagation() }, 'Show factory')
+		: null
+}
+
 function renderRowOverflowMenu(menuKey, entries) {
 	const list = (entries || []).filter(Boolean)
 	if (!list.length) return null
@@ -4007,8 +4014,10 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		startT3BusyKey: `t3:${item.key}`
 	})
 
+	const primaryOpensFactory = primary?.getAttribute?.('href')?.startsWith('#/issue/')
 	return [
 		quickLinks,
+		primaryOpensFactory ? null : showFactoryButton(item.factoryIssueId),
 		primary,
 		buildCockpitSnoozeButton(item),
 		renderRowOverflowMenu(`work:${item.key}`, more)
@@ -4358,8 +4367,9 @@ function buildCockpitSnoozedActions(item) {
 			class: 'btn sm',
 			onclick: () => openCockpitSnoozeDialog(item)
 		}, 'Change time'),
+		showFactoryButton(item.factoryIssueId),
 		buildCockpitNoteButton(item)
-	]
+	].filter(Boolean)
 }
 
 function findCockpitTargetByKey(workKey, reviewKey) {
@@ -5337,6 +5347,7 @@ function renderCompactWorkItemRow(item) {
 				startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`),
 				startT3BusyKey: `t3:${item.key}`
 			}),
+			showFactoryButton(item.factoryIssueId),
 			launchBtn || fallback,
 			buildCockpitNoteButton(item),
 			buildCockpitSnoozeButton(item)
@@ -5367,7 +5378,7 @@ function renderDirectReviewRow(rev) {
 	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
 	const primary = rev.factoryIssueId
 		? rev.factoryReviewState === 'pending'
-			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+			? [showFactoryButton(rev.factoryIssueId), h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')]
 			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
 		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 
@@ -6051,7 +6062,7 @@ function renderReviewQueueRow(rev) {
 				: rev.factoryIssueId
 					? [
 						rev.factoryReviewState === 'pending'
-							? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+							? [showFactoryButton(rev.factoryIssueId), h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')]
 							: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
 						renderRowOverflowMenu(menuKey, more)
 					]
@@ -7914,7 +7925,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		}
 		submitError = res.error || 'Submit failed'
 		// After a partial stack failure, mark any PRs that went in and refresh any tab whose comments may have changed.
-		const latest = onReload?.()
+		const latest = await onReload?.()
+		if (!current()) return
 		if (latest?.reviews) {
 			const byId = new Map(latest.reviews.map((r) => [r.reviewId, r]))
 			for (const s of states) {

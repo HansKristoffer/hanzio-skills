@@ -213,3 +213,48 @@ describe('review drawer', () => {
 		expect(h.submits).toEqual([{ event: 'recommended', all: true, reviewIds: [10, 20, 30] }])
 	})
 })
+
+// The cockpit's Submit review button fetches the issue and opens the same drawer. A single-PR issue has no stack,
+// so the entry comes from the issue's own PR URL.
+describe('cockpit Submit review', () => {
+	function loadCockpitOpener(data: unknown) {
+		const opened: { issue: unknown; entries: unknown[]; opts: Record<string, unknown> }[] = []
+		const toasts: string[] = []
+		const navigated: string[] = []
+		const sandbox: Record<string, unknown> = {
+			encodeURIComponent,
+			api: async () => data,
+			toast: (m: string) => toasts.push(m),
+			navigateHash: (href: string) => navigated.push(href),
+			scheduleCockpitRefetch: () => {},
+			openReviewSheet: (issue: unknown, entries: unknown[], opts: Record<string, unknown>) => opened.push({ issue, entries, opts })
+		}
+		vm.createContext(sandbox)
+		const code = [
+			slice('const prNumber = (url)', '\n'),
+			slice('async function openCockpitReviewSheet(', '\nconst cockpitDialog')
+		].join('\n')
+		vm.runInContext(`${code}\nthis.openCockpitReviewSheet = openCockpitReviewSheet`, sandbox)
+		return { open: sandbox.openCockpitReviewSheet as (id: string) => Promise<void>, opened, toasts, navigated }
+	}
+
+	test('opens the drawer for a single-PR issue with a pending review', async () => {
+		const r = { reviewId: 10, round: 1, prUrl: pr(7), state: 'pending', recommend: 'approve' }
+		const c = loadCockpitOpener({ issue: { id: 'i_7', title: 'Fix login', prUrl: pr(7) }, reviews: [r] })
+		await c.open('i_7')
+		expect(c.toasts).toEqual([])
+		expect(c.navigated).toEqual([])
+		expect(c.opened).toHaveLength(1)
+		expect(c.opened[0].entries).toEqual([{ r, name: '#7', title: 'Fix login', number: '7' }])
+		expect(c.opened[0].opts.multi).toBe(false)
+	})
+
+	test('skips closed stack PRs and opens the issue when nothing is pending', async () => {
+		const stack = [{ url: pr(1), number: 1, title: 'One', state: 'merged' }]
+		const r = { reviewId: 10, round: 1, prUrl: pr(1), state: 'pending', recommend: 'approve' }
+		const c = loadCockpitOpener({ issue: { id: 'i_1', title: 'Stack', prUrl: pr(1) }, stack, reviews: [r] })
+		await c.open('i_1')
+		expect(c.opened).toEqual([])
+		expect(c.navigated).toEqual(['#/issue/i_1'])
+	})
+})
