@@ -1657,7 +1657,8 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // Linear refuses a query above 10,000 complexity points, and a connection multiplies what is under it by its
 // `first`. `inverseRelations` is what costs: with first: 50 under 50 issues, beside the teams, the core query
 // came to 15,841 and every sync failed with "Query too complex" (2026-12-03). With first: 20 fifty issues cost
-// 5,227. Keep every query here well under the limit: the fake Linear in fixtures/ refuses one that is over it.
+// 5,227. Keep every query here well under the limit: the fake Linear in tests/factory/fixtures/ refuses one that
+// is over it.
 const LINEAR_ISSUE_FIELDS = `
 	id identifier title url updatedAt completedAt priorityLabel
 	state { name type }

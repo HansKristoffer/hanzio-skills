@@ -2,6 +2,8 @@
 
 Agent skills for Claude Code and Codex, used in our TypeScript monorepos. Each skill is a folder in `.claude/skills/<name>/` with a `SKILL.md` and, when it needs them, `references/` (loaded on demand) and `scripts/` (helpers the skill runs). `README.md` has one table row per skill.
 
+A skill's tests and their fixtures live in `tests/<name>/`, outside the skill folder: agentgate syncs each skill folder to every paired machine and skips one over about 2.8 MiB of files. Tests import the skill's code by relative path; nothing in the skill imports from `tests/`.
+
 Run `bash scripts/check.sh` before opening a PR; CI runs the same script. It checks frontmatter, links, em dashes and README rows, runs shellcheck and every `*.test.sh`.
 
 Write and edit skills with the `writing-for-agents` skill. The conventions below have no check:
