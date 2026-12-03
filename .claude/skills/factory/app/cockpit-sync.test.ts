@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fetchGitHubCockpitSnapshot, fetchLinearCockpitSnapshot } from './cockpit-sources.ts'
+import { fetchGitHubCockpitSnapshot, fetchLinearCockpitSnapshot, startLinearCockpitPrefetch } from './cockpit-sources.ts'
 import { fakeLinearServer, LINEAR_MAX_COMPLEXITY, linearComplexity } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { FAKE_GH, setup, tempDir, type Harness } from './fixtures/harness.ts'
@@ -358,5 +358,120 @@ describe('a failed sync keeps the page', () => {
 		expect(after.sources.github).toMatchObject({ ok: true, stale: false, error: null })
 		expect(after.sources.linear).toMatchObject({ ok: true, stale: false, error: null })
 		expect(after.sources.github.fetchedAt).toBeGreaterThan(before.sources.github.fetchedAt)
+	})
+})
+
+describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfter long-poll, and Linear prefetch', () => {
+	let h: Harness | null = null
+	let lin: ReturnType<typeof fakeLinearServer> | null = null
+	let t3: ReturnType<typeof fakeT3Server> | null = null
+	afterEach(() => {
+		h?.close()
+		lin?.stop()
+		t3?.stop()
+		h = lin = t3 = null
+		delete process.env.FACTORY_LINEAR_URL
+		delete process.env.FACTORY_T3_URL
+	})
+
+	test('local T3 refresh never throttles an auto full refresh, GET /api/cockpit supports ETag/304 with mutation invalidation, and /api/changes wakes on cockpitAfter', async () => {
+		t3 = fakeT3Server({
+			onTool(name) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [] }
+				if (name === 't3_thread_list') return { threads: [] }
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 60_000, cockpitManualCooldownMs: 0 })
+		const ghReplies = {
+			user: { out: 'person-0' },
+			'cockpit-open': openReply([prNode(101, { title: 'Feature PR' })]),
+			'cockpit-merged': empty,
+			'cockpit-mentions': empty,
+			'cockpit-given': empty,
+			'cockpit-reviews-direct': empty
+		}
+		h.gh.replies(ghReplies)
+
+		// 1. Local T3 settle refresh runs first, then an auto full refresh immediately afterward must NOT be throttled.
+		const t3Only = await h.call('POST', '/api/cockpit/refresh', { sources: ['t3'], force: true, localOnly: true })
+		expect(t3Only.body.ok).toBe(true)
+
+		const autoFull = await h.call('POST', '/api/cockpit/refresh', { auto: true })
+		expect(autoFull.body.throttled).toBeUndefined()
+		expect(autoFull.body.ok).toBe(true)
+		expect(autoFull.body.sources.github.ok).toBe(true)
+
+		// A second immediate auto full refresh IS throttled now that GitHub + T3 are fresh.
+		const secondAuto = await h.call('POST', '/api/cockpit/refresh', { auto: true })
+		expect(secondAuto.body.throttled).toBe(true)
+
+		// 2. GET /api/cockpit and /api/cockpit/standup return ETag and honor If-None-Match -> 304, then invalidate on mutation.
+		const baseUrl = `http://127.0.0.1:${h.port}`
+		const r1 = await fetch(`${baseUrl}/api/cockpit`)
+		expect(r1.status).toBe(200)
+		const etag1 = r1.headers.get('etag')
+		expect(etag1).toBeTruthy()
+		const body1 = (await r1.json()) as Record<string, any>
+
+		const r2 = await fetch(`${baseUrl}/api/cockpit`, { headers: { 'if-none-match': etag1! } })
+		expect(r2.status).toBe(304)
+
+		const st1 = await fetch(`${baseUrl}/api/cockpit/standup`)
+		expect(st1.status).toBe(200)
+		const stEtag = st1.headers.get('etag')
+		expect(stEtag).toBeTruthy()
+		const st2 = await fetch(`${baseUrl}/api/cockpit/standup`, { headers: { 'if-none-match': stEtag! } })
+		expect(st2.status).toBe(304)
+
+		// 3. Long-poll /api/changes?cockpitAfter=... wakes immediately when a Cockpit mutation emits.
+		const baseline = (await h.call('GET', '/api/changes?after=0&wait=0')).body as { seq: number; cockpitSeq: number }
+		expect(typeof baseline.cockpitSeq).toBe('number')
+
+		const waitPromise = fetch(`${baseUrl}/api/changes?after=${baseline.seq}&cockpitAfter=${baseline.cockpitSeq}&wait=5`).then((r) => r.json())
+		const firstWork = Object.values(body1.buckets as Record<string, any[]>).flat()[0]
+		await Bun.sleep(30)
+		const noteRes = await h.call('POST', '/api/cockpit/note', { aliases: firstWork.aliases, body: 'Remember to ping reviewer' })
+		expect(noteRes.status).toBe(200)
+
+		const woke = (await waitPromise) as { cockpitSeq: number }
+		expect(woke.cockpitSeq).toBeGreaterThan(baseline.cockpitSeq)
+
+		// Previous ETag is invalidated immediately after the note mutation.
+		const r3 = await fetch(`${baseUrl}/api/cockpit`, { headers: { 'if-none-match': etag1! } })
+		expect(r3.status).toBe(200)
+		expect(r3.headers.get('etag')).not.toBe(etag1)
+	})
+
+	test('startLinearCockpitPrefetch pipelines Phase-1 queries and filters out closed PR attachments', async () => {
+		lin = fakeLinearServer({
+			teams: [{ key: 'TEAM', name: 'Team' }],
+			issues: [
+				{ id: 'i1', identifier: 'TEAM-1', teamKey: 'TEAM', title: 'Assigned', url: 'https://linear.app/acme/issue/TEAM-1', stateName: 'In Progress', stateType: 'started', assignedToMe: true },
+				{ id: 'i2', identifier: 'TEAM-2', teamKey: 'TEAM', title: 'Open PR', url: 'https://linear.app/acme/issue/TEAM-2', stateName: 'In Review', stateType: 'started', assignedToMe: false, attachments: [{ url: 'https://github.com/acme/app/pull/10' }] },
+				{ id: 'i3', identifier: 'TEAM-3', teamKey: 'TEAM', title: 'Closed PR', url: 'https://linear.app/acme/issue/TEAM-3', stateName: 'Done', stateType: 'completed', assignedToMe: false, attachments: [{ url: 'https://github.com/acme/app/pull/99' }] },
+				{ id: 'i4', identifier: 'TEAM-4', teamKey: 'TEAM', title: 'New PR', url: 'https://linear.app/acme/issue/TEAM-4', stateName: 'In Review', stateType: 'started', assignedToMe: false, attachments: [{ url: 'https://github.com/acme/app/pull/20' }] }
+			]
+		})
+		process.env.FACTORY_LINEAR_URL = lin.url
+
+		// Prefetch started with previously known URLs (10 still open, 99 closed since last pass).
+		const prefetch = startLinearCockpitPrefetch('lin_api_test', [
+			'https://github.com/acme/app/pull/10',
+			'https://github.com/acme/app/pull/99'
+		])
+		// GitHub now reports PR 10 (still open) and PR 20 (new), while PR 99 closed.
+		const snap = await fetchLinearCockpitSnapshot({
+			apiKey: 'lin_api_test',
+			prUrls: ['https://github.com/acme/app/pull/10', 'https://github.com/acme/app/pull/20'],
+			prAndThreadTexts: [],
+			prefetch
+		})
+		expect(snap.ok).toBe(true)
+		expect(snap.issues.map((i) => i.identifier).sort()).toEqual(['TEAM-1', 'TEAM-2', 'TEAM-4'])
+		expect(snap.issues.find((i) => i.identifier === 'TEAM-2')!.linkedPrUrls).toEqual(['https://github.com/acme/app/pull/10'])
+		expect(snap.issues.find((i) => i.identifier === 'TEAM-4')!.linkedPrUrls).toEqual(['https://github.com/acme/app/pull/20'])
 	})
 })

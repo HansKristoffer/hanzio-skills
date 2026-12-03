@@ -12,6 +12,7 @@ import {
 	markLinearNotificationRead,
 	searchGitHubItems,
 	searchLinearIssues,
+	startLinearCockpitPrefetch,
 	wrapupLinearIssue,
 	type CockpitGitHubSearchHit,
 	type CockpitLinearIssue,
@@ -19,6 +20,7 @@ import {
 	type CockpitLinearTeam,
 	type CockpitPr,
 	type GitHubCockpitSnapshot,
+	type LinearCockpitPrefetch,
 	type LinearCockpitSnapshot,
 	type MergeMethod
 } from './cockpit-sources.ts'
@@ -38,6 +40,7 @@ import {
 	type CockpitResponse,
 	type SnoozePreset,
 	type SnoozeState,
+	type SourceStatus,
 	type StandupResponse,
 	type StoredNoteRecord,
 	type StoredSnoozeRecord,
@@ -73,8 +76,9 @@ export type CockpitServiceDeps = {
 	loadCockpitConfig: () => CockpitConfig
 	linearKey: () => string | null
 	checkouts: () => Map<string, string>
-	intakeProjects: () => { repo: string; intake: { teams: string[] } }[]
+	intakeProjects: (roots?: Map<string, string>) => { repo: string; intake: { teams: string[] } }[]
 	collectFactoryIssues: () => CockpitFactoryIssue[]
+	stateRevision?: () => number
 	getIssue: (id: string) => IssueRow | null
 	findProject: (repo: string) => { root: string; title: string }
 	checkout: (root: string) => { exists: boolean; git: boolean }
@@ -97,7 +101,7 @@ export type CockpitServiceDeps = {
 }
 
 export function createCockpitService(deps: CockpitServiceDeps) {
-	const { db, fail, text, oneOf, repoNameRe, emitCockpit, loadWorkspaces, loadCockpitConfig, linearKey, checkouts } = deps
+	const { db, fail, text, oneOf, repoNameRe, emitCockpit: rawEmitCockpit, loadWorkspaces, loadCockpitConfig, linearKey, checkouts } = deps
 
 	const cache: {
 		github: GitHubCockpitSnapshot | null
@@ -106,11 +110,47 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		agentgate: AgentgateHealth | null
 	} = { github: null, linear: null, t3: null, agentgate: null }
 	const previousPrs = new Map<string, CockpitPr>()
-	let lastRefreshAt = 0
+	const lastSourceRefreshAt = new Map<CockpitSourceName, number>()
+	let lastLocalT3RefreshAt = 0
 	let refreshInflight: Promise<void> | null = null
 	let settleTimer: Timer | undefined
+	let stopped = false
 	let digestInflight: Promise<{ summarized: number; skipped: number; headlineUpdated: boolean; error: string | null }> | null = null
 	const morningDigestLastAttempt = new Map<string, number>()
+	let serviceRev = 0
+	const dataVersionStmt = db.query('pragma data_version')
+	const encoder = new TextEncoder()
+
+	type CachedPayload<T> = {
+		key: string
+		at: number
+		data: T
+		etag: string
+		json: string
+		gzip: Uint8Array | null
+	}
+	const viewCache = new Map<string, CachedPayload<CockpitResponse>>()
+	const standupCache = new Map<string, CachedPayload<StandupResponse>>()
+	const VIEW_CACHE_MAX = 16
+	const VIEW_CACHE_TTL_MS = 15_000
+
+	function bumpVersion() {
+		serviceRev++
+		viewCache.clear()
+		standupCache.clear()
+	}
+
+	function currentRevKey(): string {
+		const ext = deps.stateRevision ? deps.stateRevision() : 0
+		const dv = (dataVersionStmt.get() as { data_version?: number } | null)?.data_version ?? 0
+		return `${serviceRev}:${ext}:${dv}:${refreshInflight ? 1 : 0}`
+	}
+
+	function emitCockpit() {
+		if (stopped) return
+		bumpVersion()
+		rawEmitCockpit()
+	}
 
 	// Hydrate last good snapshots from SQLite `cockpit_cache` so restarts paint warm immediately.
 	for (const row of db.query('select source, fetched_at, payload_json from cockpit_cache').all() as {
@@ -139,6 +179,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	)
 
 	function saveCache(source: CockpitSourceName, fetchedAt: number, payload: unknown) {
+		if (stopped) return
 		db.query(
 			'insert into cockpit_cache (source, fetched_at, payload_json) values ($source, $fetchedAt, $payload) on conflict (source) do update set fetched_at = $fetchedAt, payload_json = $payload'
 		).run({ source, fetchedAt, payload: JSON.stringify(payload) })
@@ -154,8 +195,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function unconfiguredReviewRepos(): string[] {
-		const configured = new Set(deps.intakeProjects().map((p) => p.repo.toLowerCase()))
-		const all = new Set<string>([...checkouts().keys()].map((r) => r.toLowerCase()))
+		const roots = checkouts()
+		const configured = new Set(deps.intakeProjects(roots).map((p) => p.repo.toLowerCase()))
+		const all = new Set<string>([...roots.keys()].map((r) => r.toLowerCase()))
 		for (const ws of loadWorkspaces()) {
 			for (const r of ws.repos) all.add(r.toLowerCase())
 		}
@@ -1104,6 +1146,44 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			message: fullMessage,
 			...(resolvedBranch ? { baseRef: resolvedBranch.base, branch: resolvedBranch.branch } : {})
 		})
+		// Reflect the newly launched local thread in the Cockpit immediately without waiting for the next poll.
+		if (started.thread && cache.t3) {
+			const nowMs = Date.now()
+			const localEnv = cache.t3.environments.find((e) => e.local)
+			const envId = localEnv?.id ?? 'local'
+			const prMatch = prUrl?.match(/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i)
+			const optimisticThread = {
+				environmentId: envId,
+				environmentLabel: localEnv?.label ?? 'This machine',
+				isLocal: true,
+				threadId: started.thread,
+				projectId: '',
+				repo,
+				title: resolvedBranch?.strategy === 'stacked' && stackOnPrNumber ? `Stack on #${stackOnPrNumber}: ${title}` : title,
+				link: started.threadLink || `https://app.t3.codes/threads/${encodeURIComponent(envId)}/${encodeURIComponent(started.thread)}`,
+				status: 'running',
+				running: true,
+				settled: false,
+				snoozed: false,
+				pinned: false,
+				blockedOnThreadWait: false,
+				pendingBackgroundTasks: 0,
+				pendingRequestCount: 0,
+				branch: resolvedBranch?.branch ?? effectiveTargetBranch,
+				latestRunRequestedAt: nowMs,
+				lastAssistantExcerpt: null,
+				pullRequests:
+					prMatch && prUrl
+						? [{ repository: prMatch[1]!.toLowerCase(), number: Number(prMatch[2]), url: prUrl, state: 'open', watching: false }]
+						: [],
+				createdAt: nowMs,
+				updatedAt: nowMs
+			}
+			cache.t3 = {
+				...cache.t3,
+				threads: [optimisticThread, ...cache.t3.threads.filter((t) => !(t.isLocal && t.threadId === started.thread))]
+			}
+		}
 		emitCockpit()
 		return {
 			threadId: started.thread,
@@ -1126,6 +1206,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 		const framed = `Factory Cockpit: the user sent this note from the Cockpit page. Take it into account where it bears on the current work:\n\n${message}`
 		await sendT3ThreadMessage(threadId, framed)
+		if (cache.t3) {
+			const nowMs = Date.now()
+			cache.t3 = {
+				...cache.t3,
+				threads: cache.t3.threads.map((t) =>
+					t.isLocal && t.threadId === threadId ? { ...t, status: 'running', running: true, settled: false, updatedAt: nowMs } : t
+				)
+			}
+		}
 		emitCockpit()
 		return { ok: true }
 	}
@@ -1370,29 +1459,31 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return value
 	}
 
-	function standupView(rawScope: string | null, rawWindow: string | null, rawTz: string | null): StandupResponse {
-		const cockpit = view(rawScope)
-		const windowMode = rawWindow === '24h' || rawWindow === '72h' ? rawWindow : 'auto'
-		const now = Date.now()
-		const { scopeKey, windowKey, tz } = windowKeyFor(rawScope, now, windowMode, rawTz ?? 'UTC')
-		const aiHeadline = loadHeadline(scopeKey, windowKey)
-		return buildStandup({
-			cockpit,
-			github: cache.github,
-			linear: cache.linear,
-			t3: cache.t3,
-			windowMode,
-			tz,
-			aiHeadline,
-			notes: loadNotes(),
-			now
-		})
+	function buildCachedPayload<T>(key: string, at: number, data: T): CachedPayload<T> {
+		const json = JSON.stringify(data)
+		const hash = new Bun.CryptoHasher('sha256').update(json).digest('hex').slice(0, 16)
+		const gzip = json.length >= 1024 ? Bun.gzipSync(encoder.encode(json), { level: json.length >= 8192 ? 4 : 1 }) : null
+		return { key, at, data, etag: `W/"${hash}"`, json, gzip }
 	}
 
-	function view(rawScope: string | null): CockpitResponse {
+	function putBounded<T>(map: Map<string, CachedPayload<T>>, slot: string, entry: CachedPayload<T>) {
+		if (map.has(slot)) map.delete(slot)
+		map.set(slot, entry)
+		while (map.size > VIEW_CACHE_MAX) {
+			const oldest = map.keys().next().value
+			if (oldest !== undefined) map.delete(oldest)
+		}
+	}
+
+	function viewCached(rawScope: string | null): CachedPayload<CockpitResponse> {
+		const scopeKey = rawScope?.trim() ?? ''
+		const revKey = currentRevKey()
+		const now = Date.now()
+		const hit = viewCache.get(scopeKey)
+		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
 		const workspaces = loadWorkspaces()
 		const config = loadCockpitConfig()
-		return joinWorkItems({
+		const data = joinWorkItems({
 			scope: parseScope(rawScope),
 			workspaces,
 			github: cache.github,
@@ -1409,20 +1500,97 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			agentgate: cache.agentgate,
 			digestEnabled: config.digest.enabled,
 			cold: isCold(),
-			refreshing: refreshInflight !== null
+			refreshing: refreshInflight !== null,
+			now
 		})
+		const entry = buildCachedPayload(revKey, now, data)
+		putBounded(viewCache, scopeKey, entry)
+		return entry
 	}
 
-	function sourcesSummary() {
-		return view('').sources
+	function view(rawScope: string | null): CockpitResponse {
+		return viewCached(rawScope).data
+	}
+
+	function standupViewCached(rawScope: string | null, rawWindow: string | null, rawTz: string | null): CachedPayload<StandupResponse> {
+		const scopeKeyRaw = rawScope?.trim() ?? ''
+		const windowMode = rawWindow === '24h' || rawWindow === '72h' ? rawWindow : 'auto'
+		const tzRaw = rawTz?.trim() || 'UTC'
+		const slot = `${scopeKeyRaw}\0${windowMode}\0${tzRaw}`
+		const revKey = currentRevKey()
+		const now = Date.now()
+		const hit = standupCache.get(slot)
+		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
+		const cockpit = view(rawScope)
+		const { scopeKey, windowKey, tz } = windowKeyFor(rawScope, now, windowMode, tzRaw)
+		const aiHeadline = loadHeadline(scopeKey, windowKey)
+		const data = buildStandup({
+			cockpit,
+			github: cache.github,
+			linear: cache.linear,
+			t3: cache.t3,
+			windowMode,
+			tz,
+			aiHeadline,
+			notes: loadNotes(),
+			now
+		})
+		const entry = buildCachedPayload(revKey, now, data)
+		putBounded(standupCache, slot, entry)
+		return entry
+	}
+
+	function standupView(rawScope: string | null, rawWindow: string | null, rawTz: string | null): StandupResponse {
+		return standupViewCached(rawScope, rawWindow, rawTz).data
+	}
+
+	function sourcesSummary(): SourceStatus {
+		return {
+			github: {
+				ok: cache.github ? cache.github.ok : false,
+				stale: !!cache.github && !cache.github.ok && cache.github.openPrs.length + cache.github.mergedPrs.length + cache.github.reviewHits.length > 0,
+				fetchedAt: cache.github?.fetchedAt ?? null,
+				error: cache.github?.error ?? null,
+				login: cache.github?.login ?? null,
+				rateRemaining: cache.github?.rateRemaining ?? null,
+				reviewsTruncated: cache.github?.reviewsTruncated ?? false
+			},
+			linear: {
+				ok: cache.linear ? cache.linear.ok : true,
+				stale: !!cache.linear && !cache.linear.ok && cache.linear.issues.length + cache.linear.teams.length > 0,
+				connected: cache.linear ? cache.linear.connected : false,
+				fetchedAt: cache.linear?.fetchedAt ?? null,
+				error: cache.linear?.error ?? null,
+				viewer: cache.linear?.viewer ?? null,
+				notificationsError: cache.linear?.notificationsError ?? null
+			},
+			t3: {
+				ok: cache.t3 ? cache.t3.ok : false,
+				stale: !!cache.t3 && !cache.t3.ok && cache.t3.threads.length > 0,
+				fetchedAt: cache.t3?.fetchedAt ?? null,
+				error: cache.t3?.error ?? null,
+				environments: cache.t3?.environments ?? []
+			},
+			agentgate: cache.agentgate
+		}
 	}
 
 	async function runRefresh(sources: CockpitSourceName[], localOnly = false, force = false) {
 		const want = new Set<CockpitSourceName>(sources)
 		const config = loadCockpitConfig()
 		const workspaces = loadWorkspaces()
-		const trackedRepos = [...new Set([...checkouts().keys(), ...workspaces.flatMap((w) => w.repos)])]
+		const roots = checkouts()
+		const trackedRepos = [...new Set([...roots.keys(), ...workspaces.flatMap((w) => w.repos)])]
 		const knownTeamKeys = [...new Set([...(cache.linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
+
+		// Start Linear's independent Phase-1 queries (assigned, teams, notifications, and previously known PR attachments)
+		// at t=0 beside GitHub and T3 so Linear doesn't sit idle waiting for GitHub to finish.
+		const apiKey = want.has('linear') ? linearKey() : null
+		let linearPrefetch: LinearCockpitPrefetch | null = null
+		if (want.has('linear') && apiKey) {
+			const prevPrUrls = [...(cache.github?.openPrs ?? []), ...(cache.github?.mergedPrs ?? [])].map((p) => p.url)
+			linearPrefetch = startLinearCockpitPrefetch(apiKey, prevPrUrls)
+		}
 
 		const jobs: Promise<void>[] = []
 
@@ -1434,6 +1602,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						const health = await readAgentgateHealth({ fetcher: deps.options.agentgateFetcher })
 						cache.agentgate = health
 						if (health) saveCache('agentgate', health.checkedAt, health)
+						lastSourceRefreshAt.set('agentgate', Date.now())
 					})()
 				)
 			}
@@ -1452,6 +1621,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						viewerLogin: cache.github?.login ?? null,
 						previous: cache.github
 					})
+					if (stopped) return
 					if (snap.ok) {
 						cache.github = snap
 						saveCache('github', snap.fetchedAt, snap)
@@ -1464,6 +1634,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						// A failed sync keeps what the last one read, marked failed: the page shows it under the error.
 						cache.github = cache.github ? { ...cache.github, ok: false, error: snap.error } : snap
 					}
+					lastSourceRefreshAt.set('github', Date.now())
 					// GitHub is what most rows are made of: the page draws it now, without waiting for Linear.
 					if (want.has('linear')) emitCockpit()
 				})()
@@ -1494,22 +1665,30 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						cache.t3 = snap
 					}
 					if (snap.ok) saveCache('t3', cache.t3.fetchedAt, cache.t3)
+					const doneAt = Date.now()
+					lastLocalT3RefreshAt = doneAt
+					if (!localOnly) lastSourceRefreshAt.set('t3', doneAt)
+					// T3 finishes much faster than GitHub/Linear: push live thread updates immediately.
+					if (want.size > 1) emitCockpit()
 				})()
 			)
 		}
 
 		await Promise.all(jobs)
+		if (stopped) return
 
 		if (want.has('linear')) {
 			const allPrs = [...(cache.github?.openPrs ?? []), ...(cache.github?.mergedPrs ?? [])]
 			const prUrls = allPrs.map((p) => p.url)
 			const texts = collectPrAndThreadTexts(allPrs, cache.t3?.threads ?? [])
 			const snap = await fetchLinearCockpitSnapshot({
-				apiKey: linearKey(),
+				apiKey,
 				prUrls,
 				prAndThreadTexts: texts,
-				previous: cache.linear
+				previous: cache.linear,
+				prefetch: linearPrefetch
 			})
+			if (stopped) return
 			if (snap.ok) {
 				cache.linear = snap
 				saveCache('linear', snap.fetchedAt, snap)
@@ -1517,34 +1696,54 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				// The issues and teams of the last sync stay, so rows keep their tickets while Linear fails.
 				cache.linear = cache.linear ? { ...cache.linear, ok: false, connected: true, error: snap.error } : snap
 			}
+			lastSourceRefreshAt.set('linear', Date.now())
 		}
 
-		lastRefreshAt = Date.now()
-		latchSnoozeWakes(lastRefreshAt, false)
+		if (stopped) return
+		const finishedAt = Date.now()
+		latchSnoozeWakes(finishedAt, false)
 		extendNoteAliases()
-		emitCockpit()
+		bumpVersion()
 	}
 
 	async function refresh(opts: { sources?: CockpitSourceName[]; async?: boolean; auto?: boolean; force?: boolean; localOnly?: boolean } = {}) {
+		if (stopped) return { ok: true, refreshing: false, sources: sourcesSummary() }
 		const sources: CockpitSourceName[] = opts.sources?.length ? opts.sources : [...COCKPIT_SOURCES]
+		const localOnly = opts.localOnly === true
 		const now = Date.now()
 		const rateLow = cache.github?.rateRemaining !== null && cache.github?.rateRemaining !== undefined && cache.github.rateRemaining < 500
 		const autoCooldown = (deps.options.autoCooldownMs ?? 60_000) * (rateLow ? 2 : 1)
 		const manualCooldown = deps.options.manualCooldownMs ?? 10_000
-		const cooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
+		const baseCooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
+		const isLocalT3Only = localOnly && sources.length === 1 && sources[0] === 't3'
+		const cooldown = isLocalT3Only && opts.auto ? Math.min(baseCooldown, 15_000) : baseCooldown
 
-		if (!refreshInflight && cooldown > 0 && lastRefreshAt > 0 && now - lastRefreshAt < cooldown) {
-			return { ok: true, refreshing: false, throttled: true, sources: sourcesSummary() }
+		// Per-source cooldown: a local T3 turn settle never starves GitHub or Linear from refreshing.
+		if (!refreshInflight && cooldown > 0) {
+			const allFresh = isLocalT3Only
+				? lastLocalT3RefreshAt > 0 && now - lastLocalT3RefreshAt < cooldown
+				: sources.every((s) => {
+						const at = lastSourceRefreshAt.get(s) ?? 0
+						return at > 0 && now - at < cooldown
+					})
+			if (allFresh) {
+				return { ok: true, refreshing: false, throttled: true, sources: sourcesSummary() }
+			}
 		}
 
 		if (!refreshInflight) {
-			const run = runRefresh(sources, opts.localOnly === true, opts.force === true).finally(() => {
+			const run = runRefresh(sources, localOnly, opts.force === true).finally(() => {
+				// Clear refreshInflight BEFORE emitting so clients reacting to the final SSE event always read refreshing: false.
 				if (refreshInflight === run) refreshInflight = null
+				emitCockpit()
 			})
 			refreshInflight = run
+			// Notify connected clients right away that a sync is underway.
+			emitCockpit()
 		}
 
 		if (opts.async) {
+			void refreshInflight.catch(() => {})
 			return { ok: true, refreshing: true, sources: sourcesSummary() }
 		}
 		await refreshInflight
@@ -1552,22 +1751,26 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function onThreadSettled(threadId: string | undefined, hasClients: boolean) {
-		if (!threadId || (!hasClients && cache.t3 === null)) return
+		if (stopped || !threadId || (!hasClients && cache.t3 === null)) return
 		clearTimeout(settleTimer)
 		settleTimer = setTimeout(() => {
 			settleTimer = undefined
+			if (stopped) return
 			void refresh({ sources: ['t3'], force: true, localOnly: true }).catch(() => {})
-		}, deps.options.settleDebounceMs ?? 3_000)
+		}, deps.options.settleDebounceMs ?? 600)
 	}
 
 	function stop() {
+		stopped = true
 		clearTimeout(settleTimer)
 		settleTimer = undefined
 	}
 
 	return {
 		view,
+		viewCached,
 		standupView,
+		standupViewCached,
 		search,
 		refresh,
 		linearCreate,

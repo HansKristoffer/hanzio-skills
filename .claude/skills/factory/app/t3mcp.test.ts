@@ -170,38 +170,69 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 		expect(snap2.threads.find((t) => t.threadId === 'th-local-1')?.pendingRequestCount).toBe(1)
 	})
 
-	test('readT3CockpitSnapshot lists every project, names this machine, and gives linked threads a web link', async () => {
+	test('readT3CockpitSnapshot handles real T3 MCP format (allProjects, paginated projects, markdown links, assistant_message items, parallel linked envs, and MCP isError)', async () => {
+		const listArgsSeen: Record<string, unknown>[] = []
+		let activeEnvPolls = 0
+		let peakEnvPolls = 0
 		t3 = fakeT3Server({
-			onTool(name, args) {
-				// Shaped as T3 Code 0.1.14-nightly answers an MCP client that is not running inside a thread.
+			async onTool(name, args) {
 				if (name === 't3_environment_links') {
-					return { environmentId: 'env-here', links: [{ environmentId: 'env-mini', label: 'Mac mini', status: 'reachable' }] }
-				}
-				if (name === 't3_project_list') return { projects: [{ id: 'p1', repositoryIdentity: { canonicalKey: 'github.com/acme/app' } }] }
-				if (name === 't3_thread_list') {
-					if (args.allProjects !== true) {
-						return new FakeT3ToolError('target_required', 'Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.')
+					return {
+						environmentId: 'd308-local',
+						links: [
+							{ environmentId: 'env-a', label: 'Mini', status: 'connected' },
+							{ environmentId: 'env-b', label: 'Laptop', status: 'connected' }
+						]
 					}
-					if (args.environmentId === 'env-mini') {
+				}
+				if (name === 't3_project_list') {
+					if (args.cursor === undefined) {
 						return {
-							threads: [
-								{ threadId: 'th-mini', projectId: 'p1', title: 'Remote work', status: 'completed', link: '[Remote work](t3-thread://v2/env-mini/th-mini)', updatedAt: '2026-12-02T10:00:00Z' }
-							]
+							projects: [{ id: 'p1', name: 'api', repository: { canonicalKey: 'github.com/acme/api' } }],
+							hasMore: true,
+							nextCursor: 1
 						}
 					}
 					return {
+						projects: [{ id: 'p2', name: 'web', repository: { canonicalKey: 'github.com/acme/web' } }],
+						hasMore: false
+					}
+				}
+				if (name === 't3_thread_list') {
+					listArgsSeen.push(args)
+					activeEnvPolls++
+					peakEnvPolls = Math.max(peakEnvPolls, activeEnvPolls)
+					await Bun.sleep(40)
+					activeEnvPolls--
+					if (args.allProjects !== true) {
+						return new FakeT3ToolError('target_required', 'Specify projectId or allProjects: true')
+					}
+					const envId = String(args.environmentId ?? 'd308-local')
+					return {
 						threads: [
 							{
-								threadId: 'th-here',
-								projectId: 'p1',
-								title: 'Admin speed',
-								status: 'completed',
-								link: 'https://app.t3.codes/threads/env-here/th-here',
-								updatedAt: '2026-12-02T11:00:00Z',
-								pullRequests: [{ repository: 'acme/app', number: 7, url: 'https://github.com/Acme/app/pull/7', state: 'open' }]
+								id: `th-${envId}`,
+								projectId: envId === 'd308-local' ? 'p2' : 'p1',
+								title: `Live ${envId}`,
+								branch: `feat/${envId}`,
+								updatedAt: '2026-12-03T10:00:00.000Z',
+								link: `[Live ${envId}](t3-thread://v2/${envId}/th-${envId})`,
+								isRunning: envId === 'd308-local'
 							}
 						]
 					}
+				}
+				if (name === 't3_thread_read') {
+					return {
+						items: [
+							{ type: 'user_message', text: 'Ship it' },
+							{ type: 'assistant_message', text: 'All checks green and ready to land.' }
+						],
+						activeWork: { pendingBackgroundTasks: 0, pendingRequestCount: 0 }
+					}
+				}
+				if (name === 't3_failing_tool') {
+					return new FakeT3ToolError('target_required', 'Specify projectId or allProjects: true')
 				}
 				return {}
 			}
@@ -209,18 +240,34 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 		process.env.FACTORY_T3_URL = t3.url
 		h = setup({ t3Events: false })
 
-		const snap = await readT3CockpitSnapshot({ callTool: h.server.t3events.callTool, includeLinkedMachines: true, maxThreadReadsPerPass: 0 })
-
+		const snap = await readT3CockpitSnapshot({
+			callTool: h.server.t3events.callTool,
+			includeLinkedMachines: true,
+			maxThreadReadsPerPass: 3
+		})
 		expect(snap.ok).toBe(true)
-		expect(snap.environments.map((e) => [e.id, e.reachable])).toEqual([
-			['env-here', true],
-			['env-mini', true]
+		expect(snap.environments.map((e) => [e.id, e.local, e.reachable])).toEqual([
+			['d308-local', true, true],
+			['env-a', false, true],
+			['env-b', false, true]
 		])
-		expect(snap.threads.map((t) => [t.environmentId, t.threadId, t.link, t.repo])).toEqual([
-			['env-here', 'th-here', 'https://app.t3.codes/threads/env-here/th-here', 'acme/app'],
-			['env-mini', 'th-mini', 'https://app.t3.codes/threads/env-mini/th-mini', 'acme/app']
-		])
-		expect(snap.threads[0]!.pullRequests.map((p) => p.number)).toEqual([7])
+		// All 3 environments polled concurrently instead of sequentially.
+		expect(peakEnvPolls).toBeGreaterThanOrEqual(2)
+		expect(listArgsSeen.every((a) => a.allProjects === true && a.includeSubagents === false)).toBe(true)
+		expect(snap.threads).toHaveLength(3)
+		const localThread = snap.threads.find((t) => t.threadId === 'th-d308-local')!
+		expect(localThread.isLocal).toBe(true)
+		// Second page of t3_project_list mapped p2 -> acme/web.
+		expect(localThread.repo).toBe('acme/web')
+		// Markdown t3-thread://v2/... link unwrapped and normalized to https://app.t3.codes/threads/...
+		expect(localThread.link).toBe('https://app.t3.codes/threads/d308-local/th-d308-local')
+		// assistant_message inside items[] extracted cleanly.
+		expect(localThread.lastAssistantExcerpt).toBe('All checks green and ready to land.')
+
+		// MCP tool-level isError: true surfaces as ok: false instead of silent empty success.
+		const errRes = await h.server.t3events.callTool('t3_failing_tool', {})
+		expect(errRes.ok).toBe(false)
+		expect(errRes.error).toContain('Specify projectId or allProjects: true')
 	})
 
 	test('a tool that refuses its arguments marks the machine unreachable instead of reading as no threads', async () => {
