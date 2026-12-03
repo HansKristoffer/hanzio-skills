@@ -168,6 +168,8 @@ export type ServerOptions = {
 	cockpitSettleDebounceMs?: number
 	cockpitSnoozeTickMs?: number
 	cockpitMorningTickMs?: number
+	/** How often the server checks whether GitHub and Linear are due a Cockpit refresh; 0 turns the check off. */
+	cockpitPollTickMs?: number
 	cockpitDigestSettingsPath?: string
 	agentgateFetcher?: AgentgateFetch
 	onShutdown?: () => void
@@ -6082,6 +6084,8 @@ export function startServer(options: ServerOptions) {
 	if (snoozeTickEvery > 0) timers.push(setInterval(() => cockpit.latchSnoozeWakes(), snoozeTickEvery))
 	const morningTickEvery = options.cockpitMorningTickMs ?? 60 * 1000
 	if (morningTickEvery > 0) timers.push(setInterval(() => void cockpit.checkMorningDigest().catch(() => {}), morningTickEvery))
+	const cockpitPollEvery = options.cockpitPollTickMs ?? 30 * 1000
+	if (cockpitPollEvery > 0) timers.push(setInterval(() => void cockpit.pollSources().catch(() => {}), cockpitPollEvery))
 	// Posts that were due while the service was down.
 	void webhook.flush().catch(() => {})
 
@@ -6114,6 +6118,7 @@ export function startServer(options: ServerOptions) {
 		reconcile,
 		checkSources,
 		checkMorningDigest: cockpit.checkMorningDigest,
+		pollCockpit: cockpit.pollSources,
 		db,
 		webhook,
 		t3events,

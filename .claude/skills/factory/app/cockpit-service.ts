@@ -60,6 +60,9 @@ import { parseScope, workspaceForScope, type CockpitConfig, type Workspace } fro
 
 export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 
+/** How often GitHub and Linear are read again, by the server's own clock and by an open Cockpit page alike. */
+export const COCKPIT_POLL_MS = 2 * 60_000
+
 export const COCKPIT_SOURCES: readonly CockpitSourceName[] = ['github', 'linear', 't3', 'agentgate']
 
 const LINEAR_ID_RE = /^[A-Z][A-Z0-9_]*-\d+$/
@@ -1750,6 +1753,23 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { ok: true, refreshing: false, sources: sourcesSummary() }
 	}
 
+	/** The server's own clock for GitHub and Linear, so they stay fresh with no Cockpit page open. It starts once the
+	 * Cockpit has read them (a snapshot cached from before a restart counts), and refreshes each one whose last sync,
+	 * or failed attempt, is `COCKPIT_POLL_MS` old. Returns the sources it refreshed. */
+	async function pollSources(now = Date.now()): Promise<CockpitSourceName[]> {
+		if (stopped || refreshInflight || (!cache.github && !cache.linear)) return []
+		// The page and this clock both tick every 30s; the slack keeps a source from waiting a whole extra tick.
+		const dueAt = COCKPIT_POLL_MS - 2_000
+		const due = (['github', 'linear'] as const).filter((source) => {
+			if (source === 'linear' && !linearKey()) return false
+			const last = Math.max(lastSourceRefreshAt.get(source) ?? 0, cache[source]?.fetchedAt ?? 0)
+			return now - last >= dueAt
+		})
+		if (!due.length) return []
+		const out = await refresh({ sources: due, auto: true })
+		return 'throttled' in out && out.throttled ? [] : due
+	}
+
 	function onThreadSettled(threadId: string | undefined, hasClients: boolean) {
 		if (stopped || !threadId || (!hasClients && cache.t3 === null)) return
 		clearTimeout(settleTimer)
@@ -1790,6 +1810,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		checkMorningDigest,
 		latchSnoozeWakes,
 		activeSnoozedPrNumbers,
+		pollSources,
 		onThreadSettled,
 		stop
 	}

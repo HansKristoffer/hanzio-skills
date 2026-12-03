@@ -71,20 +71,16 @@ describe('workspaces pure validation and scope helpers', () => {
 	test('validateCockpitConfigPatch enforces bounds and rejects URL or command keys', () => {
 		const updated = validateCockpitConfigPatch(
 			{
-				pollEverySec: 120,
 				includeLinkedMachines: false,
 				maxThreadReadsPerPass: 20,
 				digest: { enabled: true, model: 'claude-haiku-5-5', morningAuto: false, maxItemsPerPass: 10 }
 			},
 			DEFAULT_COCKPIT_CONFIG
 		)
-		expect(updated.pollEverySec).toBe(120)
 		expect(updated.includeLinkedMachines).toBe(false)
 		expect(updated.maxThreadReadsPerPass).toBe(20)
 		expect(updated.digest).toEqual({ enabled: true, model: 'claude-haiku-5-5', morningAuto: false, maxItemsPerPass: 10 })
 
-		expect(() => validateCockpitConfigPatch({ pollEverySec: 30 }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
-		expect(() => validateCockpitConfigPatch({ pollEverySec: 3600 }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
 		expect(() => validateCockpitConfigPatch({ maxThreadReadsPerPass: 51 }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
 		expect(() => validateCockpitConfigPatch({ agentgateUrl: 'http://127.0.0.1:7878' }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
 		expect(() => validateCockpitConfigPatch({ digest: { cmd: '/bin/sh' } }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
@@ -130,9 +126,8 @@ describe('workspaces and cockpit config HTTP routes', () => {
 		const badCfg = await h.call('PUT', '/api/cockpit/config', { digestCmd: 'echo nope' })
 		expect(badCfg.status).toBe(400)
 
-		const cfgRes = await h.call('PUT', '/api/cockpit/config', { pollEverySec: 240, maxThreadReadsPerPass: 10 })
+		const cfgRes = await h.call('PUT', '/api/cockpit/config', { maxThreadReadsPerPass: 10 })
 		expect(cfgRes.status).toBe(200)
-		expect(cfgRes.body.pollEverySec).toBe(240)
 		expect(cfgRes.body.maxThreadReadsPerPass).toBe(10)
 
 		const updated = await h.call('PUT', `/api/workspaces/${id}`, { name: 'Platform Core', requireReviewToMerge: false })
@@ -151,7 +146,7 @@ describe('workspaces and cockpit config HTTP routes', () => {
 		expect(afterRestart.status).toBe(200)
 		expect(afterRestart.body.workspaces).toHaveLength(1)
 		expect(afterRestart.body.workspaces[0].id).toBe(id)
-		expect(afterRestart.body.config.pollEverySec).toBe(240)
+		expect(afterRestart.body.config.maxThreadReadsPerPass).toBe(10)
 
 		const deleted = await h.call('DELETE', `/api/workspaces/${id}`)
 		expect(deleted.status).toBe(200)

@@ -3125,6 +3125,9 @@ function syncCockpitSnapshotTimes(data) {
 	}
 }
 
+/** COCKPIT_POLL_MS in cockpit-service.ts: the page asks for a full sync once a source is this old. */
+const COCKPIT_POLL_MS = 2 * 60_000
+
 function cockpitOldestSourceAgeMs(data) {
 	const at = cockpitOldestSourceAt(data?.sources)
 	return at ? Math.max(0, Date.now() - at) : Infinity
@@ -3181,8 +3184,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 				cockpitState.coldTriggered = true
 				api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
 			} else if (!data.cold && !data.refreshing) {
-				const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
-				if (cockpitOldestSourceAgeMs(data) >= intervalMs && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
+				if (cockpitOldestSourceAgeMs(data) >= COCKPIT_POLL_MS && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
 					cockpitState.staleTriggeredAt = Date.now()
 					void triggerCockpitRefresh({ auto: true })
 				}
@@ -9925,7 +9927,7 @@ function browserTimezone() {
 function renderWorkspacesSettings() {
 	const list = workspacesMeta.workspaces || []
 	const allRepos = [...new Set([...(workspacesMeta.repos || []), ...knownRepoList()])].sort()
-	const cfg = workspacesMeta.config || { pollEverySec: 180, includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
+	const cfg = workspacesMeta.config || { includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
 	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
 
 	const openEditor = (ws) => {
@@ -10049,7 +10051,6 @@ function renderWorkspacesSettings() {
 
 	const cfgErr = h('p', { class: 'error', style: 'margin-top:8px' })
 	const cfgDraft = {
-		pollEverySec: cfg.pollEverySec,
 		includeLinkedMachines: cfg.includeLinkedMachines,
 		maxThreadReadsPerPass: cfg.maxThreadReadsPerPass,
 		digestEnabled: !!cfg.digest?.enabled,
@@ -10061,7 +10062,6 @@ function renderWorkspacesSettings() {
 		cfgErr.textContent = ''
 		try {
 			const updated = await api('PUT', '/api/cockpit/config', {
-				pollEverySec: Number(cfgDraft.pollEverySec),
 				includeLinkedMachines: !!cfgDraft.includeLinkedMachines,
 				maxThreadReadsPerPass: Number(cfgDraft.maxThreadReadsPerPass),
 				digest: {
@@ -10113,10 +10113,7 @@ function renderWorkspacesSettings() {
 			h('div', { class: 'part' },
 				h('h3', {}, 'Cockpit refresh & Standup digest'),
 				h('div', { class: 'stack', style: 'margin-top:12px;gap:10px' },
-					h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' },
-						field('Refresh interval (seconds, 60-1800)', h('input', { type: 'number', min: 60, max: 1800, value: String(cfgDraft.pollEverySec), oninput: (e) => { cfgDraft.pollEverySec = e.target.value } })),
-						field('Max T3 thread reads per pass (0-50)', h('input', { type: 'number', min: 0, max: 50, value: String(cfgDraft.maxThreadReadsPerPass), oninput: (e) => { cfgDraft.maxThreadReadsPerPass = e.target.value } }))
-					),
+					field('Max T3 thread reads per pass (0-50)', h('input', { type: 'number', min: 0, max: 50, value: String(cfgDraft.maxThreadReadsPerPass), oninput: (e) => { cfgDraft.maxThreadReadsPerPass = e.target.value } })),
 					h('label', { class: 'ws-check' },
 						h('input', { type: 'checkbox', checked: cfgDraft.includeLinkedMachines, onchange: (e) => { cfgDraft.includeLinkedMachines = e.target.checked } }),
 						h('span', {}, 'Read T3 Code threads across reachable linked machines')
@@ -11048,8 +11045,7 @@ function startVisibleCockpitPolling() {
 		if (document.visibilityState !== 'visible') return
 		if (route().page !== 'cockpit') return
 		if (!cockpitState.data || cockpitState.data.cold || cockpitState.data.refreshing) return
-		const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
-		if (cockpitOldestSourceAgeMs(cockpitState.data) >= intervalMs - 2000) {
+		if (cockpitOldestSourceAgeMs(cockpitState.data) >= COCKPIT_POLL_MS - 2000) {
 			void triggerCockpitRefresh({ auto: true })
 		}
 	}

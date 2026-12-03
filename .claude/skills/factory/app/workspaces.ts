@@ -22,7 +22,6 @@ export type CockpitDigestConfig = {
 }
 
 export type CockpitConfig = {
-	pollEverySec: number
 	includeLinkedMachines: boolean
 	maxThreadReadsPerPass: number
 	digest: CockpitDigestConfig
@@ -38,7 +37,6 @@ const STANDUP_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 const DIGEST_MODEL_RE = /^[a-z0-9][a-z0-9._:/-]{0,79}$/i
 
 export const DEFAULT_COCKPIT_CONFIG: CockpitConfig = {
-	pollEverySec: 180,
 	includeLinkedMachines: true,
 	maxThreadReadsPerPass: 15,
 	digest: {
@@ -115,7 +113,7 @@ const WORKSPACE_KEYS = new Set([
 	'standupTimezone'
 ])
 
-const CONFIG_KEYS = new Set(['pollEverySec', 'includeLinkedMachines', 'maxThreadReadsPerPass', 'digest'])
+const CONFIG_KEYS = new Set(['includeLinkedMachines', 'maxThreadReadsPerPass', 'digest'])
 const DIGEST_KEYS = new Set(['enabled', 'model', 'morningAuto', 'maxItemsPerPass'])
 
 export class WorkspaceValidationError extends Error {
@@ -276,7 +274,6 @@ export function validateWorkspacePatch(raw: unknown, current: Workspace, existin
 export function validateCockpitConfigPatch(raw: unknown, current: CockpitConfig): CockpitConfig {
 	const obj = assertObject(raw, 'cockpit config')
 	rejectUnknownKeys(obj, CONFIG_KEYS, 'cockpit config')
-	const pollEverySec = obj.pollEverySec === undefined ? current.pollEverySec : validateInt(obj.pollEverySec, 'pollEverySec', 60, 1800)
 	const includeLinkedMachines =
 		obj.includeLinkedMachines === undefined ? current.includeLinkedMachines : validateBool(obj.includeLinkedMachines, 'includeLinkedMachines')
 	const maxThreadReadsPerPass =
@@ -299,7 +296,7 @@ export function validateCockpitConfigPatch(raw: unknown, current: CockpitConfig)
 			d.maxItemsPerPass === undefined ? current.digest.maxItemsPerPass : validateInt(d.maxItemsPerPass, 'digest.maxItemsPerPass', 1, 30)
 		digest = { enabled, model, morningAuto, maxItemsPerPass }
 	}
-	return { pollEverySec, includeLinkedMachines, maxThreadReadsPerPass, digest }
+	return { includeLinkedMachines, maxThreadReadsPerPass, digest }
 }
 
 /** Defensive normalization when reading stored JSON from SQLite settings. */
@@ -350,7 +347,6 @@ export function normalizeCockpitConfig(raw: unknown): CockpitConfig {
 	const clamp = (v: unknown, def: number, min: number, max: number) =>
 		typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : def
 	return {
-		pollEverySec: clamp(e.pollEverySec, DEFAULT_COCKPIT_CONFIG.pollEverySec, 60, 1800),
 		includeLinkedMachines: typeof e.includeLinkedMachines === 'boolean' ? e.includeLinkedMachines : DEFAULT_COCKPIT_CONFIG.includeLinkedMachines,
 		maxThreadReadsPerPass: clamp(e.maxThreadReadsPerPass, DEFAULT_COCKPIT_CONFIG.maxThreadReadsPerPass, 0, 50),
 		digest: {
