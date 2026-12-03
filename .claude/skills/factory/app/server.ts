@@ -4178,6 +4178,7 @@ export function startServer(options: ServerOptions) {
 		invalidateReviewCache(issue.id, round.pr_url || issue.pr_url || undefined)
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
+		cockpit.onReviewSubmitted(round.pr_url || issue.pr_url || '', as)
 		emitCockpit()
 	}
 

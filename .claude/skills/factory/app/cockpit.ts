@@ -187,6 +187,7 @@ export type CockpitReviewQueueItem = {
 	skipped: boolean
 	snooze: SnoozeState | null
 	wokeFromSnooze: WokeFromSnooze | null
+	note: WorkItemNote | null
 }
 
 /** The longest note the page and the CLI accept. Notes are shown whole on every row, so they stay short. */
@@ -387,7 +388,7 @@ const WOKE_BADGE_TTL_MS = 24 * 60 * 60 * 1000
 const OVERDUE_WAIT_MS = 24 * 60 * 60 * 1000
 
 export const prAliasOf = (repo: string, number: number) => `pr:${repo.toLowerCase()}#${number}`
-const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
+export const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
 
 /**
  * Computes multi-reviewer, stack-aware GitHub merge readiness for one open PR:
@@ -589,6 +590,7 @@ export type BuildReviewQueueInput = {
 	factoryIssues: CockpitFactoryIssue[]
 	reviewSkips: Set<string> // `repo#number`
 	snoozesByAlias: Map<string, StoredSnoozeRecord>
+	notesByAlias?: Map<string, StoredNoteRecord>
 	linearUrlById?: Map<string, string>
 	linearOrgSlug?: string | null
 	now: number
@@ -728,7 +730,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				factoryReviewState,
 				skipped,
 				snooze,
-				wokeFromSnooze
+				wokeFromSnooze,
+				note: input.notesByAlias ? matchNoteForAliases(aliases, input.notesByAlias) : null
 			})
 		}
 	}
@@ -1015,7 +1018,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Attach T3 Code threads conservatively: attach to matching clusters without merging unrelated clusters.
-	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !t.snoozed && (!scopeReposSet || (t.repo && scopeReposSet.has(t.repo))))
+	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !scopeReposSet || (t.repo && scopeReposSet.has(t.repo)))
 	for (const thread of scopedThreads) {
 		const targets = new Set<Cluster>()
 		const byFi = clusterByThreadId.get(thread.threadId)
@@ -1043,9 +1046,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				if (!c.repo && thread.repo) c.repo = thread.repo
 			}
 		} else {
-			// Standalone active T3 thread (idea/experiment not yet pushed as a PR).
-			const recentCutoff = now - 7 * 24 * 60 * 60 * 1000
-			if (!thread.running && thread.settled && !thread.pinned && thread.updatedAt < recentCutoff) continue
+			// A standalone thread (an idea not yet pushed as a PR) shows while it is active or snoozed in T3, never once settled.
+			if (thread.settled && !thread.snoozed && !thread.running) continue
 			const k = `thread:${thread.environmentId}:${thread.threadId}`
 			clusters.set(k, {
 				key: k,
@@ -1451,6 +1453,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		factoryIssues: input.factoryIssues,
 		reviewSkips: input.reviewSkips,
 		snoozesByAlias,
+		notesByAlias,
 		linearUrlById,
 		linearOrgSlug,
 		now
