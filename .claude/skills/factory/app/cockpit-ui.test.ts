@@ -131,6 +131,17 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		])
 	})
 
+	test('stackLayerStatus says an approved layer waits on its base PR, not on review', () => {
+		const ctx = vm.createContext({})
+		vm.runInContext(slice('function stackLayerStatus(p, prs = []) {', '\nfunction renderPrDiff('), ctx)
+		const base = { repo: 'acme/app', number: 101, headRef: 'feat-a', baseRef: 'main', state: 'approved', mergeReadiness: 'ready' }
+		const layer = { repo: 'acme/app', number: 102, headRef: 'feat-b', baseRef: 'feat-a', state: 'approved', mergeReadiness: 'waiting-on-base', failingChecks: [] }
+		expect(ctx.stackLayerStatus(layer, [base, layer])).toEqual({ text: 'Approved · merge #101 first', tone: 'ok' })
+		expect(ctx.stackLayerStatus(layer, [layer])).toEqual({ text: 'Approved · waits on base PR', tone: 'ok' })
+		expect(ctx.stackLayerStatus({ ...layer, state: 'review' }, [base, layer])).toEqual({ text: 'In review', tone: '' })
+		expect(ctx.stackLayerStatus({ ...layer, checksState: 'failing' }, [base, layer])).toEqual({ text: 'CI failing', tone: 'bad' })
+	})
+
 	test('formatCockpitNudge produces direct, linked review nudges and wrap-up updates', () => {
 		const start = html.indexOf('function formatCockpitNudge(')
 		const end = html.indexOf('\nfunction openCreateLinkLinearModal(')

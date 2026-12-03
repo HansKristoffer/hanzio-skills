@@ -4976,7 +4976,7 @@ function renderStackToggle(stackKey, count) {
 	return btn
 }
 
-function stackLayerStatus(p) {
+function stackLayerStatus(p, prs = []) {
 	if (p.state === 'merged') return { text: 'Merged', tone: 'ok' }
 	if (p.state === 'closed') return { text: 'Closed', tone: '' }
 	if (p.baseMerged) return { text: 'Parent merged · rebase', tone: 'warn' }
@@ -4986,6 +4986,11 @@ function stackLayerStatus(p) {
 	if (p.checksState === 'failing') return { text: 'CI failing', tone: 'bad' }
 	if (p.mergeReadiness === 'needs-update') return { text: 'Branch behind', tone: 'warn' }
 	if (p.state === 'draft') return { text: 'Draft', tone: '' }
+	// An approved layer above an open one waits on its base, not on review.
+	if (p.mergeReadiness === 'waiting-on-base' && p.state === 'approved') {
+		const base = prs.find((b) => b.repo === p.repo && b.headRef === p.baseRef && b.state !== 'merged' && b.state !== 'closed')
+		return { text: base ? `Approved · merge #${base.number} first` : 'Approved · waits on base PR', tone: 'ok' }
+	}
 	if (p.mergeReadiness === 'partial-approval') return { text: '1+ appr · needs more', tone: '' }
 	return { text: 'In review', tone: '' }
 }
@@ -5008,7 +5013,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 	return h('div', { class: 'ck-stack-drawer', 'aria-label': 'Stacked PR layers' },
 		...prs.map((p, idx) => {
 			const pill = stackPillState(p)
-			const st = stackLayerStatus(p)
+			const st = stackLayerStatus(p, prs)
 			const isOpen = p.state !== 'merged' && p.state !== 'closed'
 			const branchText = p.headRef && p.baseRef
 				? `${p.headRef} -> ${p.baseRef}`
