@@ -64,6 +64,15 @@ import {
 	type WorkItemDigest,
 	type WorkItemNote
 } from './cockpit.ts'
+import { fetchDashboardSnapshot } from './dashboard-sources.ts'
+import {
+	computeDashboardStats,
+	fallbackSnapshotFromCockpit,
+	normalizeDashboardDays,
+	type DashboardFactoryIssue,
+	type DashboardSnapshot,
+	type DashboardStatsResponse
+} from './dashboard-stats.ts'
 import { MAX_EVENT, randomId, type IssueRow } from './db.ts'
 import { gh, login } from './gh.ts'
 import { isSafeBranchName, resolveWorktreeBranch } from './git.ts'
@@ -71,7 +80,7 @@ import { LinearApiError } from './intake.ts'
 import { sameLogin } from './settings.ts'
 import { threadSend as sendT3ThreadMessage } from './t3.ts'
 import { readT3CockpitSnapshot, type T3CockpitSnapshot, type T3ToolCaller } from './t3mcp.ts'
-import { parseScope, workspaceForScope, type CockpitConfig, type Workspace } from './workspaces.ts'
+import { formatScope, parseScope, workspaceForScope, type CockpitConfig, type Workspace } from './workspaces.ts'
 
 export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 
@@ -107,6 +116,10 @@ export type CockpitServiceDeps = {
 	checkouts: () => Map<string, string>
 	intakeProjects: (roots?: Map<string, string>) => { repo: string; intake: { teams: string[] } }[]
 	collectFactoryIssues: () => CockpitFactoryIssue[]
+	/** Optional Factory DB stats collector for the Dashboard (#/dashboard). */
+	collectDashboardFactoryData?: () => { issues: DashboardFactoryIssue[]; reviewedPrUrls: Set<string> }
+	/** Optional Linear team mapping per repository from Intake sources. */
+	intakeRepoTeams?: () => Map<string, string[]>
 	stateRevision?: () => number
 	getIssue: (id: string) => IssueRow | null
 	findProject: (repo: string) => { root: string; title: string }
@@ -165,6 +178,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 	const viewCache = new Map<string, CachedPayload<CockpitResponse>>()
 	const standupCache = new Map<string, CachedPayload<StandupResponse>>()
+	const dashboardViewCache = new Map<string, CachedPayload<DashboardStatsResponse>>()
+	const dashboardSnapshots = new Map<string, DashboardSnapshot>()
+	const dashboardInflight = new Map<string, Promise<void>>()
+	const lastDashboardRefreshAt = new Map<string, number>()
+	const DASHBOARD_CACHE_PREFIX = 'dashboard:'
+	const DASHBOARD_SNAPSHOT_MAX = 8
 	const VIEW_CACHE_MAX = 16
 	const VIEW_CACHE_TTL_MS = 15_000
 
@@ -172,12 +191,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		serviceRev++
 		viewCache.clear()
 		standupCache.clear()
+		dashboardViewCache.clear()
 	}
 
 	function currentRevKey(): string {
 		const ext = deps.stateRevision ? deps.stateRevision() : 0
 		const dv = (dataVersionStmt.get() as { data_version?: number } | null)?.data_version ?? 0
-		return `${serviceRev}:${ext}:${dv}:${refreshInflight ? 1 : 0}`
+		return `${serviceRev}:${ext}:${dv}:${refreshInflight ? 1 : 0}:${dashboardInflight.size}`
 	}
 
 	function emitCockpit() {
@@ -200,6 +220,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			} else if (row.source === 'linear') cache.linear = parsed as LinearCockpitSnapshot
 			else if (row.source === 't3') cache.t3 = parsed as T3CockpitSnapshot
 			else if (row.source === 'agentgate') cache.agentgate = parsed as AgentgateHealth
+			else if (row.source.startsWith(DASHBOARD_CACHE_PREFIX)) {
+				const scopeKey = row.source.slice(DASHBOARD_CACHE_PREFIX.length)
+				if (parsed && typeof parsed === 'object' && parsed.github && parsed.linear && parsed.t3) {
+					dashboardSnapshots.set(scopeKey, parsed as DashboardSnapshot)
+				}
+			}
 		} catch {
 			// Ignore corrupt cached JSON; the next refresh will overwrite the row.
 		}
@@ -212,11 +238,23 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		'insert into cockpit_digests (item_key, fingerprint, digest_json, updated_at) values ($key, $fp, $json, $at) on conflict (item_key) do update set fingerprint = $fp, digest_json = $json, updated_at = $at'
 	)
 
-	function saveCache(source: CockpitSourceName, fetchedAt: number, payload: unknown) {
+	function saveCache(source: string, fetchedAt: number, payload: unknown) {
 		if (stopped) return
 		db.query(
 			'insert into cockpit_cache (source, fetched_at, payload_json) values ($source, $fetchedAt, $payload) on conflict (source) do update set fetched_at = $fetchedAt, payload_json = $payload'
 		).run({ source, fetchedAt, payload: JSON.stringify(payload) })
+	}
+
+	function saveDashboardSnapshot(scopeKey: string, snap: DashboardSnapshot) {
+		dashboardSnapshots.delete(scopeKey)
+		dashboardSnapshots.set(scopeKey, snap)
+		saveCache(`${DASHBOARD_CACHE_PREFIX}${scopeKey}`, snap.fetchedAt, snap)
+		while (dashboardSnapshots.size > DASHBOARD_SNAPSHOT_MAX) {
+			const oldest = dashboardSnapshots.keys().next().value
+			if (oldest === undefined) break
+			dashboardSnapshots.delete(oldest)
+			if (!stopped) db.query('delete from cockpit_cache where source = $source').run({ source: `${DASHBOARD_CACHE_PREFIX}${oldest}` })
+		}
 	}
 
 	function isCold(): boolean {
@@ -1948,6 +1986,101 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return standupViewCached(rawScope, rawWindow, rawTz).data
 	}
 
+	function dashboardStatsCached(rawScope: string | null, rawDays: string | number | null): CachedPayload<DashboardStatsResponse> {
+		const scope = parseScope(rawScope)
+		const scopeKey = formatScope(scope)
+		const days = normalizeDashboardDays(rawDays)
+		const slot = `${scopeKey}\0${days}`
+		const revKey = currentRevKey()
+		const now = Date.now()
+		const hit = dashboardViewCache.get(slot)
+		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
+
+		const workspaces = loadWorkspaces()
+		const stored = dashboardSnapshots.get(scopeKey) ?? null
+		const snapshot =
+			stored ??
+			fallbackSnapshotFromCockpit({
+				scopeKey,
+				github: cache.github,
+				linear: cache.linear,
+				t3: cache.t3
+			})
+		const factoryData = deps.collectDashboardFactoryData
+			? deps.collectDashboardFactoryData()
+			: { issues: [], reviewedPrUrls: new Set<string>() }
+		const data = computeDashboardStats({
+			scope,
+			days,
+			workspaces,
+			intakeRepoTeams: deps.intakeRepoTeams?.(),
+			snapshot,
+			factoryIssues: factoryData.issues,
+			factoryReviewedPrUrls: factoryData.reviewedPrUrls,
+			warm: stored !== null,
+			refreshing: dashboardInflight.has(scopeKey),
+			now
+		})
+		const entry = buildCachedPayload(revKey, now, data)
+		putBounded(dashboardViewCache, slot, entry)
+		return entry
+	}
+
+	function dashboardStats(rawScope: string | null, rawDays: string | number | null): DashboardStatsResponse {
+		return dashboardStatsCached(rawScope, rawDays).data
+	}
+
+	async function refreshDashboard(opts: { scope?: string | null; async?: boolean; auto?: boolean; force?: boolean } = {}) {
+		const scope = parseScope(opts.scope)
+		const scopeKey = formatScope(scope)
+		if (stopped) return { ok: true, refreshing: false, scope: scopeKey }
+		const now = Date.now()
+		const existing = dashboardSnapshots.get(scopeKey) ?? null
+		const autoCooldown = deps.options.autoCooldownMs ?? 5 * 60_000
+		const manualCooldown = deps.options.manualCooldownMs ?? 15_000
+		const cooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
+		const lastAt = Math.max(lastDashboardRefreshAt.get(scopeKey) ?? 0, existing?.fetchedAt ?? 0)
+		if (!dashboardInflight.has(scopeKey) && cooldown > 0 && lastAt > 0 && now - lastAt < cooldown) {
+			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, fetchedAt: existing?.fetchedAt ?? null }
+		}
+
+		let run = dashboardInflight.get(scopeKey)
+		if (!run) {
+			const workspaces = loadWorkspaces()
+			const config = loadCockpitConfig()
+			const knownTeamKeys = [...new Set([...(cache.linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
+			const p = fetchDashboardSnapshot({
+				scope,
+				workspaces,
+				knownTeamKeys,
+				viewerLogin: cache.github?.login ?? existing?.github.login ?? null,
+				linearApiKey: linearKey(),
+				callT3Tool: deps.callT3Tool,
+				includeLinkedMachines: config.includeLinkedMachines,
+				previous: existing
+			})
+				.then((snap) => {
+					if (stopped) return
+					saveDashboardSnapshot(scopeKey, snap)
+					lastDashboardRefreshAt.set(scopeKey, Date.now())
+				})
+				.finally(() => {
+					if (dashboardInflight.get(scopeKey) === p) dashboardInflight.delete(scopeKey)
+					emitCockpit()
+				})
+			run = p
+			dashboardInflight.set(scopeKey, p)
+			emitCockpit()
+		}
+
+		if (opts.async) {
+			void run.catch(() => {})
+			return { ok: true, refreshing: true, scope: scopeKey }
+		}
+		await run
+		return { ok: true, refreshing: false, scope: scopeKey, fetchedAt: dashboardSnapshots.get(scopeKey)?.fetchedAt ?? null }
+	}
+
 	function sourcesSummary(): SourceStatus {
 		return {
 			github: {
@@ -2220,6 +2353,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		viewCached,
 		standupView,
 		standupViewCached,
+		dashboardStats,
+		dashboardStatsCached,
+		refreshDashboard,
 		search,
 		refresh,
 		linearCreate,

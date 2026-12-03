@@ -19,6 +19,7 @@ import {
 import type { AgentgateFetch } from './agentgate.ts'
 import type { CockpitFactoryIssue } from './cockpit.ts'
 import { COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
+import type { DashboardFactoryIssue } from './dashboard-stats.ts'
 import {
 	MAX_EVENT,
 	openDatabase,
@@ -2606,6 +2607,76 @@ export function startServer(options: ServerOptions) {
 		})
 	}
 
+	/** Collects Factory DB build/review issues (open + last 180d) and Factory-assisted reviewed PR URLs for Dashboard statistics. */
+	function collectDashboardFactoryData(): { issues: DashboardFactoryIssue[]; reviewedPrUrls: Set<string> } {
+		const since = Date.now() - 180 * 24 * 60 * 60 * 1000
+		const rows = db
+			.query(`select * from issues where state = 'open' or created_at >= $since or closed_at >= $since`)
+			.all({ since }) as IssueRow[]
+		const scopeSql = `select id from issues where state = 'open' or created_at >= $since or closed_at >= $since`
+		const runsBy = groupBy(
+			db.query(`select * from runs where issue_id in (${scopeSql}) order by started_at, rowid`).all({ since }) as RunRow[],
+			(r) => r.issue_id
+		)
+		const decisionsBy = groupBy(
+			db.query(`select * from decisions where issue_id in (${scopeSql}) order by asked_at, rowid`).all({ since }) as DecisionRow[],
+			(d) => d.issue_id
+		)
+		const reviewedPrUrls = new Set<string>()
+		const prRevRows = db.query(`select distinct pr_url from pr_reviews where pr_url != ''`).all() as { pr_url: string }[]
+		for (const r of prRevRows) {
+			const norm = normalizePrUrl(r.pr_url)
+			if (norm) reviewedPrUrls.add(norm.toLowerCase())
+		}
+		const issues: DashboardFactoryIssue[] = rows.map((issue) => {
+			const runs = runsBy.get(issue.id) ?? []
+			const decisions = decisionsBy.get(issue.id) ?? []
+			const prStackUrls = stackOf(issue).map((s) => s.url)
+			const prUrl = issue.pr_url ?? (issue.pipeline === 'review' && issue.source ? normalizePrUrl(issue.source) : null)
+			if (issue.pipeline === 'review') {
+				if (prUrl) reviewedPrUrls.add(prUrl.toLowerCase())
+				for (const u of prStackUrls) {
+					const norm = normalizePrUrl(u)
+					if (norm) reviewedPrUrls.add(norm.toLowerCase())
+				}
+			}
+			const firstReviewRun = runs.find((r) => r.stage === 'review' && r.subject === 'pr')
+			return {
+				id: issue.id,
+				repo: issue.repo.toLowerCase(),
+				title: issue.title,
+				kind: issue.kind,
+				pipeline: issue.pipeline,
+				state: issue.state,
+				outcome: issue.outcome,
+				deploy: issue.deploy,
+				prUrl,
+				prStackUrls,
+				createdAt: issue.created_at,
+				updatedAt: issue.updated_at,
+				closedAt: issue.closed_at,
+				firstRunAt: runs[0]?.started_at ?? null,
+				firstReviewRunAt: firstReviewRun?.started_at ?? null,
+				reviewRounds: runs.filter((r) => r.stage === 'review' && r.subject === 'pr').length,
+				mergedBy: mergedBy(issue, decisions)
+			}
+		})
+		return { issues, reviewedPrUrls }
+	}
+
+	function intakeRepoTeams(): Map<string, string[]> {
+		const map = new Map<string, string[]>()
+		for (const src of intakeSources()) {
+			if (src.kind !== 'linear' || !src.linear?.team) continue
+			const repo = src.repo.toLowerCase()
+			const team = src.linear.team.toUpperCase()
+			const list = map.get(repo) ?? []
+			if (!list.includes(team)) list.push(team)
+			map.set(repo, list)
+		}
+		return map
+	}
+
 	const cockpit = createCockpitService({
 		db,
 		fail,
@@ -2619,6 +2690,8 @@ export function startServer(options: ServerOptions) {
 		checkouts,
 		intakeProjects,
 		collectFactoryIssues: collectFactoryCockpitIssues,
+		collectDashboardFactoryData,
+		intakeRepoTeams,
 		stateRevision: () => factoryRev,
 		getIssue,
 		findProject,
@@ -6069,6 +6142,21 @@ export function startServer(options: ServerOptions) {
 					url.searchParams.get('tz')
 				)
 			)
+		}
+		if (method === 'GET' && url.pathname === '/api/dashboard/stats') {
+			return cachedJsonResponse(
+				req,
+				cockpit.dashboardStatsCached(url.searchParams.get('scope'), url.searchParams.get('days'))
+			)
+		}
+		if (method === 'POST' && url.pathname === '/api/dashboard/refresh') {
+			const b = await body()
+			return cockpit.refreshDashboard({
+				scope: typeof b.scope === 'string' ? b.scope : null,
+				async: b.async === true,
+				auto: b.auto === true,
+				force: b.force === true
+			})
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/refresh') {
 			const b = await body()
