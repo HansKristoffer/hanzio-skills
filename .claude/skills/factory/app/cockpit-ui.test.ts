@@ -273,7 +273,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 
 describe('page.html Cockpit row actions', () => {
 	type El = { attrs: Record<string, unknown>; text: string; kids: El[] }
-	function rowActions(item: Record<string, unknown>): El[] {
+	function loadRowUi() {
 		const ctx: Record<string, unknown> = {
 			h: (_tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
 				const el = {
@@ -290,23 +290,26 @@ describe('page.html Cockpit row actions', () => {
 			cockpitBusyKeys: new Set(),
 			showFactoryButton: () => null,
 			buildCockpitSnoozeButton: () => null,
-			buildCockpitNoteButton: () => null,
 			quickStartCockpitT3: () => {},
-			renderRowOverflowMenu: () => null,
-			shortThreadTitle: (t: { title: string }) => t.title
+			renderRowOverflowMenu: () => null
 		}
 		const code = [
+			slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
 			html.match(/const isThreadUrl = .*\n/)![0],
 			slice('function cockpitOpenableThreads(item) {', 'function resolveCockpitRepo('),
 			slice("// The row's T3 thread button:", 'function closeCockpitPopovers('),
 			slice("/** A row's actions:", '/** Secondary link to the factory issue'),
-			slice('/** The T3 thread button of a work item row', 'function buildCockpitRowActions(item, openIssueBtn) {'),
+			slice("/** A work item row's thread tags:", 'function buildCockpitRowActions(item, openIssueBtn) {'),
 			slice('function buildCockpitRowActions(item, openIssueBtn) {', 'async function unsnoozeCockpitItem('),
 			slice('function buildCockpitLaunchAction(item) {', 'function openCockpitSteerModal(')
 		].join('\n\n')
 		vm.runInNewContext(code, ctx)
-		const top = (ctx.buildCockpitRowActions as (item: unknown, btn: unknown) => El[])({ snooze: null, missingLinear: null, waitingOn: null, linear: null, factoryIssueId: null, note: null, ...item }, null)
-		// The icon tray holds the T3 thread button, so look inside it too.
+		return ctx as Record<string, any>
+	}
+	const rowDefaults = { snooze: null, missingLinear: null, waitingOn: null, linear: null, factoryIssueId: null, note: null }
+	function rowActions(item: Record<string, unknown>): El[] {
+		const top = (loadRowUi().buildCockpitRowActions as (item: unknown, btn: unknown) => El[])({ ...rowDefaults, ...item }, null)
+		// Look inside the icon tray too.
 		return top.flatMap((el) => [el, ...el.kids])
 	}
 
@@ -325,5 +328,31 @@ describe('page.html Cockpit row actions', () => {
 	test('a Pick up row with no thread still offers Start T3', () => {
 		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'pickup', prs: [draftPr], threads: [] })
 		expect(actions.find((a) => a.attrs['data-primary-act'])!.text).toBe('Start T3')
+	})
+
+	test('the icon tray holds only snooze and more: the thread and note moved to the row tags', () => {
+		const actions = rowActions({ key: 'pr:acme/app#106', bucket: 'react', prs: [draftPr], threads: [] })
+		expect(actions.some((a) => String(a.attrs['aria-label'] ?? '').includes('T3 thread'))).toBe(false)
+	})
+
+	test('a work row tags its threads, or Start T3 thread when it has none and the primary button does not start one', () => {
+		const ui = loadRowUi()
+		const [start] = ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [] }) as El[]
+		expect(start.text).toBe('Start T3 thread')
+		expect(start.attrs['data-tip']).toBe('Start T3 thread on branch t3/idea')
+		const [open, ...rest] = ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [thread] }) as El[]
+		expect(open.attrs.href).toBe(thread.link)
+		expect(open.text).toBe('Idea')
+		expect(rest).toEqual([])
+		expect(ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [] }, { allowStart: false })).toEqual([])
+	})
+
+	test('a review row tags its PR thread when there is one, otherwise Start T3 thread', () => {
+		const ui = loadRowUi()
+		const open = ui.renderReviewThreadChip({ key: 'r', prs: [{ ...draftPr, threadLink: thread.link }] }) as El
+		expect(open.attrs.href).toBe(thread.link)
+		expect(open.text).toBe('T3 thread')
+		const start = ui.renderReviewThreadChip({ key: 'r', prs: [draftPr] }) as El
+		expect(start.text).toBe('Start T3 thread')
 	})
 })
