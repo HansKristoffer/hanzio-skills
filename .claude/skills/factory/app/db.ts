@@ -371,7 +371,17 @@ export const MIGRATIONS = [
 		headline text not null,
 		generated_at integer not null,
 		primary key (scope_key, window_key)
-	);`
+	);`,
+	// One short note per piece of work, written on the Cockpit page or by the issue's factory thread. Keyed by alias like
+	// snoozes, so the note stays on the work when it gains a PR or a Linear issue.
+	`create table cockpit_notes (
+		alias_key text primary key,
+		group_id text not null,
+		body text not null,
+		updated_at integer not null,
+		updated_by text not null check (updated_by in ('you', 'thread'))
+	);
+	create index cockpit_notes_group on cockpit_notes (group_id);`
 ]
 
 export const MAX_EVENT = 2000

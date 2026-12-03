@@ -114,6 +114,22 @@ test('a CLI from another folder uses the running server and warns, never replaci
 	expect((await health())?.version).toBe('v2')
 }, 15_000)
 
+test('note reads, replaces from stdin and clears the note of the thread\'s issue', () => {
+	const env = { FACTORY_VERSION: 'v2' }
+	expect(JSON.parse(cli(['note'], env).out)).toEqual({ note: null })
+	const text = 'Ask `Ben` which accounts time out, $(echo nope)'
+	const set = cli(['note', '-'], env, { stdin: `${text}\n` })
+	expect(set.err).toBe('')
+	expect(JSON.parse(set.out)).toMatchObject({ note: { body: text, updatedBy: 'thread' }, replaced: null })
+	expect(JSON.parse(cli(['note'], env).out).note.body).toBe(text)
+	expect(JSON.parse(cli(['status'], env).out).note.body).toBe(text)
+	expect(JSON.parse(cli(['note', 'Fix', 'is', 'in', 'review'], env).out)).toMatchObject({ note: { body: 'Fix is in review' }, replaced: text })
+	expect(cli(['note', '--clear', 'and text'], env).err).toContain('not both')
+	expect(cli(['note', 'x'.repeat(281)], env).err).toContain('at most 280 characters')
+	expect(JSON.parse(cli(['note', '--clear'], env).out).note).toBeNull()
+	expect(JSON.parse(cli(['note'], env).out)).toEqual({ note: null })
+})
+
 test('evidence add keeps a capture with its note and commit, and publish pushes it to a ref no branch lists', async () => {
 	const png = join(dir, 'orders.png')
 	writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'))

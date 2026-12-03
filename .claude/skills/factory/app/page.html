@@ -1439,6 +1439,21 @@
 		display: flex; align-items: center; justify-content: space-between; gap: 8px;
 	}
 	.ck-note-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	/* The user's own note on a piece of work. Shown whole, since a note is at most 280 characters. */
+	.ck-own-note {
+		margin-top: 6px; padding: 4px 9px; border-radius: 7px; font: inherit; font-size: 12px; line-height: 1.45; text-align: left;
+		display: flex; align-items: flex-start; gap: 7px; width: fit-content; max-width: 100%; cursor: pointer;
+		color: var(--fg); background: var(--surface); border: 1px dashed var(--border-strong);
+	}
+	.ck-own-note:hover { border-style: solid; }
+	.ck-own-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.ck-own-note .ic { flex: none; margin-top: 2px; color: var(--fg-subtle); }
+	.ck-own-note-txt { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.ck-own-note-edit { margin-top: 6px; width: min(100%, 560px); }
+	.ck-own-note-field { display: block; width: 100%; min-height: 0; padding: 4px 9px; font-size: 12px; line-height: 1.45; resize: none; overflow: hidden; }
+	.ck-own-note-hint { margin-top: 3px; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fg-subtle); }
+	.ck-own-note-hint.bad { color: var(--bad); }
+	.ck-own-note-by { flex: none; margin-top: 1px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); font-size: 10.5px; color: var(--fg-muted); }
 	.ck-next { min-width: 0; }
 	.ck-next-h { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; }
 	.ck-next-h .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
@@ -1628,6 +1643,7 @@ const ICONS = {
 	refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
 	search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
 	edit: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+	note: '<path d="M4 4h16v10l-6 6H4z"/><path d="M14 20v-6h6"/>',
 	trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>',
 	copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 	check: '<path d="M20 6 9 17l-5-5"/>',
@@ -3565,7 +3581,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	const topStackPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
 	const bestThread = pickBestCockpitThread(item)
 
-	const more = []
+	const more = [{ label: item.note?.body ? 'Edit note' : 'Add note', onclick: () => startNoteEdit(item) }]
 	if (item.missingLinear && primaryKind !== 'linear') {
 		more.push({ label: 'Attach Linear issue', onclick: () => openCreateLinkLinearModal(item) })
 	}
@@ -3705,6 +3721,164 @@ function buildCockpitSnoozeButton(item) {
 	}, icon('clock', 'sm'))
 }
 
+const NOTE_MAX = 280
+// The note being edited in place, one at a time. The draft lives here, not in the field, so a redraw (a sync, a live
+// event) keeps what was typed, and `render` puts the caret back through the field's `data-draft`.
+let noteEdit = null
+// Counts note redraws, so an issue's cached header is rebuilt when its note opens, closes or changes.
+let noteRev = 0
+
+/** `target` is a Work Item or a Standup item (saved under its aliases), or `{ issue }` for a factory issue, which the
+ * service files under the work the issue belongs to. */
+const noteIdOf = (target) => (target.issue ? `issue:${target.issue}` : `work:${target.key}`)
+
+function redrawNoteHost() {
+	const r = route()
+	if (r.page === 'cockpit') drawCockpit()
+	else if (r.page === 'issue' && currentIssueData) {
+		noteRev++
+		renderedIssueShellData = null
+		renderIssueData(currentIssueData, r.tab)
+	}
+}
+
+function focusNoteField(id, { toEnd = false } = {}) {
+	const field = main.querySelector(`[data-draft="${CSS.escape(`note:${id}`)}"]`)
+	if (!field) return
+	field.focus()
+	if (toEnd) field.setSelectionRange(field.value.length, field.value.length)
+}
+
+function fitNoteField(field) {
+	field.style.height = 'auto'
+	field.style.height = `${field.scrollHeight + 2}px`
+}
+
+/** Turns the row's note into a field, right where it is. Another note still open is saved first. */
+function startNoteEdit(target, opts) {
+	const id = noteIdOf(target)
+	if (noteEdit?.id === id) return focusNoteField(id)
+	if (noteEdit) void finishNoteEdit(noteEdit)
+	const original = target.note?.body || ''
+	noteEdit = { id, target, opts, original, draft: original, busy: false, error: '' }
+	redrawNoteHost()
+	focusNoteField(id, { toEnd: true })
+}
+
+/** Saves the draft and closes the field. An unchanged draft just closes it. An emptied one removes the note only
+ * when asked (Enter), so clicking away from an empty field never deletes a note. */
+async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
+	if (!edit || edit.busy) return
+	const text = edit.draft.trim()
+	if (text === edit.original || (!text && !removeIfEmpty)) {
+		if (noteEdit === edit) { noteEdit = null; redrawNoteHost() }
+		return
+	}
+	edit.busy = true
+	edit.error = ''
+	if (noteEdit === edit) redrawNoteHost()
+	const { target, opts } = edit
+	try {
+		const where = target.issue ? { issue: target.issue } : { aliases: target.aliases?.length ? target.aliases : [target.key] }
+		await api('POST', '/api/cockpit/note', { ...where, body: text })
+		// Show it at once; the reload below brings the service's copy.
+		const saved = text ? { body: text, updatedAt: Date.now(), updatedBy: 'you' } : null
+		target.note = saved
+		if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = saved
+		// An issue's page shows the note of its piece of work, whichever row it was written on.
+		for (const entry of issueCache.values()) entry.dirty = true
+		if (noteEdit === edit) noteEdit = null
+		toast(text ? 'Note saved' : 'Note removed')
+		redrawNoteHost()
+		if (opts?.onSaved) await opts.onSaved()
+		else {
+			await loadCockpit({ force: true })
+			if (route().page === 'cockpit' && route().lens === 'standup') await loadCockpitStandup({ force: true })
+		}
+	} catch (e) {
+		edit.busy = false
+		if (noteEdit !== edit) return toast(`Note not saved: ${e.message}`)
+		edit.error = e.message
+		redrawNoteHost()
+		focusNoteField(edit.id)
+	}
+}
+
+function renderNoteEditor(edit) {
+	const count = h('span', {}, `${edit.draft.length}/${NOTE_MAX}`)
+	const field = h('textarea', {
+		class: 'input ck-own-note-field',
+		rows: 1,
+		maxlength: String(NOTE_MAX),
+		'data-draft': `note:${edit.id}`,
+		'aria-label': 'Note',
+		placeholder: 'What to remember...',
+		value: edit.draft,
+		disabled: edit.busy,
+		onclick: (e) => e.stopPropagation(),
+		oninput: (e) => {
+			edit.draft = e.target.value
+			count.textContent = `${edit.draft.length}/${NOTE_MAX}`
+			fitNoteField(e.target)
+		},
+		onkeydown: (e) => {
+			if (e.key === 'Escape') {
+				e.preventDefault(); e.stopPropagation()
+				if (noteEdit === edit && !edit.busy) { noteEdit = null; redrawNoteHost() }
+			} else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+				e.preventDefault(); e.stopPropagation()
+				void finishNoteEdit(edit, { removeIfEmpty: true })
+			}
+		},
+		// Later, not now: a redraw moves focus to the new field, and the click that took focus away must land first.
+		onblur: () => setTimeout(() => {
+			if (noteEdit !== edit || edit.busy) return
+			if (document.activeElement?.dataset?.draft === `note:${edit.id}`) return
+			void finishNoteEdit(edit)
+		}, 200)
+	})
+	requestAnimationFrame(() => { if (field.isConnected) fitNoteField(field) })
+	return h('div', { class: 'ck-own-note-edit', onclick: (e) => e.stopPropagation() },
+		field,
+		h('div', { class: `ck-own-note-hint${edit.error ? ' bad' : ''}` },
+			h('span', {}, edit.error || (edit.busy ? 'Saving...' : 'Enter saves · Shift+Enter new line · Esc cancels')),
+			count
+		)
+	)
+}
+
+/** A row's note, in full. A click edits it in place. */
+function renderOwnNote(target, opts) {
+	if (noteEdit?.id === noteIdOf(target)) {
+		// The row was redrawn from fresh data: save under the aliases it has now.
+		noteEdit.target = target
+		noteEdit.opts = opts
+		return renderNoteEditor(noteEdit)
+	}
+	if (!target.note?.body) return null
+	return h('button', {
+		type: 'button',
+		class: 'ck-own-note',
+		title: 'Edit note',
+		onclick: (e) => { e.stopPropagation(); startNoteEdit(target, opts) }
+	},
+		icon('note', 'sm'),
+		h('span', { class: 'ck-own-note-txt' }, target.note.body),
+		target.note.updatedBy === 'thread' ? h('span', { class: 'ck-own-note-by', title: 'Written by the factory thread' }, 'thread') : null
+	)
+}
+
+function buildCockpitNoteButton(target, opts) {
+	const label = target.note?.body ? 'Edit note' : 'Add note'
+	return h('button', {
+		type: 'button',
+		class: 'btn quiet sm icon-only',
+		'aria-label': label,
+		title: `${label} (m)`,
+		onclick: (e) => { e.stopPropagation(); startNoteEdit(target, opts) }
+	}, icon('note', 'sm'))
+}
+
 function buildCockpitSnoozedActions(item) {
 	return [
 		h('button', {
@@ -3717,7 +3891,8 @@ function buildCockpitSnoozedActions(item) {
 			type: 'button',
 			class: 'btn sm',
 			onclick: () => openCockpitSnoozeDialog(item)
-		}, 'Change time')
+		}, 'Change time'),
+		buildCockpitNoteButton(item)
 	]
 }
 
@@ -4351,7 +4526,8 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 			approvalNote ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${approvalNote.excerpt}"`),
 				h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([approvalNote]) }, 'Mark read')
-			) : null
+			) : null,
+			renderOwnNote(item)
 		),
 		h('div', { class: 'ck-next' },
 			h('div', { class: `ck-next-h ${item.tone}` },
@@ -4386,7 +4562,8 @@ function renderCompactWorkItemRow(item) {
 				renderPrStack(item.prs),
 				isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null,
 				h('span', { class: 'subtle', style: 'font-size:11.5px' }, ago(item.updatedAt))
-			)
+			),
+			renderOwnNote(item)
 		),
 		h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
 			renderQuickExternalLinks({
@@ -4401,6 +4578,7 @@ function renderCompactWorkItemRow(item) {
 				startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`)
 			}),
 			launchBtn || fallback,
+			buildCockpitNoteButton(item),
 			buildCockpitSnoozeButton(item)
 		)
 	)
@@ -4553,8 +4731,9 @@ function drawCockpitNow(data) {
 	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; drawCockpit() }
 	const hasActiveFilters = !!(cockpitFilter.bucket || cockpitFilter.quick || q)
 
-	const section = (secKey, title, dotColor, countVal, hint, rows, { defaultCollapsed = false } = {}) => {
-		if (!rows.length) return null
+	// `empty` keeps a section on the page with that line when it has no rows, unless a search or quick filter emptied it.
+	const section = (secKey, title, dotColor, countVal, hint, rows, { defaultCollapsed = false, empty = '' } = {}) => {
+		if (!rows.length && (!empty || q || cockpitFilter.quick)) return null
 		const shut = !hasActiveFilters && isCockpitCollapsed(secKey, defaultCollapsed)
 		return h('section', { class: 'q-group', style: 'margin-top:18px' },
 			h('div', { class: 'q-group-head' },
@@ -4573,7 +4752,7 @@ function drawCockpitNow(data) {
 				),
 				hint ? h('span', { class: 'q-group-hint' }, hint) : null
 			),
-			!shut ? h('div', { class: 'card' }, ...rows) : null
+			!shut ? h('div', { class: 'card' }, ...(rows.length ? rows : [h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, empty))])) : null
 		)
 	}
 
@@ -4654,10 +4833,10 @@ function drawCockpitNow(data) {
 				: cockpitFilter.bucket === 'snoozed'
 					? section('now:snoozed', 'Snoozed', 'var(--series-5)', snoozedItems.length, 'Auto-wakes on human reviews, merge readiness, CI fail, or timer', snoozedItems.map((it) => renderWorkItemRow(it)))
 					: [
-						showBucket('react') ? section('now:react', 'React now', 'var(--warn-dot)', reactRows.length, 'Ready-to-merge PRs pinned first', reactRows) : null,
+						showBucket('react') ? section('now:react', 'React now', 'var(--warn-dot)', reactRows.length, 'Ready-to-merge PRs pinned first', reactRows, { empty: 'Nothing needs you right now. A PR ready to merge, a failing check, a review comment and a review asked of you land here.' }) : null,
 						showBucket('wrapup') ? section('now:wrapup', 'Wrap up', 'var(--ok)', wrapupItems.length, 'Recently merged PRs with open Linear follow-up', wrapupItems.map((it) => renderWorkItemRow(it))) : null,
 						showBucket('motion') ? section('now:motion', 'In motion', 'var(--accent)', motionItems.length, 'Running threads, Factory stages, and active CI', motionItems.map((it) => renderWorkItemRow(it, { calm: true }))) : null,
-						showBucket('waiting') ? section('now:waiting', 'Waiting on others', 'var(--fg-subtle)', waitingItems.length, 'Waiting on required reviews or Linear blockers', waitingItems.map((it) => renderWorkItemRow(it, { calm: true }))) : null,
+						showBucket('waiting') ? section('now:waiting', 'Waiting on others', 'var(--fg-subtle)', waitingItems.length, 'Waiting on required reviews or Linear blockers', waitingItems.map((it) => renderWorkItemRow(it, { calm: true })), { empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.' }) : null,
 						showBucket('pickup') && (topTeamPicks.length || pickupItems.length || !cockpitFilter.quick) ? h('div', { class: 'ck-split' },
 							h('section', { class: 'q-group', style: 'margin-top:0' },
 								h('div', { class: 'q-group-head' },
@@ -5170,7 +5349,8 @@ function renderStandupView() {
 									threadLabel: item.thread?.environmentLabel || 'local',
 									onStartT3: !item.thread ? () => quickStartCockpitT3(item, { busyKey: `t3:standup:${item.key}` }) : null,
 									startT3Busy: cockpitBusyKeys.has(`t3:standup:${item.key}`)
-								})
+								}),
+								buildCockpitNoteButton(item)
 							)
 						),
 						h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Did: '), item.did),
@@ -5178,7 +5358,8 @@ function renderStandupView() {
 						showNext ? h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Next: '), cleanNext) : null,
 						...(item.asks || []).map((a) => h('div', { class: 'ck-note', style: 'margin-top:2px' },
 							h('span', { class: 'ck-note-txt' }, h('strong', {}, `Ask ${a.who}: `), a.question)
-						))
+						)),
+						renderOwnNote(item)
 					)
 				})
 			)
@@ -5195,10 +5376,14 @@ function renderStandupView() {
 		),
 		h('div', { class: 'card' },
 			...st.moreRows.map((row) => h('div', { class: 'ck-compact' },
-				h('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1' },
-					chip(row.stateLabel, stateTone(row.stateLabel)),
-					h('span', { style: 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, row.title)
+				h('div', { style: 'min-width:0;flex:1' },
+					h('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0' },
+						chip(row.stateLabel, stateTone(row.stateLabel)),
+						h('span', { style: 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, row.title)
+					),
+					renderOwnNote(row)
 				),
+				buildCockpitNoteButton(row),
 				row.linkUrl
 					? h('a', { class: 'chip mono', href: row.linkUrl, target: '_blank', rel: 'noopener noreferrer' }, row.linkLabel)
 					: chip(row.linkLabel)
@@ -7510,7 +7695,7 @@ function renderIssueData(data, tab = 'overview') {
 
 	// Fast path 2: returning to an issue whose shell DOM is cached in memory.
 	const shellSlot = `issue:${id}`
-	const shellSig = `${dataSeq}|${boardVersion}|${repoScope}|${justSubmitted?.issueId === id ? justSubmitted.label : ''}`
+	const shellSig = `${dataSeq}|${boardVersion}|${repoScope}|${justSubmitted?.issueId === id ? justSubmitted.label : ''}|${noteRev}`
 	const cachedShell = getCachedView(shellSlot, shellSig)
 	if (cachedShell) {
 		syncTabButtons(cachedShell)
@@ -7559,6 +7744,10 @@ function renderIssueData(data, tab = 'overview') {
 		: status.running ? chip('Working', 'accent', true)
 		: chip(statusLabel(status), '', true)
 
+	// The issue's note is the note of the piece of work it belongs to, the one its Cockpit row shows.
+	const noteTarget = { issue: i.id, title: i.title, note: data.note || null }
+	const noteOpts = { onSaved: () => drawIssue(i.id, route().tab, { force: true }) }
+
 	const issueShell = h('div', { class: 'issue-shell' },
 		EMBED ? h('a', { class: 'embed-back', href: i.state === 'open' ? '#/' : '#/done' }, icon('back', 'sm'), i.state === 'open' ? 'Back to Board' : 'Back to Done') : null,
 		submittedBanner,
@@ -7577,6 +7766,7 @@ function renderIssueData(data, tab = 'overview') {
 				data.autoShip && i.state === 'open' ? chip('auto-ship', 'accent') : null,
 				h('span', { class: 'subtle' }, 'started ', when(i.createdAt))
 			),
+			renderOwnNote(noteTarget, noteOpts),
 			h('div', { class: 'row', style: 'justify-content:space-between;margin-top:2px' },
 				h('div', { class: 'row', style: 'gap:6px' },
 					out(i.prUrl, prNumber(i.prUrl) ? `PR #${prNumber(i.prUrl)}` : 'PR', 'pr', 'btn sm'),
@@ -7585,6 +7775,7 @@ function renderIssueData(data, tab = 'overview') {
 					isUrl(i.source) && i.source !== i.prUrl ? out(i.source, 'Source', 'out', 'btn sm') : null
 				),
 				h('div', { class: 'row', style: 'gap:4px' },
+					data.note || noteEdit?.id === noteIdOf(noteTarget) ? null : h('button', { type: 'button', class: 'btn quiet sm', onclick: () => startNoteEdit(noteTarget, noteOpts) }, icon('note', 'sm'), 'Add note'),
 					h('button', { type: 'button', class: 'btn quiet sm', onclick: () => copyText(issueCopyLine(i), 'Copied issue link') }, icon('copy', 'sm'), 'Copy'),
 					i.state === 'open' ? dropButton(i) : null
 				)
@@ -9435,6 +9626,7 @@ function openShortcuts() {
 				['Previous row', ['k']],
 				['Run primary action / open row', ['↵']],
 				['Snooze focused row (Cockpit)', ['h']],
+				['Note on focused row (Cockpit)', ['m']],
 				['Close menu / clear focus', ['Esc']]
 			])
 		)
@@ -9774,6 +9966,11 @@ window.addEventListener('keydown', (e) => {
 			const target = findCockpitTargetByKey(row.getAttribute('data-work-key'), row.getAttribute('data-review-key'))
 			if (target) { e.preventDefault(); openCockpitSnoozeDialog(target); return }
 		}
+	}
+	if (e.key === 'm' && route().page === 'cockpit') {
+		const row = document.activeElement?.closest('[data-list-row]')
+		const target = row ? findCockpitTargetByKey(row.getAttribute('data-work-key'), null) : null
+		if (target) { e.preventDefault(); startNoteEdit(target); return }
 	}
 	if (e.key === 'j' || e.key === 'k') {
 		const openers = [...main.querySelectorAll('[data-list-row] [data-row-open]')]

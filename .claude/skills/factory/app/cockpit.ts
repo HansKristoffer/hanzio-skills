@@ -175,6 +175,32 @@ export type CockpitReviewQueueItem = {
 	wokeFromSnooze: WokeFromSnooze | null
 }
 
+/** The longest note the page and the CLI accept. Notes are shown whole on every row, so they stay short. */
+export const NOTE_MAX = 280
+
+export type WorkItemNote = {
+	body: string
+	updatedAt: number
+	/** `you`: written on the page. `thread`: written by the issue's factory thread. */
+	updatedBy: 'you' | 'thread'
+}
+
+export type StoredNoteRecord = WorkItemNote & { aliasKey: string; groupId: string }
+
+/** The note of a piece of work: the newest one stored under any of its aliases. */
+export function matchNoteForAliases(aliases: string[], notesByAlias: Map<string, StoredNoteRecord>): WorkItemNote | null {
+	let matched: StoredNoteRecord | null = null
+	for (const alias of aliases) {
+		const row = notesByAlias.get(alias)
+		if (row && (!matched || row.updatedAt > matched.updatedAt)) matched = row
+	}
+	return matched ? { body: matched.body, updatedAt: matched.updatedAt, updatedBy: matched.updatedBy } : null
+}
+
+export function notesByAliasOf(notes: StoredNoteRecord[] | undefined): Map<string, StoredNoteRecord> {
+	return new Map((notes ?? []).map((n) => [n.aliasKey, n]))
+}
+
 export type WorkItemDigest = {
 	did: string | null
 	decided: string | null
@@ -256,6 +282,7 @@ export type WorkItem = {
 	factoryStage: string | null
 	factoryActionLabel: string | null
 	digest: WorkItemDigest | null
+	note: WorkItemNote | null
 	updatedAt: number
 	movedSinceMs: number
 }
@@ -707,6 +734,7 @@ export type JoinWorkItemsInput = {
 	snoozes: StoredSnoozeRecord[]
 	previousPrs?: Map<string, CockpitPr>
 	digests?: Map<string, WorkItemDigest>
+	notes?: StoredNoteRecord[]
 	agentgate: AgentgateHealth | null
 	digestEnabled: boolean
 	cold: boolean
@@ -747,6 +775,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 	const snoozesByAlias = new Map<string, StoredSnoozeRecord>()
 	for (const s of input.snoozes) snoozesByAlias.set(s.aliasKey, s)
+	const notesByAlias = notesByAliasOf(input.notes)
 
 	// Step 1: Scope & enrich open/merged PRs per repo with stack graph + exact mergeReadiness.
 	const rawOpen = (input.github?.openPrs ?? []).filter((p) => !scopeReposSet || scopeReposSet.has(p.repo))
@@ -1347,6 +1376,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			factoryStage: c.factory?.stage ?? null,
 			factoryActionLabel: c.factory?.actionLabel ?? null,
 			digest,
+			note: matchNoteForAliases(uniqueAliases, notesByAlias),
 			updatedAt,
 			movedSinceMs
 		}
@@ -1858,6 +1888,7 @@ export function evaluateSnoozeWakes(
 
 export type StandupFullItem = {
 	key: string
+	aliases: string[]
 	title: string
 	stateLabel: 'Merged' | 'In review' | 'Draft PR' | 'No PR yet' | 'Closed'
 	ageLabel: string | null
@@ -1869,14 +1900,17 @@ export type StandupFullItem = {
 	prs: StackPrPill[]
 	thread: { link: string; environmentLabel: string } | null
 	factoryIssueId: string | null
+	note: WorkItemNote | null
 }
 
 export type StandupMoreRow = {
 	key: string
+	aliases: string[]
 	title: string
 	stateLabel: string
 	linkLabel: string
 	linkUrl: string
+	note: WorkItemNote | null
 }
 
 export type StandupResponse = {
@@ -1971,6 +2005,8 @@ export type BuildStandupInput = {
 	windowMode?: 'auto' | '24h' | '72h'
 	tz?: string | null
 	aiHeadline?: string | null
+	/** For work that is only in the window as a merged PR, which the Cockpit join no longer lists. */
+	notes?: StoredNoteRecord[]
 	now?: number
 }
 
@@ -1997,6 +2033,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		for (const p of item.prs) seenPrAliases.add(prAliasOf(p.repo, p.number))
 	}
 	const linearById = new Map((input.linear?.issues ?? []).map((i) => [i.identifier.toUpperCase(), i]))
+	const notesByAlias = notesByAliasOf(input.notes)
 	for (const mp of input.github?.mergedPrs ?? []) {
 		if (scopeReposSet && !scopeReposSet.has(mp.repo)) continue
 		const mergedAt = mp.mergedAt ?? mp.updatedAt
@@ -2005,9 +2042,10 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		if (seenPrAliases.has(alias)) continue
 		seenPrAliases.add(alias)
 		const lin = mp.linearIds[0] ? linearById.get(mp.linearIds[0].toUpperCase()) ?? null : null
+		const mergedAliases = lin ? [`linear:${lin.identifier}`, alias] : [alias]
 		candidates.push({
 			key: lin ? `linear:${lin.identifier}` : alias,
-			aliases: lin ? [`linear:${lin.identifier}`, alias] : [alias],
+			aliases: mergedAliases,
 			kind: 'work',
 			repo: mp.repo,
 			title: lin?.title || mp.title,
@@ -2033,6 +2071,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			factoryStage: null,
 			factoryActionLabel: null,
 			digest: null,
+			note: matchNoteForAliases(mergedAliases, notesByAlias),
 			updatedAt: mergedAt,
 			movedSinceMs: Math.max(0, now - mergedAt)
 		})
@@ -2067,6 +2106,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 
 	const fullItems: StandupFullItem[] = standupPool.slice(0, 5).map(({ item, stateLabel, movedInWindow, asks }) => ({
 		key: item.key,
+		aliases: item.aliases,
 		title: item.title,
 		stateLabel,
 		ageLabel: movedInWindow ? null : formatAgeDays(now - item.updatedAt),
@@ -2077,7 +2117,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		linear: item.linear ? { identifier: item.linear.identifier, url: item.linear.url } : null,
 		prs: item.prs,
 		thread: item.threads[0] ? { link: item.threads[0].link, environmentLabel: item.threads[0].environmentLabel } : null,
-		factoryIssueId: item.factoryIssueId
+		factoryIssueId: item.factoryIssueId,
+		note: item.note
 	}))
 
 	const rest = standupPool.slice(5)
@@ -2093,7 +2134,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 							? 'thread'
 							: item.key
 		const linkUrl = item.prs[0]?.url || item.linear?.url || item.threads[0]?.link || ''
-		return { key: item.key, title: item.title, stateLabel, linkLabel, linkUrl }
+		return { key: item.key, aliases: item.aliases, title: item.title, stateLabel, linkLabel, linkUrl, note: item.note }
 	})
 	const overflowCount = Math.max(0, rest.length - 10)
 
