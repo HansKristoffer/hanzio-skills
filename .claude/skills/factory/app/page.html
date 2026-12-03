@@ -1670,6 +1670,23 @@
 	@media (hover: hover) and (pointer: fine) {
 		.ck-more-item:hover { background: var(--hover); }
 	}
+	.ck-snooze-pop {
+		position: fixed; inset: auto; margin: 0; width: 264px; padding: 4px; overflow: visible;
+		border-radius: 10px; background: var(--panel); color: var(--fg); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+		opacity: 0; transform: scale(0.96);
+		transition: opacity 130ms cubic-bezier(0.23, 1, 0.32, 1), transform 130ms cubic-bezier(0.23, 1, 0.32, 1), display 130ms allow-discrete, overlay 130ms allow-discrete;
+	}
+	.ck-snooze-pop:popover-open { opacity: 1; transform: none; }
+	@starting-style { .ck-snooze-pop:popover-open { opacity: 0; transform: scale(0.96); } }
+	@media (prefers-reduced-motion: reduce) { .ck-snooze-pop { transition: none; transform: none; } }
+	.ck-sp-head { padding: 6px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--fg-subtle); }
+	.ck-sp-list { display: flex; flex-direction: column; gap: 2px; }
+	.ck-sp-list .ck-more-item { justify-content: space-between; }
+	.ck-more-item:focus-visible { outline: none; background: var(--hover); }
+	.ck-sp-hint { color: var(--fg-subtle); font: 500 11.5px/1 var(--sans); font-variant-numeric: tabular-nums; }
+	.ck-sp-opts { display: grid; gap: 8px; margin: 4px -4px -4px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }
+	.ck-sp-note { height: 28px; padding: 0 9px; font-size: 12.5px; }
+	.ck-sp-wake { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-muted); cursor: pointer; width: max-content; }
 	.ck-sec-btn {
 		display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px;
 		background: transparent; color: inherit; font: inherit; cursor: pointer;
@@ -4326,89 +4343,161 @@ async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }
 	}
 }
 
-function openCockpitSnoozeDialog(target) {
+/** Where each snooze preset lands, worked out in the browser's timezone the way the service resolves it. */
+function snoozePresetHints(now = new Date()) {
+	const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+	const day = (d) => d.toLocaleDateString([], { weekday: 'short' })
+	const monday = new Date(now)
+	monday.setDate(now.getDate() + (((8 - now.getDay()) % 7) || 7))
+	const tomorrow = new Date(now)
+	tomorrow.setDate(now.getDate() + 1)
+	return {
+		'2h': time(new Date(now.getTime() + 2 * 3600_000)),
+		tomorrow: `${day(tomorrow)} 09:00`,
+		'next-week': `${day(monday)} ${monday.toLocaleDateString([], { day: 'numeric', month: 'short' })}`,
+		'until-activity': 'No timer'
+	}
+}
+
+// One snooze popover for the page. It lives on <body> in the top layer, so a row redraw (a sync, a live event)
+// keeps it and the note being typed; the browser closes it on Esc or a click outside.
+const snoozePop = { el: null, key: '', anchor: null, closedAt: 0 }
+
+function placeSnoozePop() {
+	const { el, anchor } = snoozePop
+	if (!el || !anchor?.isConnected) return
+	const r = anchor.getBoundingClientRect()
+	// offset sizes, not the rect: the rect is still scaled down while the popover animates in.
+	const width = el.offsetWidth
+	const height = el.offsetHeight
+	const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.right - width))
+	const below = r.bottom + 6
+	const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, r.top - height - 6)
+	el.style.left = `${left}px`
+	el.style.top = `${top}px`
+	el.style.transformOrigin = `${top < r.top ? 'bottom' : 'top'} right`
+}
+
+function openCockpitSnoozePopover(target, anchor) {
 	const aliases = target.aliases?.length ? target.aliases : [target.key]
 	const originalBucket = target.bucket || 'react'
 	let wakeOnActivity = target.snooze ? target.snooze.wakeOnActivity : true
 	let note = target.snooze?.note || ''
-	let busy = false
-	let error = ''
 
-	const presets = [
-		['2h', '2 hours', 'Back on your radar in 2 hours'],
-		['tomorrow', 'Tomorrow 09:00', 'Next morning at 09:00'],
-		['next-week', 'Next Monday 09:00', 'Next week at 09:00'],
-		['until-activity', 'Until activity', 'Stays tucked away until a human review, CI fail, or blocker clears']
-	]
-
-	openCockpitDialog(target.snooze ? 'Change snooze' : 'Snooze item', target.title, ({ close, redraw }) => {
-		const submit = async (chosenPreset) => {
-			busy = true; error = ''
-			const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
-			const isReview = !target.bucket && target.origin !== undefined
-			const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
-			const rollback = applyOptimisticCockpit((d) => {
-				if (isReview) {
-					d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
-					if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
-				} else {
-					for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
-						const before = d.buckets[bName].length
-						d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
-						if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
-					}
-					if (!target.snooze) {
-						d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
-						d.counts.snoozed = (d.counts.snoozed || 0) + 1
-					} else {
-						d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
-					}
-				}
-			})
-			close()
-			try {
-				const res = await api('POST', '/api/cockpit/snooze', {
-					aliases,
-					originalBucket,
-					preset: chosenPreset,
-					wakeOnActivity,
-					note: note.trim() || undefined,
-					scope: repoScope || '',
-					tz: browserTimezone()
-				})
-				toast(`Snoozed (${res.snooze.presetLabel})`)
-				cockpitLastReloadAt = Date.now()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				rollback()
-				toast(`Snooze failed: ${e.message}`)
+	if (!snoozePop.el) {
+		snoozePop.el = h('div', {
+			class: 'ck-snooze-pop',
+			popover: 'auto',
+			role: 'dialog',
+			// beforetoggle runs inside the light dismiss, before the click that caused it; toggle runs after.
+			onbeforetoggle: (e) => { if (e.newState === 'closed') snoozePop.closedAt = Date.now() },
+			ontoggle: (e) => {
+				if (e.newState !== 'closed') return
+				const { el, anchor: from } = snoozePop
+				if ((el.contains(document.activeElement) || document.activeElement === document.body) && from?.isConnected) from.focus()
+			},
+			onkeydown: (e) => {
+				if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+				const items = [...snoozePop.el.querySelectorAll('.ck-more-item')]
+				const at = items.indexOf(document.activeElement)
+				if (at < 0 && document.activeElement?.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return
+				e.preventDefault()
+				const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1)
+				items[next]?.focus()
 			}
-		}
+		})
+		document.body.append(snoozePop.el)
+		const reposition = () => { if (snoozePop.el.matches(':popover-open')) placeSnoozePop() }
+		window.addEventListener('resize', reposition, { passive: true })
+		window.addEventListener('scroll', reposition, { passive: true, capture: true })
+	}
+	const el = snoozePop.el
+	if (el.matches(':popover-open')) el.hidePopover()
+	snoozePop.key = target.key
+	snoozePop.anchor = anchor || null
+	const close = () => { if (el.matches(':popover-open')) el.hidePopover() }
 
-		return [
-			h('label', { style: 'display:flex;align-items:center;gap:8px;font-size:12.5px' },
+	const submit = async (chosenPreset) => {
+		const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
+		const isReview = !target.bucket && target.origin !== undefined
+		const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
+		const rollback = applyOptimisticCockpit((d) => {
+			if (isReview) {
+				d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
+				if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
+			} else {
+				for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+					const before = d.buckets[bName].length
+					d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
+					if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
+				}
+				if (!target.snooze) {
+					d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
+					d.counts.snoozed = (d.counts.snoozed || 0) + 1
+				} else {
+					d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
+				}
+			}
+		})
+		close()
+		try {
+			const res = await api('POST', '/api/cockpit/snooze', {
+				aliases,
+				originalBucket,
+				preset: chosenPreset,
+				wakeOnActivity,
+				note: note.trim() || undefined,
+				scope: repoScope || '',
+				tz: browserTimezone()
+			})
+			toast(`Snoozed (${res.snooze.presetLabel})`)
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			rollback()
+			toast(`Snooze failed: ${e.message}`)
+		}
+	}
+
+	const hints = snoozePresetHints()
+	const presets = [
+		['2h', 'In 2 hours'],
+		['tomorrow', 'Tomorrow morning'],
+		['next-week', 'Next week'],
+		['until-activity', 'Until activity']
+	]
+	const title = target.snooze ? 'Change snooze' : 'Snooze'
+	el.setAttribute('aria-label', `${title}: ${target.title}`)
+	fill(el,
+		h('div', { class: 'ck-sp-head' }, title),
+		h('div', { class: 'ck-sp-list' },
+			...presets.map(([id, label]) => h('button', { type: 'button', class: 'ck-more-item', onclick: () => submit(id) },
+				h('span', {}, label),
+				h('span', { class: 'ck-sp-hint' }, hints[id])
+			))
+		),
+		h('div', { class: 'ck-sp-opts' },
+			h('input', {
+				class: 'ck-sp-note',
+				value: note,
+				placeholder: 'Note (optional)',
+				'aria-label': 'Snooze note',
+				maxlength: '280',
+				oninput: (e) => { note = e.target.value }
+			}),
+			h('label', { class: 'ck-sp-wake', 'data-tip': 'A human review, ready to merge, a CI failure or a finished blocker brings it back early' },
 				h('input', { type: 'checkbox', checked: wakeOnActivity, onchange: (e) => { wakeOnActivity = e.target.checked } }),
-				'Wake early on activity (human review, ready to merge, CI fail, blocker done)'
-			),
-			h('label', { class: 'field' },
-				h('span', { class: 'lbl' }, 'Note (optional)'),
-				h('input', { class: 'input', value: note, placeholder: 'Waiting on release freeze...', oninput: (e) => { note = e.target.value } })
-			),
-			h('div', { style: 'display:grid;gap:7px;margin-top:2px' },
-				...presets.map(([id, label, desc]) => h('button', {
-					type: 'button',
-					class: 'btn',
-					style: 'justify-content:space-between;text-align:left;padding:10px 12px;height:auto',
-					disabled: busy,
-					onclick: () => submit(id)
-				},
-					h('span', { style: 'font-weight:600' }, label),
-					h('span', { class: 'subtle', style: 'font-size:11.5px' }, desc)
-				))
-			),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null
-		]
-	})
+				'Wake early on activity'
+			)
+		)
+	)
+	el.showPopover()
+	if (snoozePop.anchor) placeSnoozePop()
+	else {
+		el.style.left = `${Math.max(8, (window.innerWidth - el.offsetWidth) / 2)}px`
+		el.style.top = `${Math.max(8, window.innerHeight * 0.25)}px`
+	}
+	el.querySelector('.ck-more-item')?.focus()
 }
 
 function buildCockpitSnoozeButton(item, { label = 'Snooze' } = {}) {
@@ -4417,7 +4506,13 @@ function buildCockpitSnoozeButton(item, { label = 'Snooze' } = {}) {
 		class: `btn quiet sm icon-only ck-snooze-btn${item.snooze ? ' has-snooze' : ''}`,
 		'aria-label': label,
 		'data-tip': `${label} (h)`,
-		onclick: (e) => { e.stopPropagation(); openCockpitSnoozeDialog(item) }
+		'aria-haspopup': 'dialog',
+		onclick: (e) => {
+			e.stopPropagation()
+			// The popover closes itself on the pointerdown outside it, so a click on the button that opened it closes it.
+			if (snoozePop.key === item.key && Date.now() - snoozePop.closedAt < 150) return
+			openCockpitSnoozePopover(item, e.currentTarget)
+		}
 	}, icon('clock', 'sm'))
 }
 
@@ -11813,7 +11908,7 @@ window.addEventListener('keydown', (e) => {
 		e.preventDefault(); openCmdPalette(); return
 	}
 	if (e.metaKey || e.ctrlKey || e.altKey) return
-	if (document.querySelector('dialog[open]')) return
+	if (document.querySelector('dialog[open]') || snoozePop.el?.matches(':popover-open')) return
 	const tag = document.activeElement?.tagName
 	if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
 
@@ -11844,7 +11939,7 @@ window.addEventListener('keydown', (e) => {
 		const row = document.activeElement?.closest('[data-list-row]')
 		if (row) {
 			const target = findCockpitTargetByKey(row.getAttribute('data-work-key'), row.getAttribute('data-review-key'))
-			if (target) { e.preventDefault(); openCockpitSnoozeDialog(target); return }
+			if (target) { e.preventDefault(); openCockpitSnoozePopover(target, row.querySelector('.ck-snooze-btn')); return }
 		}
 	}
 	if (e.key === 'm' && route().page === 'cockpit') {
@@ -11989,7 +12084,8 @@ function showHoverTip(target) {
 	hoverTipFor = target
 	if (hoverTipEl.showPopover) {
 		if (hoverTipEl.matches(':popover-open')) hoverTipEl.hidePopover()
-		hoverTipEl.showPopover()
+		// Throws when focus lands here while another popover (the snooze popover) is still opening; skip the tip then.
+		try { hoverTipEl.showPopover() } catch { hoverTipFor = null; return }
 	}
 	placeHoverTip(target)
 	hoverTipEl.classList.add('on')

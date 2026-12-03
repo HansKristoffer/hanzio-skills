@@ -502,3 +502,21 @@ describe('page.html Cockpit row actions', () => {
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Status')
 	})
 })
+
+describe('snooze popover', () => {
+	test('preset hints land where the service resolves them: tomorrow is the next day, next week the coming Monday', () => {
+		const ctx: Record<string, any> = {}
+		vm.runInNewContext(slice('function snoozePresetHints(', '// One snooze popover for the page.'), ctx)
+		const hints = (iso: string) => ctx.snoozePresetHints(new Date(iso))
+		const weekday = (iso: string) => new Date(iso).toLocaleDateString([], { weekday: 'short' })
+		// Thursday 3 Dec 2026, local time.
+		expect(hints('2026-12-03T22:00:00').tomorrow).toBe(`${weekday('2026-12-04T12:00:00')} 09:00`)
+		expect(hints('2026-12-03T22:00:00')['next-week']).toContain(weekday('2026-12-07T12:00:00'))
+		expect(hints('2026-12-03T22:00:00')['next-week']).toContain('7')
+		// On a Monday, next week is seven days out, never today.
+		expect(hints('2026-12-07T08:00:00')['next-week']).toContain('14')
+		// On a Sunday, it is the next day.
+		expect(hints('2026-12-06T20:00:00')['next-week']).toContain('7')
+		expect(hints('2026-12-03T22:00:00')['until-activity']).toBe('No timer')
+	})
+})
