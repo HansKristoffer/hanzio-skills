@@ -26,7 +26,7 @@ python3 -I scripts/check-skills.py || fail "check-skills.py"
 shell_files=()
 while IFS= read -r -d '' file; do
   shell_files+=("$file")
-done < <(find .claude/skills scripts -name node_modules -prune -o -name '*.sh' -type f -print0 | sort -z)
+done < <(find .claude/skills scripts tests -name node_modules -prune -o -name '*.sh' -type f -print0 | sort -z)
 
 step "shellcheck (${#shell_files[@]} files)"
 if command -v shellcheck > /dev/null 2>&1; then
@@ -50,7 +50,7 @@ while IFS= read -r -d '' file; do
   if [ "${#test_dirs[@]}" -eq 0 ] || [ "${test_dirs[${#test_dirs[@]}-1]}" != "$dir" ]; then
     test_dirs+=("$dir")
   fi
-done < <(find .claude/skills -name node_modules -prune -o -name '*.test.ts' -type f -print0 | sort -z)
+done < <(find .claude/skills tests -name node_modules -prune -o -name '*.test.ts' -type f -print0 | sort -z)
 
 if [ "${#test_dirs[@]}" -gt 0 ]; then
   if command -v bun > /dev/null 2>&1; then
