@@ -110,6 +110,9 @@ Anywhere:
   drop <issue> [<reason | ->]   close an open issue as dropped, from outside its thread
   board
   cockpit [--scope <raw>] [--refresh] [--cached]
+  follow <url>                   follow a GitHub pull request or issue, or a Linear issue, in the Cockpit's Following
+  unfollow <url | alias>         stop following it; commenting on it again does not follow it again
+  following [--json] [--cached]  the threads the Cockpit follows, those with news first; --cached skips the first sync
   history [--days <n>]
   mcp                            the MCP server's addresses, on this machine and the tailnet, and the
                                  commands that add it to Claude Code and Codex, with the webhook's state
@@ -563,6 +566,37 @@ async function main(argv: string[]) {
 				data = await call('GET', `/api/cockpit${qs}`)
 			}
 			return print(data)
+		}
+		case 'follow': {
+			const { positionals } = args(rest, {})
+			if (positionals.length !== 1) throw new UsageError('follow: give the link of one GitHub pull request or issue, or one Linear issue')
+			await ensureServer()
+			const res = await call('POST', '/api/cockpit/follow', { url: positionals[0] })
+			if (res.ok === false) throw new Error(String(res.error ?? 'could not follow it'))
+			return print(res)
+		}
+		case 'unfollow': {
+			const { positionals } = args(rest, {})
+			if (positionals.length !== 1) throw new UsageError('unfollow: give the link or the alias of one followed thread, as factory following lists it')
+			const given = positionals[0]!
+			await ensureServer()
+			return print(await call('POST', '/api/cockpit/unfollow', /^https?:\/\//i.test(given) ? { url: given } : { alias: given }))
+		}
+		case 'following': {
+			const { values } = args(rest, { json: { type: 'boolean' }, cached: { type: 'boolean' } })
+			await ensureServer()
+			let data = await call('GET', '/api/cockpit')
+			if (data.cold === true && !values.cached) {
+				await call('POST', '/api/cockpit/refresh', { force: true })
+				data = await call('GET', '/api/cockpit')
+			}
+			const following = (data.following ?? []) as { alias: string; title: string; url: string; state: string; headline: string; unseenCount: number }[]
+			if (values.json) return print(following)
+			if (!following.length) return console.log('Following nothing yet. factory follow <url> adds a thread.')
+			for (const f of following) {
+				console.log(`${f.unseenCount > 0 ? '•' : ' '} ${f.alias}  ${f.state}  ${f.headline}\n  ${f.title}\n  ${f.url}`)
+			}
+			return
 		}
 		case 'board': {
 			await ensureServer()

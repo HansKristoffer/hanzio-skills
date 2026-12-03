@@ -745,6 +745,59 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 	})
 })
 
+describe('a tag on my own open PR', () => {
+	test('a tag on my own open PR is an inbox item on its row, acked through cockpit_acks', () => {
+		const mine = makePr({
+			number: 120,
+			mentionComments: [{ id: 'IC_tag', login: 'person-1', at: NOW - 60_000, excerpt: '@person-0 can you check the copy?', url: 'https://github.com/acme/app/pull/120#issuecomment-1' }]
+		})
+		const join = (acked: string[]) =>
+			joinWorkItems({
+				scope: { kind: 'workspace', id: WS.id },
+				workspaces: [WS],
+				github: {
+					ok: true,
+					fetchedAt: NOW,
+					error: null,
+					login: 'person-0',
+					rateRemaining: 4500,
+					rateResetAt: null,
+					reviewsTruncated: false,
+					openPrs: [mine],
+					mergedPrs: [],
+					mentions: [],
+					reviewsGiven: [],
+					reviewHits: []
+				},
+				linear: null,
+				t3: null,
+				factoryIssues: [],
+				reviewSkips: new Set(),
+				unconfiguredReviewRepos: [],
+				ackedIds: new Set(acked),
+				snoozes: [],
+				agentgate: null,
+				digestEnabled: false,
+				cold: false,
+				refreshing: false,
+				now: NOW
+			})
+
+		const res = join([])
+		expect(res.inbox).toMatchObject([
+			{ id: 'gh-cmt:IC_tag', kind: 'pr-mention', source: 'github', prAlias: prAliasOf('acme/app', 120), who: 'person-1', title: 'person-1 mentioned you on #120' }
+		])
+		const row = Object.values(res.buckets).flat().find((w) => w.aliases.includes(prAliasOf('acme/app', 120)))!
+		expect(row.unreadUpdates.map((u) => u.id)).toEqual(['gh-cmt:IC_tag'])
+		expect(res.inbox[0]!.workItemKey).toBe(row.key)
+		expect(res.counts.unreadInbox).toBe(1)
+
+		const acked = join(['gh-cmt:IC_tag'])
+		expect(acked.inbox).toEqual([])
+		expect(Object.values(acked.buckets).flat().find((w) => w.key === row.key)!.unreadUpdates).toEqual([])
+	})
+})
+
 describe('cockpit server routes, cockpit_cache warm restart, SSE isolation, and CLI', () => {
 	let h: Harness | null = null
 	let lin: ReturnType<typeof fakeLinearServer> | null = null

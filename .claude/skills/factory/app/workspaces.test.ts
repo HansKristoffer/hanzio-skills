@@ -91,6 +91,26 @@ describe('workspaces pure validation and scope helpers', () => {
 		expect(normalizeWorkspaces('bad')).toEqual([])
 		expect(normalizeCockpitConfig('bad')).toEqual(DEFAULT_COCKPIT_CONFIG)
 	})
+
+	test('following.push takes off, direct or all; off by default, and a config saved before it reads as off', () => {
+		expect(DEFAULT_COCKPIT_CONFIG.following).toEqual({ push: 'off' })
+		for (const push of ['off', 'direct', 'all'] as const) {
+			expect(validateCockpitConfigPatch({ following: { push } }, DEFAULT_COCKPIT_CONFIG).following).toEqual({ push })
+		}
+		// Leaving it out of a patch keeps what is there.
+		const all = validateCockpitConfigPatch({ following: { push: 'all' } }, DEFAULT_COCKPIT_CONFIG)
+		expect(validateCockpitConfigPatch({ maxThreadReadsPerPass: 3 }, all).following).toEqual({ push: 'all' })
+
+		expect(() => validateCockpitConfigPatch({ following: { push: 'loud' } }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+		expect(() => validateCockpitConfigPatch({ following: { push: true } }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+		expect(() => validateCockpitConfigPatch({ following: { url: 'http://127.0.0.1' } }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+		expect(() => validateCockpitConfigPatch({ following: 'all' }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+
+		const saved = { includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
+		expect(normalizeCockpitConfig(saved).following).toEqual({ push: 'off' })
+		expect(normalizeCockpitConfig({ ...saved, following: { push: 'loud' } }).following).toEqual({ push: 'off' })
+		expect(normalizeCockpitConfig({ ...saved, following: { push: 'direct' } }).following).toEqual({ push: 'direct' })
+	})
 })
 
 describe('workspaces and cockpit config HTTP routes', () => {
