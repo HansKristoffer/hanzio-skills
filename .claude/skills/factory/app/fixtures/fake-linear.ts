@@ -34,6 +34,7 @@ export type FakeLinearIssue = {
 	attachments?: { url: string; sourceType?: string; title?: string }[]
 	updatedAt?: string
 	createdAt?: string
+	completedAt?: string | null
 	/** The viewer is subscribed to it (the Following's discovery read). */
 	subscribed?: boolean
 	creatorName?: string
@@ -203,7 +204,7 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		createdAt: i.createdAt ?? '2026-12-01T08:00:00Z',
 		updatedAt: i.updatedAt ?? '2026-12-02T09:00:00Z',
 		startedAt: i.startedAt ?? null,
-		completedAt: i.completedAt ?? null,
+		completedAt: i.completedAt !== undefined ? i.completedAt : i.stateType === 'completed' ? (i.updatedAt ?? '2026-12-02T09:00:00Z') : null,
 		canceledAt: i.canceledAt ?? null,
 		priorityLabel: i.priorityLabel ?? 'Medium',
 		state: { name: i.stateName, type: i.stateType },
@@ -366,7 +367,15 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 			}
 
 			if (query.includes('assignedIssues(')) {
-				const assigned = issues.filter((i) => i.assignedToMe !== false && i.stateType !== 'completed' && i.stateType !== 'canceled')
+				const isCompletedQuery = query.includes('completedAt:') || typeof variables.since === 'string'
+				const sinceMs = typeof variables.since === 'string' ? Date.parse(variables.since) : 0
+				const assigned = isCompletedQuery
+					? issues.filter((i) => {
+							if (i.assignedToMe === false || i.stateType !== 'completed') return false
+							const doneAt = Date.parse(i.completedAt ?? i.updatedAt ?? '')
+							return !sinceMs || (Number.isFinite(doneAt) && doneAt >= sinceMs)
+						})
+					: issues.filter((i) => i.assignedToMe !== false && i.stateType !== 'completed' && i.stateType !== 'canceled')
 				return Response.json({
 					data: {
 						viewer: {

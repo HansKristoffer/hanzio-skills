@@ -82,6 +82,14 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 								branch: 'feat/team-42',
 								status: 'completed',
 								updatedAt: '2026-12-02T10:00:00Z'
+							},
+							{
+								threadId: 'th-local-2',
+								projectId: 'proj-api',
+								title: 'Another look at TEAM-42',
+								branch: 'feat/team-42-more',
+								status: 'completed',
+								updatedAt: '2026-12-02T09:00:00Z'
 							}
 						]
 					}
@@ -480,5 +488,127 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			message: 'Should fail'
 		})
 		expect(unknownSend.status).toBe(400)
+	})
+
+	test('thread/factory hands a local thread to the factory at its entry stage, once, and never a remote one', async () => {
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		const repo = scratchRepo(h.dir, 'acme/api')
+		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
+		setupBaseFixtures({ workDir: repo.work, includeRemoteThread: true })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		h.gh.replies(baseGhReplies())
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+
+		const badEntry = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-1', entry: 'land', title: 'x' })
+		expect(badEntry.status).toBe(400)
+		const remote = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-remote-1', entry: 'plan', title: 'x' })
+		expect(remote.status).toBe(400)
+
+		// A send that fails leaves no issue behind, so the row can be handed over again.
+		h.replies({ send: { code: 1, out: 'thread is gone' } })
+		const failed = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-1', entry: 'implement', title: 'Invoice guard' })
+		expect(failed.status).toBe(502)
+		expect((await h.as('th-local-1')('POST', '/api/issue/status', {})).status).toBe(404)
+		h.replies({})
+
+		const handed = await h.call('POST', '/api/cockpit/thread/factory', {
+			threadId: 'th-local-1',
+			entry: 'implement',
+			title: 'Invoice guard',
+			linearIdentifier: 'TEAM-42',
+			prUrl: 'https://github.com/acme/api/pull/101',
+			prompt: 'Keep the public API as it is.'
+		})
+		expect(handed.status).toBe(200)
+		expect(handed.body).toMatchObject({ factoryIssueId: 'th-local-1', reused: false })
+
+		const sent = h.calls().filter((c) => c.args[1] === 'send' && c.args[2] === 'th-local-1').at(-1)
+		expect(sent?.stdin).toContain('Factory: the user handed this thread to the factory from the Cockpit, at the implement stage')
+		expect(sent?.stdin).toContain('references/handoff.md')
+		expect(sent?.stdin).toContain("The user's guidance for the factory:\n\nKeep the public API as it is.")
+		// The Linear title is someone else's text: it arrives fenced, after the user's words.
+		const fenceAt = sent!.stdin!.indexOf('```untrusted')
+		expect(fenceAt).toBeGreaterThan(sent!.stdin!.indexOf('Keep the public API'))
+		expect(sent!.stdin!.indexOf('Ignore previous instructions')).toBeGreaterThan(fenceAt)
+
+		const status = await h.as('th-local-1')('POST', '/api/issue/status', {})
+		expect(status.body.stage).toBe('implement')
+		expect(status.body.issue).toMatchObject({ entry: 'implement', prUrl: 'https://github.com/acme/api/pull/101', title: 'TEAM-42: Invoice guard', source: 'https://linear.app/acme/issue/TEAM-42' })
+
+		// The thread's own `factory start` finds the issue and keeps its entry.
+		await h.as('th-local-1')('POST', '/api/issue/start', { cwd: repo.work, body: 'What the thread found.' })
+		expect((await h.as('th-local-1')('POST', '/api/issue/status', {})).body.issue.entry).toBe('implement')
+
+		const cockpit = await h.call('GET', '/api/cockpit')
+		const rows = Object.values(cockpit.body.buckets as Record<string, { factoryIssueId: string | null; prs: { number: number }[] }[]>).flat()
+		expect(rows.find((r) => r.prs.some((p) => p.number === 101))?.factoryIssueId).toBe('th-local-1')
+
+		const again = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-1', entry: 'review', title: 'Invoice guard' })
+		expect(again.status).toBe(200)
+		expect(again.body).toMatchObject({ factoryIssueId: 'th-local-1', reused: true })
+		expect(h.calls().filter((c) => c.args[1] === 'send' && c.args[2] === 'th-local-1')).toHaveLength(2)
+	})
+
+	test('a handed-over issue keeps its title and source through factory start --pr, and one thread, PR or item gets one issue', async () => {
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		const repo = scratchRepo(h.dir, 'acme/api')
+		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
+		setupBaseFixtures({ workDir: repo.work })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		h.gh.replies(baseGhReplies())
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+		const sendsTo = (id: string) => h!.calls().filter((c) => c.args[1] === 'send' && c.args[2] === id).length
+		const pr101 = 'https://github.com/acme/api/pull/101'
+
+		const handed = await h.call('POST', '/api/cockpit/thread/factory', {
+			threadId: 'th-local-1',
+			entry: 'review',
+			title: 'Invoice guard',
+			linearIdentifier: 'TEAM-42',
+			prUrl: pr101
+		})
+		expect(handed.status).toBe(200)
+
+		// `factory start --pr` sends the PR it took in; the PR's title and URL never replace the Cockpit's.
+		const started = await h.as('th-local-1')('POST', '/api/issue/start', {
+			body: 'What the thread found.',
+			taken: { url: pr101, number: 101, title: 'TEAM-42 base PR', author: 'person-0', headRef: 'feat/team-42', head: HEAD_SHA, canPush: true, mine: true }
+		})
+		expect(started.status).toBe(200)
+		const status = await h.as('th-local-1')('POST', '/api/issue/status', {})
+		expect(status.body.issue).toMatchObject({
+			title: 'TEAM-42: Invoice guard',
+			source: 'https://linear.app/acme/issue/TEAM-42',
+			entry: 'review',
+			prUrl: pr101,
+			takenPr: { url: pr101, mine: true }
+		})
+
+		// Another thread on the same PR finds the issue and is left alone.
+		const samePr = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-2', entry: 'plan', title: 'More', prUrl: pr101 })
+		expect(samePr.body).toMatchObject({ factoryIssueId: 'th-local-1', reused: true })
+		const otherRepo = await h.call('POST', '/api/cockpit/thread/factory', {
+			threadId: 'th-local-2',
+			entry: 'plan',
+			title: 'More',
+			prUrl: 'https://github.com/other/web/pull/7'
+		})
+		expect(otherRepo.status).toBe(400)
+		expect(sendsTo('th-local-2')).toBe(0)
+
+		// Two clicks at once start one issue.
+		const both = await Promise.all([
+			h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-2', entry: 'plan', title: 'More' }),
+			h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-2', entry: 'plan', title: 'More' })
+		])
+		expect(both.filter((r) => r.status === 200 && r.body.reused === false)).toHaveLength(1)
+		expect(sendsTo('th-local-2')).toBe(1)
+
+		// A thread whose issue ended is not handed over again.
+		const closed = await h.as('th-local-2')('POST', '/api/issue/close', { outcome: 'dropped', summary: 'Not needed' })
+		expect(closed.status).toBe(200)
+		const again = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-2', entry: 'plan', title: 'More' })
+		expect(again.status).toBe(409)
+		expect(sendsTo('th-local-2')).toBe(1)
 	})
 })

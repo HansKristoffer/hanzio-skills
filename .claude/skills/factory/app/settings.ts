@@ -14,6 +14,9 @@ export const STAGES = ['research', 'plan', 'implement', 'review', 'land'] as con
 export type Stage = (typeof STAGES)[number]
 export const DELEGATED = ['research', 'plan', 'implement', 'review'] as const
 export type DelegatedStage = (typeof DELEGATED)[number]
+/** The stages a thread the user explored in can be handed to the factory at (the Cockpit's Start factory). */
+export const ENTRY_STAGES = DELEGATED
+export type EntryStage = DelegatedStage
 
 /** Which review requests start a review issue by themselves. `all` adds requests to one of `teams` to the
  * user's direct requests. */

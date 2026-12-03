@@ -52,6 +52,8 @@ export type CockpitPr = {
 	nodeId?: string
 	/** Lines added and deleted and files changed. Absent on snapshots saved before 2026-12-03. */
 	size?: PrSize
+	/** Latest commit metadata on the head commit. Absent on snapshots saved before 2026-12-04. */
+	lastCommit?: { committedAt: number; headline: string } | null
 	/** Conversation comments by other people that tag him, on his own open PR. Absent on snapshots saved before 2026-12-04. */
 	mentionComments?: { id: string; login: string; at: number; excerpt: string; url: string }[]
 }
@@ -79,6 +81,8 @@ export type CockpitLinearIssue = {
 	blockedBy: { identifier: string; title: string; url: string; stateName: string; assigneeName: string | null }[]
 	linkedPrUrls: string[]
 	updatedAt: number
+	/** When the issue moved to completed; null for open issues or snapshots saved before 2026-12-04. */
+	completedAt?: number | null
 }
 
 export type CockpitLinearTeam = {
@@ -118,6 +122,8 @@ export type CockpitReviewGiven = {
 	title: string
 	url: string
 	at: number
+	/** PR author login. Absent on snapshots saved before 2026-12-04. */
+	author?: string | null
 	/** The pull request's global id. Absent on snapshots saved before 2026-12-04. */
 	nodeId?: string
 	/** His newest review's state on it. Absent on snapshots saved before 2026-12-04. */
@@ -430,6 +436,8 @@ const OPEN_PR_FIELDS = `
 	commits(last: 1) {
 		nodes {
 			commit {
+				committedDate
+				messageHeadline
 				statusCheckRollup {
 					contexts(first: 100) {
 						nodes {
@@ -494,6 +502,7 @@ const REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 			... on PullRequest {
 				id
 				repository { nameWithOwner }
+				author { login }
 				number title url
 				reviews(last: 10) {
 					nodes { author { login } submittedAt state }
@@ -626,8 +635,12 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
 	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
-	const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []
+	const lastCommitNode = node.commits?.nodes?.[0]?.commit
+	const contexts = lastCommitNode?.statusCheckRollup?.contexts?.nodes ?? []
 	const checks = summarizeChecks(Array.isArray(contexts) ? contexts : [])
+	const lastCommitAt = parseMs(lastCommitNode?.committedDate)
+	const lastCommitHeadline = cleanExcerpt(lastCommitNode?.messageHeadline, 140)
+	const lastCommit = lastCommitAt || lastCommitHeadline ? { committedAt: lastCommitAt, headline: lastCommitHeadline } : null
 
 	const requestedReviewers: string[] = []
 	for (const req of node.reviewRequests?.nodes ?? []) {
@@ -760,6 +773,7 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 		linearIds,
 		mentionedLinearIds,
 		mentionComments,
+		...(lastCommit ? { lastCommit } : {}),
 		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {}),
 		...prSizeOf(node)
 	}
@@ -1490,6 +1504,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 						title: String(n.title ?? ''),
 						url: String(n.url ?? ''),
 						at: latestAt,
+						...(typeof n.author?.login === 'string' && n.author.login ? { author: n.author.login } : {}),
 						...(typeof n.id === 'string' && n.id ? { nodeId: n.id } : {}),
 						...(latestState ? { state: latestState } : {})
 					})
@@ -1644,7 +1659,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // came to 15,841 and every sync failed with "Query too complex" (2026-12-03). With first: 20 fifty issues cost
 // 5,227. Keep every query here well under the limit: the fake Linear in fixtures/ refuses one that is over it.
 const LINEAR_ISSUE_FIELDS = `
-	id identifier title url updatedAt priorityLabel
+	id identifier title url updatedAt completedAt priorityLabel
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
@@ -1665,6 +1680,23 @@ const LINEAR_ASSIGNED_QUERY = `query {
 		name
 		assignedIssues(first: 50, filter: { state: { type: { nin: ["completed", "canceled"] } } }) {
 			nodes { ${LINEAR_ISSUE_FIELDS} }
+		}
+	}
+}`
+
+/** Recently completed assigned issues (72h) so Standup shows PR-less completions without adding inverseRelations cost (~230 pts). */
+const LINEAR_COMPLETED_ASSIGNED_QUERY = `query($since: DateTimeOrDuration!) {
+	viewer {
+		assignedIssues(first: 25, filter: { state: { type: { eq: "completed" } }, completedAt: { gte: $since } }) {
+			nodes {
+				id identifier title url updatedAt completedAt priorityLabel
+				state { name type }
+				team { key }
+				labels(first: 10) { nodes { name } }
+				assignee { name }
+				project { name }
+				attachments(first: 10) { nodes { url sourceType title } }
+			}
 		}
 	}
 }`
@@ -1753,6 +1785,7 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 		if (/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(url)) linkedPrUrls.push(url)
 	}
 	const assigneeName = node.assignee?.name ? String(node.assignee.name) : null
+	const completedAt = parseMs(node.completedAt) || null
 	return {
 		id: String(node.id ?? identifier),
 		identifier,
@@ -1768,7 +1801,8 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 		assignedToMe: !!assigneeName && !!viewerName && assigneeName.toLowerCase() === viewerName.toLowerCase(),
 		blockedBy,
 		linkedPrUrls,
-		updatedAt: parseMs(node.updatedAt)
+		updatedAt: parseMs(node.updatedAt),
+		...(completedAt ? { completedAt } : {})
 	}
 }
 
@@ -1783,6 +1817,7 @@ const settle = <T>(p: Promise<T>): Promise<SettledResult<T>> =>
 export type LinearCockpitPrefetch = {
 	fetchedAt: number
 	assigned: Promise<SettledResult<Record<string, any>>>
+	completedAssigned: Promise<SettledResult<Record<string, any>>>
 	teams: Promise<SettledResult<Record<string, any>>>
 	notifications: Promise<{ data: Record<string, any> | null; error: string | null }>
 	queriedUrls: Set<string>
@@ -1790,16 +1825,20 @@ export type LinearCockpitPrefetch = {
 }
 
 /**
- * Starts Linear's independent Phase-1 queries (assigned issues, teams, notifications, and attachments for
- * previously known PR URLs) at t=0 beside GitHub and T3 so Linear doesn't wait idly for GitHub to finish.
+ * Starts Linear's independent Phase-1 queries (assigned issues, recently completed issues, teams, notifications,
+ * and attachments for previously known PR URLs) at t=0 beside GitHub and T3 so Linear doesn't wait idly for GitHub.
  */
 export function startLinearCockpitPrefetch(apiKey: string, knownPrUrls: string[], fetchedAt = Date.now()): LinearCockpitPrefetch {
 	const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
+	const completedSinceIso = new Date(fetchedAt - 72 * 60 * 60 * 1000).toISOString()
 	const uniqueKnown = [...new Set(knownPrUrls.filter(Boolean))]
 	const queriedUrls = new Set(uniqueKnown)
 	return {
 		fetchedAt,
 		assigned: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY)),
+		completedAssigned: settle(
+			linearRequest<Record<string, any>>(apiKey, LINEAR_COMPLETED_ASSIGNED_QUERY, { since: completedSinceIso })
+		),
 		teams: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY)),
 		notifications: linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
 			filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
@@ -2110,14 +2149,16 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		const activeUrlSet = new Set(uniqueUrls)
 		const pre = options.prefetch
 		let assigned: Record<string, any>
+		let completedAssigned: Record<string, any> | null = null
 		let teamsRes: Record<string, any>
 		let attachmentPages: (Record<string, any> | null)[]
 		let notificationsRes: { data: Record<string, any> | null; error: string | null }
 
 		if (pre) {
 			const extraUrls = uniqueUrls.filter((u) => !pre.queriedUrls.has(u))
-			const [assignedRes, teamsSettled, earlyPages, extraPages, notifRes] = await Promise.all([
+			const [assignedRes, completedSettled, teamsSettled, earlyPages, extraPages, notifRes] = await Promise.all([
 				pre.assigned,
+				pre.completedAssigned,
 				pre.teams,
 				pre.earlyAttachments,
 				Promise.all(
@@ -2130,6 +2171,7 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			if (!assignedRes.ok) throw assignedRes.error
 			if (!teamsSettled.ok) throw teamsSettled.error
 			assigned = assignedRes.value
+			completedAssigned = completedSettled.ok ? completedSettled.value : null
 			teamsRes = teamsSettled.value
 			attachmentPages = [
 				...earlyPages.map((p) => (p.ok ? p.value : failedLookup(p.error))),
@@ -2138,8 +2180,10 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			notificationsRes = notifRes
 		} else {
 			const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
-			;[assigned, teamsRes, attachmentPages, notificationsRes] = await Promise.all([
+			const completedSinceIso = new Date(fetchedAt - 72 * 60 * 60 * 1000).toISOString()
+			;[assigned, completedAssigned, teamsRes, attachmentPages, notificationsRes] = await Promise.all([
 				linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY),
+				linearRequest<Record<string, any>>(apiKey, LINEAR_COMPLETED_ASSIGNED_QUERY, { since: completedSinceIso }).catch(() => null),
 				linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY),
 				Promise.all(
 					chunked(uniqueUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
@@ -2163,6 +2207,10 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		for (const raw of assigned.viewer?.assignedIssues?.nodes ?? []) {
 			const parsed = parseLinearIssue(raw, viewer)
 			if (parsed) byId.set(parsed.identifier, { ...parsed, assignedToMe: true })
+		}
+		for (const raw of completedAssigned?.viewer?.assignedIssues?.nodes ?? []) {
+			const parsed = parseLinearIssue(raw, viewer)
+			if (parsed && !byId.has(parsed.identifier)) byId.set(parsed.identifier, { ...parsed, assignedToMe: true })
 		}
 
 		// The issues to read: the ones a pull request is attached to, and the ones named in a PR title, a PR

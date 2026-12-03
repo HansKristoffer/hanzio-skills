@@ -265,6 +265,43 @@ export function blocksMerge(item: Item, pr: PrState) {
 	return !pr.approvedBy.some((a) => sameLogin(a.login, person) && a.at > newest)
 }
 
+/** Who `pr round` asks to review again: each trusted person, not a bot and not the PR's author, whose review
+ * stands short of an approval and who is not asked already. One whose changes request stands is always asked.
+ * One who only commented, or whose approval was dismissed, is asked once every conversation they wrote in is
+ * resolved or has our reply (the factory's or the PR author's) after their newest comment. */
+export function rerequestable(pr: PrState, items: { item: Item; handling: Handling }[], settings: Settings): string[] {
+	const isPerson = (c: Comment) =>
+		c.trusted && c.authorKind === 'person' && !sameLogin(c.author, pr.author) && !settings.bots.some((b) => sameLogin(b, c.author))
+	// A comment-only review leaves an approval or a changes request standing, as on GitHub.
+	const standing = new Map<string, { login: string; state: string }>()
+	const reviews = items.filter(({ item }) => item.kind === 'review').sort((a, b) => a.item.createdAt - b.item.createdAt)
+	for (const { item } of reviews) {
+		const c = item.comments[0]!
+		if (!isPerson(c) || c.byFactory) continue
+		const key = c.author.toLowerCase()
+		if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(item.state)) standing.set(key, { login: c.author, state: item.state })
+		else if (item.state === 'COMMENTED' && !standing.has(key)) standing.set(key, { login: c.author, state: 'COMMENTED' })
+	}
+	const ours = (c: Comment) => c.byFactory || sameLogin(c.author, pr.author)
+	const replied = ({ item, handling }: { item: Item; handling: Handling }) => {
+		if (item.state === 'resolved') return true
+		const asked = Math.max(0, ...item.comments.filter((c) => counts(c) && !ours(c)).map(lastTouch))
+		const reply = Math.max(
+			handling.handled && handling.handled !== 'ignored' ? (handling.handledAt ?? 0) : 0,
+			...item.comments.filter(ours).map((c) => c.createdAt)
+		)
+		return reply >= asked
+	}
+	const threads = items.filter(({ item }) => item.kind === 'thread')
+	return [...standing.values()]
+		.filter(({ login, state }) => {
+			if (state === 'APPROVED' || pr.requested.some((r) => sameLogin(r, login))) return false
+			if (state === 'CHANGES_REQUESTED') return true
+			return threads.filter(({ item }) => item.comments.some((c) => counts(c) && sameLogin(c.author, login))).every(replied)
+		})
+		.map(({ login }) => login)
+}
+
 /** What the orchestrator may read of an item: trusted comments only, an outsider's opening replaced. */
 export function printable(item: Item, handling: Handling): PrItem {
 	const comments = item.comments.filter(counts).map((c) => ({ author: c.author, authorKind: c.authorKind, body: c.body, at: c.createdAt }))

@@ -196,7 +196,7 @@ console.log(JSON.stringify(out))
 										number: 101,
 										url: 'https://github.com/acme/app/pull/101',
 										title,
-										body: '',
+										body: 'Adds server-side idempotency key to prevent duplicate checkout retries.',
 										isDraft: false,
 										baseRefName: 'main',
 										headRefName: 'feat/team-42',
@@ -218,12 +218,34 @@ console.log(JSON.stringify(out))
 											viewerDefaultMergeMethod: 'SQUASH',
 											deleteBranchOnMerge: true
 										},
-										commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+										commits: {
+											nodes: [
+												{
+													commit: {
+														committedDate: '2026-12-02T08:45:00Z',
+														messageHeadline: 'fix(checkout): guard double submit',
+														statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } }
+													}
+												}
+											]
+										},
 										reviewRequests: { nodes: [] },
 										latestOpinionatedReviews: {
 											nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T08:50:00Z', author: { login: 'person-1', __typename: 'User' } }]
 										},
-										reviews: { nodes: [] },
+										reviews: {
+											nodes: [
+												{
+													id: 'rev-1',
+													state: 'APPROVED',
+													body: 'Looks clean, ship after noon deploy.',
+													url: 'https://github.com/acme/app/pull/101#pullrequestreview-1',
+													submittedAt: '2026-12-02T08:50:00Z',
+													author: { login: 'person-1', __typename: 'User' },
+													comments: { totalCount: 0 }
+												}
+											]
+										},
 										reviewThreads: { nodes: [] }
 									}
 								]
@@ -262,12 +284,19 @@ console.log(JSON.stringify(out))
 		expect(run1.cwdEntries).toEqual([])
 		expect(run1.apiKey).toBe('mapped_token_123')
 		expect(run1.baseUrl).toBe('http://127.0.0.1:7878/anthropic')
+		// Enriched context (PR body, commit headline, reviewer comment, viewer identity) reaches the digest model.
+		expect(run1.stdin.viewer).toEqual({ name: 'person-0', login: 'person-0' })
+		expect(run1.stdin.items[0].prs[0].bodyExcerpt).toContain('idempotency key')
+		expect(run1.stdin.items[0].prs[0].lastCommit).toBe('fix(checkout): guard double submit')
+		expect(run1.stdin.items[0].prs[0].approvedBy).toEqual(['person-1'])
+		expect(run1.stdin.items[0].prs[0].latestHumanComment).toMatchObject({ who: 'person-1', excerpt: 'Looks clean, ship after noon deploy.' })
 
 		const standup1 = (await h.call('GET', `/api/cockpit/standup?scope=ws:${ws.body.id}`)).body as StandupResponse
 		expect(standup1.headlineSource).toBe('ai')
 		expect(standup1.headline).toContain('AI brief:')
-		expect(standup1.fullItems[0]!.did).toContain('AI did:')
-		expect(standup1.fullItems[0]!.decided).toContain('AI decided:')
+		// The stub returns an external ask for person-1, so the item lands in Blocked & to ask with its AI fields.
+		expect(standup1.sections.blocked[0]!.did).toContain('AI did:')
+		expect(standup1.sections.blocked[0]!.decided).toContain('AI decided:')
 
 		// 2. Unchanged item skipped by fingerprint (zero extra subprocess calls!).
 		const d2 = await h.call('POST', '/api/cockpit/digest/refresh', { scope: `ws:${ws.body.id}` })
@@ -301,7 +330,7 @@ console.log(JSON.stringify(out))
 		expect(dBad.body.error).toContain('invalid structured JSON')
 		const standupAfterBad = (await h.call('GET', `/api/cockpit/standup?scope=ws:${ws.body.id}`)).body as StandupResponse
 		expect(standupAfterBad.headlineSource).toBe('ai')
-		expect(standupAfterBad.fullItems[0]!.did).toContain('AI did:')
+		expect(standupAfterBad.sections.blocked[0]!.did).toContain('AI did:')
 
 		// 5. Concurrent digest refresh calls coalesce into a single CLI invocation.
 		const beforeCount = readStubLogs(logPath).length

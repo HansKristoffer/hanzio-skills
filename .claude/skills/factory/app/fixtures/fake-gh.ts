@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // A stand-in for GitHub's `gh` in tests. It records each call (arguments and stdin) as a JSON line in
 // FAKE_GH_LOG. Reads are answered from FAKE_GH_PR, a RawPr as `readPr` returns it (paged as `--paginate
-// --slurp` pages them); anything else from FAKE_GH_REPLY: { <key>: { code?, out?, err? } }, err going to stderr.
+// --slurp` pages them); anything else from FAKE_GH_REPLY: { <key>: { code?, out?, err?, gate? } }, err going to stderr.
+// A reply with `gate` answers once that file exists.
 // A `<key> <api path>` entry answers that path alone.
 // The Cockpit lists its open pull requests (`cockpit-open`) and reads their details by id (`cockpit-pr-details`).
 // A test gives the full nodes once, under `cockpit-open`: each gets an id made from its url when it has none, and
@@ -19,7 +20,7 @@ if (process.env.FAKE_GH_LOG) appendFileSync(process.env.FAKE_GH_LOG, `${JSON.str
 
 const read = (path?: string) => (path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
 const pr = read(process.env.FAKE_GH_PR) as Record<string, any> | null
-const replies = (read(process.env.FAKE_GH_REPLY) ?? {}) as Record<string, { code?: number; out?: unknown; err?: string }>
+const replies = (read(process.env.FAKE_GH_REPLY) ?? {}) as Record<string, { code?: number; out?: unknown; err?: string; gate?: string }>
 
 const query = args.find((a) => a.startsWith('query=')) ?? ''
 const qParam = args.find((a) => a.startsWith('q='))?.slice(2) ?? ''
@@ -152,6 +153,7 @@ if (key === 'cockpit-pr-details' && !reply) {
 	process.exit(0)
 }
 if (reply) {
+	while (reply.gate && !existsSync(reply.gate)) await Bun.sleep(10)
 	if (reply.out !== undefined) console.log(typeof reply.out === 'string' ? reply.out : JSON.stringify(reply.out))
 	if (reply.err !== undefined) console.error(reply.err)
 	process.exit(reply.code ?? 0)

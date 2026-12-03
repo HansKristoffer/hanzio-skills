@@ -381,9 +381,10 @@ describe('the Cockpit reads Linear', () => {
 			['TEAM-2', false, ['https://github.com/acme/app/pull/202']],
 			['PROJ-3', false, []]
 		])
-		// The viewer's issues, the teams, the attachments, the notifications and the issues he is subscribed to side by
-		// side, then the linked issues in one read. Nothing is followed, so no followed issues are read.
-		expect(lin.calls).toHaveLength(6)
+		// The viewer's open issues, recently completed issues (72h), the teams, the attachments, the notifications and
+		// the issues he is subscribed to side by side, then the linked issues in one read. Nothing is followed, so no
+		// followed issues are read.
+		expect(lin.calls).toHaveLength(7)
 		for (const call of lin.calls) expect(linearComplexity(call.query)).toBeLessThan(LINEAR_MAX_COMPLEXITY * 0.75)
 		// The linked issues are read by identifier, and the read asks for as many as it names. Each is an `and` of team
 		// and number: Linear matches either field in a flat element.
@@ -399,6 +400,39 @@ describe('the Cockpit reads Linear', () => {
 		lin.issues.push({ ...issue('TEAM-4'), title: 'Not linked' })
 		const snap = await sync()
 		expect(snap.issues.map((i) => i.identifier).sort()).toEqual(['PROJ-3', 'TEAM-1', 'TEAM-2'])
+	})
+
+	test('reads recently completed assigned issues (72h) for Standup without pulling older completed backlog', async () => {
+		const now = Date.parse('2026-12-03T12:00:00Z')
+		lin.issues.push(
+			{
+				...issue('TEAM-90'),
+				title: 'Recently completed investigation',
+				stateName: 'Done',
+				stateType: 'completed',
+				assignedToMe: true,
+				updatedAt: '2026-12-03T08:00:00Z',
+				completedAt: '2026-12-03T08:00:00Z'
+			},
+			{
+				...issue('TEAM-91'),
+				title: 'Old completed ticket',
+				stateName: 'Done',
+				stateType: 'completed',
+				assignedToMe: true,
+				updatedAt: '2026-11-20T08:00:00Z',
+				completedAt: '2026-11-20T08:00:00Z'
+			}
+		)
+		const snap = await fetchLinearCockpitSnapshot({
+			apiKey: 'lin_api_test',
+			prUrls: [],
+			prAndThreadTexts: [],
+			now: () => now
+		})
+		expect(snap.ok).toBe(true)
+		expect(snap.issues.some((i) => i.identifier === 'TEAM-90' && i.stateType === 'completed' && i.completedAt === Date.parse('2026-12-03T08:00:00Z'))).toBe(true)
+		expect(snap.issues.some((i) => i.identifier === 'TEAM-91')).toBe(false)
 	})
 
 	test('when the attachment lookup fails, the issues it had linked stay and the snapshot says so', async () => {
@@ -608,7 +642,8 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		expect(snap.issues.find((i) => i.identifier === 'TEAM-4')!.linkedPrUrls).toEqual(['https://github.com/acme/app/pull/20'])
 	})
 
-	test('recording a submitted approval immediately clears the PR from Cockpit reviewHits without waiting for GitHub sync', async () => {
+	/** A Cockpit synced with direct review requests for #401 and #402, and a Factory review of each saved as pending. */
+	async function pendingFactoryReviews() {
 		t3 = fakeT3Server({
 			onTool(name) {
 				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
@@ -618,7 +653,7 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 			}
 		})
 		process.env.FACTORY_T3_URL = t3.url
-		h = setup({ t3Events: false, cockpitAutoCooldownMs: 60_000, cockpitManualCooldownMs: 0 })
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 0, cockpitManualCooldownMs: 0 })
 		const work = scratchRepo(h.dir, 'acme/app').work
 		const reviewNode = (number: number) =>
 			prNode(number, {
@@ -626,22 +661,21 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 				reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [{ asCodeOwner: false, requestedReviewer: { login: 'person-0' } }] }
 			})
 		const reviews = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, nodes } } } })
-		h.gh.replies({
-			user: { out: 'person-0' },
-			'cockpit-open': openReply([]),
-			'cockpit-merged': empty,
-			'cockpit-mentions': empty,
-			'cockpit-given': empty,
-			'cockpit-reviews-direct': reviews([reviewNode(401), reviewNode(402)]),
-			'cockpit-reviews-any': reviews([reviewNode(401), reviewNode(402)])
-		})
+		const ghReplies = (gate?: string) => {
+			const requested = { ...reviews([reviewNode(401), reviewNode(402)]), ...(gate && { gate }) }
+			h.gh.replies({
+				user: { out: 'person-0' },
+				'cockpit-open': openReply([]),
+				'cockpit-merged': empty,
+				'cockpit-mentions': empty,
+				'cockpit-given': empty,
+				'cockpit-reviews-direct': requested,
+				'cockpit-reviews-any': requested
+			})
+		}
+		ghReplies()
+		expect((await h.call('POST', '/api/cockpit/refresh', { force: true })).body.ok).toBe(true)
 
-		const refreshed = await h.call('POST', '/api/cockpit/refresh', { force: true })
-		expect(refreshed.body.ok).toBe(true)
-		const before = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
-		expect(before.counts.directReviews).toBe(2)
-
-		// Start Factory review issues for #401 (will be approved) and #402 (will be commented only).
 		const head = 'a'.repeat(40)
 		for (const [tid, num, revId] of [
 			['rev-401', 401, 1001],
@@ -666,27 +700,49 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 			})
 			expect(saved.status, JSON.stringify(saved.body)).toBe(200)
 		}
+		const queue = async () =>
+			((await h.call('GET', '/api/cockpit')).body as { reviewQueue: { prs: { number: number }[]; factoryReviewState: string | null }[] }).reviewQueue.map((r) => [
+				r.prs[0]?.number,
+				r.factoryReviewState
+			])
+		expect(await queue()).toEqual([
+			[401, 'pending'],
+			[402, 'pending']
+		])
+		const written = (tid: string, reviewId: number, submittedAs: string) =>
+			h.as(tid)('POST', '/api/issue/review/written', { reviewId, submittedAs, submittedAt: '2026-12-03T16:45:00Z' })
+		return { queue, written, ghReplies }
+	}
 
-		// Submitting COMMENTED does NOT clear the direct review request on GitHub, so #402 stays in reviewQueue.
-		const commentRes = await h.as('rev-402')('POST', '/api/issue/review/written', {
-			reviewId: 1002,
-			submittedAs: 'COMMENTED',
-			submittedAt: '2026-12-03T16:45:00Z'
-		})
-		expect(commentRes.status).toBe(200)
-		const afterComment = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
-		expect(afterComment.counts.directReviews).toBe(2)
+	// GitHub drops the reviewer's request on any review they submit, a comment too (on 2026-12-03 a stack layer
+	// submitted as a comment stayed in the queue as "View review" until the next sync took it out).
+	test('a submitted review takes its PR out of the review queue at once, whatever the verdict', async () => {
+		const { queue, written } = await pendingFactoryReviews()
+		expect((await written('rev-402', 1002, 'COMMENTED')).status).toBe(200)
+		expect(await queue()).toEqual([[401, 'pending']])
+		expect((await written('rev-401', 1001, 'APPROVED')).status).toBe(200)
+		expect(await queue()).toEqual([])
+	})
 
-		// Submitting APPROVED immediately drops #401 from Cockpit's cached reviewHits and React count.
-		const approveRes = await h.as('rev-401')('POST', '/api/issue/review/written', {
-			reviewId: 1001,
-			submittedAs: 'APPROVED',
-			submittedAt: '2026-12-03T16:45:02Z'
-		})
-		expect(approveRes.status).toBe(200)
-		const afterApprove = (await h.call('GET', '/api/cockpit')).body as { counts: { directReviews: number }; reviewQueue: { prs: { number: number }[] }[] }
-		expect(afterApprove.counts.directReviews).toBe(1)
-		expect(afterApprove.reviewQueue.map((r) => r.prs[0]?.number)).toEqual([402])
+	test('a GitHub sync that started before a submit does not put the submitted PR back when it lands', async () => {
+		const { queue, written, ghReplies } = await pendingFactoryReviews()
+		const gate = join(h.dir, 'reviews-read')
+		ghReplies(gate)
+		const sync = h.call('POST', '/api/cockpit/refresh', { force: true, sources: ['github'] })
+		while (!h.gh.calls().filter((c) => c.args.some((a) => a.includes('review-requested:@me'))).length) await Bun.sleep(10)
+
+		expect((await written('rev-401', 1001, 'APPROVED')).status).toBe(200)
+		expect(await queue()).toEqual([[402, 'pending']])
+		writeFileSync(gate, '')
+		expect((await sync).body.ok).toBe(true)
+		expect(await queue()).toEqual([[402, 'pending']])
+
+		// A sync that starts after the submit is GitHub's word again.
+		expect((await h.call('POST', '/api/cockpit/refresh', { force: true, sources: ['github'] })).body.ok).toBe(true)
+		expect(await queue()).toEqual([
+			[401, 'waiting'],
+			[402, 'pending']
+		])
 	})
 
 	test('Start review moves the review row to running before the thread itself registers the PR', async () => {
