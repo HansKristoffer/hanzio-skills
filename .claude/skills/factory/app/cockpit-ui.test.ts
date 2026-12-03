@@ -460,6 +460,16 @@ describe('page.html Cockpit row actions', () => {
 
 		const compactThree = ui.renderPrStack([mkPr(1), mkPr(2), mkPr(3)], null, { compact: true }) as El
 		expect(compactThree.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#1', '', '#3'])
+
+		const compactSeven = ui.renderPrStack([11045, 11046, 11047, 11048, 11049, 11050, 11066].map((n) => mkPr(n)), null, { compact: true }) as El
+		expect(compactSeven.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#11045', '#11066'])
+		const moreBadge = compactSeven.kids.find((k) => k.attrs.class === 'ck-stack-more')!
+		expect(moreBadge.text).toBe('+5')
+		expect(moreBadge.attrs['data-tip']).toContain('5 more PRs')
+
+		const desktopSix = ui.renderPrStack([1, 2, 3, 4, 5, 6].map((n) => mkPr(n)), 'k6') as El
+		expect(desktopSix.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#1', '#6'])
+		expect(desktopSix.kids.find((k) => k.attrs.class === 'ck-stack-more')!.text).toBe('+4')
 	})
 
 	test('renderLinearId, renderSizeCol, and renderCockpitSubhead format inline tickets, diff columns, and sub-headers', () => {
@@ -477,6 +487,11 @@ describe('page.html Cockpit row actions', () => {
 		const large = ui.renderSizeCol({ additions: 718, deletions: 193, changedFiles: 31 }, { showQuick: true }) as El
 		expect(large.kids[1].text).toBe('31 files')
 		expect(large.kids[1].attrs.class).not.toContain('quick')
+
+		const withAge = ui.renderSizeCol({ additions: 3478, deletions: 66, changedFiles: 62 }, { ageNode: '47m ago' }) as El
+		expect(withAge.kids[1].text).toBe('62f · 47m ago')
+		const ageOnly = ui.renderSizeCol(null, { ageNode: '10m ago' }) as El
+		expect(ageOnly.kids[0].text).toBe('10m ago')
 
 		const firstHead = ui.renderCockpitSubhead({ label: 'Ready to merge', count: 2, statusLabel: 'Status' }) as El
 		expect(firstHead.kids.map((k) => k.text)).toContain('Diff')
