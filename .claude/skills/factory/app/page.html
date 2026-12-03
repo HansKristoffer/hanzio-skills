@@ -1935,6 +1935,10 @@ let cockpitInflight = null
 let cockpitRefetchTimer = null
 let cockpitPollTimer = null
 let cockpitLastReloadAt = 0
+/** Each Cockpit read is numbered when it starts. A read that started before the data the page shows is dropped when it
+ * answers, so a slow read cannot put back rows a later read or a submit took out. */
+let cockpitReadSeq = 0
+let cockpitShownSeq = 0
 let cockpitNowShell = null
 let cockpitReviewsShell = null
 const WRAPUP_COLLAPSED_LIMIT = 5
@@ -3382,6 +3386,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 	cockpitState.loading = true
 	cockpitState.scope = scope
 	const sendEtag = cockpitState.etag && cockpitState.scope === scope && cockpitState.data ? cockpitState.etag : ''
+	const seq = ++cockpitReadSeq
 	const req = (async () => {
 		try {
 			let res
@@ -3393,6 +3398,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 				const headers = sendEtag ? { 'if-none-match': sendEtag } : undefined
 				res = await fetch(url, headers ? { headers } : undefined)
 			}
+			if (seq < cockpitShownSeq) return cockpitState.data
 			if (res.status === 304 && cockpitState.data) {
 				cockpitState.error = null
 				cockpitState.fetchedAt = Date.now()
@@ -3402,6 +3408,8 @@ async function loadCockpit({ force = false, live = false } = {}) {
 			}
 			const nextEtag = res.headers?.get?.('etag') || ''
 			const data = await readJsonResponse(res)
+			if (seq < cockpitShownSeq) return cockpitState.data
+			cockpitShownSeq = seq
 			const prevKey = cockpitState.contentKey
 			const nextKey = cockpitContentSignature(data)
 			const unchanged = !!cockpitState.data && cockpitState.scope === scope && prevKey === nextKey
@@ -3531,6 +3539,7 @@ async function openCockpitReviewSheet(factoryIssueId) {
 					const out = await api('POST', `/api/issues/${encodeURIComponent(factoryIssueId)}/review/submit`, payload)
 					const n = (out.submitted || []).length
 					if (typeof markIssueDirty === 'function') markIssueDirty(factoryIssueId)
+					dropSubmittedReviews(factoryIssueId, (out.submitted || []).map((s) => s.pr))
 					toast(n === 1 ? 'Review submitted' : `Submitted ${n} reviews`)
 					scheduleCockpitRefetch(50)
 					return { ok: true, error: '' }
@@ -3543,6 +3552,32 @@ async function openCockpitReviewSheet(factoryIssueId) {
 	} catch (e) {
 		toast(e.message)
 	}
+}
+
+/** Takes the PRs a submit just reviewed out of the shown review rows, at once: GitHub drops the review request on any
+ * submitted review, and the service's next read says the same. A row with no PR left goes. Reads that started before
+ * this are dropped when they answer, and the next read skips the ETag, so the server's view replaces this one. */
+function dropSubmittedReviews(factoryIssueId, prUrls) {
+	const data = cockpitState.data
+	if (!data?.reviewQueue || !prUrls.length) return
+	const done = new Set(prUrls.map((u) => String(u).toLowerCase()))
+	const reviewQueue = []
+	for (const r of data.reviewQueue) {
+		if (r.factoryIssueId !== factoryIssueId) {
+			reviewQueue.push(r)
+			continue
+		}
+		const prs = (r.prs || []).filter((p) => !done.has(String(p.url || '').toLowerCase()))
+		if (prs.length === (r.prs || []).length) reviewQueue.push(r)
+		else if (prs.length) reviewQueue.push({ ...r, prs })
+	}
+	if (reviewQueue.length === data.reviewQueue.length && reviewQueue.every((r, i) => r === data.reviewQueue[i])) return
+	cockpitState.data = { ...data, reviewQueue }
+	cockpitState.contentKey = cockpitContentSignature(cockpitState.data)
+	cockpitState.etag = ''
+	cockpitState.rev++
+	cockpitShownSeq = ++cockpitReadSeq
+	if (route().page === 'cockpit') drawCockpit({ live: true })
 }
 
 const cockpitDialog = { el: null }
@@ -9133,6 +9168,7 @@ function reviewView(data, status) {
 		try {
 			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/submit`, payload)
 			const n = out.submitted.length
+			dropSubmittedReviews(i.id, out.submitted.map((s) => s.pr))
 			toast(n === 1 ? `Submitted: ${SUBMITTED_NAMES[out.submitted[0].submittedAs].toLowerCase()}` : `Submitted ${n} reviews`)
 			res = { ok: true, error: '' }
 		} catch (e) {

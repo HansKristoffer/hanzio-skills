@@ -81,6 +81,8 @@ export const COCKPIT_POLL_MS = 2 * 60_000
 export const COCKPIT_SOURCES: readonly CockpitSourceName[] = ['github', 'linear', 't3', 'agentgate']
 
 const DAY_MS = 24 * 60 * 60 * 1000
+/** How long a submitted review is remembered against GitHub reads that started before it: longer than any read takes. */
+const REVIEW_SUBMIT_MEMORY_MS = 10 * 60_000
 /** A merged or closed thread ends this long after it was seen in that state. */
 const FOLLOW_CLOSED_KEEP_MS = 7 * DAY_MS
 /** An open thread nobody touched for this long ends; a tombstone (an unfollow or an ended follow) this old that no
@@ -144,6 +146,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		agentgate: AgentgateHealth | null
 	} = { github: null, linear: null, t3: null, agentgate: null }
 	const previousPrs = new Map<string, CockpitPr>()
+	/** When the viewer last submitted a review on each PR, by `prUrlKey`. A GitHub read that started before then still
+	 * lists the PR as asking for their review; its hit is dropped when the read lands. */
+	const reviewSubmittedAt = new Map<string, number>()
 	const lastSourceRefreshAt = new Map<CockpitSourceName, number>()
 	let lastLocalT3RefreshAt = 0
 	let refreshInflight: Promise<void> | null = null
@@ -2017,6 +2022,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (want.has('github')) {
 			jobs.push(
 				(async () => {
+					const readStartedAt = Date.now()
 					for (const p of cache.github?.openPrs ?? []) {
 						if (p.mergeStateStatus !== 'UNKNOWN') previousPrs.set(prAliasOf(p.repo, p.number), p)
 					}
@@ -2030,8 +2036,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					})
 					if (stopped) return
 					if (snap.ok) {
-						cache.github = snap
-						saveCache('github', snap.fetchedAt, snap)
+						cache.github = withoutReviewsSubmittedSince(snap, readStartedAt)
+						saveCache('github', snap.fetchedAt, cache.github)
 						// Only a Following read that worked is written (a failed one carries no candidates).
 						if (snap.followCandidates) {
 							applyFollows('github', snap.followed ?? [], snap.followCandidates, snap.fetchedAt)
@@ -2171,10 +2177,19 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { ok: true, refreshing: false, sources: sourcesSummary() }
 	}
 
+	function withoutReviewsSubmittedSince(snap: GitHubCockpitSnapshot, since: number): GitHubCockpitSnapshot {
+		for (const [key, at] of reviewSubmittedAt) if (at < since - REVIEW_SUBMIT_MEMORY_MS) reviewSubmittedAt.delete(key)
+		const reviewHits = snap.reviewHits.filter((h) => (reviewSubmittedAt.get(prUrlKey(h.url)) ?? 0) < since)
+		return reviewHits.length === snap.reviewHits.length ? snap : { ...snap, reviewHits }
+	}
+
+	/** GitHub drops the viewer's review request on any review they submit, a comment too, so the PR leaves the review
+	 * queue now rather than at the next sync. Null is a review dismissed since: no new review went in. */
 	function onReviewSubmitted(prUrl: string, submittedAs: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null) {
-		if (stopped || !prUrl || (submittedAs !== 'APPROVED' && submittedAs !== 'CHANGES_REQUESTED')) return
-		if (!cache.github || !cache.github.reviewHits.length) return
+		if (stopped || !prUrl || !submittedAs) return
 		const key = prUrlKey(prUrl)
+		reviewSubmittedAt.set(key, Date.now())
+		if (!cache.github || !cache.github.reviewHits.length) return
 		const nextHits = cache.github.reviewHits.filter((h) => prUrlKey(h.url) !== key)
 		if (nextHits.length === cache.github.reviewHits.length) return
 		cache.github = { ...cache.github, reviewHits: nextHits }
