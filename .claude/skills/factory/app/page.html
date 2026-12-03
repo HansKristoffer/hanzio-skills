@@ -5971,6 +5971,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				title: 'Running', dotColor: 'var(--accent)', countVal: runningSpecs.length,
 				hint: 'Agents, Factory reviews and CI still working',
 				specs: runningSpecs,
+				defaultCollapsed: true,
 				hasActiveFilters, live
 			}))
 		}
@@ -5979,6 +5980,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				title: 'Waiting on others', dotColor: 'var(--fg-subtle)', countVal: waitingSpecs.length,
 				hint: 'Waiting on required reviews or Linear blockers',
 				specs: waitingSpecs,
+				defaultCollapsed: true,
 				empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.',
 				hasActiveFilters, live
 			}))
