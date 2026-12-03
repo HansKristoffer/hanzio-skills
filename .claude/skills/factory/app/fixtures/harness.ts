@@ -161,7 +161,8 @@ export function setup(options: Partial<ServerOptions> = {}) {
 			pr(raw: unknown) {
 				writeFileSync(ghPr, JSON.stringify(raw))
 			},
-			replies(value: Record<string, { code?: number; out?: unknown; err?: string }>) {
+			/** A reply with `gate` waits to answer until that file exists: a read the test holds open. */
+			replies(value: Record<string, { code?: number; out?: unknown; err?: string; gate?: string }>) {
 				writeFileSync(ghReply, JSON.stringify(value))
 			},
 			calls(): { args: string[]; stdin: string | null }[] {

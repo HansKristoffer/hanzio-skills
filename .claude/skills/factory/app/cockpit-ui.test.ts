@@ -625,3 +625,47 @@ describe('snooze popover', () => {
 		expect(hints('2026-12-03T22:00:00')['until-activity']).toBe('No timer')
 	})
 })
+
+// On 2026-12-03 the review rows went back and forth after a submit: every live event starts a read, and the page
+// showed whichever answered last.
+describe('loadCockpit', () => {
+	test('a read that answers after a newer one is dropped', async () => {
+		const answers: ((body: unknown) => void)[] = []
+		const draws: unknown[] = []
+		const ctx: Record<string, any> = {
+			repoScope: '',
+			cockpitInflight: null,
+			cockpitRefetchTimer: null,
+			cockpitLastReloadAt: 0,
+			cockpitReadSeq: 0,
+			cockpitShownSeq: 0,
+			cockpitState: { data: { rows: 'old' }, scope: '', etag: '', contentKey: 'old', rev: 0, coldTriggered: false, staleTriggeredAt: 0 },
+			window: { __boot: null },
+			board: {},
+			main: { firstElementChild: null },
+			COCKPIT_POLL_MS: 120_000,
+			clearTimeout: () => {},
+			browserTimezone: () => 'UTC',
+			readStore: () => '',
+			fetch: () => new Promise((resolve) => answers.push((body) => resolve({ status: 200, headers: { get: () => '' }, body }))),
+			readJsonResponse: async (res: { body: unknown }) => res.body,
+			cockpitContentSignature: (d: { rows: string }) => d.rows,
+			cockpitOldestSourceAgeMs: () => 0,
+			scheduleSessionWrite: () => {},
+			cockpitCacheKey: () => 'k',
+			route: () => ({ page: 'cockpit' }),
+			drawCockpit: () => draws.push(ctx.cockpitState.data.rows),
+			drawSidebar: () => {}
+		}
+		vm.createContext(ctx)
+		vm.runInContext(`${slice('async function loadCockpit(', '\nfunction scheduleCockpitRefetch')}\nthis.loadCockpit = loadCockpit`, ctx)
+		const older = ctx.loadCockpit({ force: true })
+		const newer = ctx.loadCockpit({ force: true })
+		answers[1]!({ rows: 'after submit' })
+		await newer
+		answers[0]!({ rows: 'before submit' })
+		await older
+		expect(ctx.cockpitState.data).toEqual({ rows: 'after submit' })
+		expect(draws).toEqual(['after submit'])
+	})
+})

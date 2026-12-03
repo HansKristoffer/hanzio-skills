@@ -309,17 +309,25 @@ describe('review drawer', () => {
 // The cockpit's Submit review button fetches the issue and opens the same drawer. A single-PR issue has no stack,
 // so the entry comes from the issue's own PR URL.
 describe('cockpit Submit review', () => {
-	function loadCockpitOpener(data: unknown) {
+	function loadCockpitOpener(data: unknown, { submitted = [] as unknown[], reviewQueue = [] as unknown[] } = {}) {
 		const opened: { issue: unknown; entries: unknown[]; opts: Record<string, unknown> }[] = []
 		const toasts: string[] = []
 		const navigated: string[] = []
+		const draws: number[] = []
+		const cockpitState = { data: { reviewQueue }, etag: 'W/"before"', contentKey: '', rev: 0 }
 		const sandbox: Record<string, unknown> = {
 			encodeURIComponent,
-			api: async () => data,
+			api: async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted } : data),
 			toast: (m: string) => toasts.push(m),
 			navigateHash: (href: string) => navigated.push(href),
 			scheduleCockpitRefetch: () => {},
-			openReviewSheet: (issue: unknown, entries: unknown[], opts: Record<string, unknown>) => opened.push({ issue, entries, opts })
+			openReviewSheet: (issue: unknown, entries: unknown[], opts: Record<string, unknown>) => opened.push({ issue, entries, opts }),
+			cockpitState,
+			cockpitReadSeq: 0,
+			cockpitShownSeq: 0,
+			cockpitContentSignature: (d: { reviewQueue: unknown[] }) => `rows:${d.reviewQueue.length}`,
+			route: () => ({ page: 'cockpit' }),
+			drawCockpit: () => draws.push(1)
 		}
 		vm.createContext(sandbox)
 		const code = [
@@ -327,7 +335,7 @@ describe('cockpit Submit review', () => {
 			slice('async function openCockpitReviewSheet(', '\nconst cockpitDialog')
 		].join('\n')
 		vm.runInContext(`${code}\nthis.openCockpitReviewSheet = openCockpitReviewSheet`, sandbox)
-		return { open: sandbox.openCockpitReviewSheet as (id: string) => Promise<void>, opened, toasts, navigated }
+		return { open: sandbox.openCockpitReviewSheet as (id: string) => Promise<void>, opened, toasts, navigated, draws, cockpitState, sandbox }
 	}
 
 	test('opens the drawer for a single-PR issue with a pending review', async () => {
@@ -339,6 +347,35 @@ describe('cockpit Submit review', () => {
 		expect(c.opened).toHaveLength(1)
 		expect(c.opened[0].entries).toEqual([{ r, name: '#7', title: 'Fix login', number: '7' }])
 		expect(c.opened[0].opts.multi).toBe(false)
+	})
+
+	// On 2026-12-03 a submitted stack kept its Submit review row for seconds after the drawer closed.
+	test('a submit takes the reviewed PRs out of the shown rows at once, and drops a row with none left', async () => {
+		const stack = [1, 2].map((n) => ({ url: pr(n), number: n, title: `Layer ${n}`, state: 'open' }))
+		const reviews = [1, 2].map((n) => ({ reviewId: n * 10, round: 1, prUrl: pr(n), state: 'pending', recommend: 'approve' }))
+		const row = (key: string, issueId: string, ns: number[]) => ({ key, factoryIssueId: issueId, factoryReviewState: 'pending', prs: ns.map((n) => ({ number: n, url: pr(n) })) })
+		const other = row('rev:other', 'i_other', [9])
+		const c = loadCockpitOpener(
+			{ issue: { id: 'i_1', title: 'Stack', prUrl: pr(1) }, stack, reviews },
+			{ submitted: [{ pr: pr(1) }], reviewQueue: [row('rev:stack', 'i_1', [1, 2]), other] }
+		)
+		await c.open('i_1')
+		const submit = c.opened[0]!.opts.submit as (payload: unknown) => Promise<{ ok: boolean }>
+		expect((await submit({ event: 'recommended', all: true })).ok).toBe(true)
+		const shown = () => (c.cockpitState.data.reviewQueue as { key: string; prs: { number: number }[] }[]).map((r) => [r.key, r.prs.map((p) => p.number)])
+		expect(shown()).toEqual([
+			['rev:stack', [2]],
+			['rev:other', [9]]
+		])
+		// The next read skips the ETag, and reads that started before the submit are dropped when they answer.
+		expect(c.cockpitState.etag).toBe('')
+		expect(c.sandbox.cockpitShownSeq).toBe(1)
+		expect(c.draws).toHaveLength(1)
+
+		c.sandbox.api = async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted: [{ pr: pr(2) }] } : { issue: { id: 'i_1', title: 'Stack', prUrl: pr(1) }, stack, reviews })
+		await c.open('i_1')
+		expect((await (c.opened[1]!.opts.submit as (payload: unknown) => Promise<{ ok: boolean }>)({})).ok).toBe(true)
+		expect(shown()).toEqual([['rev:other', [9]]])
 	})
 
 	test('skips closed stack PRs and opens the issue when nothing is pending', async () => {
