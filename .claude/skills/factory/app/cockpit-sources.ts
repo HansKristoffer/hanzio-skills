@@ -691,6 +691,19 @@ function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): 
 	}
 }
 
+type ReviewJobVia = 'direct' | `team:${string}` | 'any'
+
+/**
+ * Who a `review-requested:@me` hit asks: the viewer when the PR requests them by name, else the first team it
+ * requests. GitHub's search does not say which of the PR's teams has the viewer on it.
+ */
+function viaFromRequests(node: Record<string, any>, viewer: string | null): 'direct' | `team:${string}` {
+	const reviewers = (Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : []).map((r: any) => r?.requestedReviewer)
+	if (reviewers.some((r: any) => r?.login && sameLogin(r.login, viewer))) return 'direct'
+	const team = reviewers.find((r: any) => r?.slug)?.slug
+	return `team:${team ? String(team).toLowerCase() : 'your-team'}`
+}
+
 function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${string}`, viewer: string | null): CockpitReviewSearchHit | null {
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
@@ -761,6 +774,9 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 	let login = options.viewerLogin ?? null
 
 	const kept: string[] = []
+	// The lists are read side by side and fail in any order; name them in this one.
+	const KEPT_ORDER = ['some open PRs', 'merged PRs', 'reviews given', 'mentions', 'review requests']
+	const byKeptOrder = (a: string, b: string) => KEPT_ORDER.indexOf(a) - KEPT_ORDER.indexOf(b)
 	let keptBecause: string | null = null
 	/** Runs one list's read; when it fails, the list is kept from the last sync and named in the snapshot's error. */
 	const orKeep = async <T>(label: string, read: () => Promise<T>, last: T): Promise<T> => {
@@ -885,9 +901,11 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			return out
 		}
 
-		// One search for requests to the viewer, and one per configured repository and team.
+		// One search for requests to the viewer, one per configured repository and team, and last one for requests to
+		// any team the viewer is on. The last needs no configuration: without it a team request shows only for a repo
+		// whose reviewPipeline.intake names the team, and the Cockpit said "No unstarted team reviews" while there were.
 		const readReviewRequests = async (): Promise<{ hits: CockpitReviewSearchHit[]; truncated: boolean }> => {
-			const jobs: { via: 'direct' | `team:${string}`; q: string }[] = [{ via: 'direct', q: 'is:pr is:open draft:false user-review-requested:@me' }]
+			const jobs: { via: ReviewJobVia; q: string }[] = [{ via: 'direct', q: 'is:pr is:open draft:false user-review-requested:@me' }]
 			for (const cfg of options.reviewTeamConfigs) {
 				const [owner] = cfg.repo.split('/')
 				if (!owner) continue
@@ -895,14 +913,17 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					jobs.push({ via: `team:${team.toLowerCase()}`, q: `is:pr is:open draft:false repo:${cfg.repo} team-review-requested:${owner}/${team}` })
 				}
 			}
+			jobs.push({ via: 'any', q: 'is:pr is:open draft:false review-requested:@me' })
 			const answers = await mapPool(jobs, OPEN_PR_DETAIL_CONCURRENCY, (job) => runGraphQl(COCKPIT_REVIEW_SEARCH_QUERY, { q: job.q }, call))
 			const byUrl = new Map<string, CockpitReviewSearchHit>()
 			let truncated = false
-			// The direct search is first in `jobs`, so a request to the viewer wins over a team's for the same PR.
+			// `jobs` runs from the most to the least precise, so for the same PR a request to the viewer wins over a
+			// configured team's, and that over a team the broad search names.
 			answers.forEach((data, i) => {
 				if (Number(data?.search?.issueCount ?? 0) > 50) truncated = true
 				for (const node of data?.search?.nodes ?? []) {
-					const hit = parseReviewHit(node, jobs[i]!.via, viewer)
+					const job = jobs[i]!
+					const hit = parseReviewHit(node, job.via === 'any' ? viaFromRequests(node, viewer) : job.via, viewer)
 					if (!hit || sameLogin(hit.author, viewer)) continue
 					const key = hit.url.toLowerCase()
 					const seen = byUrl.get(key)
@@ -924,7 +945,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 		return {
 			ok: true,
 			fetchedAt,
-			error: kept.length ? `${kept.join(', ')} kept from the last sync (${keptBecause})`.slice(0, 300) : null,
+			error: kept.length ? `${kept.sort(byKeptOrder).join(', ')} kept from the last sync (${keptBecause})`.slice(0, 300) : null,
 			login,
 			rateRemaining: rate.remaining,
 			rateResetAt: rate.resetAt,

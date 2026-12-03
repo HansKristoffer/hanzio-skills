@@ -33,6 +33,7 @@ const keys: [string, boolean][] = [
 	['cockpit-given', isCockpitSearch && qParam.includes('reviewed-by:@me')],
 	['cockpit-reviews-direct', isCockpitSearch && qParam.includes('user-review-requested:@me')],
 	['cockpit-reviews-team', isCockpitSearch && qParam.includes('team-review-requested:')],
+	['cockpit-reviews-any', isCockpitSearch && qParam.includes('review-requested:@me')],
 	['cockpit-live-search', isCockpitSearch && query.includes('... on Issue')],
 	['search-reviews', query.includes('search(')],
 	['update-branch', method === 'PUT' && /\/pulls\/\d+\/update-branch$/.test(path)],
@@ -82,6 +83,8 @@ const defaults: Record<string, unknown> = {
 	// `--jq .private` of a public repository.
 	repo: 'false',
 	compare: 'ahead',
+	// The broad review search finds nothing unless a test says otherwise.
+	'cockpit-reviews-any': { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: 0, nodes: [] } } },
 	'pr-files': [],
 	'review-comment-delete': { data: { deletePullRequestReviewComment: { pullRequestReview: { id: 'PRR_1' } } } },
 	reply: { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${Date.now()}`, url: 'https://github.com/acme/api/pull/1#r' } } } }
