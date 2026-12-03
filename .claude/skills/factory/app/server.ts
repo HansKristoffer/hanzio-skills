@@ -2581,7 +2581,9 @@ export function startServer(options: ServerOptions) {
 				title: issue.title,
 				pipeline: issue.pipeline,
 				stage: stageFrom(runs, issue.pipeline),
-				prUrl: issue.pr_url,
+				// A review issue's source is its PR. Its own `factory start --pr` sets pr_url only once the thread's worktree
+				// setup ends, which can take many seconds; until then the cockpit would not tie the review row to it.
+				prUrl: issue.pr_url ?? (issue.pipeline === 'review' && issue.source ? normalizePrUrl(issue.source) : null),
 				prStackUrls,
 				needsYou: needsYouFrom(issue, decisions, undeliv),
 				running,
