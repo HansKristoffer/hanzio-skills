@@ -300,6 +300,7 @@ export type WorkItem = {
 		isLocal: boolean
 		threadId: string
 		title: string
+		repo: string | null
 		branch: string | null
 		link: string
 		status: string
@@ -1391,6 +1392,18 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			if (ids[0]) c = clusters.get(`linear:${ids[0]}`)
 		}
 		if (!c) {
+			// An issue's id is its thread's: a thread handed over before it had a PR of its own on record joins the row
+			// its PRs or branch sit on, rather than leave that row with the thread and start a second one.
+			const own = (input.t3?.threads ?? []).find((t) => t.threadId === fi.id)
+			const byThread = own
+				? [
+						...own.pullRequests.map((tp) => clusterByPrUrl.get(prUrlKey(tp.url))),
+						own.repo && own.branch ? clusterByBranch.get(`${own.repo}:${own.branch}`) : undefined
+					].find((x) => x && !x.factory)
+				: undefined
+			if (byThread) c = byThread
+		}
+		if (!c) {
 			const k = `factory:${fi.id}`
 			c = { key: k, repo: fi.repo, linear: null, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
 			clusters.set(k, c)
@@ -1505,9 +1518,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					return kids ? [[alias, kids] as const] : []
 				})),
 				threads: rowThreads.filter((t) => touches(t, prs)),
-				factory: null,
+				// A factory issue whose PR moved here moves with it, so the ready row keeps its plain Merge.
+				factory: c.factory?.prUrl && prs.some((p) => prUrlKey(p.url) === prUrlKey(c.factory!.prUrl!)) ? c.factory : null,
 				splitFrom: c.key
 			}
+			if (split.factory) c.factory = null
 			clusters.set(key, split)
 			for (const p of prs) clusterByPrUrl.set(prUrlKey(p.url), split)
 			c.splitRows.push({ rowKey: key, prs })
@@ -1935,6 +1950,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				isLocal: t.isLocal,
 				threadId: t.threadId,
 				title: t.title,
+				repo: t.repo,
 				branch: t.branch,
 				link: t.link,
 				status: t.status,

@@ -3,7 +3,7 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { defaults, type Resolved, type Settings, type Stage } from './settings.ts'
+import { defaults, type EntryStage, type Resolved, type Settings, type Stage } from './settings.ts'
 
 export const MIGRATIONS = [
 	`create table issues (
@@ -397,7 +397,10 @@ export const MIGRATIONS = [
 		pushed_event_at integer not null default 0,
 		muted_at integer,
 		closed_seen_at integer
-	);`
+	);`,
+	// The stage a thread the user handed to the factory midway joins at, so the issue reads at that stage until its
+	// first run, and the orchestrator finds it in `factory status` after a summary.
+	`alter table issues add column entry_stage text check (entry_stage in ('research', 'plan', 'implement', 'review'));`
 ]
 
 export const MAX_EVENT = 2000
@@ -478,6 +481,8 @@ export type IssueRow = {
 	round_started_at: number | null
 	/** Ordered PR stack tracked by one review thread, as JSON (`StackEntry[]`); null for a single-PR issue. */
 	pr_stack?: string | null
+	/** The stage a thread handed to the factory midway joins at; null for an issue the factory started. */
+	entry_stage?: EntryStage | null
 }
 
 /** One PR inside a single-thread stack review issue, ordered bottom-up (merge order). */

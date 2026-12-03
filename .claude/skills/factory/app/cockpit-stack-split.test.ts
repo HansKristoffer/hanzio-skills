@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { joinWorkItems, type CockpitPr, type CockpitResponse, type CockpitT3Thread, type WorkItem } from './cockpit.ts'
+import { joinWorkItems, type CockpitFactoryIssue, type CockpitPr, type CockpitResponse, type CockpitT3Thread, type WorkItem } from './cockpit.ts'
 
 const now = Date.now()
 const HOUR = 3600_000
@@ -77,7 +77,31 @@ function thread(threadId: string, branch: string, running: boolean): CockpitT3Th
 	}
 }
 
-function join(openPrs: CockpitPr[], opts: { mergedPrs?: CockpitPr[]; threads?: CockpitT3Thread[]; previousPrs?: CockpitPr[] } = {}): CockpitResponse {
+/** A factory build issue, as the service lists it; its id is its thread's. */
+function factoryIssue(id: string, title: string, prUrl: string | null): CockpitFactoryIssue {
+	return {
+		id,
+		repo: 'acme/api',
+		title,
+		pipeline: 'build',
+		stage: 'implement',
+		prUrl,
+		prStackUrls: [],
+		needsYou: false,
+		running: false,
+		actionLabel: null,
+		openDecisionIds: [],
+		pendingReviewRoundIds: [],
+		hasMergeDecision: false,
+		mergeGateHeld: true,
+		updatedAt: now - HOUR
+	}
+}
+
+function join(
+	openPrs: CockpitPr[],
+	opts: { mergedPrs?: CockpitPr[]; threads?: CockpitT3Thread[]; previousPrs?: CockpitPr[]; factoryIssues?: CockpitFactoryIssue[] } = {}
+): CockpitResponse {
 	return joinWorkItems({
 		scope: { kind: 'all' },
 		workspaces: [],
@@ -134,7 +158,7 @@ function join(openPrs: CockpitPr[], opts: { mergedPrs?: CockpitPr[]; threads?: C
 					threads: opts.threads
 				}
 			: null,
-		factoryIssues: [],
+		factoryIssues: opts.factoryIssues ?? [],
 		reviewSkips: new Set(),
 		unconfiguredReviewRepos: [],
 		ackedIds: new Set(),
@@ -222,6 +246,31 @@ describe('a ready row splits off the stack above it that still waits on review',
 		expect(moved.threads.map((t) => t.threadId)).toEqual(['th-dialog'])
 		expect(moved.bucket).toBe('motion')
 		expect(readyRow.splitRows[0]!.prs[0]!.threadId).toBe('th-dialog')
+	})
+
+	test('a factory issue on a moved PR moves with it, and the ready row keeps its plain Merge', () => {
+		const r = join([ready, approved, review], {
+			threads: [thread('th-dialog', 't3/export-dialog', false)],
+			factoryIssues: [factoryIssue('th-dialog', 'TEAM-5: Data export by order date', review.url)]
+		})
+
+		const readyRow = row(r, 'linear:TEAM-5')!
+		expect(readyRow.factoryIssueId).toBeNull()
+		expect(readyRow.mergeReadyPr).toMatchObject({ number: 10, factoryMergeHeld: false })
+		expect(row(r, 'pr:acme/api#12')!.factoryIssueId).toBe('th-dialog')
+	})
+})
+
+describe('a factory issue handed over from a thread', () => {
+	test('with no PR or Linear id on record, it joins the row its thread works on instead of starting another', () => {
+		const base = pr(40, 't3/a', 'main', inReview)
+		const r = join([base], {
+			threads: [thread('th-a', 't3/a', true)],
+			factoryIssues: [factoryIssue('th-a', 'Explore the export', null)]
+		})
+
+		expect(row(r, 'factory:th-a')).toBeUndefined()
+		expect(row(r, 'linear:TEAM-5')!.factoryIssueId).toBe('th-a')
 	})
 })
 

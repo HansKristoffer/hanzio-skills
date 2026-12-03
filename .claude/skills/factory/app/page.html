@@ -1302,7 +1302,7 @@
 		dialog.sheet[open], dialog.drawer-nav[open] { transform: var(--sheet-from); }
 		dialog.sheet[open]::backdrop, dialog.drawer-nav[open]::backdrop { background: transparent; }
 	}
-	html:has(dialog.sheet[open], dialog.drawer-nav[open]) { overflow: hidden; }
+	html:has(dialog.sheet[open], dialog.drawer-nav[open], dialog.modal[open]) { overflow: hidden; }
 	.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 20px 24px 36px; display: grid; gap: 16px; align-content: start; min-width: 0; }
 	.sheet-body > * { min-width: 0; }
 	dialog.sheet .ck-note-txt { white-space: normal; }
@@ -1316,6 +1316,7 @@
 	dialog.modal::backdrop { background: rgb(0 0 0 / 0.48); backdrop-filter: blur(2px); }
 	dialog.modal[open] { display: flex; flex-direction: column; }
 	dialog.modal.ask { width: min(420px, calc(100vw - 32px)); }
+	dialog.modal .sheet-body { flex: 1; min-height: 0; padding-bottom: 20px; }
 	.ask-body { padding: 18px 20px 6px; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
 	.ask-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px 16px; }
 	.btn.solid-danger { background: var(--bad); border-color: var(--bad); color: #fff; box-shadow: none; }
@@ -4836,7 +4837,8 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 }
 
 const cockpitDialog = { el: null }
-function openCockpitDialog(title, subtitle, renderContent) {
+/** A side sheet by default; `centered` opens it as a modal in the middle of the page, for a short choice. */
+function openCockpitDialog(title, subtitle, renderContent, { centered = false } = {}) {
 	if (!cockpitDialog.el) {
 		cockpitDialog.el = h('dialog', {
 			class: 'sheet no-foot',
@@ -4848,8 +4850,13 @@ function openCockpitDialog(title, subtitle, renderContent) {
 		document.body.append(cockpitDialog.el)
 	}
 	const el = cockpitDialog.el
+	if (!el.open) el.className = centered ? 'modal' : 'sheet no-foot'
+	el.setAttribute('aria-label', title)
 	const close = () => { if (el.open) el.close() }
-	const draw = () => {
+	// A redraw rebuilds the dialog, so the control that had focus (marked with data-fk) gets it back.
+	const draw = ({ focus } = {}) => {
+		const active = el.contains(document.activeElement) ? document.activeElement : null
+		const focusKey = focus || active?.dataset?.fk || null
 		const content = renderContent({ close, redraw: draw })
 		fill(el,
 			h('div', { style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 24px;border-bottom:1px solid var(--border)' },
@@ -4861,9 +4868,10 @@ function openCockpitDialog(title, subtitle, renderContent) {
 			),
 			h('div', { class: 'sheet-body' }, ...(Array.isArray(content) ? content : [content]))
 		)
+		if (focusKey) el.querySelector(`[data-fk="${CSS.escape(focusKey)}"]`)?.focus()
 	}
 	draw()
-	showSheet(el)
+	if (!el.open) showSheet(el)
 }
 
 function syncCockpitBusyDom(key) {
@@ -5615,6 +5623,9 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	}
 	if (localThreads.length && primaryKind !== 'steer') {
 		more.push({ label: 'Steer T3 thread', onclick: () => openCockpitSteerModal(item) })
+	}
+	if (cockpitHandoverThreads(item).length) {
+		more.push({ label: 'Start factory...', onclick: () => openCockpitFactoryModal(item) })
 	}
 	const openable = cockpitOpenableThreads(item)
 	for (const t of openable.slice(0, 3)) more.push({ label: `Open T3: ${shortThreadTitle(t, 24)}`, href: t.link })
@@ -6371,6 +6382,175 @@ function buildCockpitLaunchAction(item) {
 	return null
 }
 
+/** Where the work a thread did stands when it is handed to the factory: the stage the factory joins at. */
+const FACTORY_ENTRIES = [
+	{ id: 'research', label: 'Research', desc: 'Barely started. The factory researches it, with what the thread found as leads.' },
+	{ id: 'plan', label: 'Plan', desc: 'Explored. The factory plans it from what the thread found.' },
+	{ id: 'implement', label: 'Implement', desc: 'The approach is agreed in the thread. The factory builds it.' },
+	{ id: 'review', label: 'Review', desc: 'The code is written. The factory puts it on a PR, reviews it and takes it to merge.' }
+]
+
+/** A local thread on this row that the factory could take over, the best one first; none when the row has a factory issue. */
+function cockpitHandoverThreads(item) {
+	if (item.factoryIssueId) return []
+	return (item.threads || [])
+		.filter((t) => t.isLocal)
+		.sort((a, b) => Number(b.running) - Number(a.running) || (b.updatedAt || 0) - (a.updatedAt || 0))
+}
+
+/** The open PRs on this row in the thread's repository: the ones the factory could take on for it. */
+function cockpitHandoverPrs(item, thread) {
+	return (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed' && (!thread?.repo || !p.repo || p.repo === thread.repo))
+}
+
+/** The PR the thread works on: the one on its branch. Only a thread whose branch is unknown takes a row's single PR. */
+function cockpitHandoverPr(item, thread) {
+	const open = cockpitHandoverPrs(item, thread)
+	if (thread?.branch) return open.find((p) => p.headRef === thread.branch) || null
+	return open.length === 1 ? open[0] : null
+}
+
+function buildCockpitFactoryAction(item) {
+	if (!cockpitHandoverThreads(item).length) return null
+	return h('button', {
+		type: 'button',
+		class: 'btn sm',
+		title: 'Hand this thread to the factory at the stage its work has reached',
+		onclick: () => openCockpitFactoryModal(item)
+	}, 'Start factory')
+}
+
+function openCockpitFactoryModal(item) {
+	const threads = cockpitHandoverThreads(item)
+	if (!threads.length) return
+	let threadId = threads[0].threadId
+	let prUrl = cockpitHandoverPr(item, threads[0])?.url || ''
+	let entry = prUrl ? 'review' : 'implement'
+	// Until the user picks a stage or a PR, both follow the thread chosen.
+	let entryPicked = false
+	let prPicked = false
+	let prompt = ''
+	let busy = false
+	let error = ''
+
+	openCockpitDialog('Start factory', item.title, ({ close, redraw }) => {
+		const thread = threads.find((t) => t.threadId === threadId) || threads[0]
+		const prs = cockpitHandoverPrs(item, thread)
+		const pr = prs.find((p) => p.url === prUrl) || null
+		const chosen = FACTORY_ENTRIES.find((e) => e.id === entry)
+		const pickEntry = (id) => { entry = id; entryPicked = true; redraw({ focus: `entry:${id}` }) }
+
+		const submit = async () => {
+			const at = entry
+			busy = true; error = ''; redraw()
+			try {
+				const res = await api('POST', '/api/cockpit/thread/factory', {
+					threadId: thread.threadId,
+					entry: at,
+					title: item.title,
+					prompt: prompt.trim() || undefined,
+					linearIdentifier: item.linear?.identifier || undefined,
+					prUrl: pr?.url || undefined
+				})
+				toast(res.reused ? 'This work already has a factory issue' : `Factory took the thread at ${at}`)
+				close()
+				if (res.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(res.factoryIssueId)}`)
+				await loadCockpit({ force: true })
+			} catch (e) {
+				busy = false; error = e.message; redraw()
+			}
+		}
+
+		const onEntryKey = (e) => {
+			const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+			if (!step || busy) return
+			e.preventDefault()
+			const i = FACTORY_ENTRIES.findIndex((x) => x.id === entry)
+			pickEntry(FACTORY_ENTRIES[(i + step + FACTORY_ENTRIES.length) % FACTORY_ENTRIES.length].id)
+		}
+
+		return [
+			h('p', { class: 'subtle', style: 'font-size:12.5px;margin:0' },
+				'The thread keeps what it explored and becomes the factory’s orchestrator for this work. A turn it is running finishes first.'
+			),
+			threads.length > 1 ? h('label', { class: 'field' },
+				h('span', { class: 'lbl' }, 'Thread'),
+				h('select', {
+					class: 'input',
+					'data-fk': 'thread',
+					disabled: busy,
+					value: threadId,
+					onchange: (e) => {
+						threadId = e.target.value
+						const next = threads.find((t) => t.threadId === threadId)
+						if (!prPicked) prUrl = cockpitHandoverPr(item, next)?.url || ''
+						if (!entryPicked) entry = prUrl ? 'review' : 'implement'
+						redraw()
+					}
+				},
+					...threads.map((t) => h('option', { value: t.threadId, selected: t.threadId === threadId }, t.title || t.threadId))
+				)
+			) : h('div', { class: 'subtle', style: 'font-size:12.5px' },
+				'Thread: ',
+				isThreadUrl(thread.link)
+					? h('a', { href: thread.link, target: '_blank', rel: 'noopener noreferrer', title: threadTip(thread) }, thread.title || thread.threadId)
+					: (thread.title || thread.threadId)
+			),
+			h('div', { class: 'field' },
+				h('span', { class: 'lbl', id: 'ck-factory-entry-lbl' }, 'Where the work is'),
+				h('div', { class: 'seg', role: 'radiogroup', 'aria-labelledby': 'ck-factory-entry-lbl', style: 'align-self:flex-start', onkeydown: onEntryKey },
+					...FACTORY_ENTRIES.map((e) => h('button', {
+						type: 'button',
+						role: 'radio',
+						'data-fk': `entry:${e.id}`,
+						'aria-checked': String(e.id === entry),
+						tabindex: e.id === entry ? '0' : '-1',
+						disabled: busy,
+						class: e.id === entry ? 'on' : '',
+						onclick: () => pickEntry(e.id)
+					}, e.label))
+				),
+				h('span', { class: 'subtle', style: 'display:block;font-size:11.5px;margin-top:6px' }, chosen.desc)
+			),
+			prs.length ? h('label', { class: 'field' },
+				h('span', { class: 'lbl' }, 'PR'),
+				h('select', {
+					class: 'input mono',
+					'aria-label': 'PR',
+					'aria-describedby': 'ck-factory-pr-help',
+					'data-fk': 'pr',
+					disabled: busy,
+					value: prUrl,
+					onchange: (e) => { prUrl = e.target.value; prPicked = true; redraw() }
+				},
+					h('option', { value: '', selected: !prUrl }, 'None yet: the thread opens one'),
+					...prs.map((p) => h('option', { value: p.url, selected: p.url === prUrl }, `#${p.number}${p.headRef ? ` · ${p.headRef}` : ''}${p.headRef && p.headRef === thread.branch ? ' (this thread’s branch)' : ''}`))
+				),
+				h('span', { id: 'ck-factory-pr-help', class: 'subtle', style: 'display:block;font-size:11.5px;margin-top:6px' },
+					pr ? 'The factory works on this PR. The PRs it stacks on stay yours.' : 'The factory takes the PR the thread opens.'
+				)
+			) : null,
+			h('label', { class: 'field' },
+				h('span', { class: 'lbl' }, 'Guidance (optional)'),
+				h('textarea', {
+					class: 'input',
+					rows: 3,
+					'data-fk': 'guidance',
+					disabled: busy,
+					value: prompt,
+					placeholder: 'Anything the factory should know beyond the thread?',
+					oninput: (e) => { prompt = e.target.value }
+				})
+			),
+			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
+			h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:6px' },
+				h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
+				h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? 'Starting...' : `Start at ${chosen.label.toLowerCase()}`)
+			)
+		]
+	}, { centered: true })
+}
+
 function openCockpitSteerModal(item) {
 	const localThreads = (item.threads || []).filter((t) => t.isLocal)
 	if (!localThreads.length) return
@@ -7122,7 +7302,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 
 function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 	const isDraft = (item.prs || []).some((p) => p.state === 'draft')
-	const launchBtn = buildCockpitLaunchAction(item)
+	const launchBtn = buildCockpitLaunchAction(item) || buildCockpitFactoryAction(item)
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const bestThread = pickBestCockpitThread(item)
 	const fallback = !launchBtn

@@ -384,9 +384,9 @@ async function main(argv: string[]) {
 			return print(
 				await call('POST', '/api/issue/start', {
 					cwd: process.cwd(),
-					title: values.title ?? taken?.title,
+					title: values.title,
 					body,
-					source: values.source ?? taken?.url,
+					source: values.source,
 					taken,
 					review: values.review
 				})
