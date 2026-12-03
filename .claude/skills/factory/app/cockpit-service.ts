@@ -1719,7 +1719,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			...cockpit.buckets.waiting,
 			...cockpit.buckets.pickup.slice(0, 5)
 		]
-		const openPrByAlias = new Map((cache.github?.openPrs ?? []).map((p) => [prAliasOf(p.repo, p.number), p]))
+		const prByAlias = new Map(
+			[...(cache.github?.openPrs ?? []), ...(cache.github?.mergedPrs ?? [])].map((p) => [prAliasOf(p.repo, p.number), p])
+		)
 		const existingRows = db.query('select item_key, fingerprint, digest_json, updated_at from cockpit_digests').all() as {
 			item_key: string
 			fingerprint: string
@@ -1733,7 +1735,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const rekeyOps: { oldKey: string; newKey: string; fingerprint: string; digestJson: string; updatedAt: number }[] = []
 
 		for (const item of allItems) {
-			const fp = computeWorkItemFingerprint(item, openPrByAlias)
+			const fp = computeWorkItemFingerprint(item, prByAlias)
 			const matched = item.aliases.map((a) => existingByKey.get(a)).find(Boolean)
 			if (matched && matched.fingerprint === fp && !opts.force) {
 				skipped++
@@ -1771,6 +1773,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			model: config.digest.model,
 			items: passItems,
 			standup,
+			prByAlias,
+			viewer: { name: cache.linear?.viewer ?? null, login: cache.github?.login ?? null },
 			settingsPath: deps.options.digestSettingsPath
 		})
 		if (!res.ok) {

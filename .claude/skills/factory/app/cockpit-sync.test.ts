@@ -381,9 +381,10 @@ describe('the Cockpit reads Linear', () => {
 			['TEAM-2', false, ['https://github.com/acme/app/pull/202']],
 			['PROJ-3', false, []]
 		])
-		// The viewer's issues, the teams, the attachments, the notifications and the issues he is subscribed to side by
-		// side, then the linked issues in one read. Nothing is followed, so no followed issues are read.
-		expect(lin.calls).toHaveLength(6)
+		// The viewer's open issues, recently completed issues (72h), the teams, the attachments, the notifications and
+		// the issues he is subscribed to side by side, then the linked issues in one read. Nothing is followed, so no
+		// followed issues are read.
+		expect(lin.calls).toHaveLength(7)
 		for (const call of lin.calls) expect(linearComplexity(call.query)).toBeLessThan(LINEAR_MAX_COMPLEXITY * 0.75)
 		// The linked issues are read by identifier, and the read asks for as many as it names. Each is an `and` of team
 		// and number: Linear matches either field in a flat element.
@@ -399,6 +400,39 @@ describe('the Cockpit reads Linear', () => {
 		lin.issues.push({ ...issue('TEAM-4'), title: 'Not linked' })
 		const snap = await sync()
 		expect(snap.issues.map((i) => i.identifier).sort()).toEqual(['PROJ-3', 'TEAM-1', 'TEAM-2'])
+	})
+
+	test('reads recently completed assigned issues (72h) for Standup without pulling older completed backlog', async () => {
+		const now = Date.parse('2026-12-03T12:00:00Z')
+		lin.issues.push(
+			{
+				...issue('TEAM-90'),
+				title: 'Recently completed investigation',
+				stateName: 'Done',
+				stateType: 'completed',
+				assignedToMe: true,
+				updatedAt: '2026-12-03T08:00:00Z',
+				completedAt: '2026-12-03T08:00:00Z'
+			},
+			{
+				...issue('TEAM-91'),
+				title: 'Old completed ticket',
+				stateName: 'Done',
+				stateType: 'completed',
+				assignedToMe: true,
+				updatedAt: '2026-11-20T08:00:00Z',
+				completedAt: '2026-11-20T08:00:00Z'
+			}
+		)
+		const snap = await fetchLinearCockpitSnapshot({
+			apiKey: 'lin_api_test',
+			prUrls: [],
+			prAndThreadTexts: [],
+			now: () => now
+		})
+		expect(snap.ok).toBe(true)
+		expect(snap.issues.some((i) => i.identifier === 'TEAM-90' && i.stateType === 'completed' && i.completedAt === Date.parse('2026-12-03T08:00:00Z'))).toBe(true)
+		expect(snap.issues.some((i) => i.identifier === 'TEAM-91')).toBe(false)
 	})
 
 	test('when the attachment lookup fails, the issues it had linked stay and the snapshot says so', async () => {

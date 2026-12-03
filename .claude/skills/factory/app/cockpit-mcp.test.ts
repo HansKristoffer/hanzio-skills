@@ -100,6 +100,7 @@ async function callTool(name: string, args: Record<string, unknown> = {}) {
 }
 
 const overview = (args: Record<string, unknown> = {}) => callTool('cockpit_overview', args)
+const standup = (args: Record<string, unknown> = {}) => callTool('cockpit_standup', args)
 
 const allRows = (data: Record<string, any>) => Object.values(data.buckets as Record<string, any[]>).flat()
 
@@ -131,10 +132,68 @@ test('sync: false on a cold Cockpit answers without syncing', async () => {
 	expect(allRows(data)).toEqual([])
 })
 
-test('standup adds the Standup lens', async () => {
-	const data = await overview({ standup: true })
+test('standup adds the Standup lens and honors window', async () => {
+	const data = await overview({ standup: true, window: '72h' })
 	expect(data.standup.headline).toBeString()
-	expect(data.standup.window.hours).toBeOneOf([24, 72])
+	expect(data.standup.window.hours).toBe(72)
+	expect(data.standup.sections).toBeDefined()
+	expect(data.standup.stats).toBeDefined()
+})
+
+test('cockpit_standup returns the compact Standup lens without full Cockpit buckets', async () => {
+	const cold = await standup({ sync: false })
+	expect(cold.cold).toBe(true)
+	expect(cold.buckets).toBeUndefined()
+	expect(cold.reviewQueue).toBeUndefined()
+
+	const data = await standup({ window: '24h' })
+	expect(data.cold).toBe(false)
+	expect(data.window.hours).toBe(24)
+	expect(data.headline).toBeString()
+	expect(data.buckets).toBeUndefined()
+	expect(data.reviewQueue).toBeUndefined()
+	expect(data.sources.github.ok).toBe(true)
+	expect(data.sources.github.fetchedAt).toMatch(/^\d{4}-\d\d-\d\dT/)
+	for (const key of ['blocked', 'shipped', 'progressed', 'reviewed', 'upNextWork', 'directReviews', 'follows', 'carriedOver', 'scratchThreads']) {
+		expect(data.sections).toHaveProperty(key)
+	}
+	expect(data.stats.piecesOfWork).toBeGreaterThanOrEqual(1)
+
+	const long = await standup({ window: '72h', sync: false })
+	expect(long.window.hours).toBe(72)
+	expect((await standup({ scope: 'acme/app', sync: false })).scope).toEqual({ kind: 'repo', repo: 'acme/app' })
+	expect((await standup({ scope: 'not a repo' })).error).toContain('neither ws:<id> nor owner/name')
+	expect((await standup({ window: '48h' })).error).toContain('not one of auto, 24h, 72h')
+})
+
+test('stale sources auto-sync when sync is omitted', async () => {
+	const staleHarness = setup({
+		t3Events: false,
+		cockpitAutoCooldownMs: 0,
+		cockpitManualCooldownMs: 0,
+		cockpitMcpStaleMs: 10,
+		cockpitSnoozeTickMs: 0,
+		cockpitMorningTickMs: 0
+	})
+	try {
+		await staleHarness.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		staleHarness.gh.replies(baseReplies())
+		const callStale = async (name: string, args: Record<string, unknown> = {}) => {
+			const res = await fetch(`http://127.0.0.1:${staleHarness.port}/mcp`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+			})
+			const { result } = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } }
+			return JSON.parse(result.content[0].text) as Record<string, any>
+		}
+		const first = (await callStale('cockpit_standup')).sources.github.fetchedAt
+		await Bun.sleep(20)
+		const second = (await callStale('cockpit_standup')).sources.github.fetchedAt
+		expect(second).not.toBe(first)
+	} finally {
+		staleHarness.close()
+	}
 })
 
 test('a scope names a workspace or a repository', async () => {

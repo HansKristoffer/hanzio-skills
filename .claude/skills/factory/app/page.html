@@ -1906,6 +1906,59 @@
 	.ck-sec-chev.shut { transform: rotate(-90deg); }
 	.ck-row.calm { padding: 9px 16px; }
 	.ck-row.calm .ck-title { font-weight: 450; color: var(--fg); }
+	/* Standup lens: calm 3-column sheet inheriting Overview tokens */
+	.ck-su-brief {
+		display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+		padding: 12px 16px; margin-bottom: 16px;
+		font-size: 13.5px; font-weight: 500; color: var(--fg);
+	}
+	.ck-su-filter-bar {
+		display: flex; align-items: center; justify-content: space-between; gap: 10px;
+		padding: 7px 12px; margin-bottom: 12px; border-radius: 9px;
+		background: var(--surface); border: 1px solid var(--border);
+		font-size: 12px; color: var(--fg-muted);
+	}
+	.ck-su-subhead {
+		display: grid; grid-template-columns: minmax(0, 1fr) 92px 172px;
+		align-items: center; column-gap: 12px; padding: 7px 16px;
+		background: var(--surface); border-bottom: 1px solid var(--border);
+		font-size: 11.5px; font-weight: 500; color: var(--fg-subtle);
+	}
+	.ck-su-subhead:first-child { border-top-left-radius: var(--radius-box); border-top-right-radius: var(--radius-box); }
+	.ck-su-row {
+		position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 92px 172px;
+		align-items: start; column-gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--border);
+		transition: background-color 140ms var(--ease);
+	}
+	.ck-su-row:first-child { border-top-left-radius: var(--radius-box); border-top-right-radius: var(--radius-box); }
+	.ck-su-row:last-child { border-bottom: 0; border-bottom-left-radius: var(--radius-box); border-bottom-right-radius: var(--radius-box); }
+	.ck-su-row.calm { padding: 9px 16px; }
+	.ck-su-row.calm .ck-title { font-weight: 450; }
+	.ck-su-row.t-ok { box-shadow: inset 3px 0 0 var(--ok); }
+	.ck-su-row.t-bad { box-shadow: inset 3px 0 0 var(--bad); }
+	.ck-su-row.t-warn { box-shadow: inset 3px 0 0 var(--warn-dot); }
+	.ck-su-row.t-live { box-shadow: inset 3px 0 0 var(--accent); }
+	.ck-su-row .ck-stack-acts { margin-right: 0; }
+	.ck-su-fact { margin-top: 3px; font-size: 12.5px; line-height: 1.42; color: var(--fg-muted); }
+	.ck-su-fact strong { color: var(--fg); font-weight: 500; }
+	.ck-su-decided { margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--fg-subtle); }
+	.ck-su-decided strong { color: var(--fg-muted); font-weight: 500; }
+	/* Amber is reserved strictly for someone who needs to be asked. */
+	.ck-su-ask {
+		margin-top: 6px; padding: 6px 10px; border-radius: 7px; font-size: 12.5px;
+		background: color-mix(in oklab, var(--warn-soft) 72%, var(--surface));
+		border: 1px solid var(--warn-line);
+		border-left: 3px solid var(--warn-dot);
+		display: flex; align-items: center; justify-content: space-between; gap: 10px;
+	}
+	.ck-su-ask-txt { min-width: 0; color: var(--fg); line-height: 1.4; }
+	.ck-su-ask-who { font-weight: 600; color: var(--warn); }
+	.ck-su-title-link { color: inherit; text-decoration: none; }
+	@media (hover: hover) and (pointer: fine) {
+		.ck-su-row:hover { background: var(--hover); }
+		.ck-su-row:hover .chip.ck-act-chip { opacity: 1; }
+		.ck-su-title-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+	}
 	.ck-kbd-hint { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg-subtle); }
 	.ck-kbd-hint kbd {
 		font: 500 10.5px/1 var(--mono); padding: 2px 4px; border-radius: 4px;
@@ -1916,12 +1969,16 @@
 	}
 	@container (max-width: 1040px) {
 		.ck-subhead, .ck-row { grid-template-columns: minmax(0, 1fr) 86px 144px 184px; column-gap: 10px; }
+		.ck-su-subhead, .ck-su-row { grid-template-columns: minmax(0, 1fr) 84px 152px; column-gap: 10px; }
 	}
 	@container (max-width: 900px) {
-		.ck-subhead { grid-template-columns: minmax(0, 1fr); }
-		.ck-subhead.col-only { display: none; }
+		.ck-subhead, .ck-su-subhead { grid-template-columns: minmax(0, 1fr); }
+		.ck-subhead.col-only, .ck-su-subhead.col-only { display: none; }
 		.ck-subhead-col { display: none; }
 		.ck-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+		.ck-su-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+		.ck-su-row .ck-size { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
+		.ck-su-row .ck-size:empty { display: none; }
 		.ck-main { grid-column: 1 / -1; grid-row: 1; }
 		.ck-size { grid-column: 1 / -1; grid-row: 2; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; }
 		.ck-size:empty { display: none; }
@@ -2133,7 +2190,7 @@ const cockpitState = {
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
 const cockpitReviewFilter = { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' }
-const cockpitStandup = { data: null, scope: '', window: 'auto', etag: '', loading: false, error: null, digestBusy: false, rev: 0 }
+const cockpitStandup = { data: null, scope: '', window: 'auto', filter: '', progressedExpanded: false, etag: '', loading: false, error: null, digestBusy: false, rev: 0 }
 let cockpitInflight = null
 let cockpitRefetchTimer = null
 let cockpitPollTimer = null
@@ -5771,7 +5828,7 @@ function patchNoteSlot(id, nextNote = undefined) {
 			const inner = renderOwnNoteInner(slot._noteTarget, slot._noteOpts)
 			if (inner) fill(slot, inner)
 			else slot.replaceChildren()
-			const row = slot.closest('.ck-row, .ck-compact')
+			const row = slot.closest('.ck-row, .ck-compact, .ck-su-row')
 			if (row) row._ckSig = ''
 			patched = true
 		}
@@ -6458,7 +6515,7 @@ function renderStackToggle(stackKey, count) {
 			e.stopPropagation()
 			const nextOpen = !isStackOpen(stackKey)
 			setStackOpen(stackKey, nextOpen)
-			const row = btn.closest('.ck-row')
+			const row = btn.closest('.ck-row, .ck-su-row')
 			if (row && row._ckItem) {
 				btn.classList.toggle('on', nextOpen)
 				btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false')
@@ -8316,53 +8373,73 @@ function patchCockpitReviews(data, { live = false } = {}) {
 function formatStandupCopy(standup) {
 	if (!standup) return ''
 	const mdLink = (label, url) => (url && /^https?:\/\//i.test(url) ? `[${label}](${url})` : label)
-	const lines = [`**Standup (${standup.window.label}):** ${standup.headline}`]
-	if (standup.fullItems?.length) {
-		lines.push('')
-		for (const item of standup.fullItems) {
-			const refs = []
-			if (item.linear?.identifier) refs.push(mdLink(item.linear.identifier, item.linear.url))
-			for (const p of item.prs || []) {
-				if (p?.number) refs.push(mdLink(`#${p.number}`, p.url))
-			}
-			const refStr = refs.length ? ` (${refs.join(', ')})` : ''
-			const age = item.ageLabel ? `, ${item.ageLabel} quiet` : ''
-			lines.push(`- **${item.title}**${refStr} [${item.stateLabel}${age}]`)
-			const redundantDid = item.did && (
-				/^In review: #\d+(?:, #\d+)*\.$/i.test(item.did.trim())
-				|| /^Merged #\d+(?:, #\d+)*\.$/i.test(item.did.trim())
-			)
-			if (item.did && !redundantDid) lines.push(`  Did: ${item.did}`)
+	const sec = standup.sections || {}
+	const formatRefs = (item) => {
+		const refs = []
+		if (item.linear?.identifier) refs.push(mdLink(item.linear.identifier, item.linear.url))
+		for (const p of item.prs || []) {
+			if (p?.number) refs.push(mdLink(`#${p.number}`, p.url))
+		}
+		return refs.length ? ` (${refs.join(', ')})` : ''
+	}
+	const pushWorkItems = (lines, items, { includeNext = true, includeAsks = true } = {}) => {
+		for (const item of items) {
+			const age = item.ageLabel ? ` [${item.ageLabel} quiet]` : ''
+			lines.push(`- **${item.title}**${formatRefs(item)}${age}`)
+			if (item.did) lines.push(`  Did: ${item.did}`)
 			if (item.decided) lines.push(`  Decided: ${item.decided}`)
-			const cleanNext = item.next && item.did?.startsWith('Merged ')
-				? item.next.replace(/^Merged #\d+,\s*/i, '')
-				: item.next
-			if (cleanNext && cleanNext.toLowerCase() !== String(item.stateLabel || '').toLowerCase() && cleanNext !== item.did) {
-				lines.push(`  Next: ${cleanNext}`)
+			if (includeNext && item.next && !/^(Merged|Completed|Draft PR|Draft stack)$/i.test(item.next) && item.next !== item.did) {
+				const nextText = item.nextSub && !item.next.includes(item.nextSub) ? `${item.next} (${item.nextSub})` : item.next
+				lines.push(`  Next: ${nextText}`)
 			}
-			for (const a of item.asks || []) lines.push(`  Ask (${a.who}): ${a.question}`)
+			if (includeAsks) {
+				for (const a of item.asks || []) lines.push(`  Ask (${a.who}): ${a.question}`)
+			}
 		}
 	}
-	if (standup.moreRows?.length) {
+
+	const lines = [`**Standup (${standup.window.label}):** ${standup.headline}`]
+	if (sec.blocked?.length) {
 		lines.push('')
-		lines.push('**More:**')
-		for (const row of standup.moreRows) {
-			lines.push(`- ${row.title} (${row.stateLabel}, ${mdLink(row.linkLabel, row.linkUrl)})`)
-		}
-		if (standup.overflowCount > 0) lines.push(`- +${standup.overflowCount} more`)
+		lines.push('**Blocked & to ask:**')
+		pushWorkItems(lines, sec.blocked, { includeNext: true, includeAsks: true })
 	}
-	if (standup.other?.length) {
+	const doneItems = [...(sec.shipped || []), ...(sec.progressed || [])]
+	if (doneItems.length) {
 		lines.push('')
-		lines.push('**Other:**')
-		for (const o of standup.other) {
-			const ref = o.url && /^https?:\/\//i.test(o.url) ? ` (${mdLink(o.linkLabel || 'link', o.url)})` : ''
-			lines.push(`- ${o.text}${ref}`)
+		lines.push(`**Done (${standup.window.label}):**`)
+		pushWorkItems(lines, doneItems, { includeNext: true, includeAsks: false })
+	}
+	if (sec.reviewed?.length) {
+		lines.push('')
+		lines.push('**Reviewed:**')
+		for (const rg of sec.reviewed) {
+			const verdict = rg.state === 'APPROVED' ? 'Approved' : rg.state === 'CHANGES_REQUESTED' ? 'Changes requested' : rg.state === 'COMMENTED' ? 'Commented' : 'Reviewed'
+			lines.push(`- ${rg.title} (${mdLink(`#${rg.number}`, rg.url)}, ${verdict})`)
 		}
+	}
+	const upNextLines = []
+	for (const rev of sec.directReviews || []) {
+		const pr = rev.prs?.[0]
+		const ref = pr?.url ? ` (${mdLink(`#${pr.number}`, pr.url)})` : ''
+		const prefix = rev.factoryReviewState === 'pending' ? 'Submit review' : `Review for @${rev.author}`
+		upNextLines.push(`- ${prefix}: ${rev.title}${ref}`)
+	}
+	for (const item of sec.upNextWork || []) {
+		const suffix = item.next ? ` · ${item.next}` : ''
+		upNextLines.push(`- **${item.title}**${formatRefs(item)}${suffix}`)
+	}
+	for (const f of sec.follows || []) {
+		const ref = f.url && /^https?:\/\//i.test(f.url) ? ` (${mdLink(f.linkLabel || 'link', f.url)})` : ''
+		upNextLines.push(`- ${f.title} (${f.headline})${ref}`)
+	}
+	if (upNextLines.length) {
+		lines.push('')
+		lines.push('**Up next:**')
+		lines.push(...upNextLines)
 	}
 	const footParts = []
-	if (standup.footer?.directReviewsWaiting) footParts.push(`${standup.footer.directReviewsWaiting} direct reviews waiting`)
 	if (standup.footer?.teamReviewsWaiting) footParts.push(`${standup.footer.teamReviewsWaiting} team reviews waiting`)
-	if (standup.footer?.reviewsGiven?.length) footParts.push(`Reviewed ${standup.footer.reviewsGiven.length} PRs`)
 	if (standup.footer?.notChecked?.length) footParts.push(`Not checked: ${standup.footer.notChecked.join(', ')}`)
 	if (footParts.length) {
 		lines.push('')
@@ -8372,7 +8449,7 @@ function formatStandupCopy(standup) {
 }
 
 function cockpitStandupCacheKey(scope = repoScope, win = cockpitStandup.window || 'auto') {
-	return `factory-cache-standup:${scope || '__all__'}:${win}`
+	return `factory-cache-standup:v2:${scope || '__all__'}:${win}`
 }
 
 async function loadCockpitStandup({ force = false } = {}) {
@@ -8435,25 +8512,300 @@ async function refreshStandupDigest() {
 	}
 }
 
+function formatStandupSpan(win) {
+	if (!win) return 'Morning summary'
+	try {
+		const fmt = new Intl.DateTimeFormat('en-GB', {
+			timeZone: win.timezone || 'UTC',
+			weekday: 'short',
+			hour: '2-digit',
+			minute: '2-digit',
+			hour12: false
+		})
+		return `${win.label} · ${fmt.format(new Date(win.startAt))} to ${fmt.format(new Date(win.endAt))} · ${win.timezone}`
+	} catch {
+		return `${win.label} · ${win.timezone}`
+	}
+}
+
+function renderStandupSubhead({ label = '', dotColor = '', count = null, showCols = false } = {}) {
+	const hasTitle = !!label
+	return h('div', { class: `ck-su-subhead${hasTitle ? '' : ' col-only'}` },
+		hasTitle
+			? h('span', { class: 'ck-subhead-title' },
+				dotColor ? h('span', { class: 'dot', style: `background:${dotColor}` }) : null,
+				label,
+				count !== null ? h('span', { class: 'cnt' }, String(count)) : null
+			)
+			: h('span', { 'aria-hidden': 'true' }),
+		showCols ? h('span', { class: 'ck-subhead-col r' }, 'Diff · When') : null,
+		showCols ? h('span', { class: 'ck-subhead-col' }, 'Next') : null
+	)
+}
+
+function standupFactNodes(item) {
+	if (!item.did) return null
+	const did = String(item.did)
+	if (item.activityLabel && item.activityAt && item.movedInWindow) {
+		const leadRe = new RegExp(`^${item.activityLabel}\\s+`, 'i')
+		const body = leadRe.test(did) ? did.replace(leadRe, '') : did
+		return h('div', { class: 'ck-su-fact' },
+			h('strong', {}, `${item.activityLabel} `, when(item.activityAt), ': '),
+			body
+		)
+	}
+	return h('div', { class: 'ck-su-fact' }, did)
+}
+
+function clipStandupText(s, max) {
+	const t = String(s || '').trim()
+	return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
+}
+
+function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
+	const toneCls = item.tone === 'ok' ? 't-ok' : item.tone === 'bad' ? 't-bad' : item.tone === 'warn' ? 't-warn' : item.tone === 'live' ? 't-live' : ''
+	const stackKey = `standup:${item.key}`
+	const stackExpanded = (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
+	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
+	const safePrUrl = isUrl(item.prs?.[0]?.url) ? item.prs[0].url : ''
+	const safeLinearUrl = isUrl(item.linear?.url) ? item.linear.url : ''
+	const safeThreadUrl = isThreadUrl(item.thread?.link) ? item.thread.link : ''
+	const primaryUrl = safePrUrl || safeLinearUrl || safeThreadUrl || (item.factoryIssueId ? `#/issue/${encodeURIComponent(item.factoryIssueId)}` : '')
+	const titleNode = primaryUrl
+		? primaryUrl.startsWith('#/')
+			? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: item.title }, displayTitle)
+			: h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, target: '_blank', rel: 'noopener noreferrer', title: item.title }, displayTitle)
+		: h('div', { class: 'ck-title', title: item.title }, displayTitle)
+
+	const threadChip = item.thread && safeThreadUrl
+		? h('a', {
+			class: 'chip ck-live-chip',
+			href: safeThreadUrl,
+			target: '_blank',
+			rel: 'noopener noreferrer',
+			'data-tip': `Open in T3 Code: ${item.thread.title} · ${item.thread.environmentLabel}${item.thread.running ? ' · running' : ''}`,
+			onclick: (e) => e.stopPropagation()
+		},
+			item.thread.running ? h('span', { class: 'd', 'aria-hidden': 'true' }) : icon('thread', 'sm'),
+			clipStandupText(item.thread.title || `T3 · ${item.thread.environmentLabel}`, 24)
+		)
+		: null
+	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
+	const noteChip = buildCockpitNoteChip(item)
+	const prEl = renderPrStack(item.prs, stackKey, { showRepo })
+	const noPrMeta = !item.prs?.length && item.ownPrerequisites?.length
+		? h('span', {}, `Follows ${item.ownPrerequisites.join(', ')} (yours)`)
+		: null
+	const workspaceFixed = [threadChip, factoryChip].filter(Boolean)
+	const metaNodes = workspaceFixed.length
+		? [...joinCockpitMeta(prEl, noPrMeta, workspaceFixed), noteChip]
+		: [...joinCockpitMeta(prEl, noPrMeta), noteChip].filter(Boolean)
+
+	const dotColor = item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'
+	const ageNode = item.movedInWindow && item.activityAt
+		? when(item.activityAt)
+		: item.ageLabel
+			? `quiet ${item.ageLabel}`
+			: item.linear?.stateName || null
+
+	const row = h('div', { class: `ck-su-row ${toneCls}${calm ? ' calm' : ''}`, 'data-list-row': '1', 'data-work-key': item.key },
+		h('div', { class: 'ck-main' },
+			h('div', { class: 'ck-title-line' },
+				renderLinearId(item.linear?.identifier, item.linear?.url),
+				titleNode
+			),
+			standupFactNodes(item),
+			item.decided ? h('div', { class: 'ck-su-decided' }, h('strong', {}, 'Decided: '), item.decided) : null,
+			metaNodes.length ? h('div', { class: 'ck-meta' }, ...metaNodes) : null,
+			...(item.asks || []).map((a) => h('div', { class: 'ck-su-ask' },
+				h('span', { class: 'ck-su-ask-txt' }, h('span', { class: 'ck-su-ask-who' }, `Ask ${a.who} · `), a.question),
+				a.nudgeText ? h('button', {
+					type: 'button',
+					class: 'btn quiet sm',
+					onclick: (e) => { e.stopPropagation(); copyText(a.nudgeText, `Copied nudge for ${a.who}`) }
+				}, 'Copy nudge') : null
+			)),
+			renderOwnNote(item)
+		),
+		renderSizeCol(item.size, { ageNode }),
+		h('div', { class: 'ck-next' },
+			item.next ? h('div', { class: `ck-next-h ${item.tone}` }, h('span', { class: 'dot', style: `background:${dotColor}` }), item.next) : null,
+			item.nextSub ? h('div', { class: 'ck-next-sub', title: item.nextSub }, item.nextSub) : null
+		),
+		stackExpanded ? renderStackLayers(item) : null
+	)
+	row._ckItem = item
+	row._ckReviewMode = false
+	return row
+}
+
+function renderStandupReviewGivenRow(rg, { showRepo = false } = {}) {
+	const verdict = rg.state === 'APPROVED'
+		? { label: 'Approved', cls: 'ok', dot: 'var(--ok)' }
+		: rg.state === 'CHANGES_REQUESTED'
+			? { label: 'Changes requested', cls: 'bad', dot: 'var(--bad)' }
+			: rg.state === 'COMMENTED'
+				? { label: 'Commented', cls: 'idle', dot: 'var(--fg-subtle)' }
+				: { label: 'Reviewed', cls: 'idle', dot: 'var(--fg-subtle)' }
+	const metaParts = [
+		rg.author ? h('span', {}, `@${rg.author}`) : null,
+		(showRepo || !rg.author) && rg.repo ? h('span', {}, repoShort(rg.repo)) : null
+	].filter(Boolean)
+	const safeRgUrl = isUrl(rg.url) ? rg.url : ''
+	return h('div', { class: 'ck-su-row calm', 'data-list-row': '1' },
+		h('div', { class: 'ck-main' },
+			h('div', { class: 'ck-title-line' },
+				safeRgUrl
+					? h('a', { class: 'ck-id-link', href: safeRgUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('github', 'sm'), `#${rg.number}`)
+					: h('span', { class: 'ck-id-txt' }, icon('github', 'sm'), `#${rg.number}`),
+				safeRgUrl
+					? h('a', { class: 'ck-title ck-su-title-link', href: safeRgUrl, target: '_blank', rel: 'noopener noreferrer', title: rg.title }, rg.title)
+					: h('div', { class: 'ck-title', title: rg.title }, rg.title)
+			),
+			metaParts.length ? h('div', { class: 'ck-meta' }, ...joinCockpitMeta(...metaParts)) : null
+		),
+		h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(rg.at))),
+		h('div', { class: 'ck-next' },
+			h('div', { class: `ck-next-h ${verdict.cls}` }, h('span', { class: 'dot', style: `background:${verdict.dot}` }), verdict.label)
+		)
+	)
+}
+
+function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
+	const stackKey = `standup-rev:${rev.key}`
+	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
+	const pending = rev.factoryReviewState === 'pending' && rev.factoryIssueId
+	const safePrUrl = isUrl(rev.prs?.[0]?.url) ? rev.prs[0].url : ''
+	const primaryUrl = pending ? `#/issue/${encodeURIComponent(rev.factoryIssueId)}` : (safePrUrl || '#/reviews')
+	const displayTitle = cleanCockpitTitle(rev.title, rev.linearId)
+	const titleNode = primaryUrl.startsWith('#/')
+		? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: rev.title }, displayTitle)
+		: h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, target: '_blank', rel: 'noopener noreferrer', title: rev.title }, displayTitle)
+
+	const nextTone = pending ? 'ok' : rev.checksState === 'failing' ? 'bad' : 'ok'
+	const nextDot = pending ? 'var(--ok)' : rev.checksState === 'failing' ? 'var(--bad)' : 'var(--ok)'
+	const nextText = pending ? 'Ready to submit' : `CI ${rev.checksState}`
+	const nextSub = pending ? 'Factory review' : `${rev.humanApprovals.length} approval${rev.humanApprovals.length === 1 ? '' : 's'}`
+
+	const row = h('div', { class: 'ck-su-row calm', 'data-list-row': '1', 'data-review-key': rev.key },
+		h('div', { class: 'ck-main' },
+			h('div', { class: 'ck-title-line' },
+				renderLinearId(rev.linearId, rev.linearUrl),
+				titleNode
+			),
+			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(
+				renderPrStack(rev.prs, stackKey, { showRepo }),
+				h('span', {}, pending ? 'Factory review ready' : `@${rev.author} asked you directly`)
+			))
+		),
+		renderSizeCol(rev, { showQuick: true, ageNode: when(rev.oldestCreatedAt) }),
+		h('div', { class: 'ck-next' },
+			h('div', { class: `ck-next-h ${nextTone}` }, h('span', { class: 'dot', style: `background:${nextDot}` }), nextText),
+			h('div', { class: 'ck-next-sub' }, nextSub)
+		),
+		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
+	)
+	row._ckItem = rev
+	row._ckReviewMode = true
+	return row
+}
+
+function renderStandupFollowRow(f) {
+	const safeFollowUrl = isUrl(f.url) ? f.url : ''
+	return h('div', { class: 'ck-su-row calm', 'data-list-row': '1', 'data-follow-alias': f.alias },
+		h('div', { class: 'ck-main' },
+			h('div', { class: 'ck-title-line' },
+				safeFollowUrl
+					? h('a', { class: 'ck-id-link', href: safeFollowUrl, target: '_blank', rel: 'noopener noreferrer' }, f.linkLabel)
+					: h('span', { class: 'ck-id-txt' }, f.linkLabel),
+				safeFollowUrl
+					? h('a', { class: 'ck-title ck-su-title-link', href: safeFollowUrl, target: '_blank', rel: 'noopener noreferrer', title: f.title }, f.title)
+					: h('div', { class: 'ck-title', title: f.title }, f.title)
+			),
+			h('div', { class: 'ck-su-fact' }, f.headline, f.excerpt ? ` · "${clipStandupText(f.excerpt, 110)}"` : '')
+		),
+		h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(f.at))),
+		h('div', { class: 'ck-next' },
+			h('div', { class: `ck-next-h ${f.direct ? 'warn' : 'idle'}` },
+				h('span', { class: 'dot', style: `background:${f.direct ? 'var(--warn-dot)' : 'var(--fg-subtle)'}` }),
+				f.direct ? 'Tagged you' : 'Thread moved'
+			)
+		)
+	)
+}
+
+function renderStandupSection({ secKey, title, dotColor, count, hint, defaultCollapsed = false, bodyNodes = [], emptyText = '', footerEl = null }) {
+	const shut = isCockpitCollapsed(secKey, defaultCollapsed)
+	const chev = h('span', { class: `ck-sec-chev${shut ? ' shut' : ''}` }, icon('chevD', 'sm'))
+	const card = h('div', { class: 'card' },
+		...(bodyNodes.length ? bodyNodes : [h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, emptyText))]),
+		footerEl
+	)
+	const btn = h('button', {
+		type: 'button',
+		class: 'ck-sec-btn',
+		'aria-expanded': shut ? 'false' : 'true',
+		onclick: () => {
+			const nextShut = !isCockpitCollapsed(secKey, defaultCollapsed)
+			cockpitState.collapsed.set(secKey, nextShut)
+			btn.setAttribute('aria-expanded', nextShut ? 'false' : 'true')
+			chev.classList.toggle('shut', nextShut)
+			if (nextShut) card.remove()
+			else {
+				sec.append(card)
+				refreshTimeNodes(card)
+			}
+		}
+	}, chev, h('span', { class: 'dot', style: `background:${dotColor}` }), title, h('span', { class: 'cnt' }, String(count)))
+
+	const sec = h('section', { class: 'q-group', style: 'margin-top:18px', 'data-sec-key': secKey },
+		h('div', { class: 'q-group-head' },
+			h('h2', { class: 'q-group-title' }, btn),
+			hint ? h('span', { class: 'q-group-hint' }, hint) : null
+		),
+		shut ? null : card
+	)
+	return sec
+}
+
+const STANDUP_PROGRESSED_LIMIT = 8
+
 function renderStandupView() {
 	const ck = cockpitState.data
 	const st = cockpitStandup.data
-	const standupSig = `${cockpitStandup.rev}|${cockpitState.rev}|${boardVersion}|${repoScope}|${cockpitStandup.window}|${cockpitStandup.digestBusy ? 1 : 0}|${cockpitStandup.error || ''}|${noteEdit?.id || ''}`
+	const standupSig = [
+		cockpitStandup.rev,
+		cockpitState.rev,
+		boardVersion,
+		repoScope,
+		cockpitStandup.window,
+		cockpitStandup.filter,
+		cockpitStandup.progressedExpanded ? 1 : 0,
+		cockpitStandup.digestBusy ? 1 : 0,
+		cockpitStandup.error || '',
+		noteEdit?.id || ''
+	].join('|')
 	const cachedView = getCachedView('cockpit-standup', standupSig)
 	if (cachedView) {
-		if (main.firstElementChild !== cachedView) render(cachedView)
+		if (main.firstElementChild !== cachedView) mountCockpitLens(cachedView)
 		return
 	}
 	const setWin = (w) => {
 		cockpitStandup.window = w
 		cockpitStandup.etag = ''
+		cockpitStandup.progressedExpanded = false
 		void loadCockpitStandup({ force: true })
+	}
+	const toggleFilter = (key) => {
+		cockpitStandup.filter = cockpitStandup.filter === key ? '' : key
+		cockpitStandup.rev++
+		renderStandupView()
 	}
 
 	const head = h('div', { class: 'page-head ck-page-head' },
 		h('div', {},
 			h('h1', {}, 'Standup', repoScope ? h('span', { class: 'count-pill' }, scopeLabel(repoScope)) : null),
-			h('p', { class: 'sub' }, st ? `${st.window.label} · ${st.window.timezone}` : 'Morning summary')
+			h('p', { class: 'sub' }, st ? formatStandupSpan(st.window) : 'Morning summary')
 		),
 		h('div', { class: 'ck-head-r' },
 			renderAgentgatePill(ck?.sources?.agentgate),
@@ -8467,147 +8819,284 @@ function renderStandupView() {
 			h('button', {
 				type: 'button',
 				class: 'btn primary sm',
-				disabled: !st || st.cold,
+				disabled: !st || st.cold || !st.sections,
 				onclick: () => copyText(formatStandupCopy(st), 'Copied standup summary')
 			}, icon('copy', 'sm'), 'Copy for standup')
 		)
 	)
 
-	if (!st || st.cold) {
-		return render(h('div', { class: 'page-enter' },
+	if (!st || st.cold || !st.sections) {
+		const loadingNode = h('div', { class: 'page-enter', 'data-ck-lens': 'standup' },
 			head,
 			h('section', { class: 'card', style: 'padding:28px;text-align:center' },
 				h('h3', {}, cockpitStandup.error ? 'Could not load Standup' : 'Preparing standup...'),
 				h('p', { class: 'muted', style: 'margin-top:6px' }, cockpitStandup.error || 'Waiting for initial GitHub, Linear, and T3 Code sync before enabling copy.')
 			)
-		))
+		)
+		return mountCockpitLens(loadingNode)
 	}
 
-	const stateTone = (lbl) => lbl === 'Merged' ? 'ok' : lbl === 'In review' ? 'accent' : lbl === 'Draft PR' ? 'warn' : ''
-	const fullCards = st.fullItems.length
-		? h('section', { class: 'q-group', style: 'margin-top:16px' },
-			h('div', { class: 'q-group-head' },
-				h('h2', { class: 'q-group-title' }, 'Highlights', h('span', { class: 'cnt' }, String(st.fullItems.length))),
-				h('span', { class: 'q-group-hint' }, 'Stuck & asks first, then product work (max 5)')
-			),
-			h('div', { class: 'card' },
-				...st.fullItems.map((item, idx) => {
-					const cleanNext = item.next && item.did?.startsWith('Merged ')
-						? item.next.replace(/^Merged #\d+,\s*/i, '')
-						: item.next
-					const showNext = cleanNext && cleanNext.toLowerCase() !== String(item.stateLabel || '').toLowerCase() && cleanNext !== item.did
-					return h('div', { style: `padding:14px 16px;${idx < st.fullItems.length - 1 ? 'border-bottom:1px solid var(--border);' : ''}display:flex;flex-direction:column;gap:6px` },
-						h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap' },
-							h('div', { style: 'display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0' },
-								chip(item.stateLabel, stateTone(item.stateLabel)),
-								item.ageLabel ? chip(`quiet ${item.ageLabel}`, 'warn') : null,
-								renderLinearId(item.linear?.identifier, item.linear?.url),
-								h('strong', { style: 'font-size:13.5px' }, cleanCockpitTitle(item.title, item.linear?.identifier))
-							),
-							h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
-								renderPrStack(item.prs),
-								item.thread && item.thread.environmentLabel && item.thread.environmentLabel !== 'local' ? h('a', { class: 'chip', href: item.thread.link, target: '_blank', rel: 'noopener noreferrer' }, `T3 · ${item.thread.environmentLabel}`) : null,
-								item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Factory') : null,
-								renderThreadButton({
-									threadUrl: item.thread?.link,
-									threadLabel: item.thread?.environmentLabel || 'local',
-									onStartT3: !item.thread ? () => quickStartCockpitT3(item, { busyKey: `t3:standup:${item.key}` }) : null,
-									startT3Busy: cockpitBusyKeys.has(`t3:standup:${item.key}`),
-									startT3BusyKey: `t3:standup:${item.key}`
-								}),
-								buildCockpitNoteButton(item, { shortcut: false })
-							)
-						),
-						h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Did: '), item.did),
-						item.decided ? h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Decided: '), item.decided) : null,
-						showNext ? h('div', { style: 'font-size:12.5px;color:var(--fg-muted)' }, h('strong', { style: 'color:var(--fg)' }, 'Next: '), cleanNext) : null,
-						...(item.asks || []).map((a) => h('div', { class: 'ck-note', style: 'margin-top:2px' },
-							h('span', { class: 'ck-note-txt' }, h('strong', {}, `Ask ${a.who}: `), a.question)
-						)),
-						renderOwnNote(item)
-					)
-				})
-			)
-		)
-		: h('section', { class: 'card', style: 'padding:22px;margin-top:16px' },
-			h('h3', {}, 'Quiet window'),
-			h('p', { class: 'muted', style: 'margin-top:4px;font-size:13px' }, `No PRs or active work items moved in the ${st.window.label.toLowerCase()}.`)
-		)
+	const sec = st.sections
+	const allRepos = new Set([
+		...sec.blocked.map((i) => i.repo),
+		...sec.shipped.map((i) => i.repo),
+		...sec.progressed.map((i) => i.repo),
+		...sec.upNextWork.map((i) => i.repo),
+		...sec.carriedOver.map((i) => i.repo),
+		...sec.reviewed.map((r) => r.repo),
+		...sec.directReviews.map((r) => r.repo)
+	].filter(Boolean))
+	const showRepo = allRepos.size > 1
 
-	const moreSec = st.moreRows.length ? h('section', { class: 'q-group', style: 'margin-top:18px' },
-		h('div', { class: 'q-group-head' },
-			h('h2', { class: 'q-group-title' }, 'More', h('span', { class: 'cnt' }, String(st.moreRows.length))),
-			st.overflowCount > 0 ? h('span', { class: 'q-group-hint' }, `+${st.overflowCount} more`) : null
-		),
-		h('div', { class: 'card' },
-			...st.moreRows.map((row) => h('div', { class: 'ck-compact' },
-				h('div', { style: 'min-width:0;flex:1' },
-					h('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0' },
-						chip(row.stateLabel, stateTone(row.stateLabel)),
-						h('span', { style: 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, row.title)
-					),
-					renderOwnNote(row)
-				),
-				row.linkUrl
-					? h('a', { class: 'chip mono', href: row.linkUrl, target: '_blank', rel: 'noopener noreferrer' }, row.linkLabel)
-					: chip(row.linkLabel),
-				buildCockpitNoteButton(row, { shortcut: false })
-			))
-		)
-	) : null
+	// Stat strip: 4 clickable tiles mapped 1-to-1 with the standup beats below.
+	const doneSubParts = []
+	if (st.stats.mergedPrs) doneSubParts.push(`${st.stats.mergedPrs} merged`)
+	else if (st.stats.shipped) doneSubParts.push(`${st.stats.shipped} shipped`)
+	if (st.stats.mergeReady) doneSubParts.push(`${st.stats.mergeReady} merge-ready`)
+	if (st.stats.progressed && doneSubParts.length < 2) doneSubParts.push(`${st.stats.progressed} progressed`)
+	const doneSub = doneSubParts.join(' · ') || 'Nothing moved yet'
 
-	const otherSec = st.other.length ? h('section', { class: 'q-group', style: 'margin-top:18px' },
-		h('div', { class: 'q-group-head' },
-			h('h2', { class: 'q-group-title' }, 'Other', h('span', { class: 'cnt' }, String(st.other.length))),
-			h('span', { class: 'q-group-hint' }, 'Direct reviews, followed threads, and next up')
-		),
-		h('div', { class: 'card' },
-			...st.other.map((o) => h('div', { class: 'ck-compact' },
-				h('span', { style: 'font-size:12.5px;flex:1;min-width:0' }, o.text),
-				o.url.startsWith('#/')
-					? h('a', { class: 'btn sm', href: o.url }, o.linkLabel)
-					: h('a', { class: 'btn sm', href: o.url, target: '_blank', rel: 'noopener noreferrer' }, o.linkLabel)
-			))
-		)
-	) : null
+	const approvedGiven = sec.reviewed.filter((r) => r.state === 'APPROVED').length
+	const commentedGiven = sec.reviewed.length - approvedGiven
+	const revSubParts = []
+	if (approvedGiven) revSubParts.push(`${approvedGiven} approved`)
+	if (commentedGiven) revSubParts.push(`${commentedGiven} commented`)
+	const revSub = revSubParts.join(' · ') || 'No PRs reviewed'
 
-	const footCard = h('section', { class: 'card', style: 'padding:12px 16px;margin-top:18px;display:flex;flex-direction:column;gap:8px;font-size:12.5px' },
-		h('div', { style: 'display:flex;gap:14px;flex-wrap:wrap;align-items:center' },
-			h('span', {}, h('strong', {}, 'Reviews waiting: '), `${st.footer.directReviewsWaiting} direct · ${st.footer.teamReviewsWaiting} team`),
-			st.footer.teamReviewsSearchUrl ? h('a', { href: st.footer.teamReviewsSearchUrl, style: 'color:var(--accent-text)' }, 'Open Reviews →') : null
-		),
-		st.footer.reviewsGiven.length ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
-			h('strong', {}, 'Also reviewed:'),
-			...st.footer.reviewsGiven.slice(0, 8).map((rg) => h('a', { class: 'chip mono', href: rg.url, target: '_blank', rel: 'noopener noreferrer' }, `${repoShort(rg.repo)}#${rg.number}`))
-		) : null,
-		st.footer.notChecked.length ? h('div', { class: 'subtle' }, `Not checked (unreachable): ${st.footer.notChecked.join(', ')}`) : null
+	const nextSubParts = []
+	if (sec.directReviews.length) nextSubParts.push(`${sec.directReviews.length} direct review${sec.directReviews.length === 1 ? '' : 's'}`)
+	if (sec.upNextWork.length) nextSubParts.push(`${sec.upNextWork.length} queued`)
+	if (sec.follows.length) nextSubParts.push(`${sec.follows.length} follow${sec.follows.length === 1 ? '' : 's'}`)
+	const nextSub = nextSubParts.join(' · ') || (st.footer.teamReviewsWaiting ? `${st.footer.teamReviewsWaiting} team reviews` : 'All clear')
+
+	const blockedSub = st.stats.asks
+		? `${st.stats.asks} external ask${st.stats.asks === 1 ? '' : 's'}`
+		: st.stats.blocked
+			? `${st.stats.blocked} need${st.stats.blocked === 1 ? 's' : ''} attention`
+			: 'Nothing blocking you'
+
+	const makeTile = (key, label, dotColor, count, sub, valCls = '') => h('button', {
+		type: 'button',
+		class: `stat-tile${cockpitStandup.filter === key ? ' active' : ''}`,
+		'aria-pressed': cockpitStandup.filter === key ? 'true' : 'false',
+		onclick: () => toggleFilter(key)
+	},
+		h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dotColor}` }), label),
+		h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${valCls ? ` ${valCls}` : ''}` }, String(count))),
+		h('span', { class: 'stat-sub' }, sub)
 	)
+
+	const statStrip = h('section', { class: 'stat-strip cols-4 ck-stats', 'aria-label': 'Standup summary' },
+		makeTile('blocked', 'Blocked & asks', 'var(--warn-dot)', st.stats.blocked, blockedSub, st.stats.blocked ? 'warn' : ''),
+		makeTile('done', 'Done in window', 'var(--ok)', st.stats.done, doneSub),
+		makeTile('reviewed', 'Reviewed', 'var(--accent)', st.stats.reviewed, revSub),
+		makeTile('next', 'Also up next', 'var(--fg-subtle)', st.stats.upNext, nextSub)
+	)
+
+	// Show the narrative card ONLY when an AI brief exists (avoid duplicating the stat tiles).
+	const aiBriefEl = st.headlineSource === 'ai'
+		? h('section', { class: 'card ck-su-brief' },
+			chip('AI brief', 'accent'),
+			h('span', {}, st.headline)
+		)
+		: null
+
+	const filterNames = { blocked: 'Blocked & to ask', done: `Done in ${st.window.label.toLowerCase()}`, reviewed: 'Reviewed in window', next: 'Also up next' }
+	const filterBarEl = cockpitStandup.filter
+		? h('div', { class: 'ck-su-filter-bar' },
+			h('span', {}, `Filtered to: ${filterNames[cockpitStandup.filter] || cockpitStandup.filter}`),
+			h('button', { type: 'button', class: 'btn quiet sm', onclick: () => toggleFilter('') }, 'Show all sections')
+		)
+		: null
+
+	const showBeat = (beat) => !cockpitStandup.filter || cockpitStandup.filter === beat
+	let shownColsOnce = false
+	const claimCols = () => {
+		if (shownColsOnce) return false
+		shownColsOnce = true
+		return true
+	}
+
+	const sections = []
+
+	// Beat 1: Blocked & to ask
+	if (showBeat('blocked')) {
+		const body = sec.blocked.length
+			? [
+				renderStandupSubhead({ label: 'Work & window activity', showCols: claimCols() }),
+				...sec.blocked.map((item) => renderStandupWorkRow(item, { calm: false, showRepo }))
+			]
+			: []
+		sections.push(renderStandupSection({
+			secKey: 'su:blocked',
+			title: 'Blocked & to ask',
+			dotColor: 'var(--warn-dot)',
+			count: sec.blocked.length,
+			hint: 'External blockers, overdue reviews, CI failures and changes requested',
+			defaultCollapsed: !sec.blocked.length && !cockpitStandup.filter,
+			bodyNodes: body,
+			emptyText: 'Nothing blocking you right now. Overdue reviews, external Linear blockers and failing checks land here.'
+		}))
+	}
+
+	// Beat 2: Done in last 24h / 72h (Shipped + Progressed)
+	if (showBeat('done')) {
+		const doneNodes = []
+		let progressedFooter = null
+		if (sec.shipped.length) {
+			doneNodes.push(
+				renderStandupSubhead({ label: 'Shipped', dotColor: 'var(--ok)', count: sec.shipped.length, showCols: claimCols() }),
+				...sec.shipped.map((item) => renderStandupWorkRow(item, { calm: false, showRepo }))
+			)
+		}
+		if (sec.progressed.length) {
+			const limitProgressed = !cockpitStandup.filter && !cockpitStandup.progressedExpanded && sec.progressed.length > STANDUP_PROGRESSED_LIMIT
+			const shownProgressed = limitProgressed ? sec.progressed.slice(0, STANDUP_PROGRESSED_LIMIT) : sec.progressed
+			doneNodes.push(
+				renderStandupSubhead({ label: 'Progressed', dotColor: 'var(--accent)', count: sec.progressed.length, showCols: claimCols() }),
+				...shownProgressed.map((item) => renderStandupWorkRow(item, { calm: item.tone === 'idle', showRepo }))
+			)
+			if (!cockpitStandup.filter && sec.progressed.length > STANDUP_PROGRESSED_LIMIT) {
+				progressedFooter = h('button', {
+					type: 'button',
+					class: 'ck-wrapup-more',
+					onclick: () => {
+						cockpitStandup.progressedExpanded = !cockpitStandup.progressedExpanded
+						cockpitStandup.rev++
+						renderStandupView()
+					}
+				}, limitProgressed ? `Show all ${sec.progressed.length} progressed` : 'Show fewer')
+			}
+		}
+		const doneTitle = st.window.hours === 72 ? 'Done in last 72h' : 'Done in last 24h'
+		sections.push(renderStandupSection({
+			secKey: 'su:done',
+			title: doneTitle,
+			dotColor: 'var(--ok)',
+			count: st.stats.done,
+			hint: 'Shipped, approved, or progressed inside this window',
+			defaultCollapsed: false,
+			bodyNodes: doneNodes,
+			emptyText: `Quiet ${st.window.hours}h window. No PRs merged, opened, pushed, or completed in the last ${st.window.hours}h.`,
+			footerEl: progressedFooter
+		}))
+	}
+
+	// Beat 3: Reviewed in window
+	if (showBeat('reviewed') && (sec.reviewed.length || cockpitStandup.filter === 'reviewed')) {
+		const revNodes = sec.reviewed.length
+			? [
+				...(claimCols() ? [renderStandupSubhead({ showCols: true })] : []),
+				...sec.reviewed.map((rg) => renderStandupReviewGivenRow(rg, { showRepo }))
+			]
+			: []
+		sections.push(renderStandupSection({
+			secKey: 'su:reviewed',
+			title: 'Reviewed in window',
+			dotColor: 'var(--accent)',
+			count: sec.reviewed.length,
+			hint: `Teammates' PRs you reviewed in the last ${st.window.hours}h`,
+			defaultCollapsed: false,
+			bodyNodes: revNodes,
+			emptyText: `No PR reviews given in the last ${st.window.hours}h.`
+		}))
+	}
+
+	// Beat 4: Also up next (Direct reviews, Followed threads, Queued work)
+	if (showBeat('next') && (st.stats.upNext || st.footer.teamReviewsWaiting || cockpitStandup.filter === 'next')) {
+		const nextNodes = []
+		if (sec.directReviews.length) {
+			nextNodes.push(
+				renderStandupSubhead({ label: 'Direct reviews waiting on you', dotColor: 'var(--agent)', count: sec.directReviews.length, showCols: claimCols() }),
+				...sec.directReviews.map((rev) => renderStandupDirectReviewRow(rev, { showRepo }))
+			)
+		}
+		if (sec.follows.length) {
+			nextNodes.push(
+				renderStandupSubhead({ label: 'Followed threads with news', dotColor: 'var(--warn-dot)', count: sec.follows.length, showCols: claimCols() }),
+				...sec.follows.map((f) => renderStandupFollowRow(f))
+			)
+		}
+		if (sec.upNextWork.length) {
+			nextNodes.push(
+				renderStandupSubhead({ label: 'Queued & carry-forward work', dotColor: 'var(--fg-subtle)', count: sec.upNextWork.length, showCols: claimCols() }),
+				...sec.upNextWork.map((item) => renderStandupWorkRow(item, { calm: true, showRepo }))
+			)
+		}
+		const teamFoot = st.footer.teamReviewsWaiting
+			? h('div', { class: 'ck-compact-foot' },
+				h('span', {}, `Team review queue: ${st.footer.teamReviewsWaiting} open PR${st.footer.teamReviewsWaiting === 1 ? '' : 's'} waiting`),
+				h('a', { href: '#/reviews', style: 'color:var(--accent-text);font-weight:500' }, 'Open Reviews →')
+			)
+			: null
+		sections.push(renderStandupSection({
+			secKey: 'su:next',
+			title: 'Also up next',
+			dotColor: 'var(--fg-subtle)',
+			count: st.stats.upNext,
+			hint: 'Direct reviews waiting on you, followed threads, and queued work',
+			defaultCollapsed: !st.stats.upNext && !cockpitStandup.filter,
+			bodyNodes: nextNodes,
+			emptyText: 'No direct reviews or queued tickets waiting.',
+			footerEl: teamFoot
+		}))
+	}
+
+	// Quiet carried-over work & standalone scratch T3 threads (collapsed by default so 24h vs 72h stays crisp)
+	const quietTotal = sec.carriedOver.length + sec.scratchThreads.length
+	if (!cockpitStandup.filter && quietTotal > 0) {
+		const quietHintParts = []
+		if (sec.carriedOver.length) {
+			const quietPrs = sec.carriedOver.reduce((sum, i) => sum + (i.prs?.length || 0), 0)
+			quietHintParts.push(`${sec.carriedOver.length} quiet item${sec.carriedOver.length === 1 ? '' : 's'}${quietPrs ? ` (${quietPrs} PR${quietPrs === 1 ? '' : 's'})` : ''}`)
+		}
+		if (sec.scratchThreads.length) {
+			quietHintParts.push(`${sec.scratchThreads.length} standalone T3 thread${sec.scratchThreads.length === 1 ? '' : 's'}`)
+		}
+		const quietNodes = []
+		if (sec.carriedOver.length) {
+			quietNodes.push(
+				renderStandupSubhead({ label: `No movement in ${st.window.hours}h`, dotColor: 'var(--fg-subtle)', count: sec.carriedOver.length, showCols: false }),
+				...sec.carriedOver.map((item) => renderStandupWorkRow(item, { calm: true, showRepo }))
+			)
+		}
+		if (sec.scratchThreads.length) {
+			quietNodes.push(
+				renderStandupSubhead({ label: 'Standalone T3 threads (no PR or ticket)', dotColor: 'var(--fg-subtle)', count: sec.scratchThreads.length, showCols: false }),
+				...sec.scratchThreads.map((item) => renderStandupWorkRow(item, { calm: true, showRepo }))
+			)
+		}
+		sections.push(renderStandupSection({
+			secKey: 'su:quiet',
+			title: 'Carried over & scratch threads',
+			dotColor: 'var(--fg-subtle)',
+			count: quietTotal,
+			hint: quietHintParts.join(' · '),
+			defaultCollapsed: true,
+			bodyNodes: quietNodes
+		}))
+	}
+
+	const notCheckedBar = !ck && st.footer.notChecked?.length
+		? h('footer', { class: 'ck-foot' }, h('span', { class: 'subtle' }, `Not checked (unreachable): ${st.footer.notChecked.join(', ')}`))
+		: null
 
 	const node = h('div', { class: 'page-enter', 'data-ck-lens': 'standup' },
 		head,
-		h('section', { class: 'card', style: 'padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
-			h('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
-				chip(st.headlineSource === 'ai' ? 'AI brief' : 'Live', st.headlineSource === 'ai' ? 'accent' : ''),
-				h('span', { style: 'font-size:14.5px;font-weight:600' }, st.headline)
-			),
-			h('span', { class: 'mono subtle', style: 'font-size:12px' },
-				`${st.stats.piecesOfWork} pieces of work · ${st.stats.prs} PRs, ${st.stats.merged} merged · ${st.stats.asks} to ask`
-			)
-		),
-		fullCards,
-		moreSec,
-		otherSec,
-		footCard,
-		ck ? renderCockpitFooter(ck) : null
+		statStrip,
+		aiBriefEl,
+		filterBarEl,
+		...sections,
+		ck ? renderCockpitFooter(ck) : notCheckedBar
 	)
 	putCachedView('cockpit-standup', standupSig, node)
-	render(node)
+	mountCockpitLens(node)
 }
 
 function drawCockpitStandup() {
 	if (!cockpitStandup.data || cockpitStandup.scope !== (repoScope || '')) {
 		const cached = readSess(cockpitStandupCacheKey(repoScope || '', cockpitStandup.window || 'auto'))
-		if (cached?.value && !cockpitStandup.data) {
+		if (cached?.value?.sections && !cockpitStandup.data) {
 			cockpitStandup.data = cached.value
 			cockpitStandup.scope = repoScope || ''
 			cockpitStandup.rev++
