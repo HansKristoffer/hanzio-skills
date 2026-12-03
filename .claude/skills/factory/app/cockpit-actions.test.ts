@@ -54,6 +54,9 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 											baseRefName: 'main',
 											headRefName: 'feat/billing-retry',
 											headRefOid: 'a'.repeat(40),
+											additions: 12,
+											deletions: 3,
+											changedFiles: 2,
 											createdAt: '2026-12-02T08:00:00Z',
 											updatedAt: '2026-12-02T10:00:00Z',
 											reviewDecision: 'APPROVED',
@@ -263,7 +266,9 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 		expect(linked.status).toBe(200)
 		expect(linked.body.linked).toEqual(['https://github.com/acme/app/pull/101'])
 		const viewAfterLink = (await h.call('GET', '/api/cockpit')).body as CockpitResponse
-		expect(viewAfterLink.buckets.react.find((w) => w.prs.some((p) => p.number === 101))?.linear?.identifier).toBe('TEAM-77')
+		const linkedItem = viewAfterLink.buckets.react.find((w) => w.prs.some((p) => p.number === 101))
+		expect(linkedItem?.linear?.identifier).toBe('TEAM-77')
+		expect(linkedItem?.prs.find((p) => p.number === 101)?.size).toEqual({ additions: 12, deletions: 3, changedFiles: 2 })
 
 		// Wrap up merged PR #99 / TEAM-42 -> comments + picks lowest-position completed state ('Done', NOT 'Released').
 		const wrapupBefore = viewAfterLink.buckets.wrapup.find((w) => w.key === 'linear:TEAM-42')

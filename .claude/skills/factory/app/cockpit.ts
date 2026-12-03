@@ -10,6 +10,7 @@ import {
 	type GitHubCockpitSnapshot,
 	type LinearCockpitSnapshot,
 	type MergeMethod,
+	type PrSize,
 	type MergeReadiness
 } from './cockpit-sources.ts'
 import { buildStackGraph } from './review-intake.ts'
@@ -33,6 +34,9 @@ export type ReactReason =
 	| 't3-pending-request'
 	| 'missing-linear'
 	| 'post-merge-wrapup'
+
+/** Reasons a running thread or Factory stage cannot settle on its own, so they stay in React now. */
+const NEEDS_YOU_WHILE_RUNNING: ReadonlySet<ReactReason> = new Set(['ready-to-merge', 'factory-decision', 'factory-review-submit', 'factory-stuck', 't3-pending-request'])
 
 export type CockpitInboxItem = {
 	id: string
@@ -84,6 +88,8 @@ export type StackPrPill = {
 	threadLink: string | null
 	threadIsLocal: boolean
 	threadRunning: boolean
+	/** null when the snapshot predates PR sizes. */
+	size: PrSize | null
 }
 
 export type SnoozePreset = '2h' | 'tomorrow' | 'next-week' | 'until-activity'
@@ -521,7 +527,8 @@ function toPrPill(
 		threadId: thread?.threadId ?? null,
 		threadLink: thread?.link ?? null,
 		threadIsLocal: thread?.isLocal ?? false,
-		threadRunning: thread?.running ?? false
+		threadRunning: thread?.running ?? false,
+		size: pr.size ?? null
 	}
 }
 
@@ -679,7 +686,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				threadId: null,
 				threadLink: null,
 				threadIsLocal: false,
-				threadRunning: false
+				threadRunning: false,
+				size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles }
 			}))
 
 			out.push({
@@ -1236,6 +1244,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let nextStep = 'Pick up'
 
 		const reactOnlyReasons = reasons.filter((r) => r !== 'post-merge-wrapup')
+		const isRunning = hasRunningThread || !!c.factory?.running
+		const runningStep = c.factory?.running ? `Factory running (${c.factory.stage})` : hasRunningThread ? 'T3 thread running' : 'CI checks running'
 		if (reactOnlyReasons.length > 0) {
 			bucket = 'react'
 			if (mergeReadyPr) {
@@ -1292,15 +1302,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			tone = 'ok'
 			priorityScore = 600
 			nextStep = needsWrapUp.reason
-		} else if (hasRunningThread || c.factory?.running || openPrs.some((p) => p.checksState === 'pending')) {
+		} else if (isRunning || openPrs.some((p) => p.checksState === 'pending')) {
 			bucket = 'motion'
 			tone = 'live'
 			priorityScore = 500
-			nextStep = c.factory?.running
-				? `Factory running (${c.factory.stage})`
-				: hasRunningThread
-					? 'T3 thread running'
-					: 'CI checks running'
+			nextStep = runningStep
 		} else if (waitingOn) {
 			bucket = 'waiting'
 			tone = waitingOn.overdue ? 'warn' : 'idle'
@@ -1315,6 +1321,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				: c.linear
 					? `Start ${c.linear.identifier}`
 					: 'Resume T3 thread'
+		}
+
+		// While an agent is on it, a conflict or failing CI is its job; only reasons it cannot settle keep the item in React now.
+		if (bucket === 'react' && isRunning && !reactOnlyReasons.some((r) => NEEDS_YOU_WHILE_RUNNING.has(r))) {
+			bucket = 'motion'
+			tone = 'live'
+			priorityScore = 500
+			nextStep = `${runningStep} · ${nextStep}`
 		}
 
 		const title = c.linear?.title || openPrs[0]?.title || mergedPrs[0]?.title || c.factory?.title || c.threads[0]?.title || c.key
@@ -1428,6 +1442,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 	const activeReviews = reviewQueue.filter((r) => !r.skipped && !r.snooze)
 	const directReviews = activeReviews.filter((r) => r.origin === 'direct').length
+	const runningDirectReviews = activeReviews.filter((r) => r.origin === 'direct' && r.factoryReviewState === 'running').length
 	const ownTeamReviews = activeReviews.filter((r) => r.origin === 'own-team').length
 	const crossTeamReviews = activeReviews.filter((r) => r.origin === 'cross-team').length
 	const untaggedReviews = activeReviews.filter((r) => r.origin === 'untagged').length
@@ -1440,8 +1455,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		cold: input.cold,
 		refreshing: input.refreshing,
 		counts: {
-			react: buckets.react.length + directReviews,
-			motion: buckets.motion.length,
+			react: buckets.react.length + directReviews - runningDirectReviews,
+			motion: buckets.motion.length + runningDirectReviews,
 			waiting: buckets.waiting.length,
 			pickup: buckets.pickup.length,
 			wrapup: buckets.wrapup.length,
