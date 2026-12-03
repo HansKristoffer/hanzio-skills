@@ -1,7 +1,6 @@
 // Reads T3 Code environments, projects, and threads through t3events.ts's shared single-token MCP session.
+import { isActiveStatus } from './t3.ts'
 import type { T3McpCallResult } from './t3events.ts'
-
-const ENDED = new Set(['completed', 'interrupted', 'failed', 'error', 'stopped'])
 
 export type T3LinkedEnv = {
 	environmentId: string
@@ -311,7 +310,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 					title: String(t.title ?? '').trim() || 'Untitled thread',
 					link,
 					status,
-					running: !ENDED.has(status),
+					running: isActiveStatus(status),
 					settled: t.settled === true,
 					snoozed: t.snoozed === true,
 					pinned: t.pinned === true,

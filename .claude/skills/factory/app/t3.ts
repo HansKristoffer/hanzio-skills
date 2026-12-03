@@ -5,13 +5,17 @@
 // `running` while a turn works and `completed` or `interrupted` once it ended, and
 // `thread.pendingRequestCount` counts questions waiting for a person. 0.1.10-nightly adds
 // `pendingBackgroundTasks` (a list), `blockedOnThreadWait` and `snoozed`, and each message is
-// { role, runId, text }.
+// { role, runId, text }. Later builds add `idle` (never ran), `cancelled` (stopped by hand) and
+// `rolled_back`, so an unknown status counts as ended: a stopped thread must not read as working.
 import { Database } from 'bun:sqlite'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const ENDED = new Set(['completed', 'interrupted', 'failed', 'error', 'stopped'])
+/** Statuses of a turn still in progress. `waiting` is a turn held open by its background tasks. */
+const ACTIVE = new Set(['preparing', 'queued', 'starting', 'running', 'waiting'])
+
+export const isActiveStatus = (status: string) => ACTIVE.has(status)
 
 const t3Home = () => process.env.T3CODE_HOME || join(homedir(), '.t3')
 
@@ -94,7 +98,7 @@ export async function threadShow(threadId: string, messages = 0): Promise<Thread
 	}
 }
 
-export const isWorking = (state: ThreadState) => !ENDED.has(state.status)
+export const isWorking = (state: ThreadState) => isActiveStatus(state.status)
 
 /** The turn ended, but the thread still waits on something that will wake it: a nudge would only interrupt. */
 export const isWaiting = (state: ThreadState) =>
