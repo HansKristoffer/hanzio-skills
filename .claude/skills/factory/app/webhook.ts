@@ -4,8 +4,9 @@
 import type { Database } from 'bun:sqlite'
 import { createHmac, randomBytes } from 'node:crypto'
 
-/** What the webhook can be told. `decision` and `stuck` are the ones a person has to act on. */
-export const WEBHOOK_EVENTS = ['decision', 'question', 'stuck', 'started', 'pr', 'closed', 'test'] as const
+/** What the webhook can be told. `decision` and `stuck` are the ones a person has to act on. `follow` is news on a
+ * thread he takes part in but does not own (a Cockpit follow), and has no issue. */
+export const WEBHOOK_EVENTS = ['decision', 'question', 'stuck', 'started', 'pr', 'closed', 'follow', 'test'] as const
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
 export const DEFAULT_EVENTS: WebhookEvent[] = ['decision', 'stuck']
 

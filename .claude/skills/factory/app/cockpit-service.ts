@@ -10,6 +10,9 @@ import {
 	fetchLinearCockpitSnapshot,
 	linkLinearIssueToPrs,
 	markLinearNotificationRead,
+	parseFollowLink,
+	readFollowLink,
+	readLinearFollowedIssues,
 	searchGitHubItems,
 	searchLinearIssues,
 	startLinearCockpitPrefetch,
@@ -18,7 +21,11 @@ import {
 	type CockpitLinearIssue,
 	type CockpitLinearSearchHit,
 	type CockpitLinearTeam,
+	type CockpitFollowedThread,
 	type CockpitPr,
+	type FollowCandidate,
+	type FollowRef,
+	type FollowVia,
 	type GitHubCockpitSnapshot,
 	type LinearCockpitPrefetch,
 	type LinearCockpitSnapshot,
@@ -32,6 +39,7 @@ import {
 	evaluateSnoozeWakes,
 	joinWorkItems,
 	NOTE_MAX,
+	planFollowPushes,
 	prAliasOf,
 	prUrlKey,
 	resolveSnoozePreset,
@@ -39,10 +47,12 @@ import {
 	type AgentgateHealth,
 	type CockpitFactoryIssue,
 	type CockpitResponse,
+	type FollowNotice,
 	type SnoozePreset,
 	type SnoozeState,
 	type SourceStatus,
 	type StandupResponse,
+	type StoredFollowRecord,
 	type StoredNoteRecord,
 	type StoredSnoozeRecord,
 	type WakeSnapshot,
@@ -65,6 +75,17 @@ export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 export const COCKPIT_POLL_MS = 2 * 60_000
 
 export const COCKPIT_SOURCES: readonly CockpitSourceName[] = ['github', 'linear', 't3', 'agentgate']
+
+const DAY_MS = 24 * 60 * 60 * 1000
+/** A merged or closed thread ends this long after it was seen in that state. */
+const FOLLOW_CLOSED_KEEP_MS = 7 * DAY_MS
+/** An open thread nobody touched for this long ends; a tombstone (an unfollow or an ended follow) this old that no
+ * sync finds any more is deleted. */
+const FOLLOW_QUIET_MS = 45 * DAY_MS
+/** At most this many follows that are not muted; past it the quietest end first. */
+const FOLLOW_MAX = 60
+/** `settings` scope that records when each source's first sync of the Following ran. */
+const FOLLOWING_SETTINGS_SCOPE = 'cockpit:following'
 
 const LINEAR_ID_RE = /^[A-Z][A-Z0-9_]*-\d+$/
 const SHA40_RE = /^[0-9a-f]{40}$/i
@@ -95,6 +116,11 @@ export type CockpitServiceDeps = {
 		branch?: string
 	}) => Promise<{ thread: string; threadLink?: string | null }>
 	callT3Tool: T3ToolCaller
+	/** Posts news on a followed thread to the updates webhook (event `follow`). Absent: nothing is posted, but the marks
+	 * still move, so wiring it later posts only what comes after. */
+	notifyFollow?: (notice: FollowNotice) => void
+	/** The Cockpit's Following lens, for the post's `cockpit` link. */
+	cockpitUrl?: () => string
 	options: {
 		autoCooldownMs?: number
 		manualCooldownMs?: number
@@ -380,6 +406,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (!Array.isArray(b.ids) || b.ids.length === 0) fail(400, 'ids must be a non-empty array of visible item ids')
 		const ids = [...new Set(b.ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()))]
 		if (!ids.length) fail(400, 'ids must contain non-empty strings')
+		// A followed thread's item goes away when the thread is marked seen; acking it here would hide it only half.
+		const followIds = ids.filter((id) => id.startsWith('follow:'))
+		if (followIds.length) fail(400, `${followIds[0]} is a followed thread's item: mark the thread seen with POST /api/cockpit/follow/seen and its prAlias`)
 		const kind = b.kind === 'wrapup' ? 'wrapup' : 'inbox'
 		const explicitPrAlias = typeof b.prAlias === 'string' && b.prAlias.trim() ? b.prAlias.trim() : null
 		const prAliasesMap =
@@ -620,6 +649,310 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		})()
 		emitCockpit()
 		return { ok: true }
+	}
+
+	type FollowRow = {
+		alias_key: string
+		source: 'github' | 'linear'
+		node_id: string | null
+		url: string
+		via: FollowVia
+		followed_at: number
+		seen_at: number
+		seen_head_oid: string | null
+		pushed_event_at: number
+		muted_at: number | null
+		closed_seen_at: number | null
+	}
+
+	function followRows(): FollowRow[] {
+		return db.query('select * from cockpit_follows').all() as FollowRow[]
+	}
+
+	/** The followed threads the last GitHub and Linear reads returned. */
+	function cachedFollowed(): CockpitFollowedThread[] {
+		return [...(cache.github?.followed ?? []), ...(cache.linear?.followed ?? [])]
+	}
+
+	function loadFollows(): StoredFollowRecord[] {
+		return followRows().map((r) => ({
+			alias: r.alias_key,
+			via: r.via,
+			followedAt: r.followed_at,
+			seenAt: r.seen_at,
+			seenHeadOid: r.seen_head_oid,
+			pushedEventAt: r.pushed_event_at,
+			mutedAt: r.muted_at
+		}))
+	}
+
+	/** The follows of one source a sync reads: every one that is not muted. */
+	function followRefs(source: 'github' | 'linear'): FollowRef[] {
+		return followRows()
+			.filter((r) => r.source === source && r.muted_at === null)
+			.map((r) => ({ alias: r.alias_key, nodeId: r.node_id, url: r.url }))
+	}
+
+	/** `seeded`: when each source's first sync ran (its finds start seen). `pushSeededAt`: when the first push pass
+	 * ran, which only marks what is there as pushed. */
+	type FollowingSettings = { seeded: { github?: number; linear?: number }; pushSeededAt?: number }
+
+	function followingSettings(): FollowingSettings {
+		const row = db.query('select value from settings where scope = $scope').get({ scope: FOLLOWING_SETTINGS_SCOPE }) as { value: string } | null
+		try {
+			const parsed = row ? JSON.parse(row.value) : null
+			return {
+				seeded: parsed?.seeded && typeof parsed.seeded === 'object' ? parsed.seeded : {},
+				...(typeof parsed?.pushSeededAt === 'number' && { pushSeededAt: parsed.pushSeededAt })
+			}
+		} catch {
+			return { seeded: {} }
+		}
+	}
+
+	function saveFollowingSettings(value: FollowingSettings) {
+		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
+			scope: FOLLOWING_SETTINGS_SCOPE,
+			value: JSON.stringify(value)
+		})
+	}
+
+	const insertFollowStmt = db.query(
+		`insert or ignore into cockpit_follows (alias_key, source, node_id, url, via, followed_at, seen_at, seen_head_oid, closed_seen_at, muted_at)
+		 values ($alias, $source, $nodeId, $url, $via, $now, $seenAt, $seenHeadOid, $closedSeenAt, $mutedAt)`
+	)
+	const isClosed = (t: CockpitFollowedThread | null | undefined) => t?.state === 'merged' || t?.state === 'closed'
+	/** Ends a follow: it becomes a tombstone like an unfollow, so finding the thread again does not bring it back as
+	 * news. A tag later than the end still clears it. */
+	const endFollowStmt = db.query('update cockpit_follows set muted_at = $now where alias_key = $alias and muted_at is null')
+
+	/**
+	 * Writes what one sync found into `cockpit_follows`: new candidates become follows (seen at once on a source's
+	 * first sync, else from zero so a tag on a thread he never spoke on shows), a tag later than an unfollow undoes
+	 * it, unsubscribing on GitHub unfollows, and follows end by themselves (decision 11 of the plan). A follow that
+	 * ends is kept as a tombstone, never deleted while a sync can still find it, so it does not come back as news.
+	 */
+	function applyFollows(source: 'github' | 'linear', threads: CockpitFollowedThread[], candidates: FollowCandidate[], now = Date.now()) {
+		if (stopped) return
+		const threadByAlias = new Map(threads.map((t) => [t.alias, t]))
+		const settings = followingSettings()
+		const seeded = !!settings.seeded[source]
+		const rows = new Map(followRows().filter((r) => r.source === source).map((r) => [r.alias_key, r]))
+		const candidateAliases = new Set(candidates.map((c) => c.alias))
+		db.transaction(() => {
+			for (const c of candidates) {
+				const thread = threadByAlias.get(c.alias)
+				const row = rows.get(c.alias)
+				if (!row) {
+					// Only a thread the read could resolve becomes a follow.
+					if (!thread) continue
+					// Seen at once on a source's first sync, or when the read that found it was the first of its kind.
+					const seenAt = seeded && !c.startSeen ? 0 : now
+					// A thread that is over and has nothing new for him is not worth following: it goes in already ended
+					// (a tombstone), so the next sync, which finds it again, does not add it as news.
+					const over = !!seenAt && isClosed(thread)
+					insertFollowStmt.run({
+						alias: c.alias,
+						source,
+						nodeId: thread.nodeId ?? c.nodeId,
+						url: thread.url || c.url,
+						via: c.via,
+						now,
+						seenAt,
+						seenHeadOid: thread.head?.oid ?? null,
+						closedSeenAt: over ? now : null,
+						mutedAt: over ? now : null
+					})
+					continue
+				}
+				if (row.muted_at !== null && thread?.events.some((e) => e.kind === 'mention' && e.at > row.muted_at!)) {
+					// What came before he unfollowed (or it ended) is not news: only what came after it.
+					db.query('update cockpit_follows set muted_at = null, seen_at = max(seen_at, muted_at) where alias_key = $alias').run({ alias: c.alias })
+				}
+			}
+			for (const row of rows.values()) {
+				const thread = threadByAlias.get(row.alias_key)
+				if (row.muted_at !== null) {
+					// An unfollow is kept while something could find the thread again; an old one nothing finds goes.
+					if (!candidateAliases.has(row.alias_key) && now - row.muted_at > FOLLOW_QUIET_MS) {
+						db.query('delete from cockpit_follows where alias_key = $alias').run({ alias: row.alias_key })
+					}
+					continue
+				}
+				if (!thread) continue
+				if (thread.nodeId && thread.nodeId !== row.node_id) {
+					db.query('update cockpit_follows set node_id = $nodeId where alias_key = $alias').run({ alias: row.alias_key, nodeId: thread.nodeId })
+				}
+				// Unsubscribing on GitHub is an unfollow. A thread followed by link may never have been subscribed to.
+				if (row.via !== 'manual' && (thread.viewerSubscription === 'UNSUBSCRIBED' || thread.viewerSubscription === 'IGNORED')) {
+					db.query('update cockpit_follows set muted_at = $now where alias_key = $alias').run({ alias: row.alias_key, now })
+					continue
+				}
+				const closed = isClosed(thread)
+				if (!closed && row.closed_seen_at !== null) {
+					db.query('update cockpit_follows set closed_seen_at = null where alias_key = $alias').run({ alias: row.alias_key })
+				} else if (closed && row.closed_seen_at === null) {
+					// Over, with nothing new for him (found as seen, or he merged it himself): it counts as seen closed now.
+					const baseline = Math.max(thread.myLastActivityAt ?? 0, row.seen_at)
+					if (!thread.events.some((e) => e.at > baseline)) {
+						db.query('update cockpit_follows set closed_seen_at = $now where alias_key = $alias').run({ alias: row.alias_key, now })
+					}
+				} else if (closed && row.closed_seen_at !== null && now - row.closed_seen_at > FOLLOW_CLOSED_KEEP_MS) {
+					endFollowStmt.run({ alias: row.alias_key, now })
+				} else if (!closed && now - thread.updatedAt > FOLLOW_QUIET_MS && now - row.followed_at > FOLLOW_QUIET_MS) {
+					endFollowStmt.run({ alias: row.alias_key, now })
+				}
+			}
+			// Past the cap, the quietest end first, across sources.
+			const active = followRows().filter((r) => r.muted_at === null)
+			if (active.length > FOLLOW_MAX) {
+				const known = new Map([...cachedFollowed(), ...threads].map((t) => [t.alias, t]))
+				const lastMoved = (r: FollowRow) => known.get(r.alias_key)?.updatedAt ?? r.followed_at
+				active.sort((a, b) => lastMoved(a) - lastMoved(b))
+				for (const r of active.slice(0, active.length - FOLLOW_MAX)) endFollowStmt.run({ alias: r.alias_key, now })
+			}
+			if (!seeded) saveFollowingSettings({ ...settings, seeded: { ...settings.seeded, [source]: now } })
+		})()
+	}
+
+	/**
+	 * Posts the news on followed threads that the `following.push` setting takes, one post per thread at most, after a
+	 * sync of GitHub or Linear. Reads the threads as the page shows them in the all-repos scope, so a thread a row owns,
+	 * or one he unfollowed, posts nothing. The first pass ever only marks what is there. Never fails the sync.
+	 */
+	function pushFollows() {
+		try {
+			const settings = followingSettings()
+			const rows = followRows()
+			if (!rows.length && settings.pushSeededAt !== undefined) return
+			const seeding = settings.pushSeededAt === undefined
+			const { notices, marks } = planFollowPushes({
+				following: view(null).following,
+				threads: cachedFollowed(),
+				pushed: new Map(rows.map((r) => [r.alias_key, r.pushed_event_at])),
+				mode: loadCockpitConfig().following.push,
+				seeding,
+				cockpitUrl: deps.cockpitUrl?.() ?? '#/following'
+			})
+			db.transaction(() => {
+				for (const [alias, at] of marks) {
+					db.query('update cockpit_follows set pushed_event_at = $at where alias_key = $alias and pushed_event_at < $at').run({ alias, at })
+				}
+				if (seeding) saveFollowingSettings({ ...followingSettings(), pushSeededAt: Date.now() })
+			})()
+			for (const notice of notices) deps.notifyFollow?.(notice)
+		} catch (error) {
+			console.error(`factory: cockpit: follow push: ${(error as Error).message}`)
+		}
+	}
+
+	/** Marks followed threads seen: what is new on them now is not new any more. */
+	function followSeen(b: Record<string, unknown>) {
+		const aliases = Array.isArray(b.aliases) ? [...new Set(b.aliases.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim()))] : []
+		if (!aliases.length) fail(400, 'aliases must be a non-empty array of followed thread aliases')
+		const now = Date.now()
+		const threads = new Map(cachedFollowed().map((t) => [t.alias, t]))
+		db.transaction(() => {
+			for (const alias of aliases) {
+				const thread = threads.get(alias)
+				const closed = thread?.state === 'merged' || thread?.state === 'closed'
+				db.query(
+					`update cockpit_follows set seen_at = $now, seen_head_oid = coalesce($head, seen_head_oid),
+					 closed_seen_at = case when $closed then coalesce(closed_seen_at, $now) else null end
+					 where alias_key = $alias`
+				).run({ alias, now, head: thread?.head?.oid ?? null, closed: closed ? 1 : 0 })
+			}
+		})()
+		emitCockpit()
+		return { ok: true }
+	}
+
+	/**
+	 * Follows a thread by its link. Reads it before answering, so the row has its title and state at once, and marks
+	 * it seen: what happened before he followed it is not news. Following a thread he unfollowed undoes the unfollow.
+	 */
+	async function followLink(b: Record<string, unknown>) {
+		const raw = text(b.url, 'url', { required: true, max: 500 })!
+		const link = parseFollowLink(raw)
+		if ('error' in link) return { ok: false, error: link.error }
+		const source: 'github' | 'linear' = link.alias.startsWith('linear:') ? 'linear' : 'github'
+		let thread: CockpitFollowedThread | null
+		if (source === 'linear') {
+			const apiKey = linearKey()
+			if (!apiKey) return { ok: false, error: 'Connect Linear on the Intake page to follow a Linear issue' }
+			try {
+				const read = await readLinearFollowedIssues(apiKey, [link.alias.slice('linear:'.length)], cache.linear?.viewerId ?? null, Date.now())
+				if (read.assignedToMe.has(link.alias)) return { ok: false, error: 'This Linear issue is assigned to you, so it is one of your rows already' }
+				thread = read.threads[0] ?? null
+			} catch (error) {
+				return { ok: false, error: `Linear could not be read: ${(error as Error).message}`.slice(0, 300) }
+			}
+			if (!thread) return { ok: false, error: 'Linear has no such issue, or this key cannot see it' }
+		} else {
+			try {
+				thread = (await readFollowLink({ alias: link.alias, url: link.url, viewerLogin: cache.github?.login ?? null })).thread
+			} catch (error) {
+				return { ok: false, error: `GitHub could not be read: ${(error as Error).message}`.slice(0, 300) }
+			}
+			if (!thread) return { ok: false, error: 'GitHub has no such pull request or issue, or this login cannot see it' }
+		}
+		if (stopped) return { ok: false, error: 'the service is stopping' }
+		const now = Date.now()
+		const closedSeenAt = isClosed(thread) ? now : null
+		const row = db.query('select muted_at from cockpit_follows where alias_key = $alias').get({ alias: thread.alias }) as { muted_at: number | null } | null
+		if (!row) {
+			insertFollowStmt.run({
+				alias: thread.alias,
+				source,
+				nodeId: thread.nodeId,
+				url: thread.url || link.url,
+				via: 'manual',
+				now,
+				seenAt: now,
+				seenHeadOid: thread.head?.oid ?? null,
+				closedSeenAt,
+				mutedAt: null
+			})
+		} else if (row.muted_at !== null) {
+			// A follow by link is his own choice: `manual`, so unsubscribing on GitHub does not end it again.
+			db.query(
+				"update cockpit_follows set muted_at = null, via = 'manual', seen_at = $now, seen_head_oid = $head, closed_seen_at = $closedSeenAt where alias_key = $alias"
+			).run({ alias: thread.alias, now, head: thread.head?.oid ?? null, closedSeenAt })
+		} else {
+			db.query("update cockpit_follows set via = 'manual' where alias_key = $alias").run({ alias: thread.alias })
+		}
+		// The next sync reads it with the rest; until then the page shows what was just read.
+		const read = thread
+		if (source === 'github' && cache.github) {
+			cache.github = { ...cache.github, followed: [...(cache.github.followed ?? []).filter((t) => t.alias !== read.alias), read] }
+			saveCache('github', cache.github.fetchedAt, cache.github)
+		} else if (source === 'linear' && cache.linear) {
+			cache.linear = { ...cache.linear, followed: [...(cache.linear.followed ?? []).filter((t) => t.alias !== read.alias), read] }
+			saveCache('linear', cache.linear.fetchedAt, cache.linear)
+		}
+		emitCockpit()
+		return { ok: true, alias: thread.alias }
+	}
+
+	/** Unfollows a thread by its alias or link. The row stays as a tombstone, so finding the thread again does not bring it back. */
+	function unfollow(b: Record<string, unknown>) {
+		let alias = typeof b.alias === 'string' ? b.alias.trim() : ''
+		if (!alias && typeof b.url === 'string' && b.url.trim()) {
+			const link = parseFollowLink(b.url)
+			if ('error' in link) fail(400, link.error)
+			alias = link.alias
+		}
+		if (!alias) fail(400, 'give the alias or the url of a followed thread')
+		// GitHub answers /issues/<n> for a pull request too, so a link may name the other kind.
+		const other = alias.startsWith('pr:') ? `issue:${alias.slice(3)}` : alias.startsWith('issue:') ? `pr:${alias.slice(6)}` : null
+		const found = [alias, other]
+			.filter((a): a is string => !!a)
+			.map((a) => db.query('select alias_key from cockpit_follows where alias_key = $alias').get({ alias: a }) as { alias_key: string } | null)
+			.find(Boolean)
+		if (!found) fail(404, `not following ${alias}`)
+		db.query('update cockpit_follows set muted_at = coalesce(muted_at, $now) where alias_key = $alias').run({ alias: found.alias_key, now: Date.now() })
+		emitCockpit()
+		return { ok: true, alias: found.alias_key }
 	}
 
 	function loadNotes(): StoredNoteRecord[] {
@@ -1502,6 +1835,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			previousPrs,
 			digests: loadDigests(),
 			notes: loadNotes(),
+			follows: loadFollows(),
 			agentgate: cache.agentgate,
 			digestEnabled: config.digest.enabled,
 			cold: isCold(),
@@ -1598,6 +1932,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		const jobs: Promise<void>[] = []
+		/** Set when GitHub or Linear wrote follows from a Following read that worked, in this refresh. */
+		let followsSynced = false
 
 		if (want.has('agentgate')) {
 			const agFresh = !force && cache.agentgate && Date.now() - cache.agentgate.checkedAt < 60_000
@@ -1624,12 +1960,18 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						reviewTeamConfigs: reviewTeamConfigs(),
 						knownTeamKeys,
 						viewerLogin: cache.github?.login ?? null,
-						previous: cache.github
+						previous: cache.github,
+						follows: followRefs('github')
 					})
 					if (stopped) return
 					if (snap.ok) {
 						cache.github = snap
 						saveCache('github', snap.fetchedAt, snap)
+						// Only a Following read that worked is written (a failed one carries no candidates).
+						if (snap.followCandidates) {
+							applyFollows('github', snap.followed ?? [], snap.followCandidates, snap.fetchedAt)
+							followsSynced = true
+						}
 						const activePrAliases = new Set<string>([
 							...snap.openPrs.map((p) => prAliasOf(p.repo, p.number)),
 							...snap.mergedPrs.map((p) => prAliasOf(p.repo, p.number))
@@ -1691,12 +2033,18 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				prUrls,
 				prAndThreadTexts: texts,
 				previous: cache.linear,
-				prefetch: linearPrefetch
+				prefetch: linearPrefetch,
+				follows: followRefs('linear')
 			})
 			if (stopped) return
 			if (snap.ok) {
 				cache.linear = snap
 				saveCache('linear', snap.fetchedAt, snap)
+				// Only a read that happened is written: not with Linear unconnected, and not when the Following read failed.
+				if (snap.connected && snap.followCandidates) {
+					applyFollows('linear', snap.followed ?? [], snap.followCandidates, snap.fetchedAt)
+					followsSynced = true
+				}
 			} else {
 				// The issues and teams of the last sync stay, so rows keep their tickets while Linear fails.
 				cache.linear = cache.linear ? { ...cache.linear, ok: false, connected: true, error: snap.error } : snap
@@ -1709,6 +2057,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		latchSnoozeWakes(finishedAt, false)
 		extendNoteAliases()
 		bumpVersion()
+		// Only after a Following read that worked: a pass on a failed or cold sync would mark nothing and still count
+		// the first pass as done, so the next one would post old news.
+		if (followsSynced) pushFollows()
 	}
 
 	async function refresh(opts: { sources?: CockpitSourceName[]; async?: boolean; auto?: boolean; force?: boolean; localOnly?: boolean } = {}) {
@@ -1810,6 +2161,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		linearLink,
 		linearWrapup,
 		inboxAck,
+		followSeen,
+		followLink,
+		unfollow,
 		snooze,
 		unsnooze,
 		setNote,

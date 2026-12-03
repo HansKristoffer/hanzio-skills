@@ -1368,7 +1368,14 @@
 	.ws-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg); cursor: pointer; }
 
 	/* Cockpit UI */
-	.ck-head-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.ck-head-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
+	/* Five lenses do not fit a phone: the switcher takes a line of its own, with tighter buttons, and scrolls sideways
+	   itself rather than the page if a count still pushes it past the edge. */
+	@media (max-width: 600px) {
+		.ck-head-r .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 0; }
+		.ck-head-r .seg::-webkit-scrollbar { display: none; }
+		.ck-head-r .seg button { flex: none; padding: 0 5px; gap: 3px; }
+	}
 	.ck-inbox-wrap { position: relative; }
 	.ck-inbox-cnt {
 		display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 5px;
@@ -2242,6 +2249,7 @@ function cockpitRoute(rawHash) {
 	if (!head || head === 'cockpit') return { page: 'cockpit', id: null, tab: 'overview', lens: 'now' }
 	if (head === 'reviews') return { page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' }
 	if (head === 'standup') return { page: 'cockpit', id: null, tab: 'overview', lens: 'standup' }
+	if (head === 'following') return { page: 'cockpit', id: null, tab: 'overview', lens: 'following' }
 	if (head === 'board') return { page: 'board', id: null, tab: 'overview', lens: 'factory' }
 	const id = parts[1] ? decodeURIComponent(parts[1]) : null
 	const tab = parts[2] ? decodeURIComponent(parts[2]) : 'overview'
@@ -2427,7 +2435,34 @@ function cockpitContentSignature(data) {
 		parts.push((list || []).map(cockpitItemSig).join(';'))
 	}
 	parts.push((data.reviewQueue || []).map(cockpitReviewSig).join(';'))
+	parts.push((data.following || []).map(followingSig).join(';'))
 	return parts.join('\n')
+}
+
+/** What a Following row shows. Titles and excerpts were written by other people: rendered as text, never markup. */
+/** Whether a followed thread matches the Now filter: title, repository and number, alias (a Linear identifier), author. */
+function followingMatchesFilter(f, q) {
+	return !q || `${f.title} ${f.repo || ''} #${f.number || ''} ${f.alias || ''} ${f.author}`.toLowerCase().includes(q)
+}
+
+function followingRowModel(f) {
+	const ref = f.repo && f.number ? `${f.repo}#${f.number}` : String(f.alias || '').replace(/^linear:/, '')
+	const stateLabel = f.state === 'merged' ? 'Merged' : f.state === 'closed' ? 'Closed' : f.state === 'draft' ? 'Draft' : ''
+	const lead = (f.unseen || []).find((e) => e.excerpt) || null
+	return {
+		title: f.title || ref,
+		ref,
+		stateLabel,
+		headline: f.headline,
+		excerpt: lead ? lead.excerpt : '',
+		openUrl: f.unseen?.[0]?.url || f.url,
+		direct: !!f.direct,
+		count: f.unseenCount || 0
+	}
+}
+
+function followingSig(f) {
+	return `${f.alias}|${f.state}|${f.unseenCount}|${f.direct ? 1 : 0}|${f.headline}|${f.lastActivityAt}|${f.title}`
 }
 
 function isGithubExternalUrl(url) {
@@ -2723,7 +2758,7 @@ function drawSidebar() {
 	const n = cockpitState.data ? cockpitState.data.counts.react : board.issues.filter((i) => inScope(i)).filter((i) => i.needsYou).length
 	const r = route()
 	const { page } = r
-	const label = page === 'cockpit' ? (r.lens === 'reviews' ? 'Reviews' : r.lens === 'standup' ? 'Standup' : 'Cockpit') : page === 'dashboard' ? 'Dashboard' : page === 'intake' ? 'Intake' : page === 'done' ? 'Done' : page === 'settings' ? 'Settings' : page === 'new' ? 'New issue' : page === 'issue' ? (currentIssueData?.issue?.title || 'Issue') : 'Board'
+	const label = page === 'cockpit' ? (r.lens === 'reviews' ? 'Reviews' : r.lens === 'standup' ? 'Standup' : r.lens === 'following' ? 'Following' : 'Cockpit') : page === 'dashboard' ? 'Dashboard' : page === 'intake' ? 'Intake' : page === 'done' ? 'Done' : page === 'settings' ? 'Settings' : page === 'new' ? 'New issue' : page === 'issue' ? (currentIssueData?.issue?.title || 'Issue') : 'Board'
 	document.title = `${n ? `(${n}) ` : ''}${label} · Factory`
 	drawEmbedWorkspaceBar()
 	if (EMBED) return
@@ -3096,6 +3131,7 @@ function cockpitLensSwitcher(active) {
 	return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Cockpit lenses' },
 		btn('now', 'Now', '#/', ck ? ck.counts.react : null),
 		btn('reviews', 'Reviews', '#/reviews', ck ? ck.counts.teamReviews : null),
+		btn('following', 'Following', '#/following', ck ? (ck.counts.following ?? 0) : null),
 		btn('standup', 'Standup', '#/standup', null),
 		btn('factory', 'Factory', '#/board', factoryCount)
 	)
@@ -3110,6 +3146,8 @@ function syncCockpitLensCounts() {
 		if (nowEl && ck) nowEl.textContent = String(ck.counts.react)
 		const revEl = root.querySelector('[data-ck-lens-cnt="reviews"]')
 		if (revEl && ck) revEl.textContent = String(ck.counts.teamReviews)
+		const folEl = root.querySelector('[data-ck-lens-cnt="following"]')
+		if (folEl && ck) folEl.textContent = String(ck.counts.following ?? 0)
 		const facEl = root.querySelector('[data-ck-lens-cnt="factory"]')
 		if (facEl) facEl.textContent = String(factoryCount)
 	}
@@ -3429,8 +3467,14 @@ function applyOptimisticCockpit(mutator) {
 	}
 }
 
+const isFollowInboxItem = (it) => String(it?.id || '').startsWith('follow:')
+
 async function ackCockpitInbox(items) {
-	const list = (items || []).filter(Boolean)
+	const all = (items || []).filter(Boolean)
+	// A followed thread's item is read by marking the thread seen, which takes all of its items with it.
+	const followAliases = [...new Set(all.filter(isFollowInboxItem).map((it) => it.prAlias).filter(Boolean))]
+	if (followAliases.length) await markFollowingSeen(followAliases)
+	const list = all.filter((it) => !isFollowInboxItem(it))
 	if (!list.length) return
 	const ids = list.map((it) => it.id)
 	const idSet = new Set(ids)
@@ -5132,7 +5176,7 @@ function buildCockpitInboxPop(data) {
 		),
 		h('div', { class: 'ck-ip-list' },
 			!items.length
-				? h('p', { class: 'muted', style: 'padding:14px 10px;font-size:12.5px' }, 'All caught up. Personal PR review comments and Linear mentions appear here.')
+				? h('p', { class: 'muted', style: 'padding:14px 10px;font-size:12.5px' }, 'All caught up. Review comments on your PRs, tags and replies to you, and Linear mentions appear here.')
 				: items.map((item) => h('div', { class: `ck-ip-item${item.kind === 'approved-with-comment' ? ' ok' : ''}` },
 					h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:600' },
 						h('span', {}, item.title),
@@ -5140,9 +5184,10 @@ function buildCockpitInboxPop(data) {
 					),
 					h('div', { class: 'ck-ip-quote' }, item.excerpt),
 					h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px' },
-						chip(item.source === 'github' ? 'GitHub' : 'Linear', item.kind === 'approved-with-comment' ? 'ok' : 'accent'),
+						chip(isFollowInboxItem(item) ? 'Following' : item.source === 'github' ? 'GitHub' : 'Linear', item.kind === 'approved-with-comment' ? 'ok' : 'accent'),
 						h('div', { style: 'display:flex;gap:5px' },
-							item.url ? h('a', { class: 'btn sm', href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open') : null,
+							// Opening a followed thread's item is reading it, as Open on its Following row is.
+							item.url ? h('a', { class: 'btn sm', href: item.url, target: '_blank', rel: 'noopener noreferrer', onclick: isFollowInboxItem(item) ? () => { void markFollowingSeen([item.prAlias]) } : undefined }, 'Open') : null,
 							h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([item]) }, 'Mark read')
 						)
 					)
@@ -5290,7 +5335,8 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 	const links = cockpitRowLinks(item)
 	const toneCls = item.tone === 'ok' ? 't-ok' : item.tone === 'bad' ? 't-bad' : item.tone === 'warn' ? 't-warn' : item.tone === 'live' ? 't-live' : ''
 	const menuOpen = cockpitState.openMenuKey === `work:${item.key}`
-	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment')
+	// An approval with a comment, else a tag in a conversation comment on this PR: the words someone left for him.
+	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
 			? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
@@ -5421,6 +5467,184 @@ function renderCompactWorkItemRow(item) {
 	)
 	row._ckItem = item
 	return row
+}
+
+/** Marks followed threads seen. The row leaves the Now lens at once and comes back if the server says no. */
+async function markFollowingSeen(aliases) {
+	const set = new Set((aliases || []).filter(Boolean))
+	if (!set.size) return
+	await withCockpitBusy(`follow-seen:${[...set][0]}`, async () => {
+		const rollback = applyOptimisticCockpit((d) => {
+			d.inbox = (d.inbox || []).filter((it) => !(isFollowInboxItem(it) && set.has(it.prAlias)))
+			d.following = (d.following || []).map((f) => set.has(f.alias) ? { ...f, unseen: [], unseenCount: 0, direct: false } : f)
+			d.counts.following = (d.following || []).filter((f) => f.unseenCount > 0).length
+			d.counts.followingDirect = (d.following || []).filter((f) => f.direct).length
+		})
+		try {
+			await api('POST', '/api/cockpit/follow/seen', { aliases: [...set] })
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			rollback()
+			toast(e.message)
+		}
+	})
+}
+
+/** A followed thread with something new: one fact, the newest words, Open (which marks it seen) and Mark seen. */
+function renderFollowingRow(f) {
+	const m = followingRowModel(f)
+	const busy = cockpitBusyKeys.has(`follow-seen:${f.alias}`)
+	const open = h('a', {
+		class: 'btn sm',
+		'data-primary-act': '1',
+		href: m.openUrl,
+		target: '_blank',
+		rel: 'noopener noreferrer',
+		onclick: () => { void markFollowingSeen([f.alias]) }
+	}, 'Open')
+	const seen = h('button', { type: 'button', class: 'btn quiet sm', disabled: busy, onclick: () => markFollowingSeen([f.alias]) }, 'Mark seen')
+	const row = h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-follow-alias': f.alias },
+		h('div', { style: 'min-width:0;flex:1' },
+			h('div', { class: 'ck-title', title: m.title }, m.title),
+			h('div', { class: 'ck-meta' },
+				h('a', { class: 'subtle', style: 'font-size:11.5px', href: f.url, target: '_blank', rel: 'noopener noreferrer' }, m.ref),
+				m.stateLabel ? chip(m.stateLabel) : null,
+				h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline),
+				h('span', { class: 'subtle', style: 'font-size:11.5px' }, when(f.lastActivityAt))
+			),
+			m.excerpt ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, m.excerpt) : null
+		),
+		h('div', { class: 'ck-act' }, open, seen)
+	)
+	row._ckFollow = f
+	return row
+}
+
+/** Follows a GitHub pull request or issue, or a Linear issue, by its link. The server reads it before it answers, so the row is whole. */
+async function followThreadLink(url, input) {
+	const link = String(url || '').trim()
+	if (!link) return
+	await withCockpitBusy('follow-link', async () => {
+		try {
+			const res = await api('POST', '/api/cockpit/follow', { url: link })
+			if (res && res.ok === false) return toast(res.error || 'Could not follow it')
+			if (input) input.value = ''
+			followingDraft = ''
+			toast(`Following ${res.alias}`)
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			toast(e.message)
+		}
+	})
+}
+
+/** Unfollows a thread. It leaves the list at once and comes back if the server says no. */
+async function unfollowThread(alias) {
+	await withCockpitBusy(`unfollow:${alias}`, async () => {
+		const rollback = applyOptimisticCockpit((d) => {
+			d.following = (d.following || []).filter((f) => f.alias !== alias)
+			d.counts.following = d.following.filter((f) => f.unseenCount > 0).length
+			d.counts.followingDirect = d.following.filter((f) => f.direct).length
+		})
+		try {
+			await api('POST', '/api/cockpit/unfollow', { alias })
+			toast('Unfollowed. Commenting on it again does not follow it again.')
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			rollback()
+			toast(e.message)
+		}
+	})
+}
+
+/** What the Following lens says about who acted last: "You · 2h ago", "ana · 3d ago". */
+function followingLastLine(f) {
+	const by = f.lastActivityBy
+	return h('span', { class: 'subtle', style: 'font-size:11.5px' }, by ? (by.byViewer ? 'You' : by.who) : 'Last activity', ' · ', when(f.lastActivityAt))
+}
+
+/** One row of the Following lens: state, the one fact, who acted last, and Open; quiet threads stay listed. */
+function renderFollowingLensRow(f) {
+	const m = followingRowModel(f)
+	const fresh = m.count > 0
+	const menuKey = `follow:${f.alias}`
+	const open = h('a', {
+		class: `btn sm${fresh ? '' : ' quiet'}`,
+		href: m.openUrl,
+		target: '_blank',
+		rel: 'noopener noreferrer',
+		onclick: () => { if (fresh) void markFollowingSeen([f.alias]) }
+	}, 'Open')
+	const more = renderRowOverflowMenu(menuKey, [
+		{ label: f.kind === 'linear-issue' ? 'Open in Linear' : 'Open on GitHub', href: f.url },
+		fresh ? { label: 'Mark seen', onclick: () => markFollowingSeen([f.alias]) } : null,
+		{ label: 'Unfollow', disabled: cockpitBusyKeys.has(`unfollow:${f.alias}`), onclick: () => unfollowThread(f.alias) }
+	])
+	const row = h('div', { class: `ck-compact${cockpitState.openMenuKey === menuKey ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-follow-alias': f.alias },
+		h('div', { style: 'min-width:0;flex:1' },
+			h('div', { class: 'ck-title', title: m.title, style: fresh ? '' : 'font-weight:500' }, m.title),
+			h('div', { class: 'ck-meta' },
+				h('a', { class: 'subtle', style: 'font-size:11.5px', href: f.url, target: '_blank', rel: 'noopener noreferrer' }, m.ref),
+				m.stateLabel ? chip(m.stateLabel) : null,
+				// A quiet thread's headline only says who spoke last, which the line beside it already says.
+				fresh ? h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline) : null,
+				followingLastLine(f)
+			),
+			fresh && m.excerpt ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, m.excerpt) : null
+		),
+		h('div', { class: 'ck-act' }, open, more)
+	)
+	row._ckFollow = f
+	return row
+}
+
+let followingDraft = ''
+
+/** The Following lens: every thread the Cockpit follows, those with news first, and a field to follow one by link. */
+function renderFollowingView() {
+	const ck = cockpitState.data
+	const list = ck?.following || []
+	const fresh = list.filter((f) => f.unseenCount > 0)
+	const sig = `${cockpitState.rev}|${repoScope}|${cockpitState.openMenuKey}`
+	const cachedView = getCachedView('cockpit-following', sig)
+	if (cachedView) {
+		if (main.firstElementChild !== cachedView) mountCockpitLens(cachedView)
+		return
+	}
+	const busy = cockpitBusyKeys.has('follow-link')
+	const input = h('input', {
+		type: 'url',
+		class: 'input',
+		placeholder: 'Paste a GitHub pull request or issue, or a Linear issue link to follow it',
+		'aria-label': 'Link to follow',
+		style: 'flex:1;min-width:0',
+		oninput: (e) => { followingDraft = e.target.value }
+	})
+	input.value = followingDraft
+	const form = h('form', {
+		style: 'display:flex;gap:8px;margin-top:16px',
+		onsubmit: (e) => { e.preventDefault(); void followThreadLink(input.value, input) }
+	}, input, h('button', { type: 'submit', class: 'btn sm', disabled: busy, 'data-busy-key': 'follow-link', 'data-busy-idle': 'Follow', 'data-busy-text': 'Following...' }, busy ? 'Following...' : 'Follow'))
+
+	const head = h('div', { class: 'page-head ck-page-head' },
+		h('div', {},
+			h('h1', {}, 'Following', repoScope ? h('span', { class: 'count-pill' }, scopeLabel(repoScope)) : null),
+			h('p', { class: 'sub' }, list.length ? `${list.length} thread${list.length === 1 ? '' : 's'} · ${fresh.length} with news` : 'Threads you take part in but do not own')
+		),
+		h('div', { class: 'ck-head-r' }, ck ? renderCockpitInboxControl(ck) : null, cockpitLensSwitcher('following'), renderCockpitRefreshBtn(ck))
+	)
+	const body = list.length
+		? h('section', { class: 'q-group', style: 'margin-top:16px' },
+			h('div', { class: 'card' }, ...list.map(renderFollowingLensRow)))
+		: h('section', { class: 'card', style: 'padding:24px;margin-top:16px;text-align:center' },
+			h('h3', {}, 'Following nothing yet'),
+			h('p', { class: 'muted', style: 'margin-top:6px' }, 'A pull request or issue you comment on, review with comments or get tagged on is followed by itself. Paste a link above to follow any other.'))
+	const node = h('div', { class: 'page-enter' }, head, form, body)
+	putCachedView('cockpit-following', sig, node)
+	mountCockpitLens(node)
 }
 
 /** The T3 thread button of a review row: opens the thread on a PR of the stack, or starts one on the PR branch. */
@@ -5883,6 +6107,13 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const reactSpecs = [...reactItems.map((it) => workSpec(it, false)), ...directReviewSpecs(false)]
 	const runningSpecs = [...motionItems.map((it) => workSpec(it, true)), ...directReviewSpecs(true)]
 	const waitingSpecs = waitingItems.map((it) => workSpec(it, true))
+	// Following is calm: only threads with something new, below Waiting, never in the React count or tone.
+	const followingSpecs = !cockpitFilter.bucket && !cockpitFilter.quick
+		? (data.following || [])
+			.filter((f) => f.unseenCount > 0)
+			.filter((f) => followingMatchesFilter(f, q))
+			.map((f) => ({ key: `follow:${f.alias}`, sig: `follow|${followingSig(f)}`, item: f, render: () => renderFollowingRow(f) }))
+		: []
 
 	// Show first 5 wrap-ups by default so Running & Waiting stay above the fold; auto-expand on filters or user click.
 	const limitWrapup = !hasActiveFilters && !cockpitState.wrapupExpanded && wrapupItems.length > WRAPUP_COLLAPSED_LIMIT
@@ -5905,6 +6136,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 			+ (showBucket('wrapup') ? wrapupItems.length : 0)
 			+ (showBucket('motion') ? runningSpecs.length : 0)
 			+ (showBucket('waiting') ? waitingSpecs.length : 0)
+			+ followingSpecs.length
 			+ (showBucket('pickup') ? pickupItems.length + topTeamPicks.length : 0)
 
 	const children = []
@@ -5960,6 +6192,14 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				hint: 'Waiting on required reviews or Linear blockers',
 				specs: waitingSpecs,
 				empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.',
+				hasActiveFilters, live
+			}))
+		}
+		if (followingSpecs.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:following', {
+				title: 'Following', dotColor: 'var(--fg-subtle)', countVal: followingSpecs.length,
+				hint: 'Threads you take part in that someone moved',
+				specs: followingSpecs,
 				hasActiveFilters, live
 			}))
 		}
@@ -6623,7 +6863,7 @@ function renderStandupView() {
 	const otherSec = st.other.length ? h('section', { class: 'q-group', style: 'margin-top:18px' },
 		h('div', { class: 'q-group-head' },
 			h('h2', { class: 'q-group-title' }, 'Other', h('span', { class: 'cnt' }, String(st.other.length))),
-			h('span', { class: 'q-group-hint' }, 'Direct reviews, mentions, and next up')
+			h('span', { class: 'q-group-hint' }, 'Direct reviews, followed threads, and next up')
 		),
 		h('div', { class: 'card' },
 			...st.other.map((o) => h('div', { class: 'ck-compact' },
@@ -6724,6 +6964,7 @@ function drawCockpit({ live = false } = {}) {
 		return
 	}
 	if (lens === 'standup') return drawCockpitStandup()
+	if (lens === 'following') return renderFollowingView()
 	const root = patchCockpitNow(data, { live })
 	mountCockpitLens(root)
 }
@@ -9991,7 +10232,7 @@ function browserTimezone() {
 function renderWorkspacesSettings() {
 	const list = workspacesMeta.workspaces || []
 	const allRepos = [...new Set([...(workspacesMeta.repos || []), ...knownRepoList()])].sort()
-	const cfg = workspacesMeta.config || { includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 } }
+	const cfg = workspacesMeta.config || { includeLinkedMachines: true, maxThreadReadsPerPass: 15, digest: { enabled: false, model: 'claude-haiku-5-5', morningAuto: true, maxItemsPerPass: 12 }, following: { push: 'off' } }
 	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
 
 	const openEditor = (ws) => {
@@ -10119,7 +10360,8 @@ function renderWorkspacesSettings() {
 		maxThreadReadsPerPass: cfg.maxThreadReadsPerPass,
 		digestEnabled: !!cfg.digest?.enabled,
 		digestModel: cfg.digest?.model || 'claude-haiku-5-5',
-		digestMorningAuto: cfg.digest?.morningAuto !== false
+		digestMorningAuto: cfg.digest?.morningAuto !== false,
+		followingPush: ['off', 'direct', 'all'].includes(cfg.following?.push) ? cfg.following.push : 'off'
 	}
 	const saveCfg = async (btn) => {
 		btn.disabled = true
@@ -10132,7 +10374,8 @@ function renderWorkspacesSettings() {
 					enabled: !!cfgDraft.digestEnabled,
 					model: cfgDraft.digestModel.trim() || 'claude-haiku-5-5',
 					morningAuto: !!cfgDraft.digestMorningAuto
-				}
+				},
+				following: { push: cfgDraft.followingPush }
 			})
 			workspacesMeta.config = updated
 			toast('Cockpit settings saved')
@@ -10191,6 +10434,13 @@ function renderWorkspacesSettings() {
 						h('label', { class: 'ws-check', style: 'align-self:end;padding-bottom:6px' },
 							h('input', { type: 'checkbox', checked: cfgDraft.digestMorningAuto, onchange: (e) => { cfgDraft.digestMorningAuto = e.target.checked } }),
 							h('span', {}, 'Auto-refresh weekday mornings')
+						)
+					),
+					field('Post news on threads you follow to the updates webhook',
+						h('select', { value: cfgDraft.followingPush, onchange: (e) => { cfgDraft.followingPush = e.target.value } },
+							h('option', { value: 'direct' }, 'When someone tags you, replies to you, or merges or closes the thread'),
+							h('option', { value: 'all' }, 'Every new comment, review and push'),
+							h('option', { value: 'off' }, 'Never')
 						)
 					),
 					cfgErr,
@@ -10717,6 +10967,7 @@ function openCmdPalette(initialQuery = '') {
 			{ ic: 'layers', label: 'Cockpit · Now', meta: 'g b', run: runAndClose(() => { location.hash = '#/' }) },
 			{ ic: 'pr', label: 'Cockpit · Reviews', meta: '', run: runAndClose(() => { location.hash = '#/reviews' }) },
 			{ ic: 'doc', label: 'Cockpit · Standup', meta: '', run: runAndClose(() => { location.hash = '#/standup' }) },
+			{ ic: 'pr', label: 'Cockpit · Following', meta: '', run: runAndClose(() => { location.hash = '#/following' }) },
 			{ ic: 'dash', label: 'Go to Dashboard', meta: 'g d', run: runAndClose(() => { location.hash = '#/dashboard' }) },
 			{ ic: 'inbox', label: 'Go to Intake', meta: 'g i', run: runAndClose(() => { location.hash = '#/intake' }) },
 			{ ic: 'checkCircle', label: 'Go to Done', meta: 'g o', run: runAndClose(() => { location.hash = '#/done' }) },

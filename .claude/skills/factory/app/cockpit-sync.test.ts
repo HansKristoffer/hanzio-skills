@@ -164,6 +164,92 @@ describe('the Cockpit reads GitHub', () => {
 		expect(second.openPrs.map((p) => p.number)).toEqual([101])
 	})
 
+	test('reads a tag in a conversation comment on his own open PR, from people only', async () => {
+		const comments = {
+			nodes: [
+				{ id: 'IC_1', url: 'https://github.com/acme/app/pull/101#c1', createdAt: '2026-12-02T09:10:00Z', body: '@person-0 one question', author: { login: 'ana', __typename: 'User' } },
+				{ id: 'IC_2', url: 'https://github.com/acme/app/pull/101#c2', createdAt: '2026-12-02T09:11:00Z', body: 'no tag here', author: { login: 'ana', __typename: 'User' } },
+				{ id: 'IC_3', url: 'https://github.com/acme/app/pull/101#c3', createdAt: '2026-12-02T09:12:00Z', body: '@person-0 preview is up', author: { login: 'preview-bot', __typename: 'Bot' } }
+			]
+		}
+		replies({ 'cockpit-open': openReply([prNode(101, { comments })]) })
+		const snap = await sync()
+		expect(snap.openPrs[0]!.mentionComments).toEqual([
+			{ id: 'IC_1', login: 'ana', at: Date.parse('2026-12-02T09:10:00Z'), excerpt: '@person-0 one question', url: 'https://github.com/acme/app/pull/101#c1' }
+		])
+		expect(detailCalls()[0]).toContain('comments(last: 20)')
+	})
+
+	describe('the notifications the Following reads', () => {
+		const T = Date.parse('2026-12-03T12:00:00Z')
+		const notificationPaths = () =>
+			readFileSync(join(dir, 'gh.log'), 'utf8')
+				.split('\n')
+				.filter(Boolean)
+				.map((line) => JSON.parse(line).args as string[])
+				.filter((args) => args[0] === 'api' && String(args[1]).startsWith('notifications'))
+				.map((args) => args[1]!)
+		const sinceOf = (path: string) => Date.parse(decodeURIComponent(new URL(`https://x/${path}`).searchParams.get('since') ?? ''))
+		const thread = {
+			__typename: 'Issue',
+			id: 'I_kwDO7',
+			number: 7,
+			title: 'A question',
+			url: 'https://github.com/acme/app/issues/7',
+			issueState: 'OPEN',
+			closedAt: null,
+			updatedAt: '2026-12-03T11:00:00Z',
+			viewerSubscription: 'SUBSCRIBED',
+			author: { login: 'ana', __typename: 'User' },
+			repository: { nameWithOwner: 'acme/app' },
+			comments: { nodes: [{ id: 'IC_7', url: 'https://github.com/acme/app/issues/7#c', createdAt: '2026-12-03T11:00:00Z', lastEditedAt: null, body: '@person-0 thoughts?', author: { login: 'ana', __typename: 'User' } }] },
+			issueTimeline: { nodes: [] }
+		}
+		const mention = { reason: 'mention', updated_at: '2026-12-03T11:00:00Z', subject: { type: 'Issue', url: 'https://api.github.com/repos/acme/app/issues/7' } }
+
+		test('the first read looks 14 days back and starts its threads seen; the next asks since the last read', async () => {
+			replies({ 'cockpit-open': openReply([]), 'cockpit-notifications': { out: [mention] }, 'cockpit-follow-details': { out: { data: { nodes: [thread] } } } })
+			const first = await sync({ now: () => T })
+			expect(first).toMatchObject({ ok: true, error: null, notificationsReadAt: T })
+			expect(first.followCandidates).toMatchObject([{ alias: 'issue:acme/app#7', via: 'mentioned', startSeen: true }])
+			expect(first.followed!.map((t) => t.alias)).toEqual(['issue:acme/app#7'])
+			const firstPaths = notificationPaths()
+			expect(firstPaths).toHaveLength(1)
+			expect(firstPaths[0]).toContain('participating=true')
+			expect(firstPaths[0]).toContain('all=true')
+			expect(sinceOf(firstPaths[0]!)).toBe(T - 14 * 24 * 60 * 60 * 1000)
+
+			const second = await sync({ now: () => T + 120_000, previous: first, follows: [{ alias: 'issue:acme/app#7', nodeId: 'I_kwDO7', url: thread.url }] })
+			const paths = notificationPaths()
+			expect(paths).toHaveLength(2)
+			expect(sinceOf(paths[1]!)).toBe(T - 60_000)
+			expect(second.notificationsReadAt).toBe(T + 120_000)
+			// A later read's threads start unseen-from-zero: a tag on them shows.
+			expect(second.followCandidates).toEqual([])
+		})
+
+		test('notifications failing keeps the last follows and names them in error', async () => {
+			replies({ 'cockpit-open': openReply([]), 'cockpit-notifications': { out: [mention] }, 'cockpit-follow-details': { out: { data: { nodes: [thread] } } } })
+			const first = await sync({ now: () => T })
+			replies({ 'cockpit-open': openReply([]), 'cockpit-notifications': { code: 1, err: 'gh: Not Found (HTTP 404)' }, 'cockpit-follow-details': { out: { data: { nodes: [] } } } })
+			const second = await sync({ now: () => T + 120_000, previous: first })
+			expect(second.ok).toBe(true)
+			expect(second.error).toBe('followed threads kept from the last sync (gh: Not Found (HTTP 404))')
+			expect(second.followed).toEqual(first.followed)
+			// No candidates at all: the service writes no follows from a read that failed.
+			expect(second.followCandidates).toBeUndefined()
+			expect(second.notificationsReadAt).toBe(T)
+		})
+
+		test('a read that stops at its page limit says so', async () => {
+			const page = Array.from({ length: 50 }, (_, i) => ({ ...mention, subject: { type: 'Issue', url: `https://api.github.com/repos/acme/app/issues/${1000 + i}` } }))
+			replies({ 'cockpit-open': openReply([]), 'cockpit-notifications': { out: page } })
+			const later = await sync({ now: () => T, previous: { ...(await sync({ now: () => T - 120_000 })), notificationsReadAt: T - 120_000 } })
+			expect(notificationPaths().slice(-3).map((p) => new URL(`https://x/${p}`).searchParams.get('page'))).toEqual(['1', '2', '3'])
+			expect(later.error).toBe('notifications stopped at their page limit; the oldest were not read')
+		})
+	})
+
 	test('finds review requests to the viewer\'s teams with no team configured', async () => {
 		const reviewNode = (number: number, reviewers: Record<string, string>[]) =>
 			prNode(number, { author: { login: 'person-1' }, reviewRequests: { nodes: reviewers.map((r) => ({ asCodeOwner: false, requestedReviewer: r })) } })
@@ -295,15 +381,24 @@ describe('the Cockpit reads Linear', () => {
 			['TEAM-2', false, ['https://github.com/acme/app/pull/202']],
 			['PROJ-3', false, []]
 		])
-		// The viewer's issues, the teams, the attachments and the notifications side by side, then the linked issues in one read.
-		expect(lin.calls).toHaveLength(5)
+		// The viewer's issues, the teams, the attachments, the notifications and the issues he is subscribed to side by
+		// side, then the linked issues in one read. Nothing is followed, so no followed issues are read.
+		expect(lin.calls).toHaveLength(6)
 		for (const call of lin.calls) expect(linearComplexity(call.query)).toBeLessThan(LINEAR_MAX_COMPLEXITY * 0.75)
-		// The linked issues are read by identifier, and the read asks for as many as it names.
+		// The linked issues are read by identifier, and the read asks for as many as it names. Each is an `and` of team
+		// and number: Linear matches either field in a flat element.
 		const linked = lin.calls.find((c) => /\bissues\(first: 2,/.test(c.query))!
 		expect((linked.variables.filter as { or: unknown[] }).or).toEqual([
-			{ team: { key: { eq: 'TEAM' } }, number: { eq: 2 } },
-			{ team: { key: { eq: 'PROJ' } }, number: { eq: 3 } }
+			{ and: [{ team: { key: { eq: 'TEAM' } } }, { number: { eq: 2 } }] },
+			{ and: [{ team: { key: { eq: 'PROJ' } } }, { number: { eq: 3 } }] }
 		])
+	})
+
+	test('a linked-issue lookup keeps only the issues it asked for, as Linear answers more for a flat filter', async () => {
+		// TEAM-4 shares a team with TEAM-2 and must not come back as linked.
+		lin.issues.push({ ...issue('TEAM-4'), title: 'Not linked' })
+		const snap = await sync()
+		expect(snap.issues.map((i) => i.identifier).sort()).toEqual(['PROJ-3', 'TEAM-1', 'TEAM-2'])
 	})
 
 	test('when the attachment lookup fails, the issues it had linked stay and the snapshot says so', async () => {

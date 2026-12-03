@@ -6,6 +6,11 @@
 // The Cockpit lists its open pull requests (`cockpit-open`) and reads their details by id (`cockpit-pr-details`).
 // A test gives the full nodes once, under `cockpit-open`: each gets an id made from its url when it has none, and
 // the details are answered from the same nodes unless a `cockpit-pr-details` reply says otherwise.
+// The Following reads the viewer's comments (`cockpit-my-comments`), then each thread lightly (`cockpit-follow-light`)
+// and, when it moved, in full (`cockpit-follow-details`). A test gives the full thread nodes once, under
+// `cockpit-follow-details` as `{ data: { nodes } }`: both reads answer the ids they ask for from them, and a lookup of
+// an id by repository and number (`cockpit-follow-resolve`) finds it among them. It also reads the notifications
+// (`cockpit-notifications`, REST `notifications?...`), which answer an empty list unless a test gives one.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
@@ -23,7 +28,13 @@ const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
 // The first key whose test holds. The review keys come before `reviews` and `compare`, which match more broadly.
 const isCockpitSearch = query.includes('search(') && query.includes('rateLimit')
 const detailIds = query.match(/\bnodes\(ids: \[([^\]]*)\]\)/)
+const isFollowRead = !!detailIds && query.includes('viewerSubscription')
 const keys: [string, boolean][] = [
+	['cockpit-follow-details', isFollowRead && query.includes('timelineItems(')],
+	['cockpit-follow-light', isFollowRead],
+	['cockpit-follow-resolve', query.includes('issueOrPullRequest(')],
+	['cockpit-my-comments', query.includes('issueComments(')],
+	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
 	['cockpit-pr-details', !!detailIds],
 	[args[1]!, args[0] === 'pr'],
 	[`issue-${args[1]}`, args[0] === 'issue'],
@@ -85,6 +96,9 @@ const defaults: Record<string, unknown> = {
 	compare: 'ahead',
 	// The broad review search finds nothing unless a test says otherwise.
 	'cockpit-reviews-any': { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: 0, nodes: [] } } },
+	// The viewer commented on nothing unless a test says otherwise.
+	'cockpit-my-comments': { data: { rateLimit: { cost: 1, remaining: 4800 }, viewer: { issueComments: { nodes: [] } } } },
+	'cockpit-notifications': [],
 	'pr-files': [],
 	'review-comment-delete': { data: { deletePullRequestReviewComment: { pullRequestReview: { id: 'PRR_1' } } } },
 	reply: { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${Date.now()}`, url: 'https://github.com/acme/api/pull/1#r' } } } }
@@ -102,6 +116,29 @@ const openNodes = (): Record<string, any>[] => {
 if (key === 'cockpit-open' && reply && typeof reply.out === 'object' && reply.out !== null && !reply.code) {
 	const out = reply.out as { data?: { search?: Record<string, unknown> } }
 	console.log(JSON.stringify({ ...out, data: { ...out.data, search: { ...out.data?.search, nodes: openNodes() } } }))
+	process.exit(0)
+}
+const followNodes = (): Record<string, any>[] => {
+	const out = replies['cockpit-follow-details']?.out as { data?: { nodes?: Record<string, any>[] } } | undefined
+	return (out?.data?.nodes ?? []).filter((n) => n && typeof n === 'object')
+}
+if ((key === 'cockpit-follow-details' || (key === 'cockpit-follow-light' && !reply)) && !replies[key]?.code && !replies['cockpit-follow-details']?.code) {
+	const wanted = JSON.parse(`[${detailIds![1]}]`) as string[]
+	const byId = new Map(followNodes().map((node) => [String(node.id), node]))
+	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, nodes: wanted.map((id) => byId.get(id) ?? null) } }))
+	process.exit(0)
+}
+// An id lookup by repository and number is answered from the same thread nodes, unless a test says otherwise.
+if (key === 'cockpit-follow-resolve' && !reply) {
+	const data: Record<string, unknown> = {}
+	for (const m of query.matchAll(/(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ issueOrPullRequest\(number: (\d+)\)/g)) {
+		const [, alias, owner, name, number] = m
+		const node = followNodes().find(
+			(n) => String(n.repository?.nameWithOwner ?? '').toLowerCase() === `${owner}/${name}`.toLowerCase() && Number(n.number) === Number(number)
+		)
+		data[alias!] = { issueOrPullRequest: node ? { id: String(node.id) } : null }
+	}
+	console.log(JSON.stringify({ data }))
 	process.exit(0)
 }
 if (key === 'cockpit-pr-details' && !reply) {

@@ -273,3 +273,22 @@ test('board prints limited and failing so factory-intake sees limits and outages
 	expect(Array.isArray(board.limited)).toBe(true)
 	expect(board.failing).toMatchObject({ issues: expect.any(Number), runs: expect.any(Number), reasons: expect.any(Array) })
 })
+
+test('follow, unfollow and following talk to the Cockpit, and say what is wrong with a link', () => {
+	// --cached: this server has no fake gh, so nothing here may sync GitHub.
+	const empty = cli(['following', '--json', '--cached'])
+	expect(empty.err).toBe('')
+	expect(JSON.parse(empty.out)).toEqual([])
+	expect(cli(['following', '--cached']).out).toContain('Following nothing yet')
+
+	expect(cli(['follow']).err).toContain('give the link of one GitHub pull request or issue')
+	const junk = cli(['follow', 'https://example.com/acme/app/pull/1'])
+	expect(junk.code).toBe(1)
+	expect(junk.err).toContain('Give the link to a GitHub pull request or issue')
+	// A Linear link needs Linear connected; this service has no key.
+	expect(cli(['follow', 'https://linear.app/acme/issue/TEAM-1/x']).err).toContain('Connect Linear on the Intake page to follow a Linear issue')
+
+	expect(cli(['unfollow']).err).toContain('give the link or the alias of one followed thread')
+	expect(cli(['unfollow', 'pr:acme/app#1']).err).toContain('not following pr:acme/app#1')
+	expect(cli(['unfollow', 'https://github.com/acme/app/issues/1']).err).toContain('not following issue:acme/app#1')
+})

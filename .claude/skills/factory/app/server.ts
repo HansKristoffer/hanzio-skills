@@ -2608,6 +2608,15 @@ export function startServer(options: ServerOptions) {
 		newThread,
 		startProjectThread,
 		callT3Tool: (...args) => t3events.callTool(...args),
+		// A follow is not an issue: no issue id, and no MCP notice (its feed and schema assume an issue).
+		notifyFollow: (notice) => {
+			try {
+				webhook.enqueue('follow', null, notice)
+			} catch (error) {
+				console.error(`factory: webhook: ${(error as Error).message}`)
+			}
+		},
+		cockpitUrl: () => `${base()}/#/following`,
 		options: {
 			autoCooldownMs: options.cockpitAutoCooldownMs,
 			manualCooldownMs: options.cockpitManualCooldownMs,
@@ -5558,7 +5567,9 @@ export function startServer(options: ServerOptions) {
 		testWebhook,
 		retryWebhook: (id) => webhook.retry(id) && { ok: true, retrying: id },
 		webhookPost: (id) => webhook.delivery(id),
-		cockpit: cockpitOverview
+		cockpit: cockpitOverview,
+		followThread: (url) => cockpit.followLink({ url }),
+		unfollowThread: (given) => (/^https?:\/\//i.test(given.trim()) ? cockpit.unfollow({ url: given }) : cockpit.unfollow({ alias: given }))
 	})
 
 	/** How long cockpit_overview waits for a sync before it answers with what it has, still refreshing. */
@@ -5891,6 +5902,15 @@ export function startServer(options: ServerOptions) {
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/inbox/ack') {
 			return cockpit.inboxAck(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/follow/seen') {
+			return cockpit.followSeen(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/follow') {
+			return cockpit.followLink(await body())
+		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/unfollow') {
+			return cockpit.unfollow(await body())
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/snooze') {
 			return cockpit.snooze(await body())

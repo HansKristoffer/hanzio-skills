@@ -100,7 +100,7 @@ A list replaces the list of the layer below it.
 
 ## Workspaces and Cockpit (machine-only)
 
-Named workspaces (`settings['workspaces']`) and Cockpit preferences (`settings['cockpit:config']`) live strictly in the service's local SQLite database and never in `factory.config.yaml`. Each workspace groups repository slugs (`owner/name`), Linear team keys, PR rules (`requireLinearOnPr`, `requireReviewToMerge`), and a Standup schedule (`standupTime`, IANA `standupTimezone`). GitHub review teams stay on each repository's `reviewPipeline.intake.teams`.
+Named workspaces (`settings['workspaces']`) and Cockpit preferences (`settings['cockpit:config']`) live strictly in the service's local SQLite database and never in `factory.config.yaml`. Each workspace groups repository slugs (`owner/name`), Linear team keys, PR rules (`requireLinearOnPr`, `requireReviewToMerge`), and a Standup schedule (`standupTime`, IANA `standupTimezone`). GitHub review teams stay on each repository's `reviewPipeline.intake.teams`. The Cockpit preferences hold `following.push` (`off`, the default, `direct` or `all`), which picks the news on followed threads posted to the updates webhook ([mcp.md](mcp.md)).
 
 ## Who can change settings
 
