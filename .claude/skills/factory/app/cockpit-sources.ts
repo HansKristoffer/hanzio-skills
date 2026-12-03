@@ -186,17 +186,41 @@ const parseMs = (raw: unknown): number => {
 const cleanExcerpt = (raw: unknown, max = 240): string =>
 	typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, max) : ''
 
+const LINEAR_KEY_RE = /^[A-Z][A-Z0-9_]{0,19}$/
+const LINEAR_ID_RE_CACHE = new Map<string, RegExp | null>()
+const LINEAR_ID_RE_CACHE_MAX = 32
+
+function compiledLinearIdRegex(knownTeamKeys: Iterable<string>): RegExp | null {
+	const rawList = Array.isArray(knownTeamKeys) ? knownTeamKeys : [...knownTeamKeys]
+	if (!rawList.length) return null
+	const rawSig = rawList.join('\0')
+	const hit = LINEAR_ID_RE_CACHE.get(rawSig)
+	if (hit !== undefined) return hit
+	const keys = [...new Set(rawList.map((k) => k.trim().toUpperCase()).filter((k) => LINEAR_KEY_RE.test(k)))]
+	let re: RegExp | null = null
+	if (keys.length) {
+		// Longest keys first so e.g. APPADMIN matches before APP.
+		keys.sort((a, b) => b.length - a.length)
+		re = new RegExp(`\\b(${keys.join('|')})-(\\d+)\\b`, 'gi')
+	}
+	if (LINEAR_ID_RE_CACHE.size >= LINEAR_ID_RE_CACHE_MAX) {
+		const oldest = LINEAR_ID_RE_CACHE.keys().next().value
+		if (oldest !== undefined) LINEAR_ID_RE_CACHE.delete(oldest)
+	}
+	LINEAR_ID_RE_CACHE.set(rawSig, re)
+	return re
+}
+
 /** Extracts Linear identifiers matching ONLY known Linear team keys (never matching UTF-8 or ISO-8601). */
 export function extractLinearIds(text: string | null | undefined, knownTeamKeys: Iterable<string>): string[] {
 	if (!text) return []
-	const keys = [...new Set([...knownTeamKeys].map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9_]{0,19}$/.test(k)))]
-	if (!keys.length) return []
-	// Longest keys first so e.g. APPADMIN matches before APP.
-	keys.sort((a, b) => b.length - a.length)
-	const re = new RegExp(`\\b(${keys.join('|')})-(\\d+)\\b`, 'gi')
+	const re = compiledLinearIdRegex(knownTeamKeys)
+	if (!re) return []
+	re.lastIndex = 0
 	const seen = new Set<string>()
 	const out: string[] = []
-	for (const m of text.matchAll(re)) {
+	let m: RegExpExecArray | null
+	while ((m = re.exec(text)) !== null) {
 		const id = `${m[1]!.toUpperCase()}-${m[2]}`
 		if (!seen.has(id)) {
 			seen.add(id)
@@ -1119,12 +1143,58 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 	}
 }
 
+type SettledResult<T> = { ok: true; value: T } | { ok: false; error: unknown }
+
+const settle = <T>(p: Promise<T>): Promise<SettledResult<T>> =>
+	p.then(
+		(value) => ({ ok: true as const, value }),
+		(error) => ({ ok: false as const, error })
+	)
+
+export type LinearCockpitPrefetch = {
+	fetchedAt: number
+	assigned: Promise<SettledResult<Record<string, any>>>
+	teams: Promise<SettledResult<Record<string, any>>>
+	notifications: Promise<{ data: Record<string, any> | null; error: string | null }>
+	queriedUrls: Set<string>
+	earlyAttachments: Promise<SettledResult<Record<string, any>>[]>
+}
+
+/**
+ * Starts Linear's independent Phase-1 queries (assigned issues, teams, notifications, and attachments for
+ * previously known PR URLs) at t=0 beside GitHub and T3 so Linear doesn't wait idly for GitHub to finish.
+ */
+export function startLinearCockpitPrefetch(apiKey: string, knownPrUrls: string[], fetchedAt = Date.now()): LinearCockpitPrefetch {
+	const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
+	const uniqueKnown = [...new Set(knownPrUrls.filter(Boolean))]
+	const queriedUrls = new Set(uniqueKnown)
+	return {
+		fetchedAt,
+		assigned: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY)),
+		teams: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY)),
+		notifications: linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
+			filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
+		}).then(
+			(data) => ({ data, error: null as string | null }),
+			(error) => ({ data: null, error: errorText(error) })
+		),
+		queriedUrls,
+		earlyAttachments: Promise.all(
+			chunked(uniqueKnown, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
+				settle(linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }))
+			)
+		)
+	}
+}
+
 export type FetchLinearOptions = {
 	apiKey: string | null
 	prUrls: string[]
 	prAndThreadTexts: string[]
 	/** The last snapshot that worked: issues a failed lookup could not read are kept from it. */
 	previous?: LinearCockpitSnapshot | null
+	/** Optional Phase-1 queries already started in parallel with GitHub/T3. */
+	prefetch?: LinearCockpitPrefetch | null
 	now?: () => number
 }
 
@@ -1200,24 +1270,54 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			return null
 		}
 		const uniqueUrls = [...new Set(options.prUrls.filter(Boolean))]
-		const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
+		const activeUrlSet = new Set(uniqueUrls)
+		const pre = options.prefetch
+		let assigned: Record<string, any>
+		let teamsRes: Record<string, any>
+		let attachmentPages: (Record<string, any> | null)[]
+		let notificationsRes: { data: Record<string, any> | null; error: string | null }
 
-		const [assigned, teamsRes, attachmentPages, notificationsRes] = await Promise.all([
-			linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY),
-			linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY),
-			Promise.all(
-				chunked(uniqueUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
-					linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
+		if (pre) {
+			const extraUrls = uniqueUrls.filter((u) => !pre.queriedUrls.has(u))
+			const [assignedRes, teamsSettled, earlyPages, extraPages, notifRes] = await Promise.all([
+				pre.assigned,
+				pre.teams,
+				pre.earlyAttachments,
+				Promise.all(
+					chunked(extraUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
+						linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
+					)
+				),
+				pre.notifications
+			])
+			if (!assignedRes.ok) throw assignedRes.error
+			if (!teamsSettled.ok) throw teamsSettled.error
+			assigned = assignedRes.value
+			teamsRes = teamsSettled.value
+			attachmentPages = [
+				...earlyPages.map((p) => (p.ok ? p.value : failedLookup(p.error))),
+				...extraPages
+			]
+			notificationsRes = notifRes
+		} else {
+			const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
+			;[assigned, teamsRes, attachmentPages, notificationsRes] = await Promise.all([
+				linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY),
+				linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY),
+				Promise.all(
+					chunked(uniqueUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
+						linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
+					)
+				),
+				// On its own, so a schema or API error here never takes the issues down.
+				linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
+					filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
+				}).then(
+					(data) => ({ data, error: null as string | null }),
+					(error) => ({ data: null, error: errorText(error) })
 				)
-			),
-			// On its own, so a schema or API error here never takes the issues down.
-			linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
-				filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
-			}).then(
-				(data) => ({ data, error: null as string | null }),
-				(error) => ({ data: null, error: errorText(error) })
-			)
-		])
+			])
+		}
 
 		const viewerId = assigned.viewer?.id ? String(assigned.viewer.id) : null
 		const viewer = assigned.viewer?.name ? String(assigned.viewer.name) : null
@@ -1235,8 +1335,10 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			for (const node of page?.attachments?.nodes ?? []) {
 				const identifier = node?.issue?.identifier ? String(node.issue.identifier) : ''
 				const url = typeof node?.url === 'string' ? node.url : ''
-				if (!identifier || !url) continue
-				urlsByIssue.set(identifier, [...(urlsByIssue.get(identifier) ?? []), url])
+				if (!identifier || !url || !activeUrlSet.has(url)) continue
+				const list = urlsByIssue.get(identifier)
+				if (list) list.push(url)
+				else urlsByIssue.set(identifier, [url])
 			}
 		}
 		const teamKeys = teams.map((t) => t.key)

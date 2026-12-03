@@ -326,6 +326,33 @@ export function startServer(options: ServerOptions) {
 		}
 		return new Response(raw, { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
 	}
+	const cachedJsonResponse = (req: Request, entry: { etag: string; json: string; gzip: Uint8Array | null }) => {
+		if (req.headers.get('if-none-match') === entry.etag) {
+			return new Response(null, {
+				status: 304,
+				headers: { etag: entry.etag, 'cache-control': 'no-cache', vary: 'accept-encoding' }
+			})
+		}
+		if (entry.gzip && acceptsGzip(req)) {
+			return new Response(entry.gzip, {
+				headers: {
+					'content-type': 'application/json; charset=utf-8',
+					'content-encoding': 'gzip',
+					etag: entry.etag,
+					'cache-control': 'no-cache',
+					vary: 'accept-encoding'
+				}
+			})
+		}
+		return new Response(entry.json, {
+			headers: {
+				'content-type': 'application/json; charset=utf-8',
+				etag: entry.etag,
+				'cache-control': 'no-cache',
+				vary: 'accept-encoding'
+			}
+		})
+	}
 	const groupBy = <T>(rows: T[], keyOf: (row: T) => string) => {
 		const map = new Map<string, T[]>()
 		for (const row of rows) {
@@ -347,8 +374,10 @@ export function startServer(options: ServerOptions) {
 	const hosts = new Set([`127.0.0.1:${options.port}`, `localhost:${options.port}`])
 	let tailnet: Tailnet | null = null
 	let sseSeq = 0
+	let factoryRev = 0
 	const recentChanges: StreamEvent[] = []
 	const changeWaiters = new Set<() => void>()
+	const cockpitChangeWaiters = new Set<() => void>()
 	/** Each MCP events stream, woken when a timeline entry or a notice may have been added. */
 	const feedListeners = new Set<() => void>()
 	const webhook = createWebhook(db)
@@ -979,6 +1008,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function emit(issue: string | null, meta: { kind?: string; summary?: string } = {}) {
+		factoryRev++
 		for (const wake of [...waiters]) wake(issue)
 		for (const wake of [...feedListeners]) wake()
 		const seq = ++sseSeq
@@ -1011,7 +1041,9 @@ export function startServer(options: ServerOptions) {
 	let cockpitSeq = 0
 	/** Broadcasts a cockpit-only SSE event without touching sseSeq, MCP waiters, feedListeners, or board refetches. */
 	function emitCockpit() {
+		factoryRev++
 		const seq = ++cockpitSeq
+		for (const wake of [...cockpitChangeWaiters]) wake()
 		if (!clients.size) return
 		const chunk = encoder.encode(`id: c${seq}\nevent: cockpit\ndata: ${JSON.stringify({ seq, generatedAt: Date.now() })}\n\n`)
 		for (const client of clients) {
@@ -1024,23 +1056,26 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** Long-poll change feed for embedded or relayed clients that cannot stream SSE. */
-	function waitChanges(after: number, waitSeconds: number, signal?: AbortSignal) {
+	function waitChanges(after: number, waitSeconds: number, signal?: AbortSignal, cockpitAfter: number | null = null) {
 		const snapshot = () => {
 			const events = recentChanges.filter((e) => e.id > after)
 			const reset = after > 0 && recentChanges.length > 0 && recentChanges[0]!.id > after + 1
-			return { seq: sseSeq, events, ...(reset && { reset: true }) }
+			return { seq: sseSeq, cockpitSeq, events, ...(reset && { reset: true }) }
 		}
 		const waitMs = Math.min(Math.max(waitSeconds, 0), 25) * 1000
-		if (sseSeq > after || waitMs === 0 || signal?.aborted) return Promise.resolve(snapshot())
+		const hasCockpitUpdate = cockpitAfter !== null && cockpitSeq > cockpitAfter
+		if (sseSeq > after || hasCockpitUpdate || waitMs === 0 || signal?.aborted) return Promise.resolve(snapshot())
 		return new Promise<ReturnType<typeof snapshot>>((resolve) => {
 			const done = () => {
 				clearTimeout(timer)
 				changeWaiters.delete(done)
+				cockpitChangeWaiters.delete(done)
 				signal?.removeEventListener('abort', done)
 				resolve(snapshot())
 			}
 			const timer = setTimeout(done, waitMs)
 			changeWaiters.add(done)
+			if (cockpitAfter !== null) cockpitChangeWaiters.add(done)
 			signal?.addEventListener('abort', done, { once: true })
 		})
 	}
@@ -2481,28 +2516,55 @@ export function startServer(options: ServerOptions) {
 
 	function collectFactoryCockpitIssues(): CockpitFactoryIssue[] {
 		const open = db.query(`select * from issues where state = 'open' order by updated_at desc`).all() as IssueRow[]
+		if (!open.length) return []
+		const openSql = `select id from issues where state = 'open'`
+		const runsBy = groupBy(
+			db.query(`select * from runs where issue_id in (${openSql}) order by started_at, rowid`).all() as RunRow[],
+			(r) => r.issue_id
+		)
+		const decisionsBy = groupBy(
+			db.query(`select * from decisions where issue_id in (${openSql}) order by asked_at, rowid`).all() as DecisionRow[],
+			(d) => d.issue_id
+		)
+		const pendingReviewsBy = groupBy(
+			db.query(`select id, issue_id from pr_reviews where state = 'pending' and issue_id in (${openSql})`).all() as {
+				id: string
+				issue_id: string
+			}[],
+			(r) => r.issue_id
+		)
+		const flaggedSends = new Set(
+			(
+				db
+					.query(`select distinct issue_id from sends where arrived_at is null and flagged_at is not null and issue_id in (${openSql})`)
+					.all() as { issue_id: string }[]
+			).map((r) => r.issue_id)
+		)
+		const findingsBy = groupBy(
+			db.query(`select * from findings where issue_id in (${openSql}) order by rowid`).all() as FindingRow[],
+			(f) => f.issue_id
+		)
 		return open.map((issue) => {
-			const runs = runsOf(issue.id)
-			const decisions = decisionsOf(issue.id)
+			const runs = runsBy.get(issue.id) ?? []
+			const decisions = decisionsBy.get(issue.id) ?? []
+			const findings = findingsBy.get(issue.id) ?? []
 			const openDecs = decisions.filter(isOpenDecision)
-			const rounds = db
-				.query(`select id, state from pr_reviews where issue_id = $id and state = 'pending'`)
-				.all({ id: issue.id }) as { id: string; state: string }[]
+			const rounds = pendingReviewsBy.get(issue.id) ?? []
 			const prStackUrls = trackedPrs(issue).map((p) => p.url)
 			const running = runs.some((r) => r.state === 'running') || issue.round_started_at !== null
 			const hasMergeDecision = openDecs.some((d) => d.kind === 'merge')
+			const prState = issue.pr_state ? (JSON.parse(issue.pr_state) as PrState) : null
 			let mergeGateHeld = false
 			if (issue.pipeline === 'build' && issue.pr_url) {
 				try {
-					mergeGateHeld = !gateOf(issue).ready
+					mergeGateHeld = !gateOf(issue, { pr: prState, runs, decisions, findings }).ready
 				} catch {
 					// Unreadable gate config defaults to unlocked so Cockpit view stays readable.
 					mergeGateHeld = false
 				}
 			}
-			const prState = issue.pr_state ? (JSON.parse(issue.pr_state) as PrState) : null
-			const undeliv = undelivered(issue.id)
-			const derived = derivedFor(issue, runs, decisions, findingsOf(issue.id), prState, waitingOf(issue, prState), undeliv)
+			const undeliv = flaggedSends.has(issue.id)
+			const derived = derivedFor(issue, runs, decisions, findings, prState, waitingOf(issue, prState), undeliv)
 			return {
 				id: issue.id,
 				repo: issue.repo.toLowerCase(),
@@ -2536,6 +2598,7 @@ export function startServer(options: ServerOptions) {
 		checkouts,
 		intakeProjects,
 		collectFactoryIssues: collectFactoryCockpitIssues,
+		stateRevision: () => factoryRev,
 		getIssue,
 		findProject,
 		checkout,
@@ -3066,8 +3129,8 @@ export function startServer(options: ServerOptions) {
 	let reviewPoll: Promise<void> | null = null
 
 	/** The projects whose machine settings hold `reviewPipeline.intake`, with it resolved. Only those are polled. */
-	function intakeProjects() {
-		return [...checkouts()].flatMap(([repo, root]) => {
+	function intakeProjects(roots = checkouts()) {
+		return [...roots].flatMap(([repo, root]) => {
 			// The intake lives in the machine row only, so a project without it skips reading its config file.
 			if (!settingsRow(`repo:${repo}`)?.reviewPipeline?.intake) return []
 			const intake = resolveFor(root, repo, false).resolved.settings.reviewPipeline.intake
@@ -5102,19 +5165,27 @@ export function startServer(options: ServerOptions) {
 	}
 
 	const CHECKOUT_TTL_MS = 5 * 60 * 1000
+	const PROJECT_LIST_TTL_MS = 5_000
 	const checkoutCache = new Map<string, { at: number; repo: string | null; root: string | null }>()
+	let projectListCache: { at: number; home: string; projects: T3Project[] } | null = null
 
 	/** Every repository the factory can start a thread in, with its checkout: the T3 Code projects that check one out,
 	 * and the repositories past issues worked in. A past issue's checkout wins, as it did before projects counted. */
 	function checkouts() {
 		const roots = new Map<string, string>()
-		let listed: T3Project[] = []
-		try {
-			listed = projectList()
-		} catch {
-			// T3 Code keeps no projects on this machine; past issues still name their checkouts.
-		}
 		const now = Date.now()
+		const homeKey = process.env.T3CODE_HOME ?? ''
+		let listed: T3Project[] = []
+		if (projectListCache && projectListCache.home === homeKey && now - projectListCache.at < PROJECT_LIST_TTL_MS) {
+			listed = projectListCache.projects
+		} else {
+			try {
+				listed = projectList()
+				projectListCache = { at: now, home: homeKey, projects: listed }
+			} catch {
+				// T3 Code keeps no projects on this machine; past issues still name their checkouts.
+			}
+		}
 		for (const project of listed) {
 			if (project.archived) continue
 			// Two git calls per project, and the board asks on every load: a folder's repository rarely changes.
@@ -5515,9 +5586,14 @@ export function startServer(options: ServerOptions) {
 		if (method === 'GET' && url.pathname === '/api/changes') {
 			const after = Number(url.searchParams.get('after') ?? 0)
 			const wait = Number(url.searchParams.get('wait') ?? 0)
+			const rawCockpitAfter = url.searchParams.get('cockpitAfter')
+			const cockpitAfter = rawCockpitAfter === null ? null : Number(rawCockpitAfter)
 			if (!Number.isFinite(after) || after < 0) fail(400, `after: ${url.searchParams.get('after')} is not a sequence number`)
 			if (!Number.isFinite(wait) || wait < 0) fail(400, `wait: ${url.searchParams.get('wait')} is not a number of seconds`)
-			return waitChanges(after, wait, req.signal)
+			if (cockpitAfter !== null && (!Number.isFinite(cockpitAfter) || cockpitAfter < 0)) {
+				fail(400, `cockpitAfter: ${rawCockpitAfter} is not a sequence number`)
+			}
+			return waitChanges(after, wait, req.signal, cockpitAfter)
 		}
 		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[2] === 'batch' && parts.length === 3) {
 			const ids = [...new Set((url.searchParams.get('ids') ?? '').split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 20)
@@ -5736,16 +5812,19 @@ export function startServer(options: ServerOptions) {
 			return updateCockpitConfig(await req.json().catch(() => fail(400, 'the body must be JSON')))
 		}
 		if (method === 'GET' && url.pathname === '/api/cockpit') {
-			return cockpit.view(url.searchParams.get('scope'))
+			return cachedJsonResponse(req, cockpit.viewCached(url.searchParams.get('scope')))
 		}
 		if (method === 'GET' && url.pathname === '/api/cockpit/search') {
 			return cockpit.search(url.searchParams.get('q'), url.searchParams.get('scope'))
 		}
 		if (method === 'GET' && url.pathname === '/api/cockpit/standup') {
-			return cockpit.standupView(
-				url.searchParams.get('scope'),
-				url.searchParams.get('window'),
-				url.searchParams.get('tz')
+			return cachedJsonResponse(
+				req,
+				cockpit.standupViewCached(
+					url.searchParams.get('scope'),
+					url.searchParams.get('window'),
+					url.searchParams.get('tz')
+				)
 			)
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/refresh') {
@@ -5759,7 +5838,8 @@ export function startServer(options: ServerOptions) {
 				sources,
 				async: b.async === true,
 				auto: b.auto === true,
-				force: b.force === true
+				force: b.force === true,
+				localOnly: b.localOnly === true
 			})
 		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/linear/create') {
@@ -6014,6 +6094,8 @@ export function startServer(options: ServerOptions) {
 		cockpit.stop()
 		for (const wake of [...changeWaiters]) wake()
 		changeWaiters.clear()
+		for (const wake of [...cockpitChangeWaiters]) wake()
+		cockpitChangeWaiters.clear()
 		for (const client of clients) {
 			try {
 				client.close()

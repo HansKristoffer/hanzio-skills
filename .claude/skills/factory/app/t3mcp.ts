@@ -123,13 +123,31 @@ function extractMcpPayload(data: unknown): Record<string, unknown> {
 	return d
 }
 
+function normalizeThreadLink(rawLink: unknown, envId: string, threadId: string): string {
+	const fallback = `https://app.t3.codes/threads/${encodeURIComponent(envId)}/${encodeURIComponent(threadId)}`
+	if (typeof rawLink !== 'string') return fallback
+	let candidate = rawLink.trim()
+	if (!candidate) return fallback
+	// T3 MCP returns markdown links like `[Title](t3-thread://v2/<envId>/<threadId>)`; unwrap the target URL.
+	const mdMatch = candidate.match(/\]\(([^)\s]+)\)\s*$/)
+	if (mdMatch?.[1]) candidate = mdMatch[1].trim()
+	const t3Proto = candidate.match(/^t3-thread:\/\/(?:v\d+\/)?([^/\s]+)\/([^/\s?#]+)/i)
+	if (t3Proto?.[1] && t3Proto[2]) {
+		return `https://app.t3.codes/threads/${encodeURIComponent(t3Proto[1])}/${encodeURIComponent(t3Proto[2])}`
+	}
+	if (/^(https?:|t3:)\/\//i.test(candidate)) return candidate
+	return fallback
+}
+
 function extractLastAssistantExcerpt(messages: unknown): string | null {
 	if (!Array.isArray(messages)) return null
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i]
 		if (!m || typeof m !== 'object') continue
 		const msg = m as Record<string, unknown>
-		if (String(msg.role ?? '').toLowerCase() !== 'assistant') continue
+		const role = String(msg.role ?? '').toLowerCase()
+		const type = String(msg.type ?? '').toLowerCase()
+		if (role !== 'assistant' && type !== 'assistant_message') continue
 		const text = typeof msg.text === 'string' ? msg.text : typeof msg.content === 'string' ? msg.content : ''
 		const cleaned = text.replace(/\s+/g, ' ').trim()
 		if (cleaned) return cleaned.slice(0, 600)
@@ -179,7 +197,10 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 
 	const envPayload = extractMcpPayload(envRes.data)
 	const localEnvId = String(
-		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ?? envPayload.localEnvironmentId ?? 'local'
+		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ??
+			envPayload.localEnvironmentId ??
+			envPayload.environmentId ??
+			'local'
 	)
 	const localLabel = String((envPayload.local as Record<string, unknown> | undefined)?.label ?? envPayload.localLabel ?? 'This machine')
 
@@ -207,84 +228,104 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 		}
 	}
 
-	const allThreads: T3ThreadSummary[] = []
-	for (const env of targetEnvs) {
-		const envArgs = env.local ? {} : { environmentId: env.id }
-		const [projRes, listRes] = await Promise.all([
-			options.callTool('t3_project_list', envArgs),
-			options.callTool('t3_thread_list', { ...envArgs, limit: 100 })
-		])
-
-		if (!projRes.ok || !listRes.ok) {
-			const entry = environments.find((e) => e.id === env.id)
-			if (entry) {
-				entry.reachable = false
-				entry.error = (!projRes.ok ? projRes.error : !listRes.ok ? listRes.error : null) || 'Failed to list threads'
-			}
-			continue
+	async function listAllProjects(envArgs: Record<string, unknown>) {
+		const projects: unknown[] = []
+		let cursor: number | undefined
+		for (let page = 0; page < 5; page++) {
+			const args = cursor === undefined ? { ...envArgs, limit: 100 } : { ...envArgs, limit: 100, cursor }
+			const res = await options.callTool('t3_project_list', args)
+			if (!res.ok) return { ok: false as const, error: res.error, projects }
+			const payload = extractMcpPayload(res.data)
+			const batch = Array.isArray(payload.projects) ? payload.projects : Array.isArray(payload.items) ? payload.items : []
+			projects.push(...batch)
+			const next = typeof payload.nextCursor === 'number' && payload.nextCursor > (cursor ?? -1) ? payload.nextCursor : null
+			if (next === null || !batch.length) break
+			cursor = next
 		}
-
-		const projPayload = extractMcpPayload(projRes.data)
-		const projects = Array.isArray(projPayload.projects) ? projPayload.projects : Array.isArray(projPayload.items) ? projPayload.items : []
-		const repoByProject = new Map<string, string | null>()
-		for (const p of projects) {
-			if (!p || typeof p !== 'object') continue
-			const rec = p as Record<string, unknown>
-			const pid = String(rec.projectId ?? rec.id ?? '')
-			if (pid) repoByProject.set(pid, normalizeRepo(rec.repositoryIdentity ?? rec.repository))
-		}
-
-		const listPayload = extractMcpPayload(listRes.data)
-		const rawThreads = Array.isArray(listPayload.threads) ? listPayload.threads : Array.isArray(listPayload.items) ? listPayload.items : []
-		for (const item of rawThreads) {
-			if (!item || typeof item !== 'object') continue
-			const t = item as Record<string, unknown>
-			if (t.parentThreadId) continue
-			const threadId = String(t.threadId ?? t.id ?? '')
-			if (!threadId) continue
-			const projectId = String(t.projectId ?? '')
-			const status = String(t.status ?? 'completed')
-			const updatedAt = parseMs(t.updatedAt ?? t.lastActivityAt)
-			const createdAt = parseMs(t.createdAt) || updatedAt
-			const pendingBg = t.pendingBackgroundTasks
-			const prev = prevByKey.get(`${env.id}:${threadId}`)
-			const canReuseEnrichment = !!prev && prev.updatedAt === updatedAt && updatedAt > 0
-			const envIdVal = String(t.environmentId ?? env.id)
-			const link = typeof t.link === 'string' && t.link ? t.link : `https://app.t3.codes/threads/${encodeURIComponent(envIdVal)}/${encodeURIComponent(threadId)}`
-			const pullRequests = normalizePrs(t.pullRequests)
-			const repoFromPr = pullRequests[0]?.repository ?? null
-
-			allThreads.push({
-				environmentId: envIdVal,
-				environmentLabel: env.label,
-				isLocal: env.local,
-				threadId,
-				projectId,
-				repo: repoByProject.get(projectId) ?? repoFromPr,
-				title: String(t.title ?? '').trim() || 'Untitled thread',
-				link,
-				status,
-				running: !ENDED.has(status),
-				settled: t.settled === true,
-				snoozed: t.snoozed === true,
-				pinned: t.pinned === true,
-				blockedOnThreadWait: t.blockedOnThreadWait === true,
-				pendingBackgroundTasks: Array.isArray(pendingBg) ? pendingBg.length : Number(pendingBg ?? 0) || 0,
-				pendingRequestCount:
-					typeof t.pendingRequestCount === 'number'
-						? t.pendingRequestCount
-						: canReuseEnrichment
-							? prev.pendingRequestCount
-							: null,
-				branch: typeof t.branch === 'string' ? t.branch : canReuseEnrichment ? prev.branch : null,
-				latestRunRequestedAt: canReuseEnrichment ? prev.latestRunRequestedAt : null,
-				lastAssistantExcerpt: canReuseEnrichment ? prev.lastAssistantExcerpt : null,
-				pullRequests,
-				createdAt,
-				updatedAt
-			})
-		}
+		return { ok: true as const, error: null, projects }
 	}
+
+	// Read local and reachable linked environments side by side so one slow machine never serializes the rest.
+	const envResults = await Promise.all(
+		targetEnvs.map(async (env): Promise<T3ThreadSummary[]> => {
+			const envArgs = env.local ? {} : { environmentId: env.id }
+			const [projRes, listRes] = await Promise.all([
+				listAllProjects(envArgs),
+				options.callTool('t3_thread_list', { ...envArgs, allProjects: true, includeSubagents: false, limit: 100 })
+			])
+
+			if (!projRes.ok || !listRes.ok) {
+				const entry = environments.find((e) => e.id === env.id)
+				if (entry) {
+					entry.reachable = false
+					entry.error = (!projRes.ok ? projRes.error : !listRes.ok ? listRes.error : null) || 'Failed to list threads'
+				}
+				return []
+			}
+
+			const repoByProject = new Map<string, string | null>()
+			for (const p of projRes.projects) {
+				if (!p || typeof p !== 'object') continue
+				const rec = p as Record<string, unknown>
+				const pid = String(rec.projectId ?? rec.id ?? '')
+				if (pid) repoByProject.set(pid, normalizeRepo(rec.repositoryIdentity ?? rec.repository))
+			}
+
+			const listPayload = extractMcpPayload(listRes.data)
+			const rawThreads = Array.isArray(listPayload.threads) ? listPayload.threads : Array.isArray(listPayload.items) ? listPayload.items : []
+			const out: T3ThreadSummary[] = []
+			for (const item of rawThreads) {
+				if (!item || typeof item !== 'object') continue
+				const t = item as Record<string, unknown>
+				if (t.parentThreadId) continue
+				const threadId = String(t.threadId ?? t.id ?? '')
+				if (!threadId) continue
+				const projectId = String(t.projectId ?? '')
+				const status = String(t.status ?? 'completed')
+				const updatedAt = parseMs(t.updatedAt ?? t.lastActivityAt)
+				const createdAt = parseMs(t.createdAt) || updatedAt
+				const pendingBg = t.pendingBackgroundTasks
+				const envIdVal = String(t.environmentId ?? env.id)
+				const prev = prevByKey.get(`${envIdVal}:${threadId}`) ?? prevByKey.get(`${env.id}:${threadId}`)
+				const canReuseEnrichment = !!prev && prev.updatedAt === updatedAt && updatedAt > 0
+				const link = normalizeThreadLink(t.link, envIdVal, threadId)
+				const pullRequests = normalizePrs(t.pullRequests)
+				const repoFromPr = pullRequests[0]?.repository ?? null
+
+				out.push({
+					environmentId: envIdVal,
+					environmentLabel: env.label,
+					isLocal: env.local,
+					threadId,
+					projectId,
+					repo: repoByProject.get(projectId) ?? repoFromPr,
+					title: String(t.title ?? '').trim() || 'Untitled thread',
+					link,
+					status,
+					running: !ENDED.has(status),
+					settled: t.settled === true,
+					snoozed: t.snoozed === true,
+					pinned: t.pinned === true,
+					blockedOnThreadWait: t.blockedOnThreadWait === true,
+					pendingBackgroundTasks: Array.isArray(pendingBg) ? pendingBg.length : Number(pendingBg ?? 0) || 0,
+					pendingRequestCount:
+						typeof t.pendingRequestCount === 'number'
+							? t.pendingRequestCount
+							: canReuseEnrichment
+								? prev.pendingRequestCount
+								: null,
+					branch: typeof t.branch === 'string' ? t.branch : canReuseEnrichment ? prev.branch : null,
+					latestRunRequestedAt: canReuseEnrichment ? prev.latestRunRequestedAt : null,
+					lastAssistantExcerpt: canReuseEnrichment ? prev.lastAssistantExcerpt : null,
+					pullRequests,
+					createdAt,
+					updatedAt
+				})
+			}
+			return out
+		})
+	)
+	const allThreads = envResults.flat()
 
 	// Enrich at most `maxThreadReadsPerPass` unsettled/active threads sorted by updatedAt desc,
 	// skipping threads whose updatedAt matches the previously cached enrichment.
@@ -301,7 +342,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 
 	await Promise.all(
 		candidates.map(async (thread) => {
-			const args: Record<string, unknown> = { threadId: thread.threadId, limit: 6 }
+			const args: Record<string, unknown> = { threadId: thread.threadId, limit: 6, maxCharsPerItem: 800 }
 			if (!thread.isLocal) args.environmentId = thread.environmentId
 			const res = await options.callTool('t3_thread_read', args)
 			if (!res.ok) return
@@ -311,7 +352,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 			if (typeof detail.branch === 'string' && detail.branch) thread.branch = detail.branch
 			const latestRun = extractLatestRunRequestedAt(detail) ?? extractLatestRunRequestedAt(payload)
 			if (latestRun) thread.latestRunRequestedAt = latestRun
-			const excerpt = extractLastAssistantExcerpt(payload.messages ?? detail.messages)
+			const excerpt = extractLastAssistantExcerpt(payload.items ?? detail.items ?? payload.messages ?? detail.messages)
 			if (excerpt) thread.lastAssistantExcerpt = excerpt
 		})
 	)

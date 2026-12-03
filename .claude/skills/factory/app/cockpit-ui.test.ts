@@ -39,6 +39,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		const { ctx } = loadCockpitUi()
 		expect(ctx.cockpitRoute('')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
 		expect(ctx.cockpitRoute('#/')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
+		expect(ctx.cockpitRoute('#/cockpit')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
 		expect(ctx.cockpitRoute('#/reviews')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' })
 		expect(ctx.cockpitRoute('#/standup')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'standup' })
 		expect(ctx.cockpitRoute('#/board')).toEqual({ page: 'board', id: null, tab: 'overview', lens: 'factory' })
@@ -150,5 +151,50 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(wrapMsg).toBe(
 			'Shipped Tax stack: merged #101 (https://github.com/acme/api/pull/101) · TEAM-101 (https://linear.app/acme/issue/TEAM-101).'
 		)
+	})
+
+	test('cockpitOldestSourceAt and cockpitContentSignature track real source staleness and ignore generatedAt ticks', () => {
+		const { ctx } = loadCockpitUi()
+		expect(ctx.cockpitOldestSourceAt({
+			github: { fetchedAt: 2000 },
+			linear: { connected: false, fetchedAt: 500 },
+			t3: { fetchedAt: 3000 }
+		})).toBe(2000)
+		expect(ctx.cockpitOldestSourceAt({
+			github: { fetchedAt: 2000 },
+			linear: { connected: true, fetchedAt: 1200 },
+			t3: { fetchedAt: 3000 }
+		})).toBe(1200)
+		expect(ctx.cockpitOldestSourceAt(null)).toBe(0)
+
+		const base = {
+			scope: '',
+			cold: false,
+			refreshing: false,
+			generatedAt: 1000,
+			counts: { react: 1, wrapup: 0, motion: 0, waiting: 0, pickup: 0, snoozed: 0, teamReviews: 0, directReviews: 0, ownTeamReviews: 0, crossTeamReviews: 0, untaggedReviews: 0, missingLinear: 0 },
+			sources: { github: { ok: true, fetchedAt: 900, error: null }, linear: { connected: false, ok: true, fetchedAt: null, error: null }, t3: { ok: true, fetchedAt: 950, error: null, environments: [] } },
+			buckets: {
+				react: [{ key: 'pr:acme/app#1', bucket: 'react', tone: 'ok', title: 'Ship it', nextStep: 'Merge', updatedAt: 800, reasons: ['ready-to-merge'], prs: [{ number: 1, state: 'approved', mergeReadiness: 'ready' }], threads: [] }],
+				wrapup: [],
+				motion: [],
+				waiting: [],
+				pickup: []
+			},
+			snoozed: [],
+			reviewQueue: [],
+			inbox: []
+		}
+		const sameContentLaterTick = { ...base, generatedAt: 99999 }
+		expect(ctx.cockpitContentSignature(base)).toBe(ctx.cockpitContentSignature(sameContentLaterTick))
+
+		const withUpdatedThread = {
+			...base,
+			buckets: {
+				...base.buckets,
+				react: [{ ...base.buckets.react[0], threads: [{ threadId: 't1', running: true, link: 'https://app.t3.codes/threads/e/t1' }] }]
+			}
+		}
+		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature(withUpdatedThread))
 	})
 })

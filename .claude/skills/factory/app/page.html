@@ -21,8 +21,12 @@
 		var savedScope = localStorage.getItem('factory-repo-scope') || '';
 		var tz = '';
 		try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
-		if (!hp[0] || hp[0] === 'reviews' || hp[0] === 'standup') {
-			boot.cockpit = fetch('/api/cockpit?scope=' + encodeURIComponent(savedScope) + (tz ? '&tz=' + encodeURIComponent(tz) : ''));
+		if (!hp[0] || hp[0] === 'cockpit' || hp[0] === 'reviews' || hp[0] === 'standup') {
+			var qScope = '?scope=' + encodeURIComponent(savedScope) + (tz ? '&tz=' + encodeURIComponent(tz) : '');
+			boot.cockpit = fetch('/api/cockpit' + qScope);
+			if (hp[0] === 'standup') {
+				boot.standup = fetch('/api/cockpit/standup' + qScope + '&window=auto');
+			}
 		} else if (hp[0] === 'issue' && hp[1]) {
 			var bid = decodeURIComponent(hp[1]);
 			boot.issue = { id: bid, p: fetch('/api/issues/' + encodeURIComponent(bid)) };
@@ -160,6 +164,8 @@
 	@keyframes spotlight { from { box-shadow: 0 0 0 3px var(--ring); } }
 	@keyframes spin { to { transform: rotate(360deg); } }
 	@keyframes ping { from { transform: scale(.75); opacity: .8; } to { transform: scale(1.9); opacity: 0; } }
+	@keyframes ck-flash { 0% { background: color-mix(in oklab, var(--accent-soft) 68%, var(--panel)); } 100% { background: transparent; } }
+	.spin-icon svg { animation: spin 0.9s linear infinite; }
 	@media (prefers-reduced-motion: reduce) {
 		*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 		.spin-icon svg { animation: spin 2.4s linear infinite !important; }
@@ -1391,14 +1397,18 @@
 		position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 205px minmax(262px, auto);
 		align-items: center; column-gap: 14px; padding: 11px 16px; border-bottom: 1px solid var(--border);
 		transition: background-color 140ms var(--ease);
+		scroll-margin-top: 120px; scroll-margin-bottom: 48px;
+		contain: layout style;
+		content-visibility: auto; contain-intrinsic-size: auto 74px;
 	}
 	@media (hover: hover) and (pointer: fine) {
 		.ck-row:hover, .ck-compact:hover { background: var(--hover); }
 	}
 	.ck-row:focus-within { background: color-mix(in oklab, var(--accent-soft) 45%, var(--panel)); }
+	.ck-row.ck-just-updated { animation: ck-flash 1.1s var(--ease); }
 	.ck-row:first-child, .ck-compact:first-child { border-top-left-radius: var(--radius-box); border-top-right-radius: var(--radius-box); }
 	.ck-row:last-child, .ck-compact:last-child { border-bottom: 0; border-bottom-left-radius: var(--radius-box); border-bottom-right-radius: var(--radius-box); }
-	.ck-row.menu-open, .ck-compact.menu-open { position: relative; z-index: 30; }
+	.ck-row.menu-open, .ck-compact.menu-open { position: relative; z-index: 30; content-visibility: visible; contain: none; }
 	.ck-row.t-ok { box-shadow: inset 3px 0 0 var(--ok); }
 	.ck-row.t-bad { box-shadow: inset 3px 0 0 var(--bad); }
 	.ck-row.t-warn { box-shadow: inset 3px 0 0 var(--warn-dot); }
@@ -1471,6 +1481,7 @@
 	.ck-own-note-hint { margin-top: 3px; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fg-subtle); }
 	.ck-own-note-hint.bad { color: var(--bad); }
 	.ck-own-note-by { flex: none; margin-top: 1px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); font-size: 10.5px; color: var(--fg-muted); }
+	.ck-note-slot:empty { display: none; }
 	.ck-next { min-width: 0; }
 	.ck-next-h { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; }
 	.ck-next-h .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
@@ -1486,6 +1497,7 @@
 	.ck-t3-dot {
 		position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%;
 		background: var(--ok); box-shadow: 0 0 0 1.5px var(--panel);
+		animation: pulse-soft 2.2s ease-in-out infinite;
 	}
 	.ck-t3-plus {
 		position: absolute; bottom: 2px; right: 2px; font: 700 9px/1 var(--mono);
@@ -1526,9 +1538,22 @@
 		.ck-stack-acts { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
 	}
 	.ck-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
-	.ck-compact { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); transition: background-color 140ms var(--ease); }
+	.ck-compact {
+		display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px;
+		border-bottom: 1px solid var(--border); transition: background-color 140ms var(--ease);
+		contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 56px;
+	}
 	.ck-compact:last-child { border-bottom: 0; }
 	.ck-compact-foot { display: flex; align-items: center; justify-content: space-between; padding: 9px 14px; background: var(--surface); border-top: 1px solid var(--border); font-size: 12px; color: var(--fg-muted); }
+	.ck-wrapup-more {
+		display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 8px 14px;
+		border: 0; border-top: 1px solid var(--border); background: var(--surface); color: var(--fg-muted);
+		font: 500 12px/1.2 var(--sans); cursor: pointer; border-bottom-left-radius: var(--radius-box); border-bottom-right-radius: var(--radius-box);
+		transition: background-color 120ms var(--ease), color 120ms var(--ease);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.ck-wrapup-more:hover { background: var(--hover); color: var(--fg); }
+	}
 	.ck-foot {
 		margin-top: 20px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
 		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; font-size: 12px; color: var(--fg-muted);
@@ -1708,6 +1733,18 @@ const readSess = (k) => {
 const writeSess = (k, value) => {
 	try { sessionStorage.setItem(k, JSON.stringify({ at: Date.now(), value })) } catch {}
 }
+const pendingSessWrites = new Map()
+const scheduleSessionWrite = (k, value) => {
+	pendingSessWrites.set(k, value)
+	if (pendingSessWrites.size > 1) return
+	const flush = () => {
+		const entries = [...pendingSessWrites.entries()]
+		pendingSessWrites.clear()
+		for (const [key, val] of entries) writeSess(key, val)
+	}
+	if (typeof requestIdleCallback === 'function') requestIdleCallback(flush, { timeout: 600 })
+	else setTimeout(flush, 80)
+}
 let loaded = false
 let sseConnected = false
 let currentIssueData = null
@@ -1734,14 +1771,22 @@ let sidebarCollapsed = readStore('factory-sidebar-collapsed', 'false') === 'true
 let scopeMenuOpen = false
 let dashDays = 14
 let settingsScope = 'global'
-const cockpitState = { data: null, scope: '', loading: false, error: null, fetchedAt: 0, coldTriggered: false, inboxOpen: false, agOpen: false, openMenuKey: '', collapsed: new Map(), expandedStacks: new Set() }
+const cockpitState = {
+	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
+	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
+	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
+}
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
 const cockpitReviewFilter = { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' }
-const cockpitStandup = { data: null, scope: '', window: 'auto', loading: false, error: null, digestBusy: false }
+const cockpitStandup = { data: null, scope: '', window: 'auto', etag: '', loading: false, error: null, digestBusy: false, rev: 0 }
 let cockpitInflight = null
 let cockpitRefetchTimer = null
 let cockpitPollTimer = null
+let cockpitLastReloadAt = 0
+let cockpitNowShell = null
+let cockpitReviewsShell = null
+const WRAPUP_COLLAPSED_LIMIT = 5
 
 /** State preserved across live SSE redraws. */
 const drafts = new Map()
@@ -1907,8 +1952,14 @@ const when = (ms) => h('time', { 'data-at': ms }, ago(ms))
 const since = (ms) => h('span', { 'data-since': ms }, span(Date.now() - ms))
 const lasting = (ms) => h('span', {}, 'for ', since(ms))
 function refreshTimeNodes(root) {
-	for (const el of root.querySelectorAll('[data-at]')) el.textContent = ago(Number(el.dataset.at))
-	for (const el of root.querySelectorAll('[data-since]')) el.textContent = span(Date.now() - Number(el.dataset.since))
+	for (const el of root.querySelectorAll('[data-at]')) {
+		const next = ago(Number(el.dataset.at))
+		if (el.textContent !== next) el.textContent = next
+	}
+	for (const el of root.querySelectorAll('[data-since]')) {
+		const next = span(Date.now() - Number(el.dataset.since))
+		if (el.textContent !== next) el.textContent = next
+	}
 }
 function getCachedView(slot, sig) {
 	const hit = viewCache.get(slot)
@@ -1947,7 +1998,7 @@ const foldLazy = (key, summary, buildBody, extraAttrs) => {
 const plain = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, x]) => `${k}: ${typeof x === 'object' ? JSON.stringify(x) : x}`).join(', ') : '')
 const dotted = (...parts) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== '').flatMap((p, n) => (n ? [' · ', p] : [p]))
 const isUrl = (url) => !!url && /^https?:\/\//.test(url)
-const isThreadUrl = (url) => !!url && /^(https?:|t3:)\/\//i.test(url)
+const isThreadUrl = (url) => !!url && /^(https?:|t3:|t3-thread:)\/\//i.test(url)
 const safeLink = (url, label) => (isUrl(url) ? h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label) : null)
 const shortSha = (sha) => (sha ? sha.slice(0, 7) : '')
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
@@ -2275,6 +2326,71 @@ function cockpitSourceBanners(sources) {
 		out.push({ tone: 'quiet', text: `Unreachable linked machines: ${unreachable.map((e) => e.label).join(', ')}` })
 	}
 	return out
+}
+
+function cockpitOldestSourceAt(sources) {
+	if (!sources) return 0
+	const times = []
+	if (sources.github?.fetchedAt) times.push(sources.github.fetchedAt)
+	if (sources.t3?.fetchedAt) times.push(sources.t3.fetchedAt)
+	if (sources.linear?.connected && sources.linear.fetchedAt) times.push(sources.linear.fetchedAt)
+	return times.length ? Math.min(...times) : 0
+}
+
+function cockpitItemSig(it) {
+	if (!it) return ''
+	const prs = (it.prs || []).map((p) => `${p.number}:${p.state}:${p.mergeReadiness || ''}:${p.checksState || ''}:${p.baseMerged ? 1 : 0}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
+	const ths = (it.threads || []).map((t) => `${t.threadId}:${t.running ? 1 : 0}:${t.link || ''}`).join(',')
+	const unread = (it.unreadUpdates || []).map((u) => u.id).join(',')
+	const note = it.note ? `${it.note.updatedAt || 0}:${it.note.updatedBy || ''}:${it.note.body || ''}` : ''
+	const snz = it.snooze ? `${it.snooze.groupId}:${it.snooze.presetLabel}:${it.snooze.note || ''}` : ''
+	const wk = it.wokeFromSnooze ? `${it.wokeFromSnooze.groupId}:${it.wokeFromSnooze.reason}` : ''
+	const mr = it.mergeReadyPr ? `${it.mergeReadyPr.number}:${it.mergeReadyPr.factoryMergeHeld ? 1 : 0}:${it.mergeReadyPr.isInMergeQueue ? 1 : 0}:${it.mergeReadyPr.warning || ''}:${it.mergeReadyPr.unresolvedThreads || 0}` : ''
+	const ub = it.updateBranchPr ? `${it.updateBranchPr.number}:${it.updateBranchPr.canUpdate ? 1 : 0}` : ''
+	return [
+		it.key, it.bucket, it.tone, it.title, it.nextStep, it.updatedAt,
+		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '',
+		it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
+		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub
+	].join('|')
+}
+
+function cockpitReviewSig(r) {
+	if (!r) return ''
+	const prs = (r.prs || []).map((p) => `${p.number}:${p.state}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}`).join(',')
+	return [
+		r.key, r.origin, r.title, r.author, r.checksState, (r.humanApprovals || []).length,
+		r.factoryIssueId || '', r.factoryReviewState || '', r.skipped ? 1 : 0,
+		r.snooze ? `${r.snooze.groupId}:${r.snooze.presetLabel}` : '',
+		r.wokeFromSnooze ? `${r.wokeFromSnooze.groupId}:${r.wokeFromSnooze.reason}` : '',
+		r.linearId || '', r.additions, r.deletions, r.asCodeOwner ? 1 : 0, prs
+	].join('|')
+}
+
+function cockpitContentSignature(data) {
+	if (!data) return ''
+	const s = data.sources || {}
+	const c = data.counts || {}
+	const parts = [
+		data.scope || '',
+		data.cold ? 1 : 0,
+		data.refreshing ? 1 : 0,
+		c.react, c.wrapup, c.motion, c.waiting, c.pickup, c.snoozed,
+		c.teamReviews, c.directReviews, c.ownTeamReviews, c.crossTeamReviews, c.untaggedReviews, c.missingLinear,
+		s.github?.ok ? 1 : 0, s.github?.fetchedAt || 0, s.github?.error || '', s.github?.reviewsTruncated ? 1 : 0,
+		s.linear?.connected ? 1 : 0, s.linear?.ok ? 1 : 0, s.linear?.fetchedAt || 0, s.linear?.error || '', s.linear?.notificationsError || '',
+		s.t3?.ok ? 1 : 0, s.t3?.fetchedAt || 0, s.t3?.error || '',
+		(s.t3?.environments || []).map((e) => `${e.id}:${e.reachable ? 1 : 0}`).join(','),
+		s.agentgate ? `${s.agentgate.checkedAt}:${(s.agentgate.alerts || []).length}:${s.agentgate.version || ''}` : '',
+		(data.unconfiguredReviewRepos || []).join(','),
+		(data.inbox || []).map((i) => `${i.id}:${i.at}`).join(',')
+	]
+	const b = data.buckets || {}
+	for (const list of [b.react, b.wrapup, b.motion, b.waiting, b.pickup, data.snoozed]) {
+		parts.push((list || []).map(cockpitItemSig).join(';'))
+	}
+	parts.push((data.reviewQueue || []).map(cockpitReviewSig).join(';'))
+	return parts.join('\n')
 }
 
 // ---- End Cockpit pure helpers ----
@@ -2915,8 +3031,9 @@ function cockpitLensSwitcher(active) {
 	const btn = (id, label, href, cnt) => h('button', {
 		type: 'button',
 		class: active === id ? 'on' : '',
+		'data-ck-lens-btn': id,
 		onclick: () => navigateHash(href)
-	}, label, cnt !== null && cnt !== undefined ? h('span', { class: 'cnt', style: 'margin-left:5px;font:500 11px/1 var(--mono);opacity:0.75' }, String(cnt)) : null)
+	}, label, cnt !== null && cnt !== undefined ? h('span', { class: 'cnt', 'data-ck-lens-cnt': id, style: 'margin-left:5px;font:500 11px/1 var(--mono);opacity:0.75' }, String(cnt)) : null)
 	return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Cockpit lenses' },
 		btn('now', 'Now', '#/', ck ? ck.counts.react : null),
 		btn('reviews', 'Reviews', '#/reviews', ck ? ck.counts.teamReviews : null),
@@ -2925,34 +3042,147 @@ function cockpitLensSwitcher(active) {
 	)
 }
 
-async function loadCockpit({ force = false } = {}) {
+function syncCockpitLensCounts() {
+	const ck = cockpitState.data
+	const factoryCount = board.issues.filter((i) => inScope(i)).length
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	for (const root of roots) {
+		const nowEl = root.querySelector('[data-ck-lens-cnt="now"]')
+		if (nowEl && ck) nowEl.textContent = String(ck.counts.react)
+		const revEl = root.querySelector('[data-ck-lens-cnt="reviews"]')
+		if (revEl && ck) revEl.textContent = String(ck.counts.teamReviews)
+		const facEl = root.querySelector('[data-ck-lens-cnt="factory"]')
+		if (facEl) facEl.textContent = String(factoryCount)
+	}
+}
+
+function renderCockpitRefreshBtn(data) {
+	const syncing = !!(data?.refreshing || cockpitState.manualSyncing)
+	return h('button', {
+		type: 'button',
+		class: 'btn sm',
+		'data-ck-refresh': '1',
+		disabled: syncing,
+		onclick: () => triggerCockpitRefresh({ force: true })
+	},
+		icon('refresh', syncing ? 'sm spin-icon' : 'sm'),
+		h('span', { 'data-ck-refresh-lbl': '1' }, syncing ? 'Syncing' : 'Refresh')
+	)
+}
+
+function syncCockpitRefreshButtons() {
+	const syncing = !!(cockpitState.data?.refreshing || cockpitState.manualSyncing)
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	for (const root of roots) {
+		for (const btn of root.querySelectorAll('[data-ck-refresh]')) {
+			btn.disabled = syncing
+			const ic = btn.querySelector('.ic')
+			if (ic) ic.classList.toggle('spin-icon', syncing)
+			const lbl = btn.querySelector('[data-ck-refresh-lbl]')
+			if (lbl) lbl.textContent = syncing ? 'Syncing' : 'Refresh'
+		}
+		for (const snap of root.querySelectorAll('[data-ck-snap]')) {
+			if (syncing) {
+				snap.textContent = 'Refreshing sources...'
+			} else if (cockpitState.data?.generatedAt) {
+				fill(snap, 'Snapshot ', when(cockpitState.data.generatedAt))
+			}
+		}
+	}
+}
+
+function syncCockpitSnapshotTimes(data) {
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	const syncing = !!(data?.refreshing || cockpitState.manualSyncing)
+	for (const root of roots) {
+		for (const snap of root.querySelectorAll('[data-ck-snap]')) {
+			if (syncing) {
+				if (snap.textContent !== 'Refreshing sources...') snap.textContent = 'Refreshing sources...'
+			} else if (data?.generatedAt) {
+				const curTime = snap.querySelector('time[data-at]')
+				if (curTime) {
+					if (Number(curTime.dataset.at) !== data.generatedAt) curTime.dataset.at = String(data.generatedAt)
+					const next = ago(data.generatedAt)
+					if (curTime.textContent !== next) curTime.textContent = next
+				} else {
+					fill(snap, 'Snapshot ', when(data.generatedAt))
+				}
+			}
+		}
+		refreshTimeNodes(root)
+	}
+}
+
+function cockpitOldestSourceAgeMs(data) {
+	const at = cockpitOldestSourceAt(data?.sources)
+	return at ? Math.max(0, Date.now() - at) : Infinity
+}
+
+async function loadCockpit({ force = false, live = false } = {}) {
 	const scope = repoScope || ''
 	if (!force && cockpitInflight && cockpitState.scope === scope) return cockpitInflight
+	clearTimeout(cockpitRefetchTimer)
 	const tz = browserTimezone()
 	const url = `/api/cockpit?scope=${encodeURIComponent(scope)}&tz=${encodeURIComponent(tz)}`
+	if (cockpitState.scope !== scope) {
+		cockpitState.etag = ''
+		cockpitState.contentKey = ''
+	}
 	cockpitState.loading = true
 	cockpitState.scope = scope
+	const sendEtag = cockpitState.etag && cockpitState.scope === scope && cockpitState.data ? cockpitState.etag : ''
 	const req = (async () => {
 		try {
-			let data
+			let res
 			if (!force && window.__boot?.cockpit && scope === (readStore('factory-repo-scope', '') || '')) {
 				const p = window.__boot.cockpit
 				window.__boot.cockpit = null
-				data = await p.then(readJsonResponse)
+				res = await p
 			} else {
-				data = await api('GET', url)
+				const headers = sendEtag ? { 'if-none-match': sendEtag } : undefined
+				res = await fetch(url, headers ? { headers } : undefined)
 			}
+			if (res.status === 304 && cockpitState.data) {
+				cockpitState.error = null
+				cockpitState.fetchedAt = Date.now()
+				cockpitLastReloadAt = Date.now()
+				if (route().page === 'cockpit') syncCockpitSnapshotTimes(cockpitState.data)
+				return cockpitState.data
+			}
+			const nextEtag = res.headers?.get?.('etag') || ''
+			const data = await readJsonResponse(res)
+			const prevKey = cockpitState.contentKey
+			const nextKey = cockpitContentSignature(data)
+			const unchanged = !!cockpitState.data && cockpitState.scope === scope && prevKey === nextKey
 			cockpitState.data = data
+			cockpitState.etag = nextEtag
+			cockpitState.contentKey = nextKey
 			cockpitState.error = null
 			cockpitState.fetchedAt = Date.now()
+			cockpitLastReloadAt = Date.now()
 			if (Array.isArray(data.workspaces) && data.workspaces.length) board.workspaces = data.workspaces
-			writeSess(cockpitCacheKey(scope), data)
+			if (!unchanged) {
+				cockpitState.rev++
+				scheduleSessionWrite(cockpitCacheKey(scope), data)
+			}
 			if (data.cold && !cockpitState.coldTriggered) {
 				cockpitState.coldTriggered = true
 				api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
+			} else if (!data.cold && !data.refreshing) {
+				const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
+				if (cockpitOldestSourceAgeMs(data) >= intervalMs && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
+					cockpitState.staleTriggeredAt = Date.now()
+					void triggerCockpitRefresh({ auto: true })
+				}
 			}
-			if (route().page === 'cockpit') drawCockpit()
-			drawSidebar()
+			if (route().page === 'cockpit') {
+				if (unchanged && main.firstElementChild && (main.firstElementChild === cockpitNowShell?.root || main.firstElementChild === cockpitReviewsShell?.root)) {
+					syncCockpitSnapshotTimes(data)
+				} else {
+					drawCockpit({ live })
+				}
+			}
+			if (!unchanged) drawSidebar()
 			return data
 		} catch (e) {
 			cockpitState.error = e.message
@@ -2968,21 +3198,38 @@ async function loadCockpit({ force = false } = {}) {
 }
 
 function scheduleCockpitRefetch(delayMs = 150) {
+	if (Date.now() - cockpitLastReloadAt < 220 && cockpitInflight) return
 	clearTimeout(cockpitRefetchTimer)
 	cockpitRefetchTimer = setTimeout(() => {
 		const r = route()
 		if (r.page !== 'cockpit') return
-		void loadCockpit({ force: true })
+		void loadCockpit({ force: true, live: true })
 		if (r.lens === 'standup') void loadCockpitStandup({ force: true })
 	}, delayMs)
 }
 
-async function triggerCockpitRefresh({ auto = false, force = false } = {}) {
+async function triggerCockpitRefresh({ auto = false, force = false, sources, localOnly = false } = {}) {
+	if (!auto) {
+		cockpitState.manualSyncing = true
+		syncCockpitRefreshButtons()
+	}
 	try {
-		await api('POST', '/api/cockpit/refresh', { async: auto, auto, force })
-		if (!auto) await loadCockpit({ force: true })
+		const body = { async: auto, auto, force }
+		if (sources?.length) body.sources = sources
+		if (localOnly) body.localOnly = true
+		await api('POST', '/api/cockpit/refresh', body)
+		if (!auto) {
+			cockpitState.manualSyncing = false
+			syncCockpitRefreshButtons()
+			await loadCockpit({ force: true, live: true })
+		}
 	} catch (e) {
 		if (!auto) toast(e.message)
+	} finally {
+		if (!auto && cockpitState.manualSyncing) {
+			cockpitState.manualSyncing = false
+			syncCockpitRefreshButtons()
+		}
 	}
 }
 
@@ -3059,15 +3306,66 @@ function openCockpitDialog(title, subtitle, renderContent) {
 	showSheet(el)
 }
 
+function syncCockpitBusyDom(key) {
+	const busy = cockpitBusyKeys.has(key)
+	const sel = `[data-busy-key="${CSS.escape(key)}"]`
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	for (const root of roots) {
+		for (const el of root.querySelectorAll(sel)) {
+			el.disabled = busy
+			const plus = el.querySelector('.ck-t3-plus')
+			if (plus) {
+				plus.textContent = busy ? '·' : '+'
+			} else if (el.dataset.busyIdle !== undefined) {
+				el.textContent = busy ? (el.dataset.busyText || el.dataset.busyIdle) : el.dataset.busyIdle
+			}
+		}
+	}
+}
+
 async function withCockpitBusy(key, fn) {
 	if (cockpitBusyKeys.has(key)) return
 	cockpitBusyKeys.add(key)
-	if (route().page === 'cockpit') drawCockpit()
+	if (route().page === 'cockpit') syncCockpitBusyDom(key)
 	try {
 		return await fn()
 	} finally {
 		cockpitBusyKeys.delete(key)
+		if (route().page === 'cockpit') syncCockpitBusyDom(key)
+	}
+}
+
+function applyOptimisticCockpit(mutator) {
+	const prev = cockpitState.data
+	if (!prev) return () => {}
+	const next = {
+		...prev,
+		counts: { ...prev.counts },
+		buckets: {
+			react: [...(prev.buckets?.react || [])],
+			wrapup: [...(prev.buckets?.wrapup || [])],
+			motion: [...(prev.buckets?.motion || [])],
+			waiting: [...(prev.buckets?.waiting || [])],
+			pickup: [...(prev.buckets?.pickup || [])]
+		},
+		snoozed: [...(prev.snoozed || [])],
+		inbox: [...(prev.inbox || [])],
+		reviewQueue: (prev.reviewQueue || []).map((r) => ({ ...r }))
+	}
+	mutator(next)
+	cockpitState.data = next
+	cockpitState.etag = ''
+	cockpitState.contentKey = cockpitContentSignature(next)
+	cockpitState.rev++
+	if (route().page === 'cockpit') drawCockpit()
+	drawSidebar()
+	return () => {
+		cockpitState.data = prev
+		cockpitState.etag = ''
+		cockpitState.contentKey = cockpitContentSignature(prev)
+		cockpitState.rev++
 		if (route().page === 'cockpit') drawCockpit()
+		drawSidebar()
 	}
 }
 
@@ -3075,6 +3373,7 @@ async function ackCockpitInbox(items) {
 	const list = (items || []).filter(Boolean)
 	if (!list.length) return
 	const ids = list.map((it) => it.id)
+	const idSet = new Set(ids)
 	const prAliases = {}
 	const linearNotificationIds = []
 	for (const it of list) {
@@ -3082,12 +3381,23 @@ async function ackCockpitInbox(items) {
 		if (it.linearNotificationId) linearNotificationIds.push(it.linearNotificationId)
 	}
 	await withCockpitBusy(`ack:${ids[0]}`, async () => {
+		const rollback = applyOptimisticCockpit((d) => {
+			d.inbox = d.inbox.filter((it) => !idSet.has(it.id))
+			for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+				d.buckets[bName] = d.buckets[bName].map((w) => {
+					if (!(w.unreadUpdates || []).some((u) => idSet.has(u.id))) return w
+					return { ...w, unreadUpdates: w.unreadUpdates.filter((u) => !idSet.has(u.id)) }
+				})
+			}
+		})
 		try {
 			const res = await api('POST', '/api/cockpit/inbox/ack', { ids, kind: 'inbox', prAliases, linearNotificationIds })
 			if (res.linearError) toast(`Marked read locally (${res.linearError})`)
 			else toast(ids.length === 1 ? 'Marked read' : `Marked ${ids.length} items read`)
+			cockpitLastReloadAt = Date.now()
 			await loadCockpit({ force: true })
 		} catch (e) {
+			rollback()
 			toast(e.message)
 		}
 	})
@@ -3095,12 +3405,19 @@ async function ackCockpitInbox(items) {
 
 async function dismissCockpitWrapup(item) {
 	await withCockpitBusy(`wrapup:${item.key}`, async () => {
+		const rollback = applyOptimisticCockpit((d) => {
+			const before = d.buckets.wrapup.length
+			d.buckets.wrapup = d.buckets.wrapup.filter((w) => w.key !== item.key)
+			if (d.buckets.wrapup.length < before) d.counts.wrapup = Math.max(0, d.counts.wrapup - (before - d.buckets.wrapup.length))
+		})
 		try {
 			const prAlias = (item.aliases || []).find((a) => a.startsWith('pr:')) || undefined
 			await api('POST', '/api/cockpit/inbox/ack', { ids: item.aliases || [item.key], kind: 'wrapup', prAlias })
 			toast('Dismissed wrap-up')
+			cockpitLastReloadAt = Date.now()
 			await loadCockpit({ force: true })
 		} catch (e) {
+			rollback()
 			toast(e.message)
 		}
 	})
@@ -3451,7 +3768,7 @@ function renderQuickExternalLinks({
 	linearUrl, linearLabel,
 	githubUrl, githubLabel,
 	threadUrl, threadLabel, threadRunning,
-	onStartT3, startT3Label, startT3Busy
+	onStartT3, startT3Label, startT3Busy, startT3BusyKey
 } = {}) {
 	const btns = []
 	if (linearUrl && isUrl(linearUrl)) {
@@ -3494,6 +3811,7 @@ function renderQuickExternalLinks({
 		btns.push(h('button', {
 			type: 'button',
 			class: 'btn quiet sm icon-only ck-ext-btn',
+			'data-busy-key': startT3BusyKey || undefined,
 			disabled: !!startT3Busy,
 			title: tip,
 			'aria-label': tip,
@@ -3504,51 +3822,94 @@ function renderQuickExternalLinks({
 	return h('span', { class: 'ck-ext-links' }, ...btns)
 }
 
+function closeCockpitPopovers({ except = null } = {}) {
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	if (except !== 'menu') {
+		cockpitState.openMenuKey = ''
+		for (const root of roots) {
+			for (const pop of root.querySelectorAll('.ck-more-pop')) {
+				const wrap = pop.closest('.ck-more-wrap')
+				pop.remove()
+				wrap?.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false')
+				wrap?.closest('.ck-row, .ck-compact')?.classList.remove('menu-open')
+			}
+		}
+	}
+	if (except !== 'inbox') {
+		cockpitState.inboxOpen = false
+		for (const root of roots) {
+			for (const wrap of root.querySelectorAll('.ck-inbox-wrap:not(.ck-ag-wrap)')) {
+				wrap.querySelector(':scope > .ck-inbox-pop')?.remove()
+				const btn = wrap.querySelector(':scope > button')
+				if (btn) { btn.classList.remove('primary'); btn.setAttribute('aria-expanded', 'false') }
+			}
+		}
+	}
+	if (except !== 'ag') {
+		cockpitState.agOpen = false
+		for (const root of roots) {
+			for (const wrap of root.querySelectorAll('.ck-ag-wrap')) {
+				wrap.querySelector(':scope > .ck-inbox-pop')?.remove()
+				wrap.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false')
+			}
+		}
+	}
+}
+
+function buildOverflowMenuPop(list) {
+	return h('div', { class: 'ck-more-pop', role: 'menu' },
+		...list.map((entry) => entry.href
+			? h('a', {
+				class: 'ck-more-item',
+				role: 'menuitem',
+				href: entry.href,
+				target: entry.href.startsWith('#/') ? undefined : '_blank',
+				rel: entry.href.startsWith('#/') ? undefined : 'noopener noreferrer',
+				onclick: () => { closeCockpitPopovers() }
+			}, entry.label)
+			: h('button', {
+				type: 'button',
+				class: 'ck-more-item',
+				role: 'menuitem',
+				disabled: !!entry.disabled,
+				onclick: (e) => {
+					e.stopPropagation()
+					closeCockpitPopovers()
+					entry.onclick()
+				}
+			}, entry.label)
+		)
+	)
+}
+
 function renderRowOverflowMenu(menuKey, entries) {
 	const list = (entries || []).filter(Boolean)
 	if (!list.length) return null
 	const isOpen = cockpitState.openMenuKey === menuKey
-	return h('div', { class: 'ck-more-wrap' },
-		h('button', {
-			type: 'button',
-			class: 'btn quiet sm icon-only',
-			'aria-label': 'More actions',
-			'aria-haspopup': 'menu',
-			'aria-expanded': isOpen ? 'true' : 'false',
-			title: 'More actions',
-			onclick: (e) => {
-				e.stopPropagation()
-				cockpitState.openMenuKey = isOpen ? '' : menuKey
-				cockpitState.inboxOpen = false
-				cockpitState.agOpen = false
-				drawCockpit()
+	const wrap = h('div', { class: 'ck-more-wrap', 'data-menu-key': menuKey })
+	wrap._menuEntries = list
+	const btn = h('button', {
+		type: 'button',
+		class: 'btn quiet sm icon-only',
+		'aria-label': 'More actions',
+		'aria-haspopup': 'menu',
+		'aria-expanded': isOpen ? 'true' : 'false',
+		title: 'More actions',
+		onclick: (e) => {
+			e.stopPropagation()
+			const wasOpen = cockpitState.openMenuKey === menuKey
+			closeCockpitPopovers()
+			if (!wasOpen) {
+				cockpitState.openMenuKey = menuKey
+				btn.setAttribute('aria-expanded', 'true')
+				wrap.closest('.ck-row, .ck-compact')?.classList.add('menu-open')
+				wrap.append(buildOverflowMenuPop(wrap._menuEntries || list))
 			}
-		}, icon('more', 'sm')),
-		isOpen ? h('div', { class: 'ck-more-pop', role: 'menu' },
-			...list.map((entry) => entry.href
-				? h('a', {
-					class: 'ck-more-item',
-					role: 'menuitem',
-					href: entry.href,
-					target: entry.href.startsWith('#/') ? undefined : '_blank',
-					rel: entry.href.startsWith('#/') ? undefined : 'noopener noreferrer',
-					onclick: () => { cockpitState.openMenuKey = ''; if (entry.href.startsWith('#/')) drawCockpit() }
-				}, entry.label)
-				: h('button', {
-					type: 'button',
-					class: 'ck-more-item',
-					role: 'menuitem',
-					disabled: !!entry.disabled,
-					onclick: (e) => {
-						e.stopPropagation()
-						cockpitState.openMenuKey = ''
-						drawCockpit()
-						entry.onclick()
-					}
-				}, entry.label)
-			)
-		) : null
-	)
+		}
+	}, icon('more', 'sm'))
+	wrap.append(btn)
+	if (isOpen) wrap.append(buildOverflowMenuPop(list))
+	return wrap
 }
 
 function buildCockpitRowActions(item, openIssueBtn) {
@@ -3566,8 +3927,10 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		}
 	} else if (item.updateBranchPr && item.updateBranchPr.canUpdate) {
 		primaryKind = 'update'
-		const busy = cockpitBusyKeys.has(`update:${item.updateBranchPr.repo}#${item.updateBranchPr.number}`)
-		primary = h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', disabled: busy, onclick: () => updateCockpitPrBranch(item.updateBranchPr) }, busy ? 'Updating...' : `Update #${item.updateBranchPr.number}`)
+		const updateKey = `update:${item.updateBranchPr.repo}#${item.updateBranchPr.number}`
+		const busy = cockpitBusyKeys.has(updateKey)
+		const idleLabel = `Update #${item.updateBranchPr.number}`
+		primary = h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': updateKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Updating...', disabled: busy, onclick: () => updateCockpitPrBranch(item.updateBranchPr) }, busy ? 'Updating...' : idleLabel)
 	} else if (item.needsWrapUp) {
 		primaryKind = 'wrapup'
 		const wrapLabel = item.linear ? `Wrap up ${item.linear.identifier}` : `Wrap up ${item.title}`
@@ -3659,7 +4022,8 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		threadRunning: !!bestThread?.running,
 		onStartT3: !bestThread && primaryKind !== 'launch' ? () => quickStartCockpitT3(item) : null,
 		startT3Label: startT3Tip,
-		startT3Busy: t3Busy
+		startT3Busy: t3Busy,
+		startT3BusyKey: `t3:${item.key}`
 	})
 
 	return [
@@ -3671,11 +4035,29 @@ function buildCockpitRowActions(item, openIssueBtn) {
 }
 
 async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }) {
+	const aliasSet = new Set(aliases || [])
+	const matchesItem = (it) => (groupId && (it.snooze?.groupId === groupId || it.wokeFromSnooze?.groupId === groupId))
+		|| (aliasSet.size > 0 && (it.aliases || [it.key]).some((a) => aliasSet.has(a)))
+	const rollback = applyOptimisticCockpit((d) => {
+		if (dismissWokeOnly) {
+			for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+				d.buckets[bName] = d.buckets[bName].map((w) => (matchesItem(w) ? { ...w, wokeFromSnooze: null } : w))
+			}
+			d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, wokeFromSnooze: null } : r))
+		} else {
+			const before = d.snoozed.length
+			d.snoozed = d.snoozed.filter((w) => !matchesItem(w))
+			if (d.snoozed.length < before) d.counts.snoozed = Math.max(0, d.counts.snoozed - (before - d.snoozed.length))
+			d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, snooze: null } : r))
+		}
+	})
 	try {
 		await api('POST', '/api/cockpit/unsnooze', { groupId, aliases, dismissWokeOnly })
 		toast(dismissWokeOnly ? 'Dismissed wake badge' : 'Unsnoozed')
+		cockpitLastReloadAt = Date.now()
 		await loadCockpit({ force: true })
 	} catch (e) {
+		rollback()
 		toast(e.message)
 	}
 }
@@ -3697,7 +4079,29 @@ function openCockpitSnoozeDialog(target) {
 
 	openCockpitDialog(target.snooze ? 'Change snooze' : 'Snooze item', target.title, ({ close, redraw }) => {
 		const submit = async (chosenPreset) => {
-			busy = true; error = ''; redraw()
+			busy = true; error = ''
+			const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
+			const isReview = !target.bucket && target.origin !== undefined
+			const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
+			const rollback = applyOptimisticCockpit((d) => {
+				if (isReview) {
+					d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
+					if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
+				} else {
+					for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+						const before = d.buckets[bName].length
+						d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
+						if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
+					}
+					if (!target.snooze) {
+						d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
+						d.counts.snoozed = (d.counts.snoozed || 0) + 1
+					} else {
+						d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
+					}
+				}
+			})
+			close()
 			try {
 				const res = await api('POST', '/api/cockpit/snooze', {
 					aliases,
@@ -3709,10 +4113,11 @@ function openCockpitSnoozeDialog(target) {
 					tz: browserTimezone()
 				})
 				toast(`Snoozed (${res.snooze.presetLabel})`)
-				close()
+				cockpitLastReloadAt = Date.now()
 				await loadCockpit({ force: true })
 			} catch (e) {
-				busy = false; error = e.message; redraw()
+				rollback()
+				toast(`Snooze failed: ${e.message}`)
 			}
 		}
 
@@ -3763,10 +4168,38 @@ let noteRev = 0
  * service files under the work the issue belongs to. */
 const noteIdOf = (target) => (target.issue ? `issue:${target.issue}` : `work:${target.key}`)
 
-function redrawNoteHost() {
+function patchNoteSlot(id) {
+	if (!id) return false
+	const sel = `[data-note-id="${CSS.escape(id)}"]`
+	const roots = [main, cockpitNowShell?.root, cockpitReviewsShell?.root].filter(Boolean)
+	let patched = false
+	for (const root of roots) {
+		for (const slot of root.querySelectorAll(sel)) {
+			if (!slot._noteTarget) continue
+			const inner = renderOwnNoteInner(slot._noteTarget, slot._noteOpts)
+			if (inner) fill(slot, inner)
+			else slot.replaceChildren()
+			const row = slot.closest('.ck-row, .ck-compact')
+			if (row) row._ckSig = ''
+			patched = true
+		}
+		const btnSel = `[data-note-btn-id="${CSS.escape(id)}"]`
+		for (const btn of root.querySelectorAll(btnSel)) {
+			const hasBody = !!btn._noteTarget?.note?.body
+			const lbl = hasBody ? 'Edit note' : 'Add note'
+			btn.setAttribute('aria-label', lbl)
+			btn.dataset.tip = `${lbl} (m)`
+		}
+	}
+	return patched
+}
+
+function redrawNoteHost(id) {
 	const r = route()
-	if (r.page === 'cockpit') drawCockpit()
-	else if (r.page === 'issue' && currentIssueData) {
+	if (r.page === 'cockpit') {
+		if (id && patchNoteSlot(id)) return
+		drawCockpit()
+	} else if (r.page === 'issue' && currentIssueData) {
 		noteRev++
 		renderedIssueShellData = null
 		renderIssueData(currentIssueData, r.tab)
@@ -3792,7 +4225,7 @@ function startNoteEdit(target, opts) {
 	if (noteEdit) void finishNoteEdit(noteEdit)
 	const original = target.note?.body || ''
 	noteEdit = { id, target, opts, original, draft: original, busy: false, error: '' }
-	redrawNoteHost()
+	redrawNoteHost(id)
 	focusNoteField(id, { toEnd: true })
 }
 
@@ -3802,36 +4235,45 @@ async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
 	if (!edit || edit.busy) return
 	const text = edit.draft.trim()
 	if (text === edit.original || (!text && !removeIfEmpty)) {
-		if (noteEdit === edit) { noteEdit = null; redrawNoteHost() }
+		if (noteEdit === edit) { noteEdit = null; redrawNoteHost(edit.id) }
 		return
 	}
 	edit.busy = true
 	edit.error = ''
-	if (noteEdit === edit) redrawNoteHost()
 	const { target, opts } = edit
+	const prevNote = target.note ?? null
+	const saved = text ? { body: text, updatedAt: Date.now(), updatedBy: 'you' } : null
+	// Optimistically render the saved note on frame 0; rollback cleanly if the write fails.
+	target.note = saved
+	if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = saved
+	cockpitState.etag = ''
+	cockpitState.contentKey = ''
+	if (noteEdit === edit) noteEdit = null
+	redrawNoteHost(edit.id)
 	try {
 		const where = target.issue ? { issue: target.issue } : { aliases: target.aliases?.length ? target.aliases : [target.key] }
 		await api('POST', '/api/cockpit/note', { ...where, body: text })
-		// Show it at once; the reload below brings the service's copy.
-		const saved = text ? { body: text, updatedAt: Date.now(), updatedBy: 'you' } : null
-		target.note = saved
-		if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = saved
-		// An issue's page shows the note of its piece of work, whichever row it was written on.
 		for (const entry of issueCache.values()) entry.dirty = true
-		if (noteEdit === edit) noteEdit = null
 		toast(text ? 'Note saved' : 'Note removed')
-		redrawNoteHost()
+		cockpitLastReloadAt = Date.now()
 		if (opts?.onSaved) await opts.onSaved()
 		else {
 			await loadCockpit({ force: true })
 			if (route().page === 'cockpit' && route().lens === 'standup') await loadCockpitStandup({ force: true })
 		}
 	} catch (e) {
+		target.note = prevNote
+		if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = prevNote
 		edit.busy = false
-		if (noteEdit !== edit) return toast(`Note not saved: ${e.message}`)
 		edit.error = e.message
-		redrawNoteHost()
-		focusNoteField(edit.id)
+		if (!noteEdit) {
+			noteEdit = edit
+			redrawNoteHost(edit.id)
+			focusNoteField(edit.id)
+		} else {
+			redrawNoteHost(edit.id)
+			toast(`Note not saved: ${e.message}`)
+		}
 	}
 }
 
@@ -3855,7 +4297,7 @@ function renderNoteEditor(edit) {
 		onkeydown: (e) => {
 			if (e.key === 'Escape') {
 				e.preventDefault(); e.stopPropagation()
-				if (noteEdit === edit && !edit.busy) { noteEdit = null; redrawNoteHost() }
+				if (noteEdit === edit && !edit.busy) { noteEdit = null; redrawNoteHost(edit.id) }
 			} else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 				e.preventDefault(); e.stopPropagation()
 				void finishNoteEdit(edit, { removeIfEmpty: true })
@@ -3878,8 +4320,7 @@ function renderNoteEditor(edit) {
 	)
 }
 
-/** A row's note, in full. A click edits it in place. */
-function renderOwnNote(target, opts) {
+function renderOwnNoteInner(target, opts) {
 	if (noteEdit?.id === noteIdOf(target)) {
 		// The row was redrawn from fresh data: save under the aliases it has now.
 		noteEdit.target = target
@@ -3899,15 +4340,28 @@ function renderOwnNote(target, opts) {
 	)
 }
 
+/** A row's note, in full. A click edits it in place. */
+function renderOwnNote(target, opts) {
+	const id = noteIdOf(target)
+	const slot = h('div', { class: 'ck-note-slot', 'data-note-id': id }, renderOwnNoteInner(target, opts))
+	slot._noteTarget = target
+	slot._noteOpts = opts
+	return slot
+}
+
 function buildCockpitNoteButton(target, opts) {
+	const id = noteIdOf(target)
 	const label = target.note?.body ? 'Edit note' : 'Add note'
-	return h('button', {
+	const btn = h('button', {
 		type: 'button',
 		class: 'btn quiet sm icon-only',
+		'data-note-btn-id': id,
 		'aria-label': label,
 		title: `${label} (m)`,
 		onclick: (e) => { e.stopPropagation(); startNoteEdit(target, opts) }
 	}, icon('note', 'sm'))
+	btn._noteTarget = target
+	return btn
 }
 
 function buildCockpitSnoozedActions(item) {
@@ -4052,6 +4506,14 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 	const basePr = rev.prs?.[0]
 	if (!basePr?.url) return
 	await withCockpitBusy(`review:${rev.key}`, async () => {
+		const rollback = skip ? applyOptimisticCockpit((d) => {
+			d.reviewQueue = d.reviewQueue.map((r) => (r.key === rev.key ? { ...r, skipped: true } : r))
+			d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
+			if (rev.origin === 'direct') d.counts.directReviews = Math.max(0, d.counts.directReviews - 1)
+			else if (rev.origin === 'own-team') d.counts.ownTeamReviews = Math.max(0, d.counts.ownTeamReviews - 1)
+			else if (rev.origin === 'cross-team') d.counts.crossTeamReviews = Math.max(0, d.counts.crossTeamReviews - 1)
+			else d.counts.untaggedReviews = Math.max(0, d.counts.untaggedReviews - 1)
+		}) : null
 		try {
 			if (skip) {
 				await api('POST', '/api/intake/reviews/skip', { repo: rev.repo, pr: basePr.number })
@@ -4060,8 +4522,10 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 				await api('POST', '/api/intake/reviews/start', { repo: rev.repo, pr: basePr.url, stack: rev.prs.length > 1 })
 				toast(rev.prs.length > 1 ? `Started stack review (${rev.prs.length} PRs)` : `Started review for #${basePr.number}`)
 			}
+			cockpitLastReloadAt = Date.now()
 			await loadCockpit({ force: true })
 		} catch (e) {
+			rollback?.()
 			toast(e.message)
 		}
 	})
@@ -4275,43 +4739,68 @@ function renderPrStack(prs, stackKey) {
 
 // A multi-PR stack is an inline span, so a wrapped stack ends each line at its last PR. One SVG outline
 // drawn from the span's line boxes joins those lines into a single stepped pill with no gap between them.
+// Reads and writes are batched into two phases inside one rAF so multiple stacks never thrash layout.
+const pendingStackShapes = new Set()
+let stackShapeRaf = 0
+function flushStackShapes() {
+	stackShapeRaf = 0
+	const targets = [...pendingStackShapes]
+	pendingStackShapes.clear()
+	const measured = []
+	for (const wrap of targets) {
+		if (!wrap.isConnected) continue
+		const span = wrap.querySelector(':scope > .ck-stack.multi')
+		if (!span) continue
+		const box = wrap.getBoundingClientRect()
+		if (!box.width && !box.height) continue
+		const ow = wrap.offsetWidth
+		const oh = wrap.offsetHeight
+		const scale = box.width / (ow || box.width || 1) || 1
+		const lines = []
+		for (const r of span.getClientRects()) {
+			if (!r.width) continue
+			const line = {
+				left: (r.left - box.left) / scale,
+				right: (r.right - box.left) / scale,
+				top: (r.top - box.top) / scale,
+				bottom: (r.bottom - box.top) / scale
+			}
+			const same = lines.find((l) => Math.abs(l.top - line.top) < 2)
+			if (same) {
+				same.left = Math.min(same.left, line.left)
+				same.right = Math.max(same.right, line.right)
+			} else {
+				lines.push(line)
+			}
+		}
+		measured.push({ wrap, ow, oh, lines })
+	}
+	for (const { wrap, ow, oh, lines } of measured) {
+		let svg = wrap.querySelector(':scope > .ck-stack-shape')
+		if (!lines.length) { svg?.remove(); continue }
+		if (!svg) {
+			svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+			svg.setAttribute('class', 'ck-stack-shape')
+			svg.setAttribute('aria-hidden', 'true')
+			svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'))
+			wrap.prepend(svg)
+		}
+		svg.setAttribute('width', String(ow))
+		svg.setAttribute('height', String(oh))
+		svg.firstChild.setAttribute('d', stackShapePath(lines, 5))
+	}
+}
 const stackShapeObserver = typeof ResizeObserver === 'function'
 	? new ResizeObserver((entries) => {
 		for (const { target } of entries) {
-			if (target.isConnected) drawStackShape(target)
-			else stackShapeObserver.unobserve(target)
+			if (target.isConnected) pendingStackShapes.add(target)
+			else { pendingStackShapes.delete(target); stackShapeObserver.unobserve(target) }
+		}
+		if (pendingStackShapes.size && !stackShapeRaf) {
+			stackShapeRaf = requestAnimationFrame(flushStackShapes)
 		}
 	})
 	: null
-
-function drawStackShape(wrap) {
-	const box = wrap.getBoundingClientRect()
-	const scale = box.width / (wrap.offsetWidth || box.width || 1) || 1
-	const lines = []
-	for (const r of wrap.firstElementChild.getClientRects()) {
-		if (!r.width) continue
-		const line = { left: (r.left - box.left) / scale, right: (r.right - box.left) / scale, top: (r.top - box.top) / scale, bottom: (r.bottom - box.top) / scale }
-		const same = lines.find((l) => Math.abs(l.top - line.top) < 2)
-		if (same) {
-			same.left = Math.min(same.left, line.left)
-			same.right = Math.max(same.right, line.right)
-		} else {
-			lines.push(line)
-		}
-	}
-	let svg = wrap.querySelector(':scope > .ck-stack-shape')
-	if (!lines.length) return svg?.remove()
-	if (!svg) {
-		svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-		svg.setAttribute('class', 'ck-stack-shape')
-		svg.setAttribute('aria-hidden', 'true')
-		svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'))
-		wrap.prepend(svg)
-	}
-	svg.setAttribute('width', String(wrap.offsetWidth))
-	svg.setAttribute('height', String(wrap.offsetHeight))
-	svg.firstChild.setAttribute('d', stackShapePath(lines, 5))
-}
 
 // Outline of stacked line boxes sharing a left edge: across the top, down the right edge stepping at
 // the midpoint between lines, back along the bottom. Coordinates sit on half pixels for a crisp 1px stroke.
@@ -4356,18 +4845,34 @@ function stackShapePath(lines, radius) {
 function renderStackToggle(stackKey, count) {
 	if (!count || count < 2) return null
 	const open = cockpitState.expandedStacks.has(stackKey)
-	return h('button', {
+	const btn = h('button', {
 		type: 'button',
 		class: `ck-stack-toggle${open ? ' on' : ''}`,
 		'aria-expanded': open ? 'true' : 'false',
 		'data-tip': open ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads',
 		onclick: (e) => {
 			e.stopPropagation()
-			if (open) cockpitState.expandedStacks.delete(stackKey)
-			else cockpitState.expandedStacks.add(stackKey)
-			drawCockpit()
+			const nextOpen = !cockpitState.expandedStacks.has(stackKey)
+			if (nextOpen) cockpitState.expandedStacks.add(stackKey)
+			else cockpitState.expandedStacks.delete(stackKey)
+			const row = btn.closest('.ck-row')
+			if (row && row._ckItem) {
+				btn.classList.toggle('on', nextOpen)
+				btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false')
+				btn.dataset.tip = nextOpen ? 'Hide stack layers' : 'Inspect stack layers, branches, and per-PR T3 threads'
+				btn.textContent = `${count} PRs${nextOpen ? ' ▴' : ' ▾'}`
+				const existing = row.querySelector(':scope > .ck-stack-drawer')
+				if (nextOpen && !existing) {
+					row.append(renderStackLayers(row._ckItem, { reviewMode: !!row._ckReviewMode }))
+				} else if (!nextOpen && existing) {
+					existing.remove()
+				}
+			} else {
+				drawCockpit()
+			}
 		}
 	}, `${count} PRs`, open ? ' ▴' : ' ▾')
+	return btn
 }
 
 function stackLayerStatus(p) {
@@ -4409,7 +4914,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				: p.headRef || ''
 			const failSuffix = p.failingChecks?.length ? ` · failing: ${p.failingChecks.slice(0, 2).join(', ')}` : ''
 			const busyKey = `t3-pr:${p.repo}#${p.number}`
-			const updateBusy = cockpitBusyKeys.has(`update:${p.repo}#${p.number}`)
+			const updateKey = `update:${p.repo}#${p.number}`
+			const updateBusy = cockpitBusyKeys.has(updateKey)
 
 			const layerPrimary = !reviewMode && item.mergeReadyPr?.number === p.number && !item.mergeReadyPr.factoryMergeHeld
 				? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: (e) => { e.stopPropagation(); openCockpitMergeModal(item) } }, `Merge #${p.number}`)
@@ -4417,6 +4923,9 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 					? h('button', {
 						type: 'button',
 						class: 'btn sm',
+						'data-busy-key': updateKey,
+						'data-busy-idle': 'Update',
+						'data-busy-text': 'Updating...',
 						disabled: updateBusy,
 						onclick: (e) => { e.stopPropagation(); updateCockpitPrBranch({ repo: p.repo, number: p.number, headOid: p.headOid }) }
 					}, updateBusy ? 'Updating...' : 'Update')
@@ -4457,7 +4966,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 							busyKey
 						}) : null,
 						startT3Label: p.headRef ? `Start T3 thread on ${p.headRef}` : `Start T3 thread for #${p.number}`,
-						startT3Busy: cockpitBusyKeys.has(busyKey)
+						startT3Busy: cockpitBusyKeys.has(busyKey),
+						startT3BusyKey: busyKey
 					}),
 					layerPrimary,
 					stackBtn
@@ -4479,10 +4989,8 @@ function agentgatePillModel(health) {
 	}
 }
 
-function renderAgentgatePill(health) {
-	const model = agentgatePillModel(health)
-	if (!model) return null
-	const pop = cockpitState.agOpen ? h('div', { class: 'ck-inbox-pop', role: 'dialog', 'aria-label': 'Agentgate alerts' },
+function buildAgentgatePop(model) {
+	return h('div', { class: 'ck-inbox-pop', role: 'dialog', 'aria-label': 'Agentgate alerts' },
 		h('div', { class: 'ck-ip-head' },
 			h('div', { style: 'display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px' },
 				'Agentgate alerts',
@@ -4503,27 +5011,41 @@ function renderAgentgatePill(health) {
 				) : null
 			))
 		)
-	) : null
-
-	return h('div', { class: 'ck-inbox-wrap ck-ag-wrap' },
-		h('button', {
-			type: 'button',
-			class: 'btn sm',
-			style: `border-color:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'};color:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'}`,
-			'aria-expanded': cockpitState.agOpen ? 'true' : 'false',
-			onclick: (e) => { e.stopPropagation(); cockpitState.agOpen = !cockpitState.agOpen; cockpitState.inboxOpen = false; cockpitState.openMenuKey = ''; drawCockpit() }
-		},
-			h('span', { class: 'dot', style: `background:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'}` }),
-			model.label
-		),
-		pop
 	)
 }
 
-function renderCockpitInboxControl(data) {
+function renderAgentgatePill(health) {
+	const model = agentgatePillModel(health)
+	if (!model) return null
+	const wrap = h('div', { class: 'ck-inbox-wrap ck-ag-wrap' })
+	const btn = h('button', {
+		type: 'button',
+		class: 'btn sm',
+		style: `border-color:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'};color:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'}`,
+		'aria-expanded': cockpitState.agOpen ? 'true' : 'false',
+		onclick: (e) => {
+			e.stopPropagation()
+			const wasOpen = cockpitState.agOpen
+			closeCockpitPopovers()
+			if (!wasOpen) {
+				cockpitState.agOpen = true
+				btn.setAttribute('aria-expanded', 'true')
+				wrap.append(buildAgentgatePop(model))
+			}
+		}
+	},
+		h('span', { class: 'dot', style: `background:${model.tone === 'bad' ? 'var(--bad)' : 'var(--warn-dot)'}` }),
+		model.label
+	)
+	wrap.append(btn)
+	if (cockpitState.agOpen) wrap.append(buildAgentgatePop(model))
+	return wrap
+}
+
+function buildCockpitInboxPop(data) {
 	const items = data.inbox || []
 	const unread = items.length
-	const pop = cockpitState.inboxOpen ? h('div', { class: 'ck-inbox-pop', role: 'dialog', 'aria-label': 'Personal Inbox' },
+	return h('div', { class: 'ck-inbox-pop', role: 'dialog', 'aria-label': 'Personal Inbox' },
 		h('div', { class: 'ck-ip-head' },
 			h('div', { style: 'display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px' }, 'Personal Inbox', chip(`${unread} unread`, unread ? 'accent' : '')),
 			unread ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => ackCockpitInbox(items) }, 'Mark visible read') : null
@@ -4534,7 +5056,7 @@ function renderCockpitInboxControl(data) {
 				: items.map((item) => h('div', { class: `ck-ip-item${item.kind === 'approved-with-comment' ? ' ok' : ''}` },
 					h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:600' },
 						h('span', {}, item.title),
-						h('span', { class: 'mono', style: 'font-size:11px;color:var(--fg-subtle);flex:none' }, ago(item.at))
+						h('span', { class: 'mono', style: 'font-size:11px;color:var(--fg-subtle);flex:none' }, when(item.at))
 					),
 					h('div', { class: 'ck-ip-quote' }, item.excerpt),
 					h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px' },
@@ -4550,30 +5072,137 @@ function renderCockpitInboxControl(data) {
 			h('span', {}, 'Personal only · Team blasts stay in Reviews'),
 			h('span', {}, 'Syncs read to Linear')
 		)
-	) : null
-
-	return h('div', { class: 'ck-inbox-wrap' },
-		h('button', {
-			type: 'button',
-			class: `btn sm${cockpitState.inboxOpen ? ' primary' : ''}`,
-			'aria-expanded': cockpitState.inboxOpen ? 'true' : 'false',
-			onclick: (e) => { e.stopPropagation(); cockpitState.inboxOpen = !cockpitState.inboxOpen; cockpitState.agOpen = false; cockpitState.openMenuKey = ''; drawCockpit() }
-		},
-			icon('bell', 'sm'),
-			'Inbox',
-			h('span', { class: `ck-inbox-cnt${unread ? '' : ' zero'}` }, String(unread))
-		),
-		pop
 	)
+}
+
+function renderCockpitInboxControl(data) {
+	const items = data.inbox || []
+	const unread = items.length
+	const wrap = h('div', { class: 'ck-inbox-wrap' })
+	wrap._inboxData = data
+	const btn = h('button', {
+		type: 'button',
+		class: `btn sm${cockpitState.inboxOpen ? ' primary' : ''}`,
+		'aria-expanded': cockpitState.inboxOpen ? 'true' : 'false',
+		onclick: (e) => {
+			e.stopPropagation()
+			const wasOpen = cockpitState.inboxOpen
+			closeCockpitPopovers()
+			if (!wasOpen) {
+				cockpitState.inboxOpen = true
+				btn.classList.add('primary')
+				btn.setAttribute('aria-expanded', 'true')
+				wrap.append(buildCockpitInboxPop(wrap._inboxData || data))
+			}
+		}
+	},
+		icon('bell', 'sm'),
+		'Inbox',
+		h('span', { class: `ck-inbox-cnt${unread ? '' : ' zero'}` }, String(unread))
+	)
+	wrap.append(btn)
+	if (cockpitState.inboxOpen) wrap.append(buildCockpitInboxPop(data))
+	return wrap
 }
 
 function isCockpitCollapsed(secKey, defaultCollapsed = false) {
 	return cockpitState.collapsed.has(secKey) ? cockpitState.collapsed.get(secKey) : defaultCollapsed
 }
 
-function toggleCockpitSection(secKey, defaultCollapsed = false) {
-	cockpitState.collapsed.set(secKey, !isCockpitCollapsed(secKey, defaultCollapsed))
+function toggleCockpitSection(secKey, defaultCollapsed = false, secEl = null) {
+	const nextShut = !isCockpitCollapsed(secKey, defaultCollapsed)
+	cockpitState.collapsed.set(secKey, nextShut)
+	if (secEl && secEl.isConnected) {
+		const btn = secEl.querySelector(':scope > .q-group-head .ck-sec-btn')
+		if (btn) btn.setAttribute('aria-expanded', nextShut ? 'false' : 'true')
+		const chev = secEl.querySelector(':scope > .q-group-head .ck-sec-chev')
+		if (chev) chev.classList.toggle('shut', nextShut)
+		const hintEl = secEl.querySelector(':scope > .q-group-head .q-group-hint')
+		if (hintEl && secEl._collapsedHintText !== undefined) {
+			hintEl.textContent = nextShut ? secEl._collapsedHintText : secEl._openHintText
+		}
+		const existingCard = secEl.querySelector(':scope > .card')
+		if (nextShut) {
+			if (existingCard) {
+				secEl._cachedCard = existingCard
+				existingCard.remove()
+			}
+		} else {
+			if (!existingCard) {
+				const card = secEl._cachedCard || (typeof secEl._buildCard === 'function' ? secEl._buildCard() : null)
+				secEl._cachedCard = null
+				if (card) secEl.append(card)
+			}
+		}
+		return
+	}
 	drawCockpit()
+}
+
+// Reconcile keyed row DOM nodes inside a card so unchanged rows stay mounted with zero churn,
+// preserving keyboard focus, scroll position, stack SVGs, and open inline editors.
+function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {}) {
+	const hadRows = cardEl._hasKeyedRows === true
+	const existing = new Map()
+	const stale = []
+	for (const ch of [...cardEl.children]) {
+		if (ch._ckKey) existing.set(ch._ckKey, ch)
+		else if (ch !== footerEl) stale.push(ch)
+	}
+	for (const el of stale) el.remove()
+
+	const keep = new Set()
+	let cursor = cardEl.firstElementChild
+	if (footerEl && cursor === footerEl) cursor = cursor.nextElementSibling
+	for (let i = 0; i < specs.length; i++) {
+		const spec = specs[i]
+		keep.add(spec.key)
+		const prev = existing.get(spec.key)
+		let node
+		if (prev && prev._ckSig === spec.sig) {
+			node = prev
+			if (spec.item) node._ckItem = spec.item
+		} else {
+			const hadFocus = prev && document.activeElement && prev.contains(document.activeElement)
+			const focusDraft = hadFocus ? document.activeElement.dataset?.draft : null
+			const focusCaret = focusDraft && typeof document.activeElement.selectionStart === 'number'
+				? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
+				: null
+			node = spec.render()
+			node._ckKey = spec.key
+			node._ckSig = spec.sig
+			if (spec.item) node._ckItem = spec.item
+			if (live && hadRows) {
+				node.classList.add('ck-just-updated')
+				node.addEventListener('animationend', () => node.classList.remove('ck-just-updated'), { once: true })
+			}
+			if (prev) {
+				prev.replaceWith(node)
+				if (cursor === prev) cursor = node
+			}
+			if (hadFocus) {
+				const target = focusDraft
+					? node.querySelector(`[data-draft="${CSS.escape(focusDraft)}"]`)
+					: node.querySelector('[data-row-open]')
+				if (target) {
+					target.focus({ preventScroll: true })
+					if (focusCaret && typeof target.setSelectionRange === 'function') target.setSelectionRange(focusCaret[0], focusCaret[1])
+				}
+			}
+		}
+		if (node !== cursor) {
+			const refNode = cursor || (footerEl && footerEl.parentNode === cardEl ? footerEl : null)
+			cardEl.insertBefore(node, refNode)
+		} else {
+			cursor = cursor.nextElementSibling
+			if (footerEl && cursor === footerEl) cursor = cursor.nextElementSibling
+		}
+	}
+	for (const [k, el] of existing) {
+		if (!keep.has(k)) el.remove()
+	}
+	if (footerEl && (footerEl.parentNode !== cardEl || cardEl.lastElementChild !== footerEl)) cardEl.append(footerEl)
+	cardEl._hasKeyedRows = specs.length > 0
 }
 
 function renderWorkItemRow(item, { calm = false } = {}) {
@@ -4618,19 +5247,27 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 
 	const waitingReason = item.waitingOn?.reason
 	const repeatsBadge = !!(showBadge && waitingReason && /more reviews/i.test(waitingReason) && /more/i.test(badgeLabel || ''))
-	const subText = waitingReason && !repeatsBadge && waitingReason.toLowerCase() !== String(statusText || '').toLowerCase()
+	const useWaitingReason = !!(waitingReason && !repeatsBadge && waitingReason.toLowerCase() !== String(statusText || '').toLowerCase())
+	const subTitle = useWaitingReason
 		? waitingReason
 		: item.waitingOn?.who?.length
 			? `${item.waitingOn.who.join(', ')} · ${ago(item.updatedAt)}`
 			: item.repo
 				? `${item.repo} · ${ago(item.updatedAt)}`
 				: ago(item.updatedAt)
+	const subNodes = useWaitingReason
+		? [waitingReason]
+		: item.waitingOn?.who?.length
+			? [`${item.waitingOn.who.join(', ')} · `, when(item.updatedAt)]
+			: item.repo
+				? [`${item.repo} · `, when(item.updatedAt)]
+				: [when(item.updatedAt)]
 
 	const stackKey = `work:${item.key}`
 	const stackExpanded = (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
 
-	return h('div', { class: `ck-row ${toneCls}${calm ? ' calm' : ''}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-work-key': item.key },
+	const row = h('div', { class: `ck-row ${toneCls}${calm ? ' calm' : ''}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-work-key': item.key },
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, item.title),
 			h('div', { class: 'ck-meta' },
@@ -4660,11 +5297,14 @@ function renderWorkItemRow(item, { calm = false } = {}) {
 				h('span', { class: 'dot', style: `background:${item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'}` }),
 				statusText
 			),
-			h('div', { class: 'ck-next-sub', title: subText }, subText)
+			h('div', { class: 'ck-next-sub', title: subTitle }, ...subNodes)
 		),
 		h('div', { class: 'ck-act' }, ...(Array.isArray(primaryAction) ? primaryAction : [primaryAction])),
 		stackExpanded ? renderStackLayers(item) : null
 	)
+	row._ckItem = item
+	row._ckReviewMode = false
+	return row
 }
 
 function renderCompactWorkItemRow(item) {
@@ -4680,7 +5320,7 @@ function renderCompactWorkItemRow(item) {
 				: null
 		: null
 
-	return h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-work-key': item.key },
+	const row = h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-work-key': item.key },
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, item.title),
 			h('div', { class: 'ck-meta' },
@@ -4688,7 +5328,7 @@ function renderCompactWorkItemRow(item) {
 				renderPrStack(item.prs),
 				renderPrDiff(sumPrSizes(item.prs)),
 				isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null,
-				h('span', { class: 'subtle', style: 'font-size:11.5px' }, ago(item.updatedAt))
+				h('span', { class: 'subtle', style: 'font-size:11.5px' }, when(item.updatedAt))
 			),
 			renderOwnNote(item)
 		),
@@ -4702,17 +5342,21 @@ function renderCompactWorkItemRow(item) {
 				threadLabel: bestThread ? (bestThread.isLocal ? 'local' : bestThread.environmentLabel) : null,
 				threadRunning: !!bestThread?.running,
 				onStartT3: !bestThread && !launchBtn ? () => quickStartCockpitT3(item) : null,
-				startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`)
+				startT3Busy: cockpitBusyKeys.has(`t3:${item.key}`),
+				startT3BusyKey: `t3:${item.key}`
 			}),
 			launchBtn || fallback,
 			buildCockpitNoteButton(item),
 			buildCockpitSnoozeButton(item)
 		)
 	)
+	row._ckItem = item
+	return row
 }
 
 function renderDirectReviewRow(rev) {
-	const busy = cockpitBusyKeys.has(`review:${rev.key}`)
+	const busyKey = `review:${rev.key}`
+	const busy = cockpitBusyKeys.has(busyKey)
 	const menuKey = `rev:${rev.key}`
 	const stackKey = `rev:${rev.key}`
 	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
@@ -4728,13 +5372,14 @@ function renderDirectReviewRow(rev) {
 		}
 	}
 
+	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
 	const primary = rev.factoryIssueId
 		? rev.factoryReviewState === 'pending'
 			? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
-		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : rev.prs.length > 1 ? 'Start stack' : 'Start review')
+		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 
-	return h('div', { class: `ck-row t-direct${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
+	const row = h('div', { class: `ck-row t-direct${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, rev.title),
 			h('div', { class: 'ck-meta' },
@@ -4756,7 +5401,7 @@ function renderDirectReviewRow(rev) {
 				h('span', { class: 'dot', style: `background:${rev.checksState === 'failing' ? 'var(--bad)' : 'var(--ok)'}` }),
 				`CI ${rev.checksState} · ${rev.humanApprovals.length} appr`
 			),
-			h('div', { class: 'ck-next-sub' }, `Requested directly · ${ago(rev.oldestCreatedAt)}`)
+			h('div', { class: 'ck-next-sub' }, 'Requested directly · ', when(rev.oldestCreatedAt))
 		),
 		h('div', { class: 'ck-act' },
 			renderQuickExternalLinks({
@@ -4774,7 +5419,8 @@ function renderDirectReviewRow(rev) {
 					title: rev.title
 				}) : null,
 				startT3Label: rev.prs?.[0]?.headRef ? `Start T3 thread on ${rev.prs[0].headRef}` : 'Start T3 thread on PR branch',
-				startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`)
+				startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
+				startT3BusyKey: `t3:${rev.key}`
 			}),
 			primary,
 			buildCockpitSnoozeButton(rev),
@@ -4782,12 +5428,19 @@ function renderDirectReviewRow(rev) {
 		),
 		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
 	)
+	row._ckItem = rev
+	row._ckReviewMode = true
+	return row
 }
 
 function renderCockpitFooter(data) {
 	const s = data.sources
 	const offlineEnvs = (s.t3?.environments || []).filter((e) => !e.reachable).map((e) => e.label)
-	const srcDot = (label, state, fetchedAt, err) => h('span', { class: `ck-src${state === 'bad' ? ' bad' : state === 'warn' ? ' warn' : ''}`, title: err || '' }, h('i'), `${label}${fetchedAt ? ` · ${ago(fetchedAt)}` : ' · not synced'}`)
+	const srcDot = (label, state, fetchedAt, err) => h('span', { class: `ck-src${state === 'bad' ? ' bad' : state === 'warn' ? ' warn' : ''}`, title: err || '' },
+		h('i'),
+		fetchedAt ? [label, ' · ', when(fetchedAt)] : `${label} · not synced`
+	)
+	const syncing = !!(data.refreshing || cockpitState.manualSyncing)
 	return h('footer', { class: 'ck-foot' },
 		h('div', { class: 'ck-sources' },
 			srcDot('GitHub', !s.github.fetchedAt ? 'ok' : s.github.ok ? 'ok' : 'bad', s.github.fetchedAt, s.github.error),
@@ -4806,12 +5459,283 @@ function renderCockpitFooter(data) {
 				h('span', {}, h('kbd', {}, 'h'), ' snooze'),
 				h('span', {}, h('kbd', {}, '/'), ' filter')
 			),
-			h('span', {}, data.refreshing ? 'Refreshing sources...' : `Snapshot ${ago(data.generatedAt)}`)
+			h('span', { 'data-ck-snap': '1' }, syncing ? 'Refreshing sources...' : ['Snapshot ', when(data.generatedAt)])
 		)
 	)
 }
 
-function drawCockpitNow(data) {
+function syncChildrenOrder(parent, nodes) {
+	const desired = nodes.filter(Boolean)
+	const keep = new Set(desired)
+	for (const ch of [...parent.children]) {
+		if (!keep.has(ch)) ch.remove()
+	}
+	let cursor = parent.firstElementChild
+	for (const node of desired) {
+		if (node !== cursor) parent.insertBefore(node, cursor)
+		else cursor = cursor.nextElementSibling
+	}
+}
+
+function getOrPatchCockpitSection(sectionsMap, secKey, { title, dotColor, countVal, hint, collapsedHint, specs, defaultCollapsed = false, empty = '', hasActiveFilters = false, live = false, footerEl = null }) {
+	let sec = sectionsMap.get(secKey)
+	if (!sec) {
+		const chev = h('span', { class: 'ck-sec-chev' }, icon('chevD', 'sm'))
+		const dot = h('span', { class: 'dot', style: `background:${dotColor}` })
+		const cnt = h('span', { class: 'cnt' }, String(countVal))
+		const titleTxt = document.createTextNode(title)
+		const btn = h('button', {
+			type: 'button',
+			class: 'ck-sec-btn',
+			onclick: () => toggleCockpitSection(secKey, sec._defaultCollapsed, sec)
+		}, chev, dot, titleTxt, cnt)
+		const hintEl = h('span', { class: 'q-group-hint' }, hint || '')
+		const card = h('div', { class: 'card' })
+		sec = h('section', { class: 'q-group', style: 'margin-top:18px', 'data-sec-key': secKey },
+			h('div', { class: 'q-group-head' }, h('h2', { class: 'q-group-title' }, btn), hintEl)
+		)
+		sec._btn = btn
+		sec._chev = chev
+		sec._cnt = cnt
+		sec._hintEl = hintEl
+		sec._card = card
+		sectionsMap.set(secKey, sec)
+	}
+	sec._defaultCollapsed = defaultCollapsed
+	sec._openHintText = hint || ''
+	sec._collapsedHintText = collapsedHint !== undefined ? collapsedHint : (hint || '')
+	const shut = !hasActiveFilters && isCockpitCollapsed(secKey, defaultCollapsed)
+	sec._btn.setAttribute('aria-expanded', shut ? 'false' : 'true')
+	sec._chev.classList.toggle('shut', shut)
+	sec._cnt.textContent = String(countVal)
+	const hintText = shut ? sec._collapsedHintText : sec._openHintText
+	sec._hintEl.textContent = hintText
+	sec._hintEl.hidden = !hintText
+
+	const populateCard = (isLive) => {
+		if (specs.length) {
+			sec._card._emptyText = null
+			reconcileKeyedRows(sec._card, specs, { live: isLive, footerEl })
+		} else if (sec._card._emptyText !== empty) {
+			sec._card._hasKeyedRows = false
+			sec._card._emptyText = empty
+			fill(sec._card, h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, empty)))
+		}
+	}
+
+	if (shut) {
+		if (sec._card.parentNode === sec) sec._card.remove()
+		sec._cachedCard = null
+		sec._buildCard = () => { populateCard(false); return sec._card }
+	} else {
+		populateCard(live)
+		sec._cachedCard = null
+		sec._buildCard = null
+		if (sec._card.parentNode !== sec) sec.append(sec._card)
+	}
+	return sec
+}
+
+function patchCockpitHeaderControls(shell, data) {
+	const ag = data.sources?.agentgate
+	const agSig = ag ? `${ag.reachable ? 1 : 0}:${ag.checkedAt}:${(ag.alerts || []).length}:${ag.version || ''}` : ''
+	if (shell._agSig !== agSig) {
+		shell._agSig = agSig
+		const pill = renderAgentgatePill(ag)
+		if (pill) fill(shell.agSlot, pill)
+		else shell.agSlot.replaceChildren()
+	}
+	const inboxSig = (data.inbox || []).map((i) => `${i.id}:${i.at}`).join(',')
+	if (shell._inboxSig !== inboxSig) {
+		shell._inboxSig = inboxSig
+		fill(shell.inboxSlot, renderCockpitInboxControl(data))
+	} else {
+		const wrap = shell.inboxSlot.firstElementChild
+		if (wrap) wrap._inboxData = data
+	}
+	syncCockpitLensCounts()
+	syncCockpitRefreshButtons()
+}
+
+function patchCockpitFooterSlot(shell, data) {
+	const s = data.sources || {}
+	const syncing = !!(data.refreshing || cockpitState.manualSyncing)
+	const sig = [
+		syncing ? 1 : 0,
+		s.github?.ok ? 1 : 0, s.github?.fetchedAt || 0, s.github?.error || '',
+		s.linear?.connected ? 1 : 0, s.linear?.ok ? 1 : 0, s.linear?.fetchedAt || 0, s.linear?.error || '',
+		s.t3?.ok ? 1 : 0, s.t3?.fetchedAt || 0, s.t3?.error || '',
+		(s.t3?.environments || []).map((e) => `${e.label}:${e.reachable ? 1 : 0}`).join(',')
+	].join('|')
+	if (shell._footSig !== sig) {
+		shell._footSig = sig
+		fill(shell.footSlot, renderCockpitFooter(data))
+	} else {
+		const snap = shell.footSlot.querySelector('[data-ck-snap]')
+		if (snap) {
+			if (syncing) snap.textContent = 'Refreshing sources...'
+			else if (data.generatedAt) fill(snap, 'Snapshot ', when(data.generatedAt))
+		}
+		refreshTimeNodes(shell.footSlot)
+	}
+}
+
+function ensureCockpitNowShell() {
+	if (cockpitNowShell) return cockpitNowShell
+	const scopePill = h('span', { class: 'count-pill', hidden: true })
+	const subEl = h('p', { class: 'sub' })
+	const agSlot = h('span', { style: 'display:contents' })
+	const inboxSlot = h('span', { style: 'display:contents' })
+	const switcherEl = cockpitLensSwitcher('now')
+	const refreshBtn = renderCockpitRefreshBtn(cockpitState.data)
+
+	const headEl = h('div', { class: 'page-head ck-page-head' },
+		h('div', {},
+			h('h1', {}, 'Cockpit', scopePill),
+			subEl
+		),
+		h('div', { class: 'ck-head-r' }, agSlot, inboxSlot, switcherEl, refreshBtn)
+	)
+
+	const coldCard = h('section', { class: 'card', style: 'padding:28px;text-align:center', hidden: true },
+		h('h3', {}, 'Loading Cockpit...'),
+		h('p', { class: 'muted', style: 'margin-top:6px' }, 'Syncing your GitHub PRs, Linear issues, and T3 Code threads.')
+	)
+
+	const bannersEl = h('div', { class: 'ck-banners', hidden: true })
+
+	const toggleBucket = (b) => {
+		cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b
+		if (cockpitState.data) patchCockpitNow(cockpitState.data)
+	}
+	const makeTile = (key, label, dotColor) => {
+		const valEl = h('span', { class: 'stat-val' }, '0')
+		const btn = h('button', { type: 'button', class: 'stat-tile', 'aria-pressed': 'false', onclick: () => toggleBucket(key) },
+			h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dotColor}` }), label),
+			h('span', { class: 'stat-val-row' }, valEl)
+		)
+		return { key, btn, valEl }
+	}
+	const tiles = {
+		react: makeTile('react', 'React now', 'var(--warn-dot)'),
+		motion: makeTile('motion', 'Running', 'var(--accent)'),
+		waiting: makeTile('waiting', 'Waiting on others', 'var(--fg-subtle)'),
+		pickup: makeTile('pickup', 'Pick up', 'var(--agent)'),
+		wrapup: makeTile('wrapup', 'Wrap up', 'var(--ok)')
+	}
+	const statStrip = h('section', { class: 'stat-strip ck-stats', 'aria-label': 'Cockpit summary' },
+		tiles.react.btn, tiles.motion.btn, tiles.waiting.btn, tiles.pickup.btn, tiles.wrapup.btn
+	)
+
+	const searchKbd = h('span', { class: 'kbd' }, '/')
+	const searchInput = h('input', {
+		type: 'search',
+		class: 'search',
+		placeholder: 'Filter ticket, PR, thread...',
+		'data-draft': 'cockpit-search',
+		value: cockpitFilter.query,
+		oninput: (e) => {
+			cockpitFilter.query = e.target.value
+			searchKbd.hidden = !!cockpitFilter.query
+			if (cockpitState.data) patchCockpitNowResults(cockpitState.data, { live: false })
+		},
+		onkeydown: (e) => {
+			if (e.key === 'Escape' && cockpitFilter.query) {
+				e.preventDefault(); e.stopPropagation()
+				cockpitFilter.query = ''
+				searchInput.value = ''
+				searchKbd.hidden = false
+				if (cockpitState.data) patchCockpitNowResults(cockpitState.data, { live: false })
+			}
+		}
+	})
+	const tpillsEl = h('div', { class: 'tpills', style: 'display:flex;gap:6px;flex-wrap:wrap;flex:1' })
+	const filterBar = h('div', { class: 'filter-bar' },
+		h('div', { class: 'filter-row' },
+			h('div', { class: 'search-box' }, icon('search', 'sm'), searchInput, searchKbd),
+			tpillsEl
+		)
+	)
+
+	const resultsEl = h('div', { 'data-ck-now-results': '1' })
+	const footSlot = h('div', { style: 'display:contents' })
+	const warmWrap = h('div', { style: 'display:contents' }, bannersEl, statStrip, filterBar, resultsEl, footSlot)
+	const root = h('div', { class: 'page-enter', 'data-ck-lens': 'now' }, headEl, coldCard, warmWrap)
+
+	// Persistent Pick-up split cards
+	const teamCntEl = h('span', { class: 'cnt' })
+	const teamCardEl = h('div', { class: 'card' })
+	const teamFootStats = h('span', {})
+	const teamFootLink = h('a', { href: '#/reviews', style: 'color:var(--accent-text);font-weight:500' })
+	const teamFootEl = h('div', { class: 'ck-compact-foot' }, teamFootStats, teamFootLink)
+	const pickupCntEl = h('span', { class: 'cnt' })
+	const pickupCardEl = h('div', { class: 'card' })
+	const pickupSplitEl = h('div', { class: 'ck-split' },
+		h('section', { class: 'q-group', style: 'margin-top:0' },
+			h('div', { class: 'q-group-head' },
+				h('h2', { class: 'q-group-title' }, h('span', { class: 'dot', style: 'background:var(--agent)' }), 'Pick up · Top team reviews', teamCntEl),
+				h('a', { href: '#/reviews', style: 'font-size:12px;color:var(--accent-text)' }, 'Open Reviews →')
+			),
+			teamCardEl
+		),
+		h('section', { class: 'q-group', style: 'margin-top:0' },
+			h('div', { class: 'q-group-head' },
+				h('h2', { class: 'q-group-title' }, h('span', { class: 'dot', style: 'background:var(--fg-subtle)' }), 'Pick up · Drafts & Linear', pickupCntEl),
+				h('span', { class: 'q-group-hint' }, 'Ideas and unstarted tickets')
+			),
+			pickupCardEl
+		)
+	)
+
+	const emptyFilterDesc = h('p', { class: 'muted', style: 'margin-top:6px' })
+	const emptyFilterSearchTxt = document.createTextNode('')
+	const emptyFilterSearchBtn = h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCmdPalette(cockpitFilter.query.trim()) }, icon('search', 'sm'), emptyFilterSearchTxt)
+	const emptyFilterEl = h('section', { class: 'card', style: 'padding:24px;text-align:center;margin-top:16px' },
+		h('h3', {}, 'No matching items in Cockpit'),
+		emptyFilterDesc,
+		h('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px' },
+			emptyFilterSearchBtn,
+			h('button', { type: 'button', class: 'btn sm', onclick: () => { cockpitFilter.bucket = ''; cockpitFilter.quick = ''; cockpitFilter.query = ''; searchInput.value = ''; searchKbd.hidden = false; if (cockpitState.data) patchCockpitNow(cockpitState.data) } }, 'Clear filters')
+		)
+	)
+
+	cockpitNowShell = {
+		root, scopePill, subEl, agSlot, inboxSlot, coldCard, warmWrap,
+		bannersEl, tiles, searchInput, searchKbd, tpillsEl, resultsEl, footSlot,
+		pickupSplitEl, teamCntEl, teamCardEl, teamFootEl, teamFootStats, teamFootLink, pickupCntEl, pickupCardEl,
+		emptyFilterEl, emptyFilterDesc, emptyFilterSearchBtn, emptyFilterSearchTxt,
+		sections: new Map(), _agSig: null, _inboxSig: null, _footSig: null, _bannersSig: null, _pillsSig: null, _lastPatchKey: ''
+	}
+	return cockpitNowShell
+}
+
+function renderTopTeamPickRow(rev) {
+	const busyKey = `review:${rev.key}`
+	const revBusy = cockpitBusyKeys.has(busyKey)
+	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
+	return h('div', { class: 'ck-compact' },
+		h('div', { style: 'min-width:0;flex:1' },
+			h('div', { class: 'ck-title', title: rev.title }, rev.title),
+			h('div', { class: 'ck-meta' },
+				chip(rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? `Cross-team${rev.linearId ? ` · ${rev.linearId}` : ''}` : 'Other', rev.origin === 'own-team' ? 'accent' : ''),
+				h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`)),
+				rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null
+			)
+		),
+		h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
+			renderQuickExternalLinks({
+				linearUrl: rev.linearUrl,
+				linearLabel: rev.linearId,
+				githubUrl: rev.prs?.[0]?.url,
+				githubLabel: rev.prs?.[0]?.number ? `PR #${rev.prs[0].number}` : 'PR'
+			}),
+			h('button', { type: 'button', class: 'btn sm', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : idleLabel)
+		)
+	)
+}
+
+function patchCockpitNowResults(data, { live = false } = {}) {
+	const shell = ensureCockpitNowShell()
 	const q = cockpitFilter.query.trim().toLowerCase()
 	const matchesItem = (item) => {
 		if (cockpitFilter.quick === 'merge' && !item.mergeReadyPr) return false
@@ -4834,6 +5758,24 @@ function drawCockpitNow(data) {
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
 	const ciCommentCount = allWork.filter((it) => it.reasons.some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))).length
 
+	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; patchCockpitNow(data) }
+	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; patchCockpitNowResults(data) }
+	const hasActiveFilters = !!(cockpitFilter.bucket || cockpitFilter.quick || q)
+
+	// Patch filter pills only when counts, active pills, or >=2 char search button changes.
+	const pillsSig = `${cockpitFilter.bucket}|${cockpitFilter.quick}|${q.length >= 2 ? 1 : 0}|${mergeReadyCount}|${ciCommentCount}|${data.counts.missingLinear}|${data.counts.snoozed}`
+	if (shell._pillsSig !== pillsSig) {
+		shell._pillsSig = pillsSig
+		fill(shell.tpillsEl,
+			h('button', { type: 'button', class: `btn sm${!cockpitFilter.quick && !cockpitFilter.bucket ? ' primary' : ''}`, onclick: () => { cockpitFilter.quick = ''; cockpitFilter.bucket = ''; patchCockpitNow(data) } }, 'All'),
+			mergeReadyCount || cockpitFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${mergeReadyCount})`) : null,
+			ciCommentCount || cockpitFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${ciCommentCount})`) : null,
+			data.counts.missingLinear || cockpitFilter.quick === 'missing-linear' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'missing-linear' ? ' primary' : ''}`, onclick: () => toggleQuick('missing-linear') }, `Missing Linear (${data.counts.missingLinear})`) : null,
+			q.length >= 2 ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => openCmdPalette(cockpitFilter.query.trim()) }, icon('search', 'sm'), 'Search Linear & GitHub') : null,
+			data.counts.snoozed ? h('button', { type: 'button', class: `btn sm${cockpitFilter.bucket === 'snoozed' ? ' primary' : ''}`, style: 'margin-left:auto', onclick: () => toggleBucket('snoozed') }, `Snoozed (${data.counts.snoozed})`) : null
+		)
+	}
+
 	const activeDirectReviews = (data.reviewQueue || []).filter((r) => r.origin === 'direct' && !r.skipped && !r.snooze)
 	const filteredDirectReviews = !q
 		? activeDirectReviews
@@ -4851,188 +5793,179 @@ function drawCockpitNow(data) {
 	const pickupItems = data.buckets.pickup.filter(matchesItem)
 	const snoozedItems = (data.snoozed || []).filter(matchesItem)
 
-	// Keep unreachable machines quietly in the footer; only surface real sync failures at the top.
-	const banners = cockpitSourceBanners(data.sources).filter((b) => b.tone !== 'quiet')
-	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; drawCockpit() }
-	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; drawCockpit() }
-	const hasActiveFilters = !!(cockpitFilter.bucket || cockpitFilter.quick || q)
-
-	// `empty` keeps a section on the page with that line when it has no rows, unless a search or quick filter emptied it.
-	const section = (secKey, title, dotColor, countVal, hint, rows, { defaultCollapsed = false, empty = '' } = {}) => {
-		if (!rows.length && (!empty || q || cockpitFilter.quick)) return null
-		const shut = !hasActiveFilters && isCockpitCollapsed(secKey, defaultCollapsed)
-		return h('section', { class: 'q-group', style: 'margin-top:18px' },
-			h('div', { class: 'q-group-head' },
-				h('h2', { class: 'q-group-title' },
-					h('button', {
-						type: 'button',
-						class: 'ck-sec-btn',
-						'aria-expanded': shut ? 'false' : 'true',
-						onclick: () => toggleCockpitSection(secKey, defaultCollapsed)
-					},
-						h('span', { class: `ck-sec-chev${shut ? ' shut' : ''}` }, icon('chevD', 'sm')),
-						h('span', { class: 'dot', style: `background:${dotColor}` }),
-						title,
-						h('span', { class: 'cnt' }, String(countVal))
-					)
-				),
-				hint ? h('span', { class: 'q-group-hint' }, hint) : null
-			),
-			!shut ? h('div', { class: 'card' }, ...(rows.length ? rows : [h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, empty))])) : null
-		)
-	}
-
-	// A direct review the Factory is still running has nothing for you yet, so it sits under Running.
-	const directReviewRows = (running) => !cockpitFilter.quick
-		? filteredDirectReviews.filter((r) => (r.factoryReviewState === 'running') === running).map(renderDirectReviewRow)
+	const directReviewSpecs = (running) => !cockpitFilter.quick
+		? filteredDirectReviews
+			.filter((r) => (r.factoryReviewState === 'running') === running)
+			.map((rev) => ({ key: `rev:${rev.key}`, sig: `drev|${cockpitReviewSig(rev)}`, item: rev, render: () => renderDirectReviewRow(rev) }))
 		: []
-	const reactRows = [...reactItems.map((it) => renderWorkItemRow(it)), ...directReviewRows(false)]
-	const runningRows = [...motionItems.map((it) => renderWorkItemRow(it, { calm: true })), ...directReviewRows(true)]
+	const workSpec = (it, calm = false) => ({
+		key: `work:${it.key}`,
+		sig: `work|${calm ? 1 : 0}|${cockpitItemSig(it)}`,
+		item: it,
+		render: () => renderWorkItemRow(it, { calm })
+	})
+
+	const reactSpecs = [...reactItems.map((it) => workSpec(it, false)), ...directReviewSpecs(false)]
+	const runningSpecs = [...motionItems.map((it) => workSpec(it, true)), ...directReviewSpecs(true)]
+	const waitingSpecs = waitingItems.map((it) => workSpec(it, true))
+
+	// Show first 5 wrap-ups by default so Running & Waiting stay above the fold; auto-expand on filters or user click.
+	const limitWrapup = !hasActiveFilters && !cockpitState.wrapupExpanded && wrapupItems.length > WRAPUP_COLLAPSED_LIMIT
+	const shownWrapup = limitWrapup ? wrapupItems.slice(0, WRAPUP_COLLAPSED_LIMIT) : wrapupItems
+	const wrapupSpecs = shownWrapup.map((it) => workSpec(it, false))
+	const wrapupFooterEl = !hasActiveFilters && wrapupItems.length > WRAPUP_COLLAPSED_LIMIT
+		? h('button', {
+			type: 'button',
+			class: 'ck-wrapup-more',
+			onclick: () => {
+				cockpitState.wrapupExpanded = !cockpitState.wrapupExpanded
+				patchCockpitNowResults(data, { live: false })
+			}
+		}, limitWrapup ? `Show all ${wrapupItems.length} wrap-ups` : 'Show fewer wrap-ups')
+		: null
+
 	const visibleCount = cockpitFilter.bucket === 'snoozed'
 		? snoozedItems.length
-		: (showBucket('react') ? reactRows.length : 0)
+		: (showBucket('react') ? reactSpecs.length : 0)
 			+ (showBucket('wrapup') ? wrapupItems.length : 0)
-			+ (showBucket('motion') ? runningRows.length : 0)
-			+ (showBucket('waiting') ? waitingItems.length : 0)
+			+ (showBucket('motion') ? runningSpecs.length : 0)
+			+ (showBucket('waiting') ? waitingSpecs.length : 0)
 			+ (showBucket('pickup') ? pickupItems.length + topTeamPicks.length : 0)
 
-	const body = data.cold
-		? h('section', { class: 'card', style: 'padding:28px;text-align:center' },
-			h('h3', {}, 'Loading Cockpit...'),
-			h('p', { class: 'muted', style: 'margin-top:6px' }, 'Syncing your GitHub PRs, Linear issues, and T3 Code threads.')
-		)
-		: [
-			banners.length ? h('div', { class: 'ck-banners' }, ...banners.map((b) => h('div', { class: `notice ${b.tone}` }, b.text))) : null,
-			h('section', { class: 'stat-strip ck-stats', 'aria-label': 'Cockpit summary' },
-				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'react' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'react' ? 'true' : 'false', onclick: () => toggleBucket('react') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--warn-dot)' }), 'React now'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${data.counts.react ? ' warn' : ''}` }, data.counts.react))
-				),
-				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'motion' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'motion' ? 'true' : 'false', onclick: () => toggleBucket('motion') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'Running'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, data.counts.motion))
-				),
-				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'waiting' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'waiting' ? 'true' : 'false', onclick: () => toggleBucket('waiting') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--fg-subtle)' }), 'Waiting on others'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, data.counts.waiting))
-				),
-				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'pickup' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'pickup' ? 'true' : 'false', onclick: () => toggleBucket('pickup') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--agent)' }), 'Pick up'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, data.counts.pickup))
-				),
-				h('button', { type: 'button', class: `stat-tile${cockpitFilter.bucket === 'wrapup' ? ' active' : ''}`, 'aria-pressed': cockpitFilter.bucket === 'wrapup' ? 'true' : 'false', onclick: () => toggleBucket('wrapup') },
-					h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--ok)' }), 'Wrap up'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, data.counts.wrapup))
+	const children = []
+	if (visibleCount === 0 && hasActiveFilters) {
+		const trimmedQ = cockpitFilter.query.trim()
+		const wantDesc = q.length >= 2 ? 'Search live across Linear and GitHub, or clear the active filter.' : 'Try clearing the active filter or search query.'
+		if (shell.emptyFilterDesc.textContent !== wantDesc) shell.emptyFilterDesc.textContent = wantDesc
+		shell.emptyFilterSearchBtn.hidden = q.length < 2
+		if (q.length >= 2) {
+			const wantBtn = `Search Linear & GitHub for "${trimmedQ}"`
+			if (shell.emptyFilterSearchTxt.data !== wantBtn) shell.emptyFilterSearchTxt.data = wantBtn
+		}
+		children.push(shell.emptyFilterEl)
+	} else if (cockpitFilter.bucket === 'snoozed') {
+		if (snoozedItems.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:snoozed', {
+				title: 'Snoozed', dotColor: 'var(--series-5)', countVal: snoozedItems.length,
+				hint: 'Auto-wakes on human reviews, merge readiness, CI fail, or timer',
+				specs: snoozedItems.map((it) => workSpec(it, false)),
+				hasActiveFilters, live
+			}))
+		}
+	} else {
+		if (showBucket('react') && (reactSpecs.length || (!q && !cockpitFilter.quick))) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:react', {
+				title: 'React now', dotColor: 'var(--warn-dot)', countVal: reactSpecs.length,
+				hint: 'Ready-to-merge PRs pinned first',
+				specs: reactSpecs,
+				empty: 'Nothing needs you right now. A PR ready to merge, a failing check, a review comment and a review asked of you land here.',
+				hasActiveFilters, live
+			}))
+		}
+		if (showBucket('wrapup') && wrapupItems.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:wrapup', {
+				title: 'Wrap up', dotColor: 'var(--ok)', countVal: wrapupItems.length,
+				hint: 'Recently merged PRs with open Linear follow-up',
+				specs: wrapupSpecs,
+				footerEl: wrapupFooterEl,
+				hasActiveFilters, live
+			}))
+		}
+		if (showBucket('motion') && runningSpecs.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:motion', {
+				title: 'Running', dotColor: 'var(--accent)', countVal: runningSpecs.length,
+				hint: 'Agents, Factory reviews and CI still working',
+				specs: runningSpecs,
+				hasActiveFilters, live
+			}))
+		}
+		if (showBucket('waiting') && (waitingSpecs.length || (!q && !cockpitFilter.quick))) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'now:waiting', {
+				title: 'Waiting on others', dotColor: 'var(--fg-subtle)', countVal: waitingSpecs.length,
+				hint: 'Waiting on required reviews or Linear blockers',
+				specs: waitingSpecs,
+				empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.',
+				hasActiveFilters, live
+			}))
+		}
+		if (showBucket('pickup') && (topTeamPicks.length || pickupItems.length || !cockpitFilter.quick)) {
+			shell.teamCntEl.textContent = `${topTeamPicks.length} of ${data.counts.teamReviews}`
+			shell.teamFootStats.textContent = `${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.directReviews} direct`
+			shell.teamFootLink.textContent = `Open all ${data.counts.teamReviews} →`
+			if (topTeamPicks.length) {
+				shell.teamCardEl._emptyShown = false
+				reconcileKeyedRows(shell.teamCardEl, topTeamPicks.map((rev) => ({
+					key: `team:${rev.key}`,
+					sig: `team|${cockpitReviewSig(rev)}`,
+					render: () => renderTopTeamPickRow(rev)
+				})), { live, footerEl: shell.teamFootEl })
+			} else if (!shell.teamCardEl._emptyShown) {
+				shell.teamCardEl._hasKeyedRows = false
+				shell.teamCardEl._emptyShown = true
+				fill(shell.teamCardEl,
+					h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, 'No unstarted team reviews waiting.')),
+					shell.teamFootEl
 				)
-			),
-			h('div', { class: 'filter-bar' },
-				h('div', { class: 'filter-row' },
-					h('div', { class: 'search-box' },
-						icon('search', 'sm'),
-						h('input', {
-							type: 'search',
-							class: 'search',
-							placeholder: 'Filter ticket, PR, thread...',
-							'data-draft': 'cockpit-search',
-							value: cockpitFilter.query,
-							oninput: (e) => { cockpitFilter.query = e.target.value; drawCockpit() }
-						}),
-						h('span', { class: 'kbd', hidden: !!cockpitFilter.query }, '/')
-					),
-					h('div', { class: 'tpills', style: 'display:flex;gap:6px;flex-wrap:wrap;flex:1' },
-						h('button', { type: 'button', class: `btn sm${!cockpitFilter.quick && !cockpitFilter.bucket ? ' primary' : ''}`, onclick: () => { cockpitFilter.quick = ''; cockpitFilter.bucket = ''; drawCockpit() } }, 'All'),
-						mergeReadyCount || cockpitFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${mergeReadyCount})`) : null,
-						ciCommentCount || cockpitFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${ciCommentCount})`) : null,
-						data.counts.missingLinear || cockpitFilter.quick === 'missing-linear' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'missing-linear' ? ' primary' : ''}`, onclick: () => toggleQuick('missing-linear') }, `Missing Linear (${data.counts.missingLinear})`) : null,
-						q.length >= 2 ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => openCmdPalette(cockpitFilter.query.trim()) }, icon('search', 'sm'), 'Search Linear & GitHub') : null,
-						data.counts.snoozed ? h('button', { type: 'button', class: `btn sm${cockpitFilter.bucket === 'snoozed' ? ' primary' : ''}`, style: 'margin-left:auto', onclick: () => toggleBucket('snoozed') }, `Snoozed (${data.counts.snoozed})`) : null
-					)
-				)
-			),
-			visibleCount === 0 && hasActiveFilters
-				? h('section', { class: 'card', style: 'padding:24px;text-align:center;margin-top:16px' },
-					h('h3', {}, 'No matching items in Cockpit'),
-					h('p', { class: 'muted', style: 'margin-top:6px' }, q.length >= 2 ? 'Search live across Linear and GitHub, or clear the active filter.' : 'Try clearing the active filter or search query.'),
-					h('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px' },
-						q.length >= 2 ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCmdPalette(cockpitFilter.query.trim()) }, icon('search', 'sm'), `Search Linear & GitHub for "${cockpitFilter.query.trim()}"`) : null,
-						h('button', { type: 'button', class: 'btn sm', onclick: () => { cockpitFilter.bucket = ''; cockpitFilter.quick = ''; cockpitFilter.query = ''; drawCockpit() } }, 'Clear filters')
-					)
-				)
-				: cockpitFilter.bucket === 'snoozed'
-					? section('now:snoozed', 'Snoozed', 'var(--series-5)', snoozedItems.length, 'Auto-wakes on human reviews, merge readiness, CI fail, or timer', snoozedItems.map((it) => renderWorkItemRow(it)))
-					: [
-						showBucket('react') ? section('now:react', 'React now', 'var(--warn-dot)', reactRows.length, 'Ready-to-merge PRs pinned first', reactRows, { empty: 'Nothing needs you right now. A PR ready to merge, a failing check, a review comment and a review asked of you land here.' }) : null,
-						showBucket('wrapup') ? section('now:wrapup', 'Wrap up', 'var(--ok)', wrapupItems.length, 'Recently merged PRs with open Linear follow-up', wrapupItems.map((it) => renderWorkItemRow(it))) : null,
-						showBucket('motion') ? section('now:motion', 'Running', 'var(--accent)', runningRows.length, 'Agents, Factory reviews and CI still working', runningRows) : null,
-						showBucket('waiting') ? section('now:waiting', 'Waiting on others', 'var(--fg-subtle)', waitingItems.length, 'Waiting on required reviews or Linear blockers', waitingItems.map((it) => renderWorkItemRow(it, { calm: true })), { empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.' }) : null,
-						showBucket('pickup') && (topTeamPicks.length || pickupItems.length || !cockpitFilter.quick) ? h('div', { class: 'ck-split' },
-							h('section', { class: 'q-group', style: 'margin-top:0' },
-								h('div', { class: 'q-group-head' },
-									h('h2', { class: 'q-group-title' }, h('span', { class: 'dot', style: 'background:var(--agent)' }), 'Pick up · Top team reviews', h('span', { class: 'cnt' }, `${topTeamPicks.length} of ${data.counts.teamReviews}`)),
-									h('a', { href: '#/reviews', style: 'font-size:12px;color:var(--accent-text)' }, 'Open Reviews →')
-								),
-								h('div', { class: 'card' },
-									!topTeamPicks.length
-										? h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, 'No unstarted team reviews waiting.'))
-										: topTeamPicks.map((rev) => {
-											const revBusy = cockpitBusyKeys.has(`review:${rev.key}`)
-											return h('div', { class: 'ck-compact' },
-												h('div', { style: 'min-width:0;flex:1' },
-													h('div', { class: 'ck-title', title: rev.title }, rev.title),
-													h('div', { class: 'ck-meta' },
-														chip(rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? `Cross-team${rev.linearId ? ` · ${rev.linearId}` : ''}` : 'Other', rev.origin === 'own-team' ? 'accent' : ''),
-														h('span', { class: 'ck-diff' }, h('span', { class: 'a' }, `+${rev.additions}`), h('span', { class: 'd' }, `-${rev.deletions}`)),
-														rev.additions + rev.deletions < 100 ? chip('Quick', 'ok') : null
-													)
-												),
-												h('div', { style: 'display:flex;align-items:center;gap:4px;flex:none' },
-													renderQuickExternalLinks({
-														linearUrl: rev.linearUrl,
-														linearLabel: rev.linearId,
-														githubUrl: rev.prs?.[0]?.url,
-														githubLabel: rev.prs?.[0]?.number ? `PR #${rev.prs[0].number}` : 'PR'
-													}),
-													h('button', { type: 'button', class: 'btn sm', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : rev.prs.length > 1 ? 'Start stack' : 'Start review')
-												)
-											)
-										}),
-									h('div', { class: 'ck-compact-foot' },
-										h('span', {}, `${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.directReviews} direct`),
-										h('a', { href: '#/reviews', style: 'color:var(--accent-text);font-weight:500' }, `Open all ${data.counts.teamReviews} →`)
-									)
-								)
-							),
-							h('section', { class: 'q-group', style: 'margin-top:0' },
-								h('div', { class: 'q-group-head' },
-									h('h2', { class: 'q-group-title' }, h('span', { class: 'dot', style: 'background:var(--fg-subtle)' }), 'Pick up · Drafts & Linear', h('span', { class: 'cnt' }, String(pickupItems.length))),
-									h('span', { class: 'q-group-hint' }, 'Ideas and unstarted tickets')
-								),
-								h('div', { class: 'card' },
-									!pickupItems.length
-										? h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, 'No drafts or unstarted tickets in scope.'))
-										: pickupItems.map(renderCompactWorkItemRow)
-								)
-							)
-						) : null
-					],
-			renderCockpitFooter(data)
-		]
+			}
+			shell.pickupCntEl.textContent = String(pickupItems.length)
+			if (pickupItems.length) {
+				shell.pickupCardEl._emptyShown = false
+				reconcileKeyedRows(shell.pickupCardEl, pickupItems.map((it) => ({
+					key: `compact:${it.key}`,
+					sig: `compact|${cockpitItemSig(it)}`,
+					item: it,
+					render: () => renderCompactWorkItemRow(it)
+				})), { live })
+			} else if (!shell.pickupCardEl._emptyShown) {
+				shell.pickupCardEl._hasKeyedRows = false
+				shell.pickupCardEl._emptyShown = true
+				fill(shell.pickupCardEl, h('div', { class: 'ck-compact' }, h('span', { class: 'muted', style: 'font-size:12.5px' }, 'No drafts or unstarted tickets in scope.')))
+			}
+			children.push(shell.pickupSplitEl)
+		}
+	}
+	syncChildrenOrder(shell.resultsEl, children)
+}
 
-	return h('div', { class: 'page-enter' },
-		h('div', { class: 'page-head ck-page-head' },
-			h('div', {},
-				h('h1', {}, 'Cockpit', repoScope ? h('span', { class: 'count-pill' }, scopeLabel(repoScope)) : null),
-				h('p', { class: 'sub' }, `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${data.counts.teamReviews} reviews`)
-			),
-			h('div', { class: 'ck-head-r' },
-				renderAgentgatePill(data.sources?.agentgate),
-				renderCockpitInboxControl(data),
-				cockpitLensSwitcher('now'),
-				h('button', { type: 'button', class: 'btn sm', onclick: () => triggerCockpitRefresh({ force: true }) }, icon('refresh', 'sm'), data.refreshing ? 'Syncing' : 'Refresh')
-			)
-		),
-		...(Array.isArray(body) ? body : [body])
-	)
+function patchCockpitNow(data, { live = false } = {}) {
+	const shell = ensureCockpitNowShell()
+	shell.scopePill.hidden = !repoScope
+	if (repoScope) shell.scopePill.textContent = scopeLabel(repoScope)
+	shell.subEl.textContent = `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${data.counts.teamReviews} reviews`
+	patchCockpitHeaderControls(shell, data)
+
+	const isCold = !!data.cold
+	shell.coldCard.hidden = !isCold
+	shell.warmWrap.hidden = isCold
+	if (isCold) return shell.root
+
+	// Keep unreachable machines quietly in the footer; only surface real sync failures at the top.
+	const banners = cockpitSourceBanners(data.sources).filter((b) => b.tone !== 'quiet')
+	const bannersSig = banners.map((b) => `${b.tone}:${b.text}`).join('\n')
+	if (shell._bannersSig !== bannersSig) {
+		shell._bannersSig = bannersSig
+		shell.bannersEl.hidden = !banners.length
+		if (banners.length) fill(shell.bannersEl, ...banners.map((b) => h('div', { class: `notice ${b.tone}` }, b.text)))
+		else shell.bannersEl.replaceChildren()
+	}
+
+	for (const key of ['react', 'motion', 'waiting', 'pickup', 'wrapup']) {
+		const tile = shell.tiles[key]
+		const active = cockpitFilter.bucket === key
+		tile.btn.classList.toggle('active', active)
+		tile.btn.setAttribute('aria-pressed', active ? 'true' : 'false')
+		tile.valEl.textContent = String(data.counts[key])
+		if (key === 'react') tile.valEl.classList.toggle('warn', !!data.counts.react)
+	}
+
+	if (shell.searchInput.value !== cockpitFilter.query && document.activeElement !== shell.searchInput) {
+		shell.searchInput.value = cockpitFilter.query
+	}
+	shell.searchKbd.hidden = !!cockpitFilter.query
+
+	patchCockpitNowResults(data, { live })
+	patchCockpitFooterSlot(shell, data)
+	return shell.root
 }
 
 function filterReviewQueueItems(queue, filter) {
@@ -5069,7 +6002,8 @@ function renderReviewQueueRow(rev) {
 	const size = rev.additions + rev.deletions
 	const ciColor = rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : 'var(--ok)'
 	const rowTone = rev.origin === 'direct' ? 't-direct' : rev.factoryReviewState === 'pending' ? 't-ok' : ''
-	const busy = cockpitBusyKeys.has(`review:${rev.key}`)
+	const busyKey = `review:${rev.key}`
+	const busy = cockpitBusyKeys.has(busyKey)
 	const menuKey = `rev:${rev.key}`
 	const stackKey = `revq:${rev.key}`
 	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
@@ -5100,10 +6034,12 @@ function renderReviewQueueRow(rev) {
 			title: rev.title
 		}) : null,
 		startT3Label: rev.prs?.[0]?.headRef ? `Start T3 thread on ${rev.prs[0].headRef}` : 'Start T3 thread on PR branch',
-		startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`)
+		startT3Busy: cockpitBusyKeys.has(`t3:${rev.key}`),
+		startT3BusyKey: `t3:${rev.key}`
 	})
+	const idleLabel = rev.prs.length > 1 ? 'Start stack' : 'Start review'
 
-	return h('div', { class: `ck-row ${rowTone}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
+	const row = h('div', { class: `ck-row ${rowTone}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, rev.title),
 			h('div', { class: 'ck-meta' },
@@ -5129,7 +6065,8 @@ function renderReviewQueueRow(rev) {
 				`CI ${rev.checksState} · ${rev.humanApprovals.length} appr`
 			),
 			h('div', { class: 'ck-next-sub' },
-				rev.via === 'direct' ? `Requested directly · ${ago(rev.oldestCreatedAt)}` : `${rev.via.replace(/^team:/, 'Team ')} · ${ago(rev.oldestCreatedAt)}`
+				rev.via === 'direct' ? 'Requested directly · ' : `${rev.via.replace(/^team:/, 'Team ')} · `,
+				when(rev.oldestCreatedAt)
 			)
 		),
 		h('div', { class: 'ck-act' },
@@ -5147,23 +6084,91 @@ function renderReviewQueueRow(rev) {
 						renderRowOverflowMenu(menuKey, more)
 					]
 					: [
-						h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : rev.prs.length > 1 ? 'Start stack' : 'Start review'),
+						h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel),
 						buildCockpitSnoozeButton(rev),
 						renderRowOverflowMenu(menuKey, more)
 					]
 		),
 		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
 	)
+	row._ckItem = rev
+	row._ckReviewMode = true
+	return row
 }
 
-function drawCockpitReviews(data) {
+function ensureCockpitReviewsShell() {
+	if (cockpitReviewsShell) return cockpitReviewsShell
+	const truncPill = h('span', { class: 'count-pill', title: 'GitHub returned more than 50 review hits; showing the first 50 per query', hidden: true }, '50+')
+	const scopePill = h('span', { class: 'count-pill', hidden: true })
+	const subEl = h('p', { class: 'sub' })
+	const agSlot = h('span', { style: 'display:contents' })
+	const inboxSlot = h('span', { style: 'display:contents' })
+	const switcherEl = cockpitLensSwitcher('reviews')
+	const refreshBtn = renderCockpitRefreshBtn(cockpitState.data)
+
+	const headEl = h('div', { class: 'page-head ck-page-head' },
+		h('div', {},
+			h('h1', {}, 'Reviews', truncPill, scopePill),
+			subEl
+		),
+		h('div', { class: 'ck-head-r' }, agSlot, inboxSlot, switcherEl, refreshBtn)
+	)
+
+	const coldCard = h('section', { class: 'card', style: 'padding:28px;text-align:center', hidden: true },
+		h('h3', {}, 'Loading Reviews...'),
+		h('p', { class: 'muted', style: 'margin-top:6px' }, 'Fetching direct and team review requests from GitHub.')
+	)
+
+	const topUnconfSlot = h('div', { style: 'display:contents' })
+	const activeFactorySlot = h('div', { style: 'display:contents' })
+	const searchKbd = h('span', { class: 'kbd' }, '/')
+	const searchInput = h('input', {
+		type: 'search',
+		class: 'search',
+		placeholder: 'Filter PR, author, ticket...',
+		'data-draft': 'cockpit-reviews-search',
+		value: cockpitReviewFilter.query,
+		oninput: (e) => {
+			cockpitReviewFilter.query = e.target.value
+			searchKbd.hidden = !!cockpitReviewFilter.query
+			if (cockpitState.data) patchCockpitReviewsResults(cockpitState.data, { live: false })
+		},
+		onkeydown: (e) => {
+			if (e.key === 'Escape' && cockpitReviewFilter.query) {
+				e.preventDefault(); e.stopPropagation()
+				cockpitReviewFilter.query = ''
+				searchInput.value = ''
+				searchKbd.hidden = false
+				if (cockpitState.data) patchCockpitReviewsResults(cockpitState.data, { live: false })
+			}
+		}
+	})
+	const filterBtnsEl = h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1' })
+	const filterBar = h('div', { class: 'filter-bar' },
+		h('div', { class: 'filter-row' },
+			h('div', { class: 'search-box' }, icon('search', 'sm'), searchInput, searchKbd),
+			filterBtnsEl
+		)
+	)
+	const resultsEl = h('div', { 'data-ck-rev-results': '1' })
+	const bottomUnconfSlot = h('div', { style: 'display:contents' })
+	const footSlot = h('div', { style: 'display:contents' })
+	const warmWrap = h('div', { style: 'display:contents' }, topUnconfSlot, activeFactorySlot, filterBar, resultsEl, bottomUnconfSlot, footSlot)
+	const root = h('div', { class: 'page-enter', 'data-ck-lens': 'reviews' }, headEl, coldCard, warmWrap)
+
+	cockpitReviewsShell = {
+		root, truncPill, scopePill, subEl, agSlot, inboxSlot, coldCard, warmWrap,
+		topUnconfSlot, activeFactorySlot, searchInput, searchKbd, filterBtnsEl, resultsEl, bottomUnconfSlot, footSlot,
+		sections: new Map(), _agSig: null, _inboxSig: null, _footSig: null, _topSig: null, _btnsSig: null
+	}
+	return cockpitReviewsShell
+}
+
+function patchCockpitReviewsResults(data, { live = false } = {}) {
+	const shell = ensureCockpitReviewsShell()
 	const queue = data.reviewQueue || []
-	const activeFactory = queue.filter((r) => r.factoryIssueId && !r.skipped && !r.snooze)
-	const pendingFactory = activeFactory.filter((r) => r.factoryReviewState === 'pending')
-	const runningFactory = activeFactory.filter((r) => r.factoryReviewState === 'running')
 	const hiddenCount = queue.filter((r) => r.skipped || r.snooze).length
 	const filtered = filterReviewQueueItems(queue, cockpitReviewFilter)
-
 	const byOrigin = {
 		direct: filtered.filter((r) => r.origin === 'direct'),
 		'own-team': filtered.filter((r) => r.origin === 'own-team'),
@@ -5171,51 +6176,125 @@ function drawCockpitReviews(data) {
 		untagged: filtered.filter((r) => r.origin === 'untagged')
 	}
 
-	const toggleOrigin = (o) => { cockpitReviewFilter.origin = cockpitReviewFilter.origin === o ? '' : o; drawCockpit() }
-	const toggleFlag = (k) => { cockpitReviewFilter[k] = !cockpitReviewFilter[k]; drawCockpit() }
+	const toggleOrigin = (o) => { cockpitReviewFilter.origin = cockpitReviewFilter.origin === o ? '' : o; patchCockpitReviewsResults(data) }
+	const toggleFlag = (k) => { cockpitReviewFilter[k] = !cockpitReviewFilter[k]; patchCockpitReviewsResults(data) }
 	const resetFilters = () => {
 		Object.assign(cockpitReviewFilter, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' })
-		drawCockpit()
+		shell.searchInput.value = ''
+		shell.searchKbd.hidden = false
+		patchCockpitReviewsResults(data)
 	}
 
-	const explicitUntagged = cockpitReviewFilter.origin === 'untagged' || !!cockpitReviewFilter.query.trim()
-	const hasHigherPriority = byOrigin.direct.length > 0 || byOrigin['own-team'].length > 0 || byOrigin['cross-team'].length > 0
-
-	const groupSection = (secKey, title, dotColor, hint, rows, { defaultCollapsed = false } = {}) => {
-		if (!rows.length) return null
-		const shut = isCockpitCollapsed(secKey, defaultCollapsed)
-		return h('section', { class: 'q-group', style: 'margin-top:18px' },
-			h('div', { class: 'q-group-head' },
-				h('h2', { class: 'q-group-title' },
-					h('button', {
-						type: 'button',
-						class: 'ck-sec-btn',
-						'aria-expanded': shut ? 'false' : 'true',
-						onclick: () => toggleCockpitSection(secKey, defaultCollapsed)
-					},
-						h('span', { class: `ck-sec-chev${shut ? ' shut' : ''}` }, icon('chevD', 'sm')),
-						h('span', { class: 'dot', style: `background:${dotColor}` }),
-						title,
-						h('span', { class: 'cnt' }, String(rows.length))
-					)
-				),
-				hint ? h('span', { class: 'q-group-hint' }, shut ? `Collapsed · click to expand` : hint) : null
+	const qTrim = cockpitReviewFilter.query.trim()
+	const btnsSig = [
+		cockpitReviewFilter.origin, cockpitReviewFilter.quick ? 1 : 0, cockpitReviewFilter.ciGreen ? 1 : 0,
+		cockpitReviewFilter.zeroAppr ? 1 : 0, cockpitReviewFilter.stacks ? 1 : 0, cockpitReviewFilter.hidden ? 1 : 0,
+		qTrim.length >= 2 ? 1 : 0, hiddenCount,
+		data.counts.teamReviews, data.counts.directReviews, data.counts.ownTeamReviews, data.counts.crossTeamReviews, data.counts.untaggedReviews
+	].join('|')
+	if (shell._btnsSig !== btnsSig) {
+		shell._btnsSig = btnsSig
+		fill(shell.filterBtnsEl,
+			h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Review origin' },
+				h('button', { type: 'button', class: !cockpitReviewFilter.origin && !cockpitReviewFilter.hidden ? 'on' : '', onclick: () => { cockpitReviewFilter.origin = ''; cockpitReviewFilter.hidden = false; patchCockpitReviewsResults(data) } }, `All ${data.counts.teamReviews}`),
+				data.counts.directReviews || cockpitReviewFilter.origin === 'direct' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'direct' ? 'on' : '', onclick: () => toggleOrigin('direct') }, `Direct ${data.counts.directReviews}`) : null,
+				data.counts.ownTeamReviews || cockpitReviewFilter.origin === 'own-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'own-team' ? 'on' : '', onclick: () => toggleOrigin('own-team') }, `Own team ${data.counts.ownTeamReviews}`) : null,
+				data.counts.crossTeamReviews || cockpitReviewFilter.origin === 'cross-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'cross-team' ? 'on' : '', onclick: () => toggleOrigin('cross-team') }, `Cross-team ${data.counts.crossTeamReviews}`) : null,
+				data.counts.untaggedReviews || cockpitReviewFilter.origin === 'untagged' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'untagged' ? 'on' : '', onclick: () => toggleOrigin('untagged') }, `Other ${data.counts.untaggedReviews}`) : null
 			),
-			!shut ? h('div', { class: 'card' }, ...rows.map(renderReviewQueueRow)) : null
+			h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.quick ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('quick') }, 'Quick <100'),
+			h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.ciGreen ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('ciGreen') }, 'CI green'),
+			h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.zeroAppr ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('zeroAppr') }, '0 approvals'),
+			h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.stacks ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('stacks') }, 'Stacks'),
+			qTrim.length >= 2 ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => openCmdPalette(qTrim) }, icon('search', 'sm'), 'Search Linear & GitHub') : null,
+			hiddenCount ? h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.hidden ? ' primary' : ''}`, style: 'margin-left:auto', onclick: () => toggleFlag('hidden') }, `Snoozed / Skipped (${hiddenCount})`) : null
 		)
 	}
 
-	const body = data.cold
-		? h('section', { class: 'card', style: 'padding:28px;text-align:center' },
-			h('h3', {}, 'Loading Reviews...'),
-			h('p', { class: 'muted', style: 'margin-top:6px' }, 'Fetching direct and team review requests from GitHub.')
-		)
-		: [
-			data.unconfiguredReviewRepos?.length && !queue.length ? h('div', { class: 'notice warn', style: 'margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
+	const explicitUntagged = cockpitReviewFilter.origin === 'untagged' || !!qTrim
+	const hasHigherPriority = byOrigin.direct.length > 0 || byOrigin['own-team'].length > 0 || byOrigin['cross-team'].length > 0
+	const revSpec = (rev) => ({ key: `revq:${rev.key}`, sig: `revq|${cockpitReviewSig(rev)}`, item: rev, render: () => renderReviewQueueRow(rev) })
+
+	const children = []
+	if (!filtered.length) {
+		children.push(h('section', { class: 'card', style: 'padding:24px;text-align:center;margin-top:16px' },
+			h('h3', {}, 'No matching review requests'),
+			h('p', { class: 'muted', style: 'margin-top:6px' }, qTrim.length >= 2 ? 'Search live across Linear and GitHub, or clear the active review filters.' : queue.length ? 'Try clearing one of the active review filters.' : 'Your direct and team review queues are empty.'),
+			h('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px' },
+				qTrim.length >= 2 ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCmdPalette(qTrim) }, icon('search', 'sm'), `Search Linear & GitHub for "${qTrim}"`) : null,
+				queue.length ? h('button', { type: 'button', class: 'btn sm', onclick: resetFilters }, 'Reset filters') : null
+			)
+		))
+	} else if (cockpitReviewFilter.hidden) {
+		children.push(getOrPatchCockpitSection(shell.sections, 'rev:hidden', {
+			title: 'Snoozed & Skipped', dotColor: 'var(--series-5)', countVal: filtered.length,
+			hint: 'Hidden from active review counts', collapsedHint: 'Collapsed · click to expand',
+			specs: filtered.map(revSpec), live
+		}))
+	} else {
+		if (byOrigin.direct.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'rev:direct', {
+				title: 'Direct to you', dotColor: 'var(--warn-dot)', countVal: byOrigin.direct.length,
+				hint: 'Requested directly on GitHub', collapsedHint: 'Collapsed · click to expand',
+				specs: byOrigin.direct.map(revSpec), live
+			}))
+		}
+		if (byOrigin['own-team'].length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'rev:own-team', {
+				title: 'Own team', dotColor: 'var(--accent)', countVal: byOrigin['own-team'].length,
+				hint: 'Linear ticket belongs to your workspace teams', collapsedHint: 'Collapsed · click to expand',
+				specs: byOrigin['own-team'].map(revSpec), live
+			}))
+		}
+		if (byOrigin['cross-team'].length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'rev:cross-team', {
+				title: 'Cross-team touches', dotColor: 'var(--agent)', countVal: byOrigin['cross-team'].length,
+				hint: 'Other Linear teams or CODEOWNERS reviews', collapsedHint: 'Collapsed · click to expand',
+				specs: byOrigin['cross-team'].map(revSpec), live
+			}))
+		}
+		if (byOrigin.untagged.length) {
+			children.push(getOrPatchCockpitSection(shell.sections, 'rev:untagged', {
+				title: 'Other / Untagged', dotColor: 'var(--fg-subtle)', countVal: byOrigin.untagged.length,
+				hint: 'Dependency updates and PRs without a Linear key', collapsedHint: 'Collapsed · click to expand',
+				specs: byOrigin.untagged.map(revSpec), defaultCollapsed: hasHigherPriority && !explicitUntagged, live
+			}))
+		}
+	}
+	syncChildrenOrder(shell.resultsEl, children)
+}
+
+function patchCockpitReviews(data, { live = false } = {}) {
+	const shell = ensureCockpitReviewsShell()
+	shell.truncPill.hidden = !data.sources?.github?.reviewsTruncated
+	shell.scopePill.hidden = !repoScope
+	if (repoScope) shell.scopePill.textContent = scopeLabel(repoScope)
+	shell.subEl.textContent = `${data.counts.directReviews} direct · ${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.untaggedReviews} other`
+	patchCockpitHeaderControls(shell, data)
+
+	const isCold = !!data.cold
+	shell.coldCard.hidden = !isCold
+	shell.warmWrap.hidden = isCold
+	if (isCold) return shell.root
+
+	const queue = data.reviewQueue || []
+	const activeFactory = queue.filter((r) => r.factoryIssueId && !r.skipped && !r.snooze)
+	const pendingFactory = activeFactory.filter((r) => r.factoryReviewState === 'pending')
+	const runningFactory = activeFactory.filter((r) => r.factoryReviewState === 'running')
+	const unconf = (data.unconfiguredReviewRepos || []).join(',')
+	const topSig = `${unconf}|${queue.length ? 1 : 0}|${pendingFactory.map((r) => r.factoryIssueId).join(',')}|${runningFactory.length}`
+	if (shell._topSig !== topSig) {
+		shell._topSig = topSig
+		if (data.unconfiguredReviewRepos?.length && !queue.length) {
+			fill(shell.topUnconfSlot, h('div', { class: 'notice warn', style: 'margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
 				h('span', {}, `Review team intake is not configured for ${data.unconfiguredReviewRepos.join(', ')}. Configure review teams in Settings to pull team review queues.`),
 				h('a', { class: 'btn sm', href: '#/settings' }, 'Open Settings')
-			) : null,
-			activeFactory.length ? h('section', { class: 'card', style: 'padding:12px 16px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
+			))
+		} else {
+			shell.topUnconfSlot.replaceChildren()
+		}
+		if (activeFactory.length) {
+			fill(shell.activeFactorySlot, h('section', { class: 'card', style: 'padding:12px 16px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
 				h('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
 					h('strong', { style: 'font-size:13px' }, 'Active Factory reviews'),
 					pendingFactory.length ? chip(`${pendingFactory.length} ready to submit`, 'ok') : null,
@@ -5225,81 +6304,28 @@ function drawCockpitReviews(data) {
 					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
 					runningFactory.length ? h('a', { class: 'btn sm', href: '#/board' }, 'View running') : null
 				)
-			) : null,
-			h('div', { class: 'filter-bar' },
-				h('div', { class: 'filter-row' },
-					h('div', { class: 'search-box' },
-						icon('search', 'sm'),
-						h('input', {
-							type: 'search',
-							class: 'search',
-							placeholder: 'Filter PR, author, ticket...',
-							'data-draft': 'cockpit-reviews-search',
-							value: cockpitReviewFilter.query,
-							oninput: (e) => { cockpitReviewFilter.query = e.target.value; drawCockpit() }
-						}),
-						h('span', { class: 'kbd', hidden: !!cockpitReviewFilter.query }, '/')
-					),
-					h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1' },
-						h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Review origin' },
-							h('button', { type: 'button', class: !cockpitReviewFilter.origin && !cockpitReviewFilter.hidden ? 'on' : '', onclick: () => { cockpitReviewFilter.origin = ''; cockpitReviewFilter.hidden = false; drawCockpit() } }, `All ${data.counts.teamReviews}`),
-							data.counts.directReviews || cockpitReviewFilter.origin === 'direct' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'direct' ? 'on' : '', onclick: () => toggleOrigin('direct') }, `Direct ${data.counts.directReviews}`) : null,
-							data.counts.ownTeamReviews || cockpitReviewFilter.origin === 'own-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'own-team' ? 'on' : '', onclick: () => toggleOrigin('own-team') }, `Own team ${data.counts.ownTeamReviews}`) : null,
-							data.counts.crossTeamReviews || cockpitReviewFilter.origin === 'cross-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'cross-team' ? 'on' : '', onclick: () => toggleOrigin('cross-team') }, `Cross-team ${data.counts.crossTeamReviews}`) : null,
-							data.counts.untaggedReviews || cockpitReviewFilter.origin === 'untagged' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'untagged' ? 'on' : '', onclick: () => toggleOrigin('untagged') }, `Other ${data.counts.untaggedReviews}`) : null
-						),
-						h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.quick ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('quick') }, 'Quick <100'),
-						h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.ciGreen ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('ciGreen') }, 'CI green'),
-						h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.zeroAppr ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('zeroAppr') }, '0 approvals'),
-						h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.stacks ? ' primary' : ' quiet'}`, onclick: () => toggleFlag('stacks') }, 'Stacks'),
-						cockpitReviewFilter.query.trim().length >= 2 ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => openCmdPalette(cockpitReviewFilter.query.trim()) }, icon('search', 'sm'), 'Search Linear & GitHub') : null,
-						hiddenCount ? h('button', { type: 'button', class: `btn sm${cockpitReviewFilter.hidden ? ' primary' : ''}`, style: 'margin-left:auto', onclick: () => toggleFlag('hidden') }, `Snoozed / Skipped (${hiddenCount})`) : null
-					)
-				)
-			),
-			!filtered.length
-				? h('section', { class: 'card', style: 'padding:24px;text-align:center;margin-top:16px' },
-					h('h3', {}, 'No matching review requests'),
-					h('p', { class: 'muted', style: 'margin-top:6px' }, cockpitReviewFilter.query.trim().length >= 2 ? 'Search live across Linear and GitHub, or clear the active review filters.' : queue.length ? 'Try clearing one of the active review filters.' : 'Your direct and team review queues are empty.'),
-					h('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px' },
-						cockpitReviewFilter.query.trim().length >= 2 ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openCmdPalette(cockpitReviewFilter.query.trim()) }, icon('search', 'sm'), `Search Linear & GitHub for "${cockpitReviewFilter.query.trim()}"`) : null,
-						queue.length ? h('button', { type: 'button', class: 'btn sm', onclick: resetFilters }, 'Reset filters') : null
-					)
-				)
-				: cockpitReviewFilter.hidden
-					? groupSection('rev:hidden', 'Snoozed & Skipped', 'var(--series-5)', 'Hidden from active review counts', filtered)
-					: [
-						groupSection('rev:direct', 'Direct to you', 'var(--warn-dot)', 'Requested directly on GitHub', byOrigin.direct),
-						groupSection('rev:own-team', 'Own team', 'var(--accent)', 'Linear ticket belongs to your workspace teams', byOrigin['own-team']),
-						groupSection('rev:cross-team', 'Cross-team touches', 'var(--agent)', 'Other Linear teams or CODEOWNERS reviews', byOrigin['cross-team']),
-						groupSection('rev:untagged', 'Other / Untagged', 'var(--fg-subtle)', 'Dependency updates and PRs without a Linear key', byOrigin.untagged, { defaultCollapsed: hasHigherPriority && !explicitUntagged })
-					],
-			data.unconfiguredReviewRepos?.length && queue.length ? h('div', { class: 'notice quiet', style: 'margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap' },
+			))
+		} else {
+			shell.activeFactorySlot.replaceChildren()
+		}
+		if (data.unconfiguredReviewRepos?.length && queue.length) {
+			fill(shell.bottomUnconfSlot, h('div', { class: 'notice quiet', style: 'margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap' },
 				h('span', {}, `Team review intake not set up for ${data.unconfiguredReviewRepos.join(', ')}.`),
 				h('a', { class: 'btn sm quiet', href: '#/settings' }, 'Configure in Settings')
-			) : null,
-			renderCockpitFooter(data)
-		]
+			))
+		} else {
+			shell.bottomUnconfSlot.replaceChildren()
+		}
+	}
 
-	return h('div', { class: 'page-enter' },
-		h('div', { class: 'page-head ck-page-head' },
-			h('div', {},
-				h('h1', {},
-					'Reviews',
-					data.sources?.github?.reviewsTruncated ? h('span', { class: 'count-pill', title: 'GitHub returned more than 50 review hits; showing the first 50 per query' }, '50+') : null,
-					repoScope ? h('span', { class: 'count-pill' }, scopeLabel(repoScope)) : null
-				),
-				h('p', { class: 'sub' }, `${data.counts.directReviews} direct · ${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.untaggedReviews} other`)
-			),
-			h('div', { class: 'ck-head-r' },
-				renderAgentgatePill(data.sources?.agentgate),
-				renderCockpitInboxControl(data),
-				cockpitLensSwitcher('reviews'),
-				h('button', { type: 'button', class: 'btn sm', onclick: () => triggerCockpitRefresh({ force: true }) }, icon('refresh', 'sm'), data.refreshing ? 'Syncing' : 'Refresh')
-			)
-		),
-		...(Array.isArray(body) ? body : [body])
-	)
+	if (shell.searchInput.value !== cockpitReviewFilter.query && document.activeElement !== shell.searchInput) {
+		shell.searchInput.value = cockpitReviewFilter.query
+	}
+	shell.searchKbd.hidden = !!cockpitReviewFilter.query
+
+	patchCockpitReviewsResults(data, { live })
+	patchCockpitFooterSlot(shell, data)
+	return shell.root
 }
 
 function formatStandupCopy(standup) {
@@ -5360,17 +6386,40 @@ function formatStandupCopy(standup) {
 	return lines.join('\n')
 }
 
+function cockpitStandupCacheKey(scope = repoScope, win = cockpitStandup.window || 'auto') {
+	return `factory-cache-standup:${scope || '__all__'}:${win}`
+}
+
 async function loadCockpitStandup({ force = false } = {}) {
 	const scope = repoScope || ''
 	const win = cockpitStandup.window || 'auto'
 	if (!force && cockpitStandup.loading && cockpitStandup.scope === scope) return
+	if (cockpitStandup.scope !== scope) cockpitStandup.etag = ''
 	cockpitStandup.loading = true
 	cockpitStandup.scope = scope
+	const sendEtag = cockpitStandup.etag && cockpitStandup.data ? cockpitStandup.etag : ''
 	try {
 		const tz = browserTimezone()
-		const data = await api('GET', `/api/cockpit/standup?scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&tz=${encodeURIComponent(tz)}`)
+		const url = `/api/cockpit/standup?scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&tz=${encodeURIComponent(tz)}`
+		let res
+		if (!force && window.__boot?.standup && win === 'auto' && scope === (readStore('factory-repo-scope', '') || '')) {
+			const p = window.__boot.standup
+			window.__boot.standup = null
+			res = await p
+		} else {
+			res = await fetch(url, sendEtag ? { headers: { 'if-none-match': sendEtag } } : undefined)
+		}
+		if (res.status === 304 && cockpitStandup.data) {
+			cockpitStandup.error = null
+			return
+		}
+		const nextEtag = res.headers?.get?.('etag') || ''
+		const data = await readJsonResponse(res)
 		cockpitStandup.data = data
+		cockpitStandup.etag = nextEtag
 		cockpitStandup.error = null
+		cockpitStandup.rev++
+		scheduleSessionWrite(cockpitStandupCacheKey(scope, win), data)
 		if (data.cold && !cockpitState.coldTriggered) {
 			cockpitState.coldTriggered = true
 			api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
@@ -5404,8 +6453,15 @@ async function refreshStandupDigest() {
 function renderStandupView() {
 	const ck = cockpitState.data
 	const st = cockpitStandup.data
+	const standupSig = `${cockpitStandup.rev}|${cockpitState.rev}|${boardVersion}|${repoScope}|${cockpitStandup.window}|${cockpitStandup.digestBusy ? 1 : 0}|${cockpitStandup.error || ''}|${noteEdit?.id || ''}`
+	const cachedView = getCachedView('cockpit-standup', standupSig)
+	if (cachedView) {
+		if (main.firstElementChild !== cachedView) render(cachedView)
+		return
+	}
 	const setWin = (w) => {
 		cockpitStandup.window = w
+		cockpitStandup.etag = ''
 		void loadCockpitStandup({ force: true })
 	}
 
@@ -5475,7 +6531,8 @@ function renderStandupView() {
 									threadUrl: item.thread?.link,
 									threadLabel: item.thread?.environmentLabel || 'local',
 									onStartT3: !item.thread ? () => quickStartCockpitT3(item, { busyKey: `t3:standup:${item.key}` }) : null,
-									startT3Busy: cockpitBusyKeys.has(`t3:standup:${item.key}`)
+									startT3Busy: cockpitBusyKeys.has(`t3:standup:${item.key}`),
+									startT3BusyKey: `t3:standup:${item.key}`
 								}),
 								buildCockpitNoteButton(item)
 							)
@@ -5545,7 +6602,7 @@ function renderStandupView() {
 		st.footer.notChecked.length ? h('div', { class: 'subtle' }, `Not checked (unreachable): ${st.footer.notChecked.join(', ')}`) : null
 	)
 
-	render(h('div', { class: 'page-enter' },
+	const node = h('div', { class: 'page-enter', 'data-ck-lens': 'standup' },
 		head,
 		h('section', { class: 'card', style: 'padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
 			h('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
@@ -5561,17 +6618,36 @@ function renderStandupView() {
 		otherSec,
 		footCard,
 		ck ? renderCockpitFooter(ck) : null
-	))
+	)
+	putCachedView('cockpit-standup', standupSig, node)
+	render(node)
 }
 
 function drawCockpitStandup() {
 	if (!cockpitStandup.data || cockpitStandup.scope !== (repoScope || '')) {
+		const cached = readSess(cockpitStandupCacheKey(repoScope || '', cockpitStandup.window || 'auto'))
+		if (cached?.value && !cockpitStandup.data) {
+			cockpitStandup.data = cached.value
+			cockpitStandup.scope = repoScope || ''
+			cockpitStandup.rev++
+		}
 		void loadCockpitStandup()
 	}
 	renderStandupView()
 }
 
-function drawCockpit() {
+function mountCockpitLens(node) {
+	renderedIssueShellId = null
+	renderedIssueShellData = null
+	renderedSettingsShell = false
+	if (main.firstElementChild !== node) {
+		closeCockpitPopovers()
+		main.replaceChildren(node)
+		refreshTimeNodes(node)
+	}
+}
+
+function drawCockpit({ live = false } = {}) {
 	const r = route()
 	const lens = r.lens || 'now'
 	drawBreadcrumb(repoScope ? [{ label: 'Cockpit', href: '#/', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
@@ -5582,6 +6658,8 @@ function drawCockpit() {
 		if (cached?.value) {
 			cockpitState.data = cached.value
 			cockpitState.scope = repoScope || ''
+			cockpitState.contentKey = cockpitContentSignature(cached.value)
+			cockpitState.rev++
 		}
 		void loadCockpit()
 		if (!cockpitState.data) {
@@ -5595,9 +6673,14 @@ function drawCockpit() {
 	}
 
 	const data = cockpitState.data
-	if (lens === 'reviews') return render(drawCockpitReviews(data))
+	if (lens === 'reviews') {
+		const root = patchCockpitReviews(data, { live })
+		mountCockpitLens(root)
+		return
+	}
 	if (lens === 'standup') return drawCockpitStandup()
-	render(drawCockpitNow(data))
+	const root = patchCockpitNow(data, { live })
+	mountCockpitLens(root)
 }
 
 function drawBoard() {
@@ -9805,6 +10888,7 @@ async function refreshBoard() {
 	if (changed) {
 		boardVersion++
 		drawSidebar()
+		syncCockpitLensCounts()
 		notifyHostState()
 	}
 	return changed
@@ -9909,22 +10993,31 @@ async function flushLiveUpdate(forceAll = false) {
 
 function connectLongPoll() {
 	let seq = 0
+	let cockpitSeq = null
 	let initialized = false
 	const set = (up) => { sseConnected = up; drawSidebar(); notifyHostState() }
 	const step = async () => {
 		try {
-			const res = await api('GET', `/api/changes?after=${seq}&wait=${initialized ? 25 : 0}`)
+			const ckParam = initialized && cockpitSeq !== null ? `&cockpitAfter=${cockpitSeq}` : ''
+			const res = await api('GET', `/api/changes?after=${seq}${ckParam}&wait=${initialized ? 25 : 0}`)
 			const wasDown = sseDisconnected
 			sseDisconnected = false
 			set(true)
 			seq = res.seq ?? seq
+			const prevCockpitSeq = cockpitSeq
+			if (typeof res.cockpitSeq === 'number') cockpitSeq = res.cockpitSeq
 			if (!initialized) {
 				initialized = true
 			} else if (res.reset || wasDown) {
 				await flushLiveUpdate(true)
-			} else if (res.events && res.events.length) {
-				for (const ev of res.events) invalidateForEvent(ev)
-				await flushLiveUpdate(false)
+			} else {
+				if (res.events && res.events.length) {
+					for (const ev of res.events) invalidateForEvent(ev)
+					await flushLiveUpdate(false)
+				}
+				if (prevCockpitSeq !== null && cockpitSeq !== null && cockpitSeq > prevCockpitSeq && route().page === 'cockpit' && typeof scheduleCockpitRefetch === 'function') {
+					scheduleCockpitRefetch(120)
+				}
 			}
 			setTimeout(step, 50)
 		} catch {
@@ -9970,20 +11063,37 @@ function connect() {
 
 function startVisibleCockpitPolling() {
 	if (cockpitPollTimer) return
+	let lastReactivateAt = 0
 	const tick = () => {
 		if (document.visibilityState !== 'visible') return
 		if (route().page !== 'cockpit') return
+		if (!cockpitState.data || cockpitState.data.cold || cockpitState.data.refreshing) return
 		const intervalMs = Math.max(60, Number(workspacesMeta.config?.pollEverySec || 180)) * 1000
-		if (Date.now() - cockpitState.fetchedAt >= intervalMs - 2000) {
+		if (cockpitOldestSourceAgeMs(cockpitState.data) >= intervalMs - 2000) {
 			void triggerCockpitRefresh({ auto: true })
 		}
 	}
-	cockpitPollTimer = setInterval(tick, 30_000)
-	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible' && route().page === 'cockpit' && Date.now() - cockpitState.fetchedAt >= 60_000) {
+	const onReactivate = () => {
+		if (document.visibilityState !== 'visible') return
+		if (route().page !== 'cockpit') return
+		const now = Date.now()
+		if (now - lastReactivateAt < 2_000) return
+		lastReactivateAt = now
+		refreshTimeNodes(main)
+		const data = cockpitState.data
+		if (!data || data.cold || data.refreshing) return
+		const oldestAge = cockpitOldestSourceAgeMs(data)
+		const t3FetchedAt = data.sources?.t3?.fetchedAt || 0
+		const t3Age = t3FetchedAt ? Math.max(0, now - t3FetchedAt) : Infinity
+		if (oldestAge >= 45_000) {
 			void triggerCockpitRefresh({ auto: true })
+		} else if (t3Age >= 20_000) {
+			void triggerCockpitRefresh({ auto: true, sources: ['t3'], localOnly: true })
 		}
-	})
+	}
+	cockpitPollTimer = setInterval(tick, 30_000)
+	document.addEventListener('visibilitychange', onReactivate)
+	window.addEventListener('focus', onReactivate)
 }
 
 const overviewSheet = { el: null }
@@ -10032,24 +11142,21 @@ if (EMBED) {
 			openOverviewSheet(raw)
 			return
 		}
-		if (a.target === '_blank' || /^(https?|t3):/i.test(raw)) {
+		if (a.target === '_blank' || /^(https?|t3|t3-thread):/i.test(raw)) {
 			e.preventDefault()
 			postParent({ type: 'factory:open', url: a.href })
 		}
 	})
 }
 
-setInterval(() => {
-	for (const el of document.querySelectorAll('[data-at]')) el.textContent = ago(Number(el.dataset.at))
-	for (const el of document.querySelectorAll('[data-since]')) el.textContent = span(Date.now() - Number(el.dataset.since))
-}, 20000)
+setInterval(() => refreshTimeNodes(document), 20000)
 
 // Close repo scope, inbox, agentgate, and row menus when clicking outside
 window.addEventListener('click', (e) => {
 	if (scopeMenuOpen && !e.target.closest('.scope-wrap')) { scopeMenuOpen = false; drawSidebar() }
-	if (cockpitState.inboxOpen && !e.target.closest('.ck-inbox-wrap')) { cockpitState.inboxOpen = false; if (route().page === 'cockpit') drawCockpit() }
-	if (cockpitState.agOpen && !e.target.closest('.ck-ag-wrap')) { cockpitState.agOpen = false; if (route().page === 'cockpit') drawCockpit() }
-	if (cockpitState.openMenuKey && !e.target.closest('.ck-more-wrap')) { cockpitState.openMenuKey = ''; if (route().page === 'cockpit') drawCockpit() }
+	if (cockpitState.inboxOpen && !e.target.closest('.ck-inbox-wrap')) closeCockpitPopovers({ except: 'none' })
+	if (cockpitState.agOpen && !e.target.closest('.ck-ag-wrap')) closeCockpitPopovers({ except: 'none' })
+	if (cockpitState.openMenuKey && !e.target.closest('.ck-more-wrap')) closeCockpitPopovers({ except: 'none' })
 })
 
 // Keyboard shortcuts (⌘K, /, ?, n, j/k list nav, g+key navigation chords)
@@ -10115,10 +11222,7 @@ window.addEventListener('keydown', (e) => {
 	}
 	if (e.key === 'Escape') {
 		if (cockpitState.openMenuKey || cockpitState.inboxOpen || cockpitState.agOpen) {
-			cockpitState.openMenuKey = ''
-			cockpitState.inboxOpen = false
-			cockpitState.agOpen = false
-			if (route().page === 'cockpit') drawCockpit()
+			closeCockpitPopovers()
 			return
 		}
 		if (document.activeElement?.hasAttribute('data-row-open')) {
@@ -10139,7 +11243,7 @@ let prevRouteKey = ''
 function onRouteChange() {
 	justSubmitted = null
 	const r = route()
-	const key = `${r.page}:${r.id || ''}`
+	const key = `${r.page}:${r.lens || ''}:${r.id || ''}`
 	if (key !== prevRouteKey) {
 		prevRouteKey = key
 		if (window.scrollY > 0) window.scrollTo(0, 0)
@@ -10180,6 +11284,8 @@ function prefetchHref(href) {
 		prefetchSettings()
 	} else if (href === '#/intake') {
 		prefetchIntake()
+	} else if (href === '#/standup' && (!cockpitStandup.data || cockpitStandup.scope !== (repoScope || ''))) {
+		void loadCockpitStandup()
 	}
 }
 const onPrefetchTarget = (e) => {
@@ -10293,6 +11399,19 @@ function hydrateSessionCaches() {
 		}
 		intake.ver++
 	}
+	const ck = readSess(cockpitCacheKey(repoScope || ''))
+	if (ck?.value?.buckets) {
+		cockpitState.data = ck.value
+		cockpitState.scope = repoScope || ''
+		cockpitState.contentKey = cockpitContentSignature(ck.value)
+		cockpitState.rev++
+	}
+	const cs = readSess(cockpitStandupCacheKey(repoScope || '', cockpitStandup.window || 'auto'))
+	if (cs?.value?.window) {
+		cockpitStandup.data = cs.value
+		cockpitStandup.scope = repoScope || ''
+		cockpitStandup.rev++
+	}
 }
 hydrateSessionCaches()
 
@@ -10334,9 +11453,16 @@ if (loaded) {
 	refreshBoard().then((changed) => {
 		if (changed) {
 			syncIntakeFromBoard()
-			draw()
+			if (route().page !== 'cockpit') draw()
 		}
 	})
+} else if (route().page === 'cockpit') {
+	// Don't block Cockpit first paint on /api/board; Cockpit consumes window.__boot.cockpit directly.
+	draw()
+	refreshBoard().then((changed) => {
+		if (changed) syncIntakeFromBoard()
+		if (route().page !== 'cockpit') draw()
+	}).then(() => requestAnimationFrame(warmApp))
 } else {
 	refreshBoard().then(() => draw()).then(() => requestAnimationFrame(warmApp))
 }

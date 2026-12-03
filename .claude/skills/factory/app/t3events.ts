@@ -359,6 +359,16 @@ export function createT3Events(options: T3EventsOptions) {
 			const unsupported = json.error.code === -32601 || json.error.code === -32022
 			return { ok: false, error: json.error.message ?? `T3 MCP ${name} failed`, ...(unsupported && { unsupported: true }) }
 		}
+		const resObj = json.result && typeof json.result === 'object' ? (json.result as Record<string, unknown>) : null
+		if (resObj?.isError === true) {
+			const blocks = Array.isArray(resObj.content) ? resObj.content : []
+			const msg = blocks
+				.map((b) => (b && typeof b === 'object' && typeof (b as Record<string, unknown>).text === 'string' ? String((b as Record<string, unknown>).text) : ''))
+				.filter(Boolean)
+				.join(' ')
+				.trim()
+			return { ok: false, error: msg || `T3 MCP ${name} returned an error` }
+		}
 		return { ok: true, data: json.result }
 	}
 

@@ -74,6 +74,10 @@ export function fakeT3Server(options: { pairingCode?: string; tokenSeconds?: num
 					if (!onTool) return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: `Unknown tool ${name}` } })
 					try {
 						const out = await onTool(name, args, token)
+						if (out && typeof out === 'object' && '__mcpIsError' in out) {
+							const text = String((out as { text?: unknown }).text ?? 'Tool error')
+							return json({ jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text }] } })
+						}
 						return json({ jsonrpc: '2.0', id: body.id, result: { structuredContent: out, content: [{ type: 'text', text: JSON.stringify(out) }] } })
 					} catch (err) {
 						return json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: (err as Error).message } })
