@@ -442,8 +442,9 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(top.mergeReadyPr?.hasStackChildren).toBe(true)
 		expect(top.mergeReadyPr?.stackChildNumbers).toEqual([102])
 		expect(top.aliases).toContain(prAliasOf('acme/app', 104))
-		// Body mention TEAM-999 stays as secondary chip and does NOT collapse TEAM-999 into TEAM-101.
-		expect(top.mentionedLinearIds).toEqual(['TEAM-999'])
+		// Body mention TEAM-999 stays on its PR and does NOT collapse TEAM-999 into TEAM-101.
+		expect(top.prs[0]!.mentions).toEqual([{ id: 'TEAM-999', url: expect.stringContaining('TEAM-999') }])
+		expect(top.prs.slice(1).every((p) => p.mentions.length === 0)).toBe(true)
 		expect(res.buckets.pickup.some((w) => w.key === 'linear:TEAM-999')).toBe(true)
 
 		// Multi-PR thread attaches to acme/api#101 WITHOUT merging it into TEAM-101; ready PR flagged missingLinear: 'required'.

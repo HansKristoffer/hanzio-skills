@@ -90,6 +90,14 @@ export type StackPrPill = {
 	threadRunning: boolean
 	/** null when the snapshot predates PR sizes. */
 	size: PrSize | null
+	/** Linear issues the PR body names that its work item doesn't own. */
+	mentions: LinearMention[]
+}
+
+export type LinearMention = { id: string; url: string | null }
+
+function linearUrlFor(id: string, byId: Map<string, string> | undefined, orgSlug: string | null | undefined): string | null {
+	return byId?.get(id.toUpperCase()) ?? (orgSlug ? `https://linear.app/${encodeURIComponent(orgSlug)}/issue/${id}` : null)
 }
 
 export type SnoozePreset = '2h' | 'tomorrow' | 'next-week' | 'until-activity'
@@ -268,7 +276,6 @@ export type WorkItem = {
 	} | null
 	updateBranchPr: { repo: string; number: number; headOid: string; canUpdate: boolean } | null
 	linear: CockpitLinearIssue | null
-	mentionedLinearIds: string[]
 	prs: StackPrPill[]
 	threads: {
 		environmentId: string
@@ -496,7 +503,8 @@ function toPrPill(
 	pr: CockpitPr,
 	isBottomOpen: boolean,
 	threads: T3ThreadSummary[] = [],
-	mergedHeadRefs?: Set<string>
+	mergedHeadRefs?: Set<string>,
+	mentions: LinearMention[] = []
 ): StackPrPill {
 	const thread = matchPrThread(pr, threads)
 	const baseMerged =
@@ -528,7 +536,8 @@ function toPrPill(
 		threadLink: thread?.link ?? null,
 		threadIsLocal: thread?.isLocal ?? false,
 		threadRunning: thread?.running ?? false,
-		size: pr.size ?? null
+		size: pr.size ?? null,
+		mentions
 	}
 }
 
@@ -622,9 +631,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			const linearIds = chain.flatMap((h) => extractLinearIds(`${h.title} ${h.headRef}`, allKeys))
 			const linearId = linearIds[0] ?? null
 			const linearTeam = linearId ? linearId.split('-')[0]!.toUpperCase() : null
-			const linearUrl = linearId
-				? input.linearUrlById?.get(linearId.toUpperCase()) ?? (input.linearOrgSlug ? `https://linear.app/${encodeURIComponent(input.linearOrgSlug)}/issue/${linearId}` : null)
-				: null
+			const linearUrl = linearId ? linearUrlFor(linearId, input.linearUrlById, input.linearOrgSlug) : null
 
 			const isDirect = chain.some((h) => h.via === 'direct')
 			const asCodeOwner = chain.some((h) => h.asCodeOwner)
@@ -687,7 +694,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				threadLink: null,
 				threadIsLocal: false,
 				threadRunning: false,
-				size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles }
+				size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles },
+				mentions: []
 			}))
 
 			out.push({
@@ -1108,6 +1116,18 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 	inbox.sort((a, b) => b.at - a.at)
 
+	const linearUrlById = new Map<string, string>()
+	let linearOrgSlug: string | null = activeWs?.linearOrg?.trim() || null
+	for (const li of input.linear?.issues ?? []) {
+		if (li.identifier && li.url) {
+			linearUrlById.set(li.identifier.toUpperCase(), li.url)
+			if (!linearOrgSlug) {
+				const m = li.url.match(/^https:\/\/linear\.app\/([^/]+)\/issue\//i)
+				if (m?.[1]) linearOrgSlug = m[1]
+			}
+		}
+	}
+
 	// Step 3: Materialize WorkItems with exact bucket, priorityScore, nextStep, and Snooze state.
 	const mergedHeadRefs = new Set<string>(
 		(input.github?.mergedPrs ?? []).filter((m) => m.headRef).map((m) => `${m.repo}:${m.headRef}`)
@@ -1130,7 +1150,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const uniqueAliases = [...new Set(aliases)]
 
 		const unreadUpdates = inboxByClusterKey.get(c.key) ?? []
-		const mentionedLinearIds = [...new Set(allPrs.flatMap((p) => p.mentionedLinearIds))]
+		const ownLinearIds = new Set([...(c.linear ? [c.linear.identifier] : []), ...c.extraLinearIds, ...allPrs.flatMap((p) => p.linearIds)].map((id) => id.toUpperCase()))
+		const mentionsOf = (p: CockpitPr): LinearMention[] =>
+			p.mentionedLinearIds.filter((id) => !ownLinearIds.has(id)).map((id) => ({ id, url: linearUrlFor(id, linearUrlById, linearOrgSlug) }))
 
 		// Merge-ready PR (bottom-most open PR whose mergeReadiness === 'ready').
 		const readyPr = openPrs.find((p) => p.mergeReadiness === 'ready') ?? null
@@ -1367,10 +1389,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			mergeReadyPr,
 			updateBranchPr,
 			linear: c.linear,
-			mentionedLinearIds,
 			prs: [
-				...openPrs.map((p, idx) => toPrPill(p, idx === 0, c.threads, mergedHeadRefs)),
-				...mergedPrs.map((p) => toPrPill(p, false, c.threads, mergedHeadRefs))
+				...openPrs.map((p, idx) => toPrPill(p, idx === 0, c.threads, mergedHeadRefs, mentionsOf(p))),
+				...mergedPrs.map((p) => toPrPill(p, false, c.threads, mergedHeadRefs, mentionsOf(p)))
 			],
 			threads: c.threads.map((t) => ({
 				environmentId: t.environmentId,
@@ -1416,17 +1437,6 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	})
 
 	// Step 4: Canonical review queue.
-	const linearUrlById = new Map<string, string>()
-	let linearOrgSlug: string | null = activeWs?.linearOrg?.trim() || null
-	for (const li of input.linear?.issues ?? []) {
-		if (li.identifier && li.url) {
-			linearUrlById.set(li.identifier.toUpperCase(), li.url)
-			if (!linearOrgSlug) {
-				const m = li.url.match(/^https:\/\/linear\.app\/([^/]+)\/issue\//i)
-				if (m?.[1]) linearOrgSlug = m[1]
-			}
-		}
-	}
 	const reviewQueue = buildReviewQueue({
 		reviewHits: input.github?.reviewHits ?? [],
 		scopeReposSet,
@@ -2078,7 +2088,6 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			mergeReadyPr: null,
 			updateBranchPr: null,
 			linear: lin,
-			mentionedLinearIds: [],
 			prs: [toPrPill(mp, false)],
 			threads: [],
 			factoryIssueId: null,
