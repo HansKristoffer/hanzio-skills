@@ -144,7 +144,7 @@ For an item on GitHub or Linear (Linear once its key is on the Intake page), the
 
 ## The reviewer's dev environment
 
-The issue's page has a button that asks this thread to start the app, so the reviewer can try the change. The ask arrives as a message that starts with `Factory: the reviewer asked`, at any stage, and needs no `factory status` first.
+The issue's page has a button that asks this thread to start the app, so the reviewer can try the change. The ask arrives as a message that starts with `Factory: the reviewer asked`, at any stage, and needs no `factory status` first. A review issue picks its checkout and head as [references/review-pipeline.md](references/review-pipeline.md)'s **The dev environment** says, then starts it there.
 
 - **Start:** put this worktree on the PR's head (`git pull --ff-only` when its branch on origin is ahead), then run one of these with a 10-minute timeout:
   - In a checkout with a `dev.config.ts`: `factory preview up`. It starts buncargo's detached run on the settings' `previewProfile` (buncargo's default without one) and puts every address `bunx buncargo url` prints on the page, the primary app first. Add `--apps <a,b>` when the change needs only those apps, or `--profile <name>` for another profile; buncargo takes one of the two.

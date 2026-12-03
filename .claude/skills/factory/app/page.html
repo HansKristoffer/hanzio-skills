@@ -8760,7 +8760,22 @@ async function probe(id) {
 	} catch {}
 }
 
-function previewCard(i, preview, tryIt, prHead) {
+/** Where a review issue's dev environment runs: the top open PR of its stack, which holds every layer, or its one
+ * PR. Its head is the newest one the service saw on that PR, so the card can tell when the environment fell behind. */
+function reviewPreviewTarget(data) {
+	const stack = Array.isArray(data.stack) && data.stack.length > 1 ? data.stack : null
+	const top = stack ? (stack.findLast((s) => s.state === 'open') || stack.at(-1)) : { url: data.issue.prUrl }
+	const key = (top.url || '').toLowerCase()
+	const latest = (data.reviews || [])
+		.filter((r) => (r.prUrl || data.issue.prUrl || '').toLowerCase() === key)
+		.reduce((a, r) => (!a || r.round >= a.round ? r : a), null)
+	return {
+		head: latest ? latest.headSeen || latest.head : null,
+		note: stack ? `Starts the app on the top PR, #${top.number}, which holds every layer of the stack.` : null
+	}
+}
+
+function previewCard(i, preview, tryIt, prHead, idleNote = null) {
 	const error = h('p', { class: 'error' })
 	const ask = (action) => async (e) => {
 		e.target.disabled = true; error.textContent = ''
@@ -8798,7 +8813,7 @@ function previewCard(i, preview, tryIt, prHead) {
 	} else if (state === 'failed') {
 		body = [h('div', { class: 'row' }, start('Try again')), h('p', { class: 'notice bad', style: 'margin-top:6px' }, 'Dev environment failed to start.'), preview.error ? h('pre', { style: 'margin-top:6px' }, preview.error) : null]
 	} else {
-		body = [h('div', { class: 'row' }, start('Start dev environment')), h('p', { class: 'muted', style: 'font-size:12.5px' }, i.threadGone ? 'Thread unavailable.' : 'Starts the app on this PR branch so you can test it live.')]
+		body = [h('div', { class: 'row' }, start('Start dev environment')), h('p', { class: 'muted', style: 'font-size:12.5px' }, i.threadGone ? 'Thread unavailable.' : idleNote || 'Starts the app on this PR branch so you can test it live.')]
 	}
 
 	return h('section', { class: 'card' },
@@ -9000,6 +9015,10 @@ function renderIssueData(data, tab = 'overview') {
 			tabBody = h('div', { class: 'stack page-enter', id: 'issue-tab-body', style: 'max-width:960px' },
 				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
 				data.report ? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report)))) : null,
+				i.state === 'open' || data.preview?.state === 'up' ? (() => {
+					const target = reviewPreviewTarget(data)
+					return previewCard(i, data.preview, null, target.head, target.note)
+				})() : null,
 				i.state === 'open' && !i.threadGone ? steerCard(i) : null
 			)
 		} else if (activeTab === 'overview') {
