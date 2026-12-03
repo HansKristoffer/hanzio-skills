@@ -439,7 +439,7 @@ describe('page.html Cockpit row actions', () => {
 		expect(firstHead.kids.map((k) => k.text)).toContain('Diff')
 		expect(firstHead.kids.map((k) => k.text)).toContain('Status')
 
-		const nextHead = ui.renderCockpitSubhead({ label: 'Direct reviews', count: 6, showCols: false }) as El
+		const nextHead = ui.renderCockpitSubhead({ label: 'Reviews', count: 6, showCols: false }) as El
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Diff')
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Status')
 	})
