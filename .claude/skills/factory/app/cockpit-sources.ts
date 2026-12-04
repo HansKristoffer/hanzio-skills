@@ -46,6 +46,8 @@ export type CockpitPr = {
 	dismissedApprovals: { login: string; at: number }[]
 	unresolvedHumanThreads: number
 	latestHumanComment: { who: string; at: number; excerpt: string; url: string } | null
+	/** The newest open review thread whose last comment is someone else's. Absent on snapshots saved before 2026-12-04. */
+	latestOpenThread?: { who: string; at: number; excerpt: string; url: string } | null
 	linearIds: string[]
 	mentionedLinearIds: string[]
 	/** GitHub's global id, which the details are read by. Absent on merged PRs and on snapshots saved before 2026-12-03. */
@@ -610,7 +612,7 @@ function parseMergeMethods(repoObj: Record<string, any> | undefined): { allowed:
 	return { allowed, defaultMethod }
 }
 
-function parseOpenPrNode(node: Record<string, any>, viewer: string | null, knownTeamKeys: string[]): CockpitPr {
+export function parseOpenPrNode(node: Record<string, any>, viewer: string | null, knownTeamKeys: string[]): CockpitPr {
 	const repoObj = node.repository ?? {}
 	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
 	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
@@ -661,11 +663,13 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 			const excerpt = cleanExcerpt(r.body, 240)
 			const inlineCount = Number(r.comments?.totalCount ?? 0)
 			if (excerpt || inlineCount > 0) {
+				// The inline comments are their own threads on GitHub, so the note says they came with the review.
+				const inline = inlineCount > 0 ? `${inlineCount} inline comment${inlineCount === 1 ? '' : 's'}` : ''
 				approvalComments.push({
 					id: String(r.id ?? `${repo}#${node.number}:${login}:${at}`),
 					login,
 					at,
-					excerpt: excerpt || `${inlineCount} inline review comment${inlineCount === 1 ? '' : 's'}`,
+					excerpt: [excerpt, inline].filter(Boolean).join(' · '),
 					inlineCount,
 					url: String(r.url ?? node.url ?? '')
 				})
@@ -685,20 +689,20 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 
 	let unresolvedHumanThreads = 0
 	let latestHumanComment: CockpitPr['latestHumanComment'] = latestChangeRequestComment
+	let latestOpenThread: CockpitPr['latestOpenThread'] = null
 	for (const th of node.reviewThreads?.nodes ?? []) {
 		if (!th || th.isResolved || th.isOutdated) continue
 		const last = th.comments?.nodes?.[0]
 		if (!isOtherHuman(last?.author, viewer)) continue
 		unresolvedHumanThreads++
-		const at = parseMs(last.createdAt)
-		if (!latestHumanComment || at > latestHumanComment.at) {
-			latestHumanComment = {
-				who: String(last.author.login),
-				at,
-				excerpt: cleanExcerpt(last.body, 240),
-				url: String(last.url ?? node.url ?? '')
-			}
+		const comment = {
+			who: String(last.author.login),
+			at: parseMs(last.createdAt),
+			excerpt: cleanExcerpt(last.body, 240),
+			url: String(last.url ?? node.url ?? '')
 		}
+		if (!latestOpenThread || comment.at > latestOpenThread.at) latestOpenThread = comment
+		if (!latestHumanComment || comment.at > latestHumanComment.at) latestHumanComment = comment
 	}
 	for (const ac of approvalComments) {
 		if (!latestHumanComment || ac.at > latestHumanComment.at) {
@@ -769,6 +773,7 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 		dismissedApprovals,
 		unresolvedHumanThreads,
 		latestHumanComment,
+		latestOpenThread,
 		linearIds,
 		mentionedLinearIds,
 		mentionComments,

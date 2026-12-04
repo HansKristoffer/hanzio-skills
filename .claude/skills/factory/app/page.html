@@ -7968,6 +7968,8 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const menuOpen = cockpitState.openMenuKey === `work:${item.key}`
 	// An approval with a comment, else a tag in a conversation comment on this PR: the words someone left for him.
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
+	// The open review comment behind "Reply to review comments": no Mark read here, only a reply or resolve on GitHub clears it.
+	const openComment = item.reasons.includes('unresolved-comments') ? item.openComment : null
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
 			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
@@ -8061,6 +8063,9 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			approvalNote ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${approvalNote.excerpt}"`),
 				h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([approvalNote]) }, 'Mark read')
+			) : openComment ? h('div', { class: 'ck-note' },
+				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${openComment.who} on #${openComment.prNumber}: `), `"${openComment.excerpt}"`),
+				extLink(openComment.url, { class: 'btn sm', title: 'Reply or resolve it on GitHub to clear this' }, 'Open')
 			) : null,
 			renderOwnNote(item)
 		),
