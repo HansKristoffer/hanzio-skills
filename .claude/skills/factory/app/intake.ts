@@ -247,7 +247,7 @@ async function linear<T>(key: string, query: string, variables: Record<string, u
 		return await linearRequest<T>(key, query, variables)
 	} catch (error) {
 		if (error instanceof LinearApiError) {
-			if (error.status === 401 || error.status === 403) fail(401, 'Linear refused the API key; connect it again')
+			if (error.status === 401) fail(401, 'Linear refused the API key; connect it again')
 			fail(error.status, error.message)
 		}
 		throw error
@@ -328,11 +328,11 @@ async function linearList(source: IntakeSource, key: string): Promise<IntakeItem
 type LinearFull = LinearIssue & { team?: { key: string } }
 
 async function linearIssue(key: string, apiKey: string): Promise<LinearFull> {
-	if (!/^[A-Za-z0-9]+-\d+$/.test(key)) fail(400, `item: ${key} is not a Linear identifier such as ENG-12`)
+	if (!/^[A-Za-z][A-Za-z0-9_-]*-\d+$/.test(key)) fail(400, `item: ${key} is not a Linear identifier such as ENG-12`)
 	const data = await linear<{ issue: LinearFull | null }>(
 		apiKey,
 		`query($id: String!) { issue(id: $id) { ${LINEAR_ISSUE} description team { key }
-			comments(first: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
+			comments(last: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
 		{ id: key }
 	)
 	return data.issue ?? fail(404, `Linear has no issue ${key}`)
@@ -397,22 +397,23 @@ export async function linearTeams(key: string) {
 /** A comment on an item, as the service reads it again while the factory works the item. */
 export type ItemComment = { who: string; at: string; body: string }
 
-const GH_ISSUE_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)\/?$/i
-export const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([A-Za-z0-9]+-\d+)(?:[/?#].*)?$/i
+const GH_ISSUE_URL = /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i
+export const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#].*)?$/i
 
 /** The comments on the item an issue came from, oldest first, or null for a source the service cannot read: a
  * GitHub issue through `gh`, a Linear issue with the key the Intake page keeps. */
 export async function itemComments(source: string, linearKey: string | null): Promise<ItemComment[] | null> {
-	const github = source.match(GH_ISSUE_URL)
+	const trimmed = source.trim()
+	const github = trimmed.match(GH_ISSUE_URL)
 	if (github) {
-		const i = await ghJson<GhIssue>(['issue', 'view', github[2]!, '-R', github[1]!, '--json', 'comments'], source)
+		const i = await ghJson<GhIssue>(['issue', 'view', github[2]!, '-R', github[1]!, '--json', 'comments'], trimmed)
 		return (i.comments ?? []).map((c) => ({ who: c.author?.login ?? 'someone', at: c.createdAt, body: c.body }))
 	}
-	const key = source.match(LINEAR_ISSUE_URL)?.[2]?.toUpperCase()
+	const key = trimmed.match(LINEAR_ISSUE_URL)?.[2]?.toUpperCase()
 	if (!key || !linearKey) return null
 	const data = await linear<{ issue: Pick<LinearIssue, 'comments'> | null }>(
 		linearKey,
-		`query($id: String!) { issue(id: $id) { comments(first: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
+		`query($id: String!) { issue(id: $id) { comments(last: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
 		{ id: key }
 	)
 	return (data.issue?.comments?.nodes ?? [])

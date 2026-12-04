@@ -212,20 +212,23 @@ export function pickToStart({ items, intake, busy, open, skips, snoozed }: Start
 	// A new review request after a Skip asks for the review again, so the skip lapses.
 	const skipped = new Set(skips.filter((s) => s.lastRequestAt === null || s.lastRequestAt <= s.at).map((s) => s.pr))
 	const annotated = items.some((i) => i.stack) ? items : annotateStacks(items)
+	const openLow = new Set([...open].map((u) => u.toLowerCase()))
 	const eligible = annotated.filter((item) => {
-		if (open.has(item.url) || skipped.has(item.number) || snoozed?.has(item.number)) return false
+		if (openLow.has(item.url.toLowerCase()) || skipped.has(item.number) || snoozed?.has(item.number)) return false
 		return intake.auto === 'all' || item.via === 'direct'
 	})
 
-	// Promote a stack's eligible ancestors (never non-direct children) into the direct tier so a base PR starts before its directly-requested child.
-	const byNum = new Map(eligible.map((i) => [i.number, i]))
+	// Walk all annotated items so a middle PR that is already open/skipped/snoozed does not cut off ancestor promotion.
+	const allByNum = new Map(annotated.map((i) => [i.number, i]))
 	const directPrs = new Set<number>()
 	for (const i of eligible) {
 		if (i.via !== 'direct') continue
 		let cur: ReviewItem | undefined = i
-		while (cur && !directPrs.has(cur.number)) {
+		const visited = new Set<number>()
+		while (cur && !visited.has(cur.number)) {
+			visited.add(cur.number)
 			directPrs.add(cur.number)
-			cur = cur.stack?.parent ? byNum.get(cur.stack.parent) : undefined
+			cur = cur.stack?.parent ? allByNum.get(cur.stack.parent) : undefined
 		}
 	}
 	const tierOf = (i: ReviewItem) => (directPrs.has(i.number) ? 0 : 1)

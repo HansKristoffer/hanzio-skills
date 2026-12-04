@@ -118,7 +118,7 @@ export function pollEvents(feed: EventFeed, params: Json | undefined) {
  * heartbeat carrying the cursor whenever a heartbeat interval passes in silence. It ends when the client closes
  * the request. Throws an EventError before any stream exists, which the caller answers as a JSON-RPC error.
  */
-export function streamEvents(feed: EventFeed, requestId: unknown, params: Json | undefined) {
+export function streamEvents(feed: EventFeed, requestId: unknown, params: Json | undefined, signal?: AbortSignal) {
 	const { type, filter } = subscription(feed, params)
 	const start = startAt(feed, type.name, params?.cursor, params?.maxAgeMs)
 	const heartbeatMs = clamp(params?.heartbeatMs, HEARTBEAT.default, HEARTBEAT.min, HEARTBEAT.max)
@@ -127,40 +127,63 @@ export function streamEvents(feed: EventFeed, requestId: unknown, params: Json |
 	let after = start.after
 	let notBefore = start.notBefore
 	let sent = 0
+	let closed = false
 	let stopListening = () => {}
 	let timer: Timer | undefined
+	let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
 
 	const close = () => {
+		if (closed) return
+		closed = true
 		clearTimeout(timer)
+		timer = undefined
 		stopListening()
+		stopListening = () => {}
+		signal?.removeEventListener('abort', onAbort)
+		try {
+			streamController?.close()
+		} catch {
+			// Already closed or errored.
+		}
 	}
+	const onAbort = () => close()
 
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
+			streamController = controller
+			if (signal?.aborted) {
+				close()
+				return
+			}
 			// The heartbeat fires once an interval passes with nothing sent, so every message sets it again.
 			const beat = () => {
+				if (closed) return
 				const before = sent
 				// Rows the change signal missed go out now; the heartbeat only when there were none.
 				flush()
-				if (sent === before) send('notifications/events/heartbeat', { cursor: String(after) })
+				if (!closed && sent === before) send('notifications/events/heartbeat', { cursor: String(after) })
 			}
 			const send = (method: string, body: Json) => {
+				if (closed) return false
 				try {
 					controller.enqueue(encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', method, params: { ...body, _meta: meta } })}\n\n`))
 				} catch {
 					// The client went away.
 					close()
-					return
+					return false
 				}
 				sent++
 				clearTimeout(timer)
 				timer = setTimeout(beat, heartbeatMs)
+				return true
 			}
 			const flush = () => {
-				for (;;) {
+				while (!closed) {
 					const head = feed.head(type.name)
 					const { rows, more } = feed.read(type.name, filter, after, 100, notBefore)
-					for (const row of rows) send('notifications/events/event', { ...occurrence(type, row), cursor: String(row.id) })
+					for (const row of rows) {
+						if (!send('notifications/events/event', { ...occurrence(type, row), cursor: String(row.id) })) return
+					}
 					after = rows.at(-1)?.id ?? after
 					if (!more) {
 						after = Math.max(after, head)
@@ -170,9 +193,20 @@ export function streamEvents(feed: EventFeed, requestId: unknown, params: Json |
 				notBefore = null
 			}
 
-			send('notifications/events/active', { cursor: String(after), truncated: start.truncated, heartbeatMs })
-			flush()
-			stopListening = feed.onChange(flush)
+			const initialHead = feed.head(type.name)
+			const initial = feed.read(type.name, filter, after, 100, notBefore)
+			if (!send('notifications/events/active', { cursor: String(after), truncated: start.truncated || initial.aged, heartbeatMs })) return
+			for (const row of initial.rows) {
+				if (!send('notifications/events/event', { ...occurrence(type, row), cursor: String(row.id) })) return
+			}
+			after = initial.rows.at(-1)?.id ?? after
+			notBefore = null
+			if (initial.more) flush()
+			else after = Math.max(after, initialHead)
+			if (!closed) {
+				stopListening = feed.onChange(flush)
+				signal?.addEventListener('abort', onAbort, { once: true })
+			}
 		},
 		cancel() {
 			close()

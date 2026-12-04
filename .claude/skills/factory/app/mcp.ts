@@ -60,7 +60,7 @@ export type FactoryApi = {
 	putStore: (repo: string, body: Json) => unknown
 	history: (days: number, full: boolean, repo?: string) => unknown
 	webhook: (issue?: string) => unknown
-	setWebhook: (body: Json) => unknown
+	setWebhook: (body: Json, loopback?: boolean) => unknown
 	testWebhook: () => Promise<unknown>
 	retryWebhook: (id: string) => unknown
 	webhookPost: (id: string) => unknown
@@ -352,11 +352,13 @@ export function factoryTools(api: FactoryApi): Tool[] {
 				}
 			},
 			run: (args, { loopback }) => {
-				const repoProblem = !args.repo && !args.cwd ? "give repo (or cwd, from the factory's machine)" : typeof args.repo === 'string' && !api.repos().includes(args.repo.toLowerCase()) ? `no repository ${args.repo}: the factory knows ${api.repos().join(', ') || 'no repository yet'}` : null
+				const repo = typeof args.repo === 'string' ? args.repo.trim() : ''
+				const cwd = typeof args.cwd === 'string' ? args.cwd.trim() : ''
+				const repoProblem = !repo && !cwd ? "give repo (or cwd, from the factory's machine)" : repo && !api.repos().includes(repo.toLowerCase()) ? `no repository ${repo}: the factory knows ${api.repos().join(', ') || 'no repository yet'}` : null
 				const problems = [repoProblem, !args.title && !args.pr && 'give a title, or a pr to take in'].filter(Boolean)
 				if (problems.length) throw new Error(`create_issue: ${problems.join('; ')}`)
-				const { repo, title, body, source, pr, review, stack, merge, again, cwd } = args
-				return api.newThread({ repo, title, body, source, pr, review, stack, merge, again, cwd }, loopback)
+				const { title, body, source, pr, review, stack, merge, again } = args
+				return api.newThread({ ...(repo && { repo }), title, body, source, pr, review, stack, merge, again, ...(cwd && { cwd }) }, loopback)
 			}
 		},
 		{
@@ -546,7 +548,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 					}
 				}
 			},
-			run: (args) => api.setWebhook(args)
+			run: (args, { loopback }) => api.setWebhook(args, loopback)
 		},
 		{
 			name: 'test_webhook',
@@ -583,19 +585,30 @@ const toolError = (message: string) => {
 
 type Served = { tools: Tool[]; version: string; loopback: boolean; events?: EventFeed }
 
-/** Answers one JSON-RPC message, or null for a notification or a response, which need no answer. */
-async function handle(message: unknown, served: Served) {
-	if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'not a JSON-RPC message')
-	const { id, method, params } = message as { id?: unknown; method?: unknown; params?: Json }
-	if (typeof method !== 'string') return null
-	const { tools, version, loopback, events } = served
-	const isNotification = id === undefined
-	// Every result says it is complete, as the stateless revision asks; earlier revisions ignore the field.
-	const ok = (result: Json) => (isNotification ? null : { jsonrpc: '2.0', id, result: { ...result, resultType: 'complete' } })
+function unsupportedProtocol(id: unknown, params: Json | undefined) {
 	const asked = (params?._meta as Json | undefined)?.[PROTOCOL_KEY]
 	if (asked !== undefined && asked !== STATELESS_VERSION && !PROTOCOL_VERSIONS.includes(String(asked))) {
 		return rpcError(id, -32022, `protocol version ${String(asked)} is not supported`, { supported: [STATELESS_VERSION, ...PROTOCOL_VERSIONS] })
 	}
+	return null
+}
+
+/** Answers one JSON-RPC message, or null for a notification or a response, which need no answer. */
+async function handle(message: unknown, served: Served) {
+	if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'not a JSON-RPC message')
+	const record = message as { id?: unknown; method?: unknown; params?: Json; result?: unknown; error?: unknown }
+	const { id, method, params } = record
+	if (typeof method !== 'string') {
+		// JSON-RPC responses carry result or error and need no reply; anything else with an id is an invalid request.
+		if ('result' in record || 'error' in record || id === undefined) return null
+		return rpcError(id, -32600, 'missing method')
+	}
+	const { tools, version, loopback, events } = served
+	const isNotification = id === undefined
+	// Every result says it is complete, as the stateless revision asks; earlier revisions ignore the field.
+	const ok = (result: Json) => (isNotification ? null : { jsonrpc: '2.0', id, result: { ...result, resultType: 'complete' } })
+	const protoErr = unsupportedProtocol(id, params)
+	if (protoErr) return protoErr
 	const capabilities = { tools: { listChanged: false }, ...(events && { extensions: { [EVENTS_EXTENSION]: {} } }) }
 	switch (method) {
 		case 'initialize': {
@@ -655,7 +668,11 @@ async function handle(message: unknown, served: Served) {
 		case 'tools/call': {
 			const tool = tools.find((t) => t.name === params?.name)
 			if (!tool) return rpcError(id, -32602, `no tool ${String(params?.name)}`)
-			const args = params?.arguments && typeof params.arguments === 'object' ? (params.arguments as Json) : {}
+			const rawArgs = params?.arguments
+			if (rawArgs !== undefined && (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))) {
+				return rpcError(id, -32602, 'arguments must be an object')
+			}
+			const args = (rawArgs ?? {}) as Json
 			// Wrong arguments are refused before anything runs, all of them at once.
 			const problems = invalid(tool.inputSchema, args)
 			if (problems.length) return ok(toolError(`${tool.name}: ${problems.join('; ')}`))
@@ -695,19 +712,27 @@ export type McpOptions = {
 	events?: EventFeed
 	/** Lifts the server's idle timeout for this request, which an event stream needs. */
 	keepOpen?: () => void
+	/** Optional abort signal (e.g. server shutdown) that closes open event streams. */
+	signal?: AbortSignal
 }
 
-/** The /mcp endpoint. The caller has already checked the Host, the Origin and the content type. */
+/** The /mcp endpoint. The caller has already checked the Host and Origin. */
 export async function serveMcp(req: Request, tools: Tool[], version: string, loopback: boolean, options: McpOptions = {}) {
 	if (req.method !== 'POST') {
 		// No server-to-client stream and no sessions: everything comes back in the POST's answer.
 		return new Response(null, { status: 405, headers: { allow: 'POST' } })
+	}
+	if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
+		return Response.json(rpcError(null, -32700, 'writes need Content-Type: application/json'), { status: 415 })
 	}
 	let body: unknown
 	try {
 		body = await req.json()
 	} catch {
 		return Response.json(rpcError(null, -32700, 'the body is not JSON'), { status: 400 })
+	}
+	if (Array.isArray(body) && body.length === 0) {
+		return Response.json(rpcError(null, -32600, 'empty JSON-RPC batch'), { status: 400 })
 	}
 	const messages = Array.isArray(body) ? body : [body]
 	for (const message of messages) {
@@ -716,17 +741,24 @@ export async function serveMcp(req: Request, tools: Tool[], version: string, loo
 	}
 	const single = !Array.isArray(body) ? (body as { id?: unknown; method?: unknown; params?: Json } | null) : null
 	if (options.events && single && typeof single === 'object' && single.method === 'events/stream' && single.id !== undefined) {
+		const protoErr = unsupportedProtocol(single.id, single.params)
+		if (protoErr) return Response.json(protoErr)
 		try {
-			const stream = streamEvents(options.events, single.id, single.params)
+			const streamSignal = options.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal
+			const stream = streamEvents(options.events, single.id, single.params, streamSignal)
 			options.keepOpen?.()
 			return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } })
 		} catch (error) {
 			if (error instanceof EventError) return Response.json(rpcError(single.id, error.code, error.message, error.data))
-			throw error
+			return Response.json(rpcError(single.id, -32603, (error as Error).message), { status: 500 })
 		}
 	}
 	const served = { tools, version, loopback, events: options.events }
-	const answers = (await Promise.all(messages.map((m) => handle(m, served)))).filter((a) => a !== null)
-	if (!answers.length) return new Response(null, { status: 202 })
-	return Response.json(Array.isArray(body) ? answers : answers[0])
+	try {
+		const answers = (await Promise.all(messages.map((m) => handle(m, served)))).filter((a) => a !== null)
+		if (!answers.length) return new Response(null, { status: 202 })
+		return Response.json(Array.isArray(body) ? answers : answers[0])
+	} catch (error) {
+		return Response.json(rpcError(null, -32603, (error as Error).message), { status: 500 })
+	}
 }

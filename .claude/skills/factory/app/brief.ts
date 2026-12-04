@@ -67,11 +67,19 @@ export type OverviewBriefInput = {
 	issue: BriefInput['issue']
 }
 
+const shellArg = (value: string) =>
+	/[^A-Za-z0-9_./:@-]/.test(value) ? `'${value.replaceAll("'", "'\\''")}'` : value
+
 /** The brief of the child that writes the PR's overview page. It is no stage: it has no run and no result to
  * check, and ends with the page on disk, which the orchestrator stores. */
 export function buildOverviewBrief(input: OverviewBriefInput) {
 	const text = readFileSync(join(SKILL_DIR, 'references', 'overview.md'), 'utf8').trim()
-	const parts = [text.replaceAll('{{folder}}', input.folder).replaceAll('{{page}}', input.page).replaceAll('{{pr}}', input.prUrl)]
+	const parts = [
+		text
+			.replaceAll('{{folder}}', shellArg(input.folder))
+			.replaceAll('{{page}}', shellArg(input.page))
+			.replaceAll('{{pr}}', shellArg(input.prUrl))
+	]
 	if (input.context.trim()) parts.push(`## This run\n\n${input.context.trim()}`)
 	parts.push(...shared(input, false))
 	return parts.join('\n\n')
@@ -83,10 +91,12 @@ export function stageFile(stage: DelegatedStage, on?: 'plan' | 'pr'): ResultKind
 
 export function buildBrief(input: BriefInput) {
 	const file = stageFile(input.stage, input.on)
-	const cli = join(APP_DIR, 'cli.ts')
+	const cli = shellArg(join(APP_DIR, 'cli.ts'))
+	const skillDir = shellArg(SKILL_DIR)
+	const runId = shellArg(input.runId)
 	// A stage's text names the CLI, the skill's own files and the run id by these tokens, since a child knows none up front.
 	const text = readFileSync(join(SKILL_DIR, 'references', `${file}.md`), 'utf8').trim()
-	const parts = [text.replaceAll('{{factory}}', `bun ${cli}`).replaceAll('{{skill}}', SKILL_DIR).replaceAll('{{run}}', input.runId)]
+	const parts = [text.replaceAll('{{factory}}', `bun ${cli}`).replaceAll('{{skill}}', skillDir).replaceAll('{{run}}', runId)]
 
 	const setup = input.settings.setup ?? []
 	if (setup.length) {
@@ -100,17 +110,18 @@ export function buildBrief(input: BriefInput) {
 
 	parts.push(...shared(input))
 
-	const report = `bun ${cli} report --run ${input.runId}`
+	const report = `bun ${cli} report --run ${runId}`
 	const outcomes = outcomeShape(file)
 	const shapes = outcomes.t === 'either' ? outcomes.of.map(describe) : [describe(outcomes)]
 	const resultFile = `/tmp/factory-result-${input.runId}.json`
+	const resultFileArg = shellArg(resultFile)
 	parts.push(
 		[
 			'## Reporting',
 			`Report each step worth a line (started, reproduced, tests red, tests green, PR opened), and each finding or cause the moment you confirm it, with its file and line: a run that ends early leaves these lines to the next one. Pass the text on stdin with a quoted heredoc, so the shell runs nothing inside it:\n\n\`\`\`bash\n${report} - <<'EOF'\n<one line>\nEOF\n\`\`\``,
 			"Finish the stage in this turn. A turn that ends without filing a result leaves the run open, and the orchestrator has to run the stage again. So do not end with a summary that announces your next step, an offer to go on, or questions that block nothing: do the next step, and put the questions in your result. Errors, timeouts, a failing test, a locked file and a tool that fails are ordinary obstacles: find the cause and work through them with the access you have (wait and retry, fix the command, use another tool). Stop early only with one of the stops below: `needs-decision` when nothing more can be built until the user answers, `blocked` when what is missing is something only a person can give, or that someone kept from you on purpose (access withheld, a file marked not to be touched).",
 			`When you finish, write your result as JSON to \`${resultFile}\`, outside the repository, in one of these shapes:\n\n${shapes.map((shape) => `- \`${shape}\``).join('\n')}`,
-			`Then end the run with it, and a one-line summary on stdin:\n\n\`\`\`bash\n${report} --done --result-file ${resultFile} - <<'EOF'\n<summary>\nEOF\n\`\`\`\n\nThe service checks the result. When it refuses it, the error names the key: fix the file and run the same command again; the run stays open until a result is accepted. Only when you could not do the stage at all, end with \`--failed\` and why instead. Your final message is one line saying the result is filed: the orchestrator reads it from the service.`
+			`Then end the run with it, and a one-line summary on stdin:\n\n\`\`\`bash\n${report} --done --result-file ${resultFileArg} - <<'EOF'\n<summary>\nEOF\n\`\`\`\n\nThe service checks the result. When it refuses it, the error names the key: fix the file and run the same command again; the run stays open until a result is accepted. Only when you could not do the stage at all, end with \`--failed\` and why instead. Your final message is one line saying the result is filed: the orchestrator reads it from the service.`
 		].join('\n\n')
 	)
 	return parts.join('\n\n')

@@ -1,6 +1,6 @@
 // Keeps the service up across reboots: a systemd user unit on Linux, a launchd agent on macOS.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { sh } from './env.ts'
 
@@ -13,19 +13,26 @@ const plistPath = () => join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.pli
 
 export const unitInstalled = () => existsSync(process.platform === 'darwin' ? plistPath() : unitPath())
 
-const quote = (value: string) => `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
+function cleanLine(value: string, label: string) {
+	if (/[\r\n]/.test(value)) throw new Error(`${label} cannot contain line breaks`)
+	return value
+}
+const quote = (value: string) =>
+	`"${cleanLine(value, 'systemd value').replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`
+const unitPathValue = (value: string) => cleanLine(value, 'systemd path').replaceAll('%', '%%')
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 
 export function renderUnit(command: string[], env: Record<string, string>, log: string) {
+	const safeLog = unitPathValue(log)
 	return [
 		'[Unit]',
 		'Description=Factory service: the live board for T3 Code factory threads',
 		'',
 		'[Service]',
 		`ExecStart=${command.map(quote).join(' ')}`,
-		...Object.entries(env).map(([key, value]) => `Environment=${quote(`${key}=${value}`)}`),
-		`StandardOutput=append:${log}`,
-		`StandardError=append:${log}`,
+		...Object.entries(env).map(([key, value]) => `Environment=${quote(`${cleanLine(key, 'env key')}=${value}`)}`),
+		`StandardOutput=append:${safeLog}`,
+		`StandardError=append:${safeLog}`,
 		'Restart=always',
 		'RestartSec=1',
 		'',
@@ -77,22 +84,35 @@ export function install(command: string[], env: Record<string, string>, log: str
 	const warnings: string[] = []
 	if (process.platform === 'darwin') {
 		mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true })
-		writeFileSync(plistPath(), renderPlist(command, env, log))
-		sh(['launchctl', 'unload', plistPath()])
-		must(['launchctl', 'load', '-w', plistPath()])
-		return { installed: plistPath(), warnings }
+		const plist = plistPath()
+		writeFileSync(plist, renderPlist(command, env, log), { mode: 0o600 })
+		chmodSync(plist, 0o600)
+		sh(['launchctl', 'unload', plist])
+		must(['launchctl', 'load', '-w', plist])
+		return { installed: plist, warnings }
 	}
 	mkdirSync(join(unitPath(), '..'), { recursive: true })
-	writeFileSync(unitPath(), renderUnit(command, env, log))
+	const unitFile = unitPath()
+	writeFileSync(unitFile, renderUnit(command, env, log), { mode: 0o600 })
+	chmodSync(unitFile, 0o600)
 	must(['systemctl', '--user', 'daemon-reload'])
 	sh(['systemctl', '--user', 'stop', transientUnit])
-	must(['systemctl', '--user', 'enable', '--now', UNIT])
-	const user = process.env.USER ?? ''
-	const linger = sh(['loginctl', 'show-user', user, '-p', 'Linger'])
-	if (linger.out !== 'Linger=yes') {
-		warnings.push(`Linger is off, so the unit starts only when you log in. Turn it on with: loginctl enable-linger ${user}`)
+	must(['systemctl', '--user', 'enable', UNIT])
+	must(['systemctl', '--user', 'restart', UNIT])
+	const user = process.env.USER || (() => {
+		try {
+			return userInfo().username
+		} catch {
+			return ''
+		}
+	})()
+	if (user) {
+		const linger = sh(['loginctl', 'show-user', user, '-p', 'Linger'])
+		if (linger.out !== 'Linger=yes') {
+			warnings.push(`Linger is off, so the unit starts only when you log in. Turn it on with: loginctl enable-linger ${user}`)
+		}
 	}
-	return { installed: unitPath(), warnings }
+	return { installed: unitFile, warnings }
 }
 
 export function uninstall() {

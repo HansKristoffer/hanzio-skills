@@ -21,6 +21,7 @@ const gitAsync = (cwd: string, args: string[]) => shAsync(['git', ...args], { cw
 
 const CONFIG_CACHE_MS = 30_000
 const configCache = new Map<string, { fp: string; at: number; branch: string | null; config: ConfigRead }>()
+const configInflight = new Map<string, Promise<{ branch: string | null; config: ConfigRead }>>()
 
 /** Resolves a checkout's common git directory without spawning git. Returns null when the path is not a checkout. */
 function resolveGitDir(root: string): string | null {
@@ -61,6 +62,14 @@ function refFingerprint(root: string, branch?: string | null): string | null {
 	if (branch?.startsWith('origin/')) {
 		const tail = branch.slice('origin/'.length)
 		if (tail !== 'main' && tail !== 'master') paths.push(join(gitDir, 'refs', 'remotes', 'origin', tail))
+	} else if (branch === 'HEAD') {
+		try {
+			const headText = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim()
+			if (headText.startsWith('ref:')) {
+				const target = headText.slice(4).trim()
+				if (target) paths.push(join(gitDir, target))
+			}
+		} catch {}
 	}
 	let out = ''
 	for (const p of paths) {
@@ -79,6 +88,11 @@ export function invalidateConfigCache(root?: string) {
 	else configCache.clear()
 }
 
+/** Nanosecond stat fingerprint of a repo's default ref, for validating HTTP settings caches without spawning git. */
+export function configRefFingerprint(root: string): string {
+	return refFingerprint(root, configCache.get(root)?.branch) ?? ''
+}
+
 /** `owner/name` from a GitHub-style remote URL, lowercase. */
 export function repoName(url: string) {
 	const match = url.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/)
@@ -90,6 +104,16 @@ export function repoInfo(cwd: string): RepoInfo {
 	if (!common.ok) throw new Error(`${cwd} is not inside a git repository`)
 	const root = dirname(common.out)
 	const origin = git(root, ['remote', 'get-url', 'origin'])
+	const name = origin.ok ? repoName(origin.out) : null
+	return { repo: name ?? root.split('/').pop()!.toLowerCase(), root, hasOrigin: origin.ok }
+}
+
+/** Async non-blocking variant of `repoInfo` for HTTP read paths and background cache refreshes. */
+export async function repoInfoAsync(cwd: string): Promise<RepoInfo> {
+	const common = await gitAsync(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+	if (!common.ok) throw new Error(`${cwd} is not inside a git repository`)
+	const root = dirname(common.out)
+	const origin = await gitAsync(root, ['remote', 'get-url', 'origin'])
 	const name = origin.ok ? repoName(origin.out) : null
 	return { repo: name ?? root.split('/').pop()!.toLowerCase(), root, hasOrigin: origin.ok }
 }
@@ -108,7 +132,8 @@ export function fetchDefault(root: string) {
 	invalidateConfigCache(root)
 	const ref = defaultRef(root)
 	if (!ref.startsWith('origin/')) return true
-	const ok = git(root, ['fetch', '--quiet', 'origin', ref.slice('origin/'.length)]).ok
+	const branch = ref.slice('origin/'.length)
+	const ok = git(root, ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]).ok
 	invalidateConfigCache(root)
 	return ok
 }
@@ -128,18 +153,28 @@ export async function readConfigSnapshotAsync(root: string): Promise<{ branch: s
 	if (cached && fp && cached.fp === fp && Date.now() - cached.at < CONFIG_CACHE_MS) {
 		return { branch: cached.branch, config: cached.config }
 	}
-	let branch: string | null = null
-	let config: ConfigRead = { file: null }
+	const inflight = configInflight.get(root)
+	if (inflight) return inflight
+	const req = (async () => {
+		let branch: string | null = null
+		let config: ConfigRead = { file: null }
+		try {
+			branch = await defaultRefAsync(root)
+			const shown = await gitAsync(root, ['show', `${branch}:${CONFIG_FILE}`])
+			config = shown.ok ? parseConfig(shown.out) : { file: null }
+		} catch (error) {
+			config = { file: null, error: (error as Error).message }
+		}
+		const afterFp = refFingerprint(root, branch)
+		if (afterFp) configCache.set(root, { fp: afterFp, at: Date.now(), branch, config })
+		return { branch, config }
+	})()
+	configInflight.set(root, req)
 	try {
-		branch = await defaultRefAsync(root)
-		const shown = await gitAsync(root, ['show', `${branch}:${CONFIG_FILE}`])
-		config = shown.ok ? parseConfig(shown.out) : { file: null }
-	} catch (error) {
-		config = { file: null, error: (error as Error).message }
+		return await req
+	} finally {
+		if (configInflight.get(root) === req) configInflight.delete(root)
 	}
-	const afterFp = refFingerprint(root, branch)
-	if (afterFp) configCache.set(root, { fp: afterFp, at: Date.now(), branch, config })
-	return { branch, config }
 }
 
 /** Parses the text of factory.config.yaml. Empty or comments only is no file; anything else must validate whole. */
@@ -192,12 +227,12 @@ export function slugify(title: string, fallback = 'issue') {
 	return slug || fallback
 }
 
-const UNSAFE_BRANCH_RE = /[\x00-\x20\x7f~^:?*[\]\\]|\.\.|@\{|\/\.|\.$|\/\/|\.lock$/
+const UNSAFE_BRANCH_RE = /[\x00-\x20\x7f~^:?*[\]\\]|\.\.|@\{|\/\.|\.$|\/\/|\.lock(?:\/|$)/
 
 /** Strict git ref sanity check preventing flag injection and malformed branch names. */
 export function isSafeBranchName(raw: string | null | undefined): raw is string {
 	if (!raw || raw.length > 200) return false
-	if (raw.startsWith('-') || raw.startsWith('/') || raw.endsWith('/')) return false
+	if (raw === '@' || raw.startsWith('-') || raw.startsWith('.') || raw.startsWith('/') || raw.endsWith('/')) return false
 	return !UNSAFE_BRANCH_RE.test(raw)
 }
 
@@ -265,9 +300,13 @@ export function resolveWorktreeBranch(
 ): ResolvedWorktreeBranch {
 	const hasOrigin = git(root, ['remote', 'get-url', 'origin']).ok
 	const slugSeed = opts.linearIdentifier ? `${opts.linearIdentifier}-${opts.title}` : opts.title
-	const fetchBranch = (name: string): boolean => {
-		if (!hasOrigin) return true
-		return git(root, ['fetch', '--quiet', 'origin', `refs/heads/${name}:refs/remotes/origin/${name}`]).ok
+	const fetchBranch = (name: string): { ok: boolean; missingRemote: boolean } => {
+		if (!hasOrigin) return { ok: true, missingRemote: false }
+		// Leading '+' ensures rebased/force-pushed PR branches update remote-tracking refs cleanly instead of staying stale.
+		const res = git(root, ['fetch', '--quiet', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`])
+		if (res.ok) return { ok: true, missingRemote: false }
+		const missingRemote = /couldn't find remote ref/i.test(res.err)
+		return { ok: false, missingRemote }
 	}
 	const refExists = (ref: string) => git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok
 
@@ -275,14 +314,14 @@ export function resolveWorktreeBranch(
 		const parent = opts.targetBranch?.trim() ?? ''
 		if (!isSafeBranchName(parent)) throw new Error('targetBranch is required to stack a new PR')
 		const fetched = fetchBranch(parent)
-		const base = refExists(`refs/remotes/origin/${parent}`)
+		const base = !fetched.missingRemote && refExists(`refs/remotes/origin/${parent}`)
 			? `origin/${parent}`
 			: refExists(`refs/heads/${parent}`)
 				? parent
 				: null
 		if (!base) throw new Error(`Base branch "${parent}" was not found locally or on origin`)
 		const branch = freeBranch(root, slugify(slugSeed, 'stack'), 't3')
-		return { base, branch, strategy: 'stacked', sourceBranch: parent, existingLocalConflict: false, offline: !fetched }
+		return { base, branch, strategy: 'stacked', sourceBranch: parent, existingLocalConflict: false, offline: !fetched.ok && !fetched.missingRemote }
 	}
 
 	if (opts.mode !== 'main') {
@@ -293,7 +332,7 @@ export function resolveWorktreeBranch(
 		}
 		if (candidate) {
 			const fetched = fetchBranch(candidate)
-			const hasRemote = refExists(`refs/remotes/origin/${candidate}`)
+			const hasRemote = !fetched.missingRemote && refExists(`refs/remotes/origin/${candidate}`)
 			const hasLocal = refExists(`refs/heads/${candidate}`)
 			if (hasRemote || hasLocal) {
 				const base = hasRemote ? `origin/${candidate}` : candidate
@@ -306,7 +345,7 @@ export function resolveWorktreeBranch(
 					strategy: 'existing-branch',
 					sourceBranch: candidate,
 					existingLocalConflict: hasLocal,
-					offline: !fetched
+					offline: !fetched.ok && !fetched.missingRemote
 				}
 			}
 			if (opts.mode === 'existing') {
@@ -324,15 +363,33 @@ export function resolveWorktreeBranch(
 }
 
 const MAX_BASE_MERGES = 10
+const BASE_MERGE_FALSE_TTL_MS = 30_000
+const BASE_MERGE_CACHE_MAX = 500
+const baseMergeCache = new Map<string, { ok: boolean; at: number }>()
 
 /** True when `head` was reached from `fromCommit` strictly through one or more clean, conflict-free
  * merges of `base` with no overlapping changed files and no extra code edits in the merge commits. */
 export function isCleanBaseMerge(root: string, fromCommit: string | null | undefined, head: string, base: string): boolean {
 	if (!fromCommit || !head || !base) return false
+	if (fromCommit === head) return true
+	const cacheKey = `${root}\0${fromCommit}\0${head}\0${base}`
+	const hit = baseMergeCache.get(cacheKey)
+	if (hit && (hit.ok || Date.now() - hit.at < BASE_MERGE_FALSE_TTL_MS)) {
+		return hit.ok
+	}
+	const remember = (ok: boolean) => {
+		if (baseMergeCache.has(cacheKey)) baseMergeCache.delete(cacheKey)
+		baseMergeCache.set(cacheKey, { ok, at: Date.now() })
+		while (baseMergeCache.size > BASE_MERGE_CACHE_MAX) {
+			const oldest = baseMergeCache.keys().next().value
+			if (oldest !== undefined) baseMergeCache.delete(oldest)
+		}
+		return ok
+	}
 	const target = git(root, ['rev-parse', '--verify', '--quiet', `${fromCommit}^{commit}`])
 	const tip = git(root, ['rev-parse', '--verify', '--quiet', `${head}^{commit}`])
-	if (!target.ok || !tip.ok) return false
-	if (target.out === tip.out) return true
+	if (!target.ok || !tip.ok) return remember(false)
+	if (target.out === tip.out) return remember(true)
 
 	const remoteBase = `refs/remotes/origin/${base}`
 	const localBase = `refs/heads/${base}`
@@ -341,39 +398,39 @@ export function isCleanBaseMerge(root: string, fromCommit: string | null | undef
 		: git(root, ['rev-parse', '--verify', '--quiet', `${localBase}^{commit}`]).ok
 			? localBase
 			: null
-	if (!baseRef) return false
+	if (!baseRef) return remember(false)
 
 	let cur = tip.out
 	for (let step = 0; step < MAX_BASE_MERGES && cur !== target.out; step++) {
 		const listed = git(root, ['rev-list', '--parents', '-n', '1', cur])
-		if (!listed.ok) return false
+		if (!listed.ok) return remember(false)
 		const parts = listed.out.split(/\s+/).filter(Boolean)
-		if (parts.length !== 3) return false
+		if (parts.length !== 3) return remember(false)
 		const [, p1, p2] = parts as [string, string, string]
 
 		// Second parent must be a commit on the base branch, not another feature branch.
-		if (!git(root, ['merge-base', '--is-ancestor', p2, baseRef]).ok) return false
+		if (!git(root, ['merge-base', '--is-ancestor', p2, baseRef]).ok) return remember(false)
 
 		const mb = git(root, ['merge-base', p1, p2])
-		if (!mb.ok || !mb.out) return false
+		if (!mb.ok || !mb.out) return remember(false)
 
 		// --no-renames reports both old and new paths so a rename cannot mask an overlap.
 		const prDiff = git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', mb.out, p1])
 		const baseDiff = git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', mb.out, p2])
-		if (!prDiff.ok || !baseDiff.ok) return false
+		if (!prDiff.ok || !baseDiff.ok) return remember(false)
 		const prFiles = new Set(prDiff.out.split('\n').filter(Boolean))
 		for (const file of baseDiff.out.split('\n').filter(Boolean)) {
-			if (prFiles.has(file)) return false
+			if (prFiles.has(file)) return remember(false)
 		}
 
 		// A clean 3-way merge produces a single tree identical to the merge commit's tree.
 		const merged = git(root, ['merge-tree', '--write-tree', p1, p2])
-		if (!merged.ok) return false
+		if (!merged.ok) return remember(false)
 		const cleanTree = merged.out.split('\n')[0]?.trim()
 		const actualTree = git(root, ['rev-parse', `${cur}^{tree}`])
-		if (!actualTree.ok || actualTree.out !== cleanTree) return false
+		if (!actualTree.ok || actualTree.out !== cleanTree) return remember(false)
 
 		cur = p1
 	}
-	return cur === target.out
+	return remember(cur === target.out)
 }

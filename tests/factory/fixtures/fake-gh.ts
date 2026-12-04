@@ -56,7 +56,7 @@ const keys: [string, boolean][] = [
 	['review-comment-delete', query.includes('deletePullRequestReviewComment')],
 	['review-detail', query.includes('on PullRequestReview')],
 	['review-state', query.includes('timelineItems(')],
-	['review-compare', path.includes('/compare/') && args.includes('[.commits[].parents | length]')],
+	['review-compare', path.includes('/compare/') && args.some((a) => a.includes('.commits[].parents | length'))],
 	['review-events', method === 'POST' && /\/reviews\/\d+\/events$/.test(path)],
 	['review-delete', method === 'DELETE' && /\/reviews\/\d+$/.test(path)],
 	['review-by-id', /\/pulls\/\d+\/reviews\/\d+$/.test(path)],

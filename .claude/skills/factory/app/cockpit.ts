@@ -490,15 +490,15 @@ export function computeMergeReadiness(
 	if (pr.changesRequestedBy.length > 0) {
 		return { readiness: 'blocked', warning: null, blockedReason: `Changes requested by ${pr.changesRequestedBy.join(', ')}` }
 	}
+	if (opts.hasOpenStackParent) {
+		return { readiness: 'waiting-on-base', warning: null, blockedReason: 'Waiting on base PR in stack' }
+	}
 	if (pr.mergeStateStatus === 'UNKNOWN' && opts.previousPr && opts.previousPr.headOid === pr.headOid) {
 		return {
 			readiness: opts.previousPr.mergeReadiness,
 			warning: opts.previousPr.mergeWarning,
 			blockedReason: opts.previousPr.mergeBlockedReason
 		}
-	}
-	if (opts.hasOpenStackParent) {
-		return { readiness: 'waiting-on-base', warning: null, blockedReason: 'Waiting on base PR in stack' }
 	}
 
 	const approved = pr.reviewDecision === 'APPROVED'
@@ -682,7 +682,7 @@ export function groupHasOtherRowKey(
 	liveRowKeys: ReadonlySet<string>
 ): boolean {
 	return groupAliases.some(
-		(k) => k !== targetKey && (liveRowKeys.has(k) || (targetKey.startsWith('linear:') && k.startsWith('linear:')))
+		(k) => k !== targetKey && (liveRowKeys.has(k) || k.startsWith('linear:'))
 	)
 }
 
@@ -697,9 +697,16 @@ export function matchableAliases(
 	aliasesByGroup: Map<string, string[]>,
 	liveRowKeys: ReadonlySet<string>
 ): string[] {
+	const isLinearKey = key.startsWith('linear:')
 	return aliases.filter((a) => {
-		const group = a === key ? undefined : byAlias.get(a)?.groupId
-		return !group || !groupHasOtherRowKey(key, aliasesByGroup.get(group) ?? [], liveRowKeys)
+		const group = byAlias.get(a)?.groupId
+		if (!group) return true
+		const groupAliases = aliasesByGroup.get(group) ?? []
+		if (a === key) {
+			// A group carrying a linear: owner belongs to that Linear row, not a PR row split off from it.
+			return isLinearKey || !groupAliases.some((k) => k.startsWith('linear:'))
+		}
+		return !groupHasOtherRowKey(key, groupAliases, liveRowKeys)
 	})
 }
 
@@ -768,9 +775,10 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 	// Group by repo BEFORE calling buildStackGraph (no cross-repo PR number collisions).
 	const byRepo = new Map<string, CockpitReviewSearchHit[]>()
 	for (const hit of scoped) {
-		const list = byRepo.get(hit.repo) ?? []
+		const repoKey = hit.repo.toLowerCase()
+		const list = byRepo.get(repoKey) ?? []
 		list.push(hit)
-		byRepo.set(hit.repo, list)
+		byRepo.set(repoKey, list)
 	}
 
 	const out: CockpitReviewQueueItem[] = []
@@ -1059,10 +1067,11 @@ export function planFollowPushes(input: {
 		const thread = threadByAlias.get(f.alias)
 		const taken = input.mode === 'all' ? fresh : fresh.filter((e) => isDirectFollowEvent(e, thread))
 		if (!taken.length) continue
+		const summary = thread ? followHeadline(thread, taken, (e) => isDirectFollowEvent(e, thread)) : f.headline
 		const ref = f.repo && f.number ? `${f.repo}#${f.number}` : f.alias.startsWith('linear:') ? f.alias.slice('linear:'.length) : f.title
 		notices.push({
-			text: `${ref}: ${f.title}\n${f.headline}\n${f.url}`,
-			summary: f.headline,
+			text: `${ref}: ${f.title}\n${summary}\n${f.url}`,
+			summary,
 			thread: { alias: f.alias, kind: f.kind, title: f.title, repo: f.repo, url: f.url, state: f.state },
 			events: taken.slice(0, FOLLOW_PUSH_EVENTS),
 			cockpit: input.cockpitUrl,
@@ -1371,10 +1380,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Add remaining assigned-to-me open Linear issues in workspace team scope (when workspace specifies linearTeams).
+	const scopeRepo = input.scope.kind === 'repo' ? input.scope.repo : null
 	for (const issue of input.linear?.issues ?? []) {
 		if (!issue.assignedToMe || issue.stateType === 'completed' || issue.stateType === 'canceled') continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(issue.teamKey.toUpperCase())) continue
-		if (input.scope.kind === 'repo' && !issue.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${input.scope.repo}/`))) {
+		if (scopeRepo && !issue.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${scopeRepo}/`))) {
 			// Single-repo scope only includes Linear issues linked to PRs in that repo.
 			continue
 		}
@@ -1383,6 +1393,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 	// Attach Factory build issues (review issues belong canonically to reviewQueue).
 	const factoryBuildIssues = input.factoryIssues.filter((fi) => fi.pipeline === 'build' && (!scopeReposSet || scopeReposSet.has(fi.repo)))
+	const threadById = new Map((input.t3?.threads ?? []).map((t) => [t.threadId, t]))
 	const clusterByThreadId = new Map<string, Cluster>()
 	for (const fi of factoryBuildIssues) {
 		let c: Cluster | undefined
@@ -1394,7 +1405,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (!c) {
 			// An issue's id is its thread's: a thread handed over before it had a PR of its own on record joins the row
 			// its PRs or branch sit on, rather than leave that row with the thread and start a second one.
-			const own = (input.t3?.threads ?? []).find((t) => t.threadId === fi.id)
+			const own = threadById.get(fi.id)
 			const byThread = own
 				? [
 						...own.pullRequests.map((tp) => clusterByPrUrl.get(prUrlKey(tp.url))),
@@ -1408,7 +1419,29 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			c = { key: k, repo: fi.repo, linear: null, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
 			clusters.set(k, c)
 		} else {
-			c.factory = fi
+			if (!c.factory) {
+				c.factory = fi
+			} else {
+				// Preserve urgent signals (open decisions, merge gate hold, running) when multiple Factory issues share a cluster.
+				const prev = c.factory
+				const primary =
+					(fi.needsYou && !prev.needsYou) ||
+					(fi.openDecisionIds.length > prev.openDecisionIds.length) ||
+					(fi.running && !prev.running && !prev.needsYou)
+						? fi
+						: prev
+				const secondary = primary === fi ? prev : fi
+				c.factory = {
+					...primary,
+					needsYou: primary.needsYou || secondary.needsYou,
+					running: primary.running || secondary.running,
+					openDecisionIds: [...new Set([...primary.openDecisionIds, ...secondary.openDecisionIds])],
+					pendingReviewRoundIds: [...new Set([...primary.pendingReviewRoundIds, ...secondary.pendingReviewRoundIds])],
+					hasMergeDecision: primary.hasMergeDecision || secondary.hasMergeDecision,
+					mergeGateHeld: primary.mergeGateHeld || secondary.mergeGateHeld,
+					prStackUrls: [...new Set([...primary.prStackUrls, ...secondary.prStackUrls])]
+				}
+			}
 			if (!c.repo) c.repo = fi.repo
 		}
 		clusterByThreadId.set(fi.id, c)
@@ -1727,7 +1760,6 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const hasReadyPr = openPrs.some((p) => !p.isDraft)
 			if (hasReadyPr && requireLinearOnPr) {
 				missingLinear = 'required'
-				missingLinearCount++
 			} else if (!hasReadyPr) {
 				missingLinear = 'draft'
 			}
@@ -1751,7 +1783,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const hasOpenAssignedLinear =
 			!!c.linear && c.linear.assignedToMe && c.linear.stateType !== 'completed' && c.linear.stateType !== 'canceled'
 		if (!openPrs.length && !needsWrapUp && !c.factory && !hasRunningThread && !hasPendingThreadInput && !hasOpenAssignedLinear) {
-			if (!c.threads.length) continue
+			const hasUnsettledThread = c.threads.some((t) => !t.settled || t.snoozed)
+			if (!hasUnsettledThread) continue
 		}
 
 		const reasons: ReactReason[] = []
@@ -1979,7 +2012,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 		if (snooze) {
 			snoozedItems.push(workItem)
-		} else if (bucket !== 'done') {
+		} else {
+			if (missingLinear === 'required') missingLinearCount++
 			buckets[bucket].push(workItem)
 		}
 	}
@@ -2023,12 +2057,23 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 	const mentions = (input.github?.mentions ?? []).filter((m) => !scopeReposSet || !m.repo || scopeReposSet.has(m.repo))
 
-	// A thread that is already a row (his open PR, an open review request, a Linear issue of his work) is owned by
-	// the row, whatever the scope.
+	// A thread that is already a row (his open PR, an open review request, an open assigned Linear issue, or a
+	// Linear issue backing his open PRs) is owned by the row, whatever the scope.
+	const ownedLinearIds = new Set<string>()
+	for (const i of input.linear?.issues ?? []) {
+		if (i.assignedToMe && i.stateType !== 'completed' && i.stateType !== 'canceled') {
+			ownedLinearIds.add(`linear:${i.identifier.toUpperCase()}`)
+		}
+	}
+	for (const p of input.github?.openPrs ?? []) {
+		const attached = (linearByPrUrl.get(prUrlKey(p.url)) ?? []).map((li) => li.identifier)
+		const id = primaryLinearIdOf([p], attached, allLinearTeamKeys) ?? p.linearIds[0] ?? null
+		if (id) ownedLinearIds.add(`linear:${id.toUpperCase()}`)
+	}
 	const ownedAliases = new Set<string>([
 		...(input.github?.openPrs ?? []).map((p) => `pr:${p.repo.toLowerCase()}#${p.number}`),
 		...(input.github?.reviewHits ?? []).map((r) => `pr:${r.repo.toLowerCase()}#${r.number}`),
-		...(input.linear?.issues ?? []).map((i) => `linear:${i.identifier.toUpperCase()}`)
+		...ownedLinearIds
 	])
 	const followedThreads = [...(input.github?.followed ?? []), ...(input.linear?.followed ?? [])]
 	const following = buildFollowing({
@@ -2086,42 +2131,75 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		unconfiguredReviewRepos: input.unconfiguredReviewRepos.filter((r) => !scopeReposSet || scopeReposSet.has(r)),
 		mentions,
 		following,
-		sources: {
-			github: {
-				ok: input.github ? input.github.ok : false,
-				stale: !!input.github && !input.github.ok && input.github.openPrs.length + input.github.mergedPrs.length + input.github.reviewHits.length > 0,
-				fetchedAt: input.github?.fetchedAt ?? null,
-				error: input.github?.error ?? null,
-				login: input.github?.login ?? null,
-				rateRemaining: input.github?.rateRemaining ?? null,
-				reviewsTruncated: input.github?.reviewsTruncated ?? false
-			},
-			linear: {
-				ok: input.linear ? input.linear.ok : true,
-				stale: !!input.linear && !input.linear.ok && input.linear.issues.length + input.linear.teams.length > 0,
-				connected: input.linear ? input.linear.connected : false,
-				fetchedAt: input.linear?.fetchedAt ?? null,
-				error: input.linear?.error ?? null,
-				viewer: input.linear?.viewer ?? null,
-				notificationsError: input.linear?.notificationsError ?? null
-			},
-			t3: {
-				ok: input.t3 ? input.t3.ok : false,
-				stale: !!input.t3 && !input.t3.ok && input.t3.threads.length > 0,
-				fetchedAt: input.t3?.fetchedAt ?? null,
-				error: input.t3?.error ?? null,
-				environments: input.t3?.environments ?? []
-			},
-			agentgate: input.agentgate
-		},
+		sources: buildSourceStatus(input),
 		workspaces: input.workspaces,
 		digestEnabled: input.digestEnabled
+	}
+}
+
+export function buildSourceStatus(input: {
+	github: GitHubCockpitSnapshot | null
+	linear: LinearCockpitSnapshot | null
+	t3: T3CockpitSnapshot | null
+	agentgate: AgentgateHealth | null
+}): SourceStatus {
+	return {
+		github: {
+			ok: input.github ? input.github.ok : false,
+			stale: !!input.github && !input.github.ok && input.github.openPrs.length + input.github.mergedPrs.length + input.github.reviewHits.length > 0,
+			fetchedAt: input.github?.fetchedAt ?? null,
+			error: input.github?.error ?? null,
+			login: input.github?.login ?? null,
+			rateRemaining: input.github?.rateRemaining ?? null,
+			reviewsTruncated: input.github?.reviewsTruncated ?? false
+		},
+		linear: {
+			ok: input.linear ? input.linear.ok : true,
+			stale: !!input.linear && !input.linear.ok && input.linear.issues.length + input.linear.teams.length > 0,
+			connected: input.linear ? input.linear.connected : false,
+			fetchedAt: input.linear?.fetchedAt ?? null,
+			error: input.linear?.error ?? null,
+			viewer: input.linear?.viewer ?? null,
+			notificationsError: input.linear?.notificationsError ?? null
+		},
+		t3: {
+			ok: input.t3 ? input.t3.ok : false,
+			stale: !!input.t3 && !input.t3.ok && input.t3.threads.length > 0,
+			fetchedAt: input.t3?.fetchedAt ?? null,
+			error: input.t3?.error ?? null,
+			environments: input.t3?.environments ?? []
+		},
+		agentgate: input.agentgate
 	}
 }
 
 // ---- Timezone helpers, Snooze presets, WakeSnapshot & rising-edge wake evaluation ----
 
 const WEEKDAY_MAP: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function zonedFormatterFor(tz: string): Intl.DateTimeFormat {
+	let fmt = tzFormatterCache.get(tz)
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat('en-US', {
+			timeZone: tz,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			weekday: 'short',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+			hourCycle: 'h23'
+		})
+		if (tzFormatterCache.size >= 64) {
+			const oldest = tzFormatterCache.keys().next().value
+			if (oldest !== undefined) tzFormatterCache.delete(oldest)
+		}
+		tzFormatterCache.set(tz, fmt)
+	}
+	return fmt
+}
 
 export function safeTimezone(tz?: string | null): string {
 	return tz && isValidTimezone(tz) ? tz : 'UTC'
@@ -2137,28 +2215,26 @@ export function zonedParts(ms: number, tz: string): {
 	second: number
 } {
 	const safe = safeTimezone(tz)
-	const parts = new Intl.DateTimeFormat('en-US', {
-		timeZone: safe,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		weekday: 'short',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hourCycle: 'h23'
-	}).formatToParts(new Date(ms))
-	const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '0'
-	const rawHour = Number(get('hour'))
-	return {
-		year: Number(get('year')),
-		month: Number(get('month')),
-		day: Number(get('day')),
-		weekday: WEEKDAY_MAP[get('weekday')] ?? 0,
-		hour: rawHour === 24 ? 0 : rawHour,
-		minute: Number(get('minute')),
-		second: Number(get('second'))
+	const parts = zonedFormatterFor(safe).formatToParts(new Date(ms))
+	let year = 0
+	let month = 0
+	let day = 0
+	let weekday = 0
+	let hour = 0
+	let minute = 0
+	let second = 0
+	for (const p of parts) {
+		if (p.type === 'year') year = Number(p.value)
+		else if (p.type === 'month') month = Number(p.value)
+		else if (p.type === 'day') day = Number(p.value)
+		else if (p.type === 'weekday') weekday = WEEKDAY_MAP[p.value] ?? 0
+		else if (p.type === 'hour') {
+			const h = Number(p.value)
+			hour = h === 24 ? 0 : h
+		} else if (p.type === 'minute') minute = Number(p.value)
+		else if (p.type === 'second') second = Number(p.value)
 	}
+	return { year, month, day, weekday, hour, minute, second }
 }
 
 /** Converts a local calendar wall-clock time in an IANA timezone to UTC ms, handling DST transitions accurately. */
@@ -2274,7 +2350,7 @@ export function buildWakeSnapshot(aliases: string[], ctx: WakeEvaluationContext)
 					mergeReadiness: open.mergeReadiness,
 					failingChecks: [...open.failingChecks].sort(),
 					approvedBy: open.approvedBy.map((a) => a.login.toLowerCase()).sort(),
-					changesRequestedBy: open.changesRequestedBy.map((c) => c.login.toLowerCase()).sort(),
+					changesRequestedBy: open.changesRequestedBy.map((c) => c.toLowerCase()).sort(),
 					latestHumanCommentAt: open.latestHumanComment?.at ?? null
 				}
 				continue
@@ -2478,9 +2554,9 @@ export function evaluateSnoozeWakes(
 							break
 						}
 						const prevChanges = new Set(prev.changesRequestedBy.map((x) => x.toLowerCase()))
-						const newChangeReq = open.changesRequestedBy.find((c) => !prevChanges.has(c.login.toLowerCase()))
+						const newChangeReq = open.changesRequestedBy.find((c) => !prevChanges.has(c.toLowerCase()))
 						if (newChangeReq) {
-							reason = `New review from ${newChangeReq.login}`
+							reason = `New review from ${newChangeReq}`
 							break
 						}
 					}
@@ -2867,6 +2943,14 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		if (item.linear) seenLinearIds.add(item.linear.identifier.toUpperCase())
 	}
 	const linearById = new Map((input.linear?.issues ?? []).map((i) => [i.identifier.toUpperCase(), i]))
+	const linearByPrUrl = new Map<string, CockpitLinearIssue>()
+	for (const issue of input.linear?.issues ?? []) {
+		for (const u of issue.linkedPrUrls) {
+			const k = prUrlKey(u)
+			if (!linearByPrUrl.has(k)) linearByPrUrl.set(k, issue)
+		}
+	}
+	const allTeamKeys = [...new Set([...(input.linear?.teams.map((t) => t.key) ?? []), ...(activeWs?.linearTeams ?? [])])]
 	const notesByAlias = notesByAliasOf(input.notes)
 
 	// Group standalone merged-and-done PRs by their Linear ticket so a merged stack becomes one Shipped item.
@@ -2878,14 +2962,16 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		const alias = prAliasOf(mp.repo, mp.number)
 		if (seenPrAliases.has(alias)) continue
 		seenPrAliases.add(alias)
-		const lin = mp.linearIds[0] ? (linearById.get(mp.linearIds[0].toUpperCase()) ?? null) : null
-		const groupKey = lin ? `linear:${lin.identifier}` : alias
+		const idFromPr = mp.linearIds[0] ?? extractLinearIds(`${mp.title} ${mp.headRef}`, allTeamKeys)[0] ?? null
+		const lin = (idFromPr ? linearById.get(idFromPr.toUpperCase()) : null) ?? linearByPrUrl.get(prUrlKey(mp.url)) ?? null
+		const alreadyActiveLinear = lin ? seenLinearIds.has(lin.identifier.toUpperCase()) : false
+		const groupKey = lin && !alreadyActiveLinear ? `linear:${lin.identifier}` : alias
 		const existing = mergedDoneGroups.get(groupKey)
 		if (existing) {
 			existing.prs.push(mp)
 			if (mergedAt > existing.mergedAt) existing.mergedAt = mergedAt
 		} else {
-			mergedDoneGroups.set(groupKey, { repo: mp.repo, linear: lin, prs: [mp], mergedAt })
+			mergedDoneGroups.set(groupKey, { repo: mp.repo, linear: alreadyActiveLinear ? null : lin, prs: [mp], mergedAt })
 		}
 	}
 	for (const [groupKey, grp] of mergedDoneGroups) {
@@ -2931,11 +3017,12 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	}
 
 	// Ensure PR-less Linear issues completed inside the window also appear under Shipped.
+	const standupScopeRepo = input.cockpit.scope.kind === 'repo' ? input.cockpit.scope.repo : null
 	for (const lin of input.linear?.issues ?? []) {
 		if (!lin.assignedToMe || lin.stateType !== 'completed') continue
 		if (seenLinearIds.has(lin.identifier.toUpperCase())) continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(lin.teamKey.toUpperCase())) continue
-		if (input.cockpit.scope.kind === 'repo' && !lin.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${input.cockpit.scope.repo}/`))) {
+		if (standupScopeRepo && !lin.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${standupScopeRepo}/`))) {
 			continue
 		}
 		const doneAt = lin.completedAt ?? lin.updatedAt
@@ -3014,7 +3101,15 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 				}
 			} else if (!externalBlockers.length && !item.mergeReadyPr) {
 				const overdueWaitingPr = rawPrs.find(
-					(rp) => rp.state === 'open' && !rp.isDraft && rp.requestedReviewers.length > 0 && now - rp.updatedAt > OVERDUE_WAIT_MS
+					(rp) =>
+						rp.state === 'open' &&
+						!rp.isDraft &&
+						rp.requestedReviewers.length > 0 &&
+						rp.changesRequestedBy.length === 0 &&
+						rp.checksState !== 'failing' &&
+						!rp.hasConflict &&
+						rp.reviewDecision !== 'APPROVED' &&
+						now - rp.updatedAt > OVERDUE_WAIT_MS
 				)
 				if (overdueWaitingPr) {
 					const externalReviewers = overdueWaitingPr.requestedReviewers.filter(
@@ -3094,7 +3189,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 
 		const linearCompletedAt =
 			item.linear?.stateType === 'completed' ? (item.linear.completedAt ?? item.linear.updatedAt) : 0
-		const linearCompletedInWindow = linearCompletedAt >= window.startAt && !item.prs.length
+		const linearCompletedInWindow = linearCompletedAt >= window.startAt && !openPrs.length
 
 		const runningThread = item.threads.find((t) => t.running) ?? null
 		const threadActAt = rawThreadActivityAt(item)
@@ -3480,12 +3575,13 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		.slice(0, 5)
 		.map((f) => {
 			const ref = f.repo && f.number ? `#${f.number}` : f.alias.startsWith('linear:') ? f.alias.slice('linear:'.length) : 'thread'
+			const lead = (f.direct ? f.unseen.find((e) => e.kind === 'mention' || e.kind === 'reply' || e.kind === 'merged' || e.kind === 'closed') : null) ?? f.unseen[0]
 			return {
 				alias: f.alias,
 				title: f.title,
 				headline: f.headline,
-				excerpt: f.unseen[0]?.excerpt ?? '',
-				url: f.unseen[0]?.url || f.url,
+				excerpt: lead?.excerpt ?? '',
+				url: lead?.url || f.url,
 				linkLabel: ref,
 				direct: f.direct,
 				at: f.lastActivityAt

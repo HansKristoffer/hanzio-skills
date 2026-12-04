@@ -199,7 +199,7 @@ async function ghGraphql<T>(
 	host: string,
 	query: string,
 	variables: Record<string, unknown>,
-	opts: { allowNodeNotFound?: boolean } = {}
+	opts: { allowNodeNotFound?: boolean; allowIgnorableNodeErrors?: boolean } = {}
 ): Promise<T | null> {
 	let token = await resolveToken(host)
 	if (!token) return null
@@ -232,12 +232,94 @@ async function ghGraphql<T>(
 	if (!res.ok) throw new Error(`gh api graphql: ${formatApiError(res.status, res.text)}`)
 	const parsed = JSON.parse(res.text) as { data?: T; errors?: { type?: string; message?: string }[] }
 	if (parsed.errors?.length) {
-		if (opts.allowNodeNotFound && parsed.errors.every((e) => e.type === 'NOT_FOUND') && parsed.data) {
+		const ignoreTypes = opts.allowIgnorableNodeErrors
+			? (t?: string) => t === 'NOT_FOUND' || t === 'FORBIDDEN'
+			: opts.allowNodeNotFound
+				? (t?: string) => t === 'NOT_FOUND'
+				: null
+		if (ignoreTypes && parsed.errors.every((e) => ignoreTypes(e.type)) && parsed.data) {
 			return parsed.data
 		}
 		throw new Error(`gh api graphql: ${parsed.errors.map((e) => e.message || e.type || 'GraphQL error').join('; ')}`)
 	}
-	return (parsed.data ?? null) as T
+	if (parsed.data === undefined || parsed.data === null) {
+		throw new Error('gh api graphql: empty data in HTTP 200 response')
+	}
+	return parsed.data
+}
+
+/** Transient GitHub gateway/network errors that are safe to retry on read-only GraphQL/REST calls. */
+export const TRANSIENT_GH_RE =
+	/HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing/i
+export const GH_RETRY_DELAYS_MS = [400, 1200]
+
+/**
+ * Runs a GitHub GraphQL query via direct keep-alive HTTP when available (falling back to `gh api graphql`
+ * when `FACTORY_GH` is set or no token resolves) with automatic transient-error retries.
+ */
+export async function ghGraphQl<T = Record<string, any>>(
+	query: string,
+	vars: Record<string, string | null> = {},
+	opts: { host?: string; retryDelaysMs?: number[]; allowIgnorableNodeErrors?: boolean } = {}
+): Promise<T> {
+	const delays = opts.retryDelaysMs ?? GH_RETRY_DELAYS_MS
+	let args: string[] | null = null
+	for (let attempt = 0; ; attempt++) {
+		if (useDirectApi()) {
+			try {
+				const cleanVars: Record<string, unknown> = {}
+				for (const [k, v] of Object.entries(vars)) {
+					if (v !== null && v !== undefined) cleanVars[k] = v
+				}
+				const direct = await ghGraphql<T>(opts.host ?? 'github.com', query, cleanVars, {
+					allowIgnorableNodeErrors: opts.allowIgnorableNodeErrors
+				})
+				if (direct !== null) return direct
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error)
+				if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw error
+				await Bun.sleep(delays[attempt]!)
+				continue
+			}
+		}
+		if (!args) {
+			args = ['api', 'graphql', '-f', `query=${query}`]
+			for (const [k, v] of Object.entries(vars)) {
+				if (v !== null) args.push('-f', `${k}=${v}`)
+			}
+		}
+		const res = await gh(args)
+		type GraphQlWire = { data?: T | null; errors?: { message: string; type?: string }[] }
+		let parsed: GraphQlWire | null = null
+		try {
+			parsed = res.out ? (JSON.parse(res.out) as GraphQlWire) : null
+		} catch {
+			parsed = null
+		}
+		const errors = parsed?.errors
+		const onlyIgnorable =
+			opts.allowIgnorableNodeErrors === true &&
+			!!errors?.length &&
+			errors.every((e) => e.type === 'NOT_FOUND' || e.type === 'FORBIDDEN')
+		if (parsed?.data && (res.ok || onlyIgnorable)) return parsed.data
+		const message = errors?.length ? errors.map((e) => e.message).join('; ') : res.err || res.out || 'GitHub GraphQL call failed'
+		if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
+		await Bun.sleep(delays[attempt]!)
+	}
+}
+
+/**
+ * Direct keep-alive REST GET when direct API mode is enabled and a token resolves, returning `null`
+ * so callers fall back to spawning `gh api <path>`.
+ */
+export async function ghRestGetDirect(
+	path: string,
+	host = 'github.com'
+): Promise<{ ok: boolean; status: number; text: string } | null> {
+	if (!useDirectApi()) return null
+	const res = await ghRest(host, path)
+	if (!res) return null
+	return { ok: res.ok, status: res.status, text: res.text }
 }
 
 export type GhResult = { ok: boolean; out: string; err: string }
@@ -332,12 +414,15 @@ async function paged(ref: PrRef, key: keyof typeof QUERIES) {
 /** Reads the PR with its checks, rules, conversations, reviews and comments. Throws when the PR cannot be read. */
 export async function readPr(url: string): Promise<RawPr> {
 	const ref = parsePrUrl(url)
-	const view = JSON.parse(await must(['pr', 'view', url, '--json', VIEW_FIELDS])) as Record<string, any>
 	const repo = `${ref.owner}/${ref.name}`
-	const [checks, rules, threads, reviews, comments] = await Promise.all([
+	const viewP = must(['pr', 'view', url, '--json', VIEW_FIELDS]).then((raw) => JSON.parse(raw) as Record<string, any>)
+	// Launch base branch rules as soon as `pr view` resolves while checks and GraphQL pages run in parallel from t=0.
+	const rulesP = viewP.then((view) => gh(['api', `repos/${repo}/rules/branches/${encodeURIComponent(view.baseRefName)}`]))
+	const [view, checks, rules, threads, reviews, comments] = await Promise.all([
+		viewP,
 		// Exits non-zero both when checks are pending and when none are required: read the JSON when there is some.
 		gh(['pr', 'checks', String(ref.number), '--repo', repo, '--required', '--json', 'name,bucket']),
-		gh(['api', `repos/${repo}/rules/branches/${encodeURIComponent(view.baseRefName)}`]),
+		rulesP,
 		paged(ref, 'threads'),
 		paged(ref, 'reviews'),
 		paged(ref, 'comments')
@@ -378,6 +463,8 @@ export async function isPrivate(ref: PrRef) {
 
 // ---- writes, made by the CLI in the thread ----
 
+const hostFlags = (host: string) => (host && host !== 'github.com' ? ['--hostname', host] : [])
+
 export async function login(host = 'github.com'): Promise<string> {
 	if (useDirectApi()) {
 		const hit = cachedLogin(host)
@@ -390,7 +477,7 @@ export async function login(host = 'github.com'): Promise<string> {
 			if (inflight) return inflight
 			const req = (async () => {
 				const res = await ghRest(host, 'user')
-				if (!res) return must(['api', 'user', '--jq', '.login'])
+				if (!res) return must(['api', ...hostFlags(host), 'user', '--jq', '.login'])
 				if (!res.ok) throw new Error(`gh api user: ${formatApiError(res.status, res.text)}`)
 				const user = JSON.parse(res.text) as { login: string }
 				if (!user.login) throw new Error('gh api user: missing login')
@@ -404,7 +491,7 @@ export async function login(host = 'github.com'): Promise<string> {
 			return req
 		}
 	}
-	return must(['api', 'user', '--jq', '.login'])
+	return must(['api', ...hostFlags(host), 'user', '--jq', '.login'])
 }
 
 /** Marks a draft ready; a PR that is ready already, such as one the issue took in, is left as it is. */
@@ -505,10 +592,11 @@ export const reviewReads = {
 	},
 	state: async (pr: string) => {
 		const ref = parsePrUrl(pr)
-		const data = await ghGraphql(prHost(pr), STATE, { owner: ref.owner, name: ref.name, pr: ref.number })
+		const host = prHost(pr)
+		const data = await ghGraphql(host, STATE, { owner: ref.owner, name: ref.name, pr: ref.number })
 		if (data !== null) return { data }
 		return JSON.parse(
-			await must(['api', 'graphql', '-f', `query=${STATE}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.name}`, '-F', `pr=${ref.number}`])
+			await must(['api', 'graphql', ...hostFlags(host), '-f', `query=${STATE}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.name}`, '-F', `pr=${ref.number}`])
 		)
 	}
 }
@@ -521,7 +609,8 @@ const reviewers = (nodes: { requestedReviewer: RawReviewer }[]) =>
 
 async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequestHit[]> {
 	const raw = await reviewReads.search(`is:pr is:open draft:false repo:${repo} ${qualifier}`)
-	const nodes = raw.data.search.nodes as Record<string, any>[]
+	const rawNodes = Array.isArray(raw?.data?.search?.nodes) ? (raw.data.search.nodes as Record<string, any>[]) : []
+	const nodes = rawNodes.filter((n) => n && typeof n === 'object' && typeof n.number === 'number')
 	return nodes.map((node) => ({
 		repo: repo.toLowerCase(),
 		number: node.number,
@@ -535,7 +624,7 @@ async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequest
 		...(node.headRefName && { headRef: String(node.headRefName) }),
 		// A deleted author comes back as null; GitHub shows it as ghost.
 		author: node.author?.login ?? 'ghost',
-		requested: reviewers(node.reviewRequests.nodes)
+		requested: reviewers(Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : [])
 	}))
 }
 
@@ -571,7 +660,7 @@ export async function reviewById(pr: string, reviewId: number): Promise<ReviewBy
 		if (!direct.ok) throw new Error(`gh api ${path}: ${formatApiError(direct.status, direct.text)}`)
 		raw = direct.text
 	} else {
-		const result = await gh(['api', path])
+		const result = await gh(['api', ...hostFlags(host), path])
 		if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
 		if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
 		raw = result.out
@@ -859,8 +948,9 @@ export async function reviewDetail(
 	// Fallback (`gh` CLI / tests with FACTORY_GH): start `/files` immediately in parallel with `review-by-id`.
 	const query = `query($id: ID!) { node(id: $id) { ... on PullRequestReview { state body pullRequest { state headRefOid title changedFiles }
 		comments(first: 100) { ${REVIEW_COMMENT_FIELDS} } } } }`
-	const filesPromise = gh(['api', `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`])
-	const result = await gh(['api', path])
+	const hf = hostFlags(host)
+	const filesPromise = gh(['api', ...hf, `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`])
+	const result = await gh(['api', ...hf, path])
 	if (!result.ok && /HTTP 404/.test(result.err)) {
 		filesPromise.catch(() => {})
 		return { missing: true }
@@ -871,7 +961,7 @@ export async function reviewDetail(
 	}
 	const { node_id } = JSON.parse(result.out) as { node_id: string }
 	const [out, filesRes] = await Promise.all([
-		must(['api', 'graphql', '-f', `id=${node_id}`, '-f', `query=${query}`]),
+		must(['api', 'graphql', ...hf, '-f', `id=${node_id}`, '-f', `query=${query}`]),
 		filesPromise
 	])
 	const review = (JSON.parse(out) as { data: { node: GqlReviewNode } }).data.node
@@ -969,11 +1059,12 @@ export async function reviewCommentIds(pr: string, reviewId: number): Promise<Re
 		}
 	}
 
-	const result = await gh(['api', path])
+	const hf = hostFlags(host)
+	const result = await gh(['api', ...hf, path])
 	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
 	if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
 	const { node_id } = JSON.parse(result.out) as { node_id: string }
-	const out = await must(['api', 'graphql', '-f', `id=${node_id}`, '-f', `query=${COMMENT_IDS_NODE_QUERY}`])
+	const out = await must(['api', 'graphql', ...hf, '-f', `id=${node_id}`, '-f', `query=${COMMENT_IDS_NODE_QUERY}`])
 	const review = (JSON.parse(out) as { data: { node: ReviewIdsNode } }).data.node
 	if (!review) return { missing: true }
 	return { missing: false, state: review.state, ids: toCommentIdSet(review.comments.nodes) }
@@ -1063,7 +1154,7 @@ export async function deleteReviewComment(commentId: string, host = 'github.com'
 	const query = 'mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { pullRequestReview { id } } }'
 	const direct = await ghGraphql(host, query, { id: commentId })
 	if (direct !== null) return
-	await must(['api', 'graphql', '-f', `id=${commentId}`, '-f', `query=${query}`])
+	await must(['api', 'graphql', ...hostFlags(host), '-f', `id=${commentId}`, '-f', `query=${query}`])
 }
 
 /** Deletes one or more inline comments from a pending review in a single GraphQL mutation. */
@@ -1073,7 +1164,7 @@ export async function deleteReviewComments(commentIds: string[], host = 'github.
 	const vars: Record<string, string> = {}
 	const defs: string[] = []
 	const fields: string[] = []
-	const ghArgs = ['api', 'graphql']
+	const ghArgs = ['api', 'graphql', ...hostFlags(host)]
 	for (let i = 0; i < commentIds.length; i++) {
 		const k = `c${i}`
 		vars[k] = commentIds[i]!
@@ -1115,18 +1206,23 @@ export async function reviewState(pr: string): Promise<ReviewState> {
  * or stack retarget onto an updated base, and different whenever the PR's edits or adjacent context change.
  */
 export function diffFingerprint(diff: string): string {
-	const sections: string[] = []
+	const rawSections: string[][] = []
 	let current: string[] = []
 	for (const line of diff.replace(/\r\n/g, '\n').split('\n')) {
 		if (line.startsWith('diff --git ')) {
-			if (current.length) sections.push(current.join('\n'))
+			if (current.length) rawSections.push(current)
 			current = [line]
 			continue
 		}
-		if (line.startsWith('index ') || line.startsWith('@@ ')) continue
+		if (line.startsWith('@@ ')) continue
 		current.push(line)
 	}
-	if (current.length) sections.push(current.join('\n'))
+	if (current.length) rawSections.push(current)
+	const sections = rawSections.map((lines) => {
+		const isBinary = lines.some((l) => l.startsWith('Binary files ') || l === 'GIT binary patch')
+		// Keep `index <old>..<new>` for binary diffs (which have no text hunks) so binary replacements change the hash.
+		return (isBinary ? lines : lines.filter((l) => !l.startsWith('index '))).join('\n')
+	})
 	sections.sort()
 	return new Bun.CryptoHasher('sha256').update(sections.join('\n')).digest('hex').slice(0, 32)
 }
@@ -1185,11 +1281,28 @@ export async function openAuthorPrs(repo: string, author: string): Promise<Stack
  */
 export async function onlyMergeCommits(pr: string, since: string, head: string) {
 	const ref = parsePrUrl(pr)
-	const result = await gh(['api', `repos/${ref.owner}/${ref.name}/compare/${since}...${head}`, '--jq', '[.commits[].parents | length]'])
+	const host = prHost(pr)
+	const result = await gh([
+		'api',
+		`repos/${ref.owner}/${ref.name}/compare/${since}...${head}`,
+		...hostFlags(host),
+		'--jq',
+		'{status:.status,total_commits:.total_commits,parents:[.commits[].parents | length]}'
+	])
 	// A force push can leave GitHub without the old head: the push cannot be shown to be merges only, so it counts.
 	if (!result.ok && /HTTP 404/.test(result.err)) return false
 	if (!result.ok) throw new Error(`gh api compare: ${result.err || result.out || 'failed'}`)
-	return (JSON.parse(result.out) as number[]).every((parents) => parents > 1)
+	const parsed = JSON.parse(result.out) as
+		| number[]
+		| { status?: string; total_commits?: number; parents?: number[] }
+	if (Array.isArray(parsed)) return parsed.every((parents) => parents > 1)
+	const status = String(parsed.status ?? '')
+	const parents = Array.isArray(parsed.parents) ? parsed.parents : []
+	const total = typeof parsed.total_commits === 'number' ? parsed.total_commits : parents.length
+	// A rewind (`behind`) or diverged force push returns empty commits or non-merge rewrites; never treat as merge-only.
+	if (status !== 'identical' && status !== 'ahead') return false
+	if (total !== parents.length) return false
+	return parents.every((p) => p > 1)
 }
 
 // The CLI submits and deletes under the thread's login, which owns the pending review.
@@ -1213,10 +1326,11 @@ export async function submitPendingReview(
 		if (!direct.ok) throw new Error(`gh api -X POST: ${formatApiError(direct.status, direct.text)}`)
 		out = direct.text
 	} else {
+		const hf = hostFlags(host)
 		out =
 			body === undefined
-				? await must(['api', '-X', 'POST', path, '-f', `event=${event}`])
-				: await must(['api', '-X', 'POST', path, '--input', '-'], JSON.stringify({ event, body }))
+				? await must(['api', '-X', 'POST', ...hf, path, '-f', `event=${event}`])
+				: await must(['api', '-X', 'POST', ...hf, path, '--input', '-'], JSON.stringify({ event, body }))
 	}
 	const review = JSON.parse(out) as { html_url: string; submitted_at: string }
 	return { url: review.html_url, submittedAt: review.submitted_at }
@@ -1225,10 +1339,11 @@ export async function submitPendingReview(
 /** Only a pending review can be deleted; GitHub refuses a submitted one. */
 export async function deletePendingReview(pr: string, reviewId: number) {
 	const path = reviewPath(pr, reviewId)
-	const direct = await ghRest(prHost(pr), path, { method: 'DELETE' })
+	const host = prHost(pr)
+	const direct = await ghRest(host, path, { method: 'DELETE' })
 	if (direct) {
 		if (!direct.ok) throw new Error(`gh api -X DELETE: ${formatApiError(direct.status, direct.text)}`)
 		return
 	}
-	await must(['api', '-X', 'DELETE', path])
+	await must(['api', '-X', 'DELETE', ...hostFlags(host), path])
 }

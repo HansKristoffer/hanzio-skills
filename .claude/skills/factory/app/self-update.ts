@@ -6,8 +6,8 @@
 // Dev checkouts have no `.agentgate-rev`, so neither self-update nor self-restart runs there.
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { APP_DIR, DEFAULT_PORT, SKILL_DIR, hasSystemd, shAsync } from './env.ts'
+import { join, resolve } from 'node:path'
+import { APP_DIR, DEFAULT_PORT, SERVER_ENV_KEYS, SKILL_DIR, hasSystemdAsync, shAsync } from './env.ts'
 
 export const REV_FILE = '.agentgate-rev'
 export const DEFAULT_REV_CHECK_MS = 5_000
@@ -17,20 +17,7 @@ export const DEFAULT_RELOAD_TIMEOUT_MS = 30_000
 export const DEFAULT_RELOAD_BACKOFF_MS = 15_000
 export const DEFAULT_MAX_RELOAD_BACKOFF_MS = 5 * 60_000
 
-const RELOAD_ENV_KEYS = [
-	'FACTORY_HOME',
-	'FACTORY_PORT',
-	'FACTORY_T3',
-	'FACTORY_GH',
-	'FACTORY_T3_EVENTS',
-	'FACTORY_LINEAR_URL',
-	'FACTORY_BUNCARGO',
-	'T3CODE_HOME',
-	'PATH',
-	'HOME',
-	'XDG_CONFIG_HOME',
-	'XDG_DATA_HOME'
-] as const
+const RELOAD_ENV_KEYS = SERVER_ENV_KEYS.filter((key) => key !== 'FACTORY_VERSION')
 
 export type SelfUpdateOptions = {
 	home: string
@@ -132,13 +119,13 @@ export async function spawnTimed(
 	let timeoutTimer: Timer | null = null
 	let killTimer: Timer | null = null
 
-	return await new Promise((resolve) => {
+	return await new Promise((resolvePromise) => {
 		const finish = (result: { ok: boolean; timedOut: boolean; exitCode: number | null }) => {
 			if (settled) return
 			settled = true
 			if (timeoutTimer) clearTimeout(timeoutTimer)
-			if (killTimer) clearTimeout(killTimer)
-			resolve(result)
+			if (!result.timedOut && killTimer) clearTimeout(killTimer)
+			resolvePromise(result)
 		}
 
 		if (options.timeoutMs > 0) {
@@ -158,12 +145,19 @@ export async function spawnTimed(
 		}
 
 		proc.exited
-			.then((exitCode) => finish({ ok: !timedOut && exitCode === 0, timedOut, exitCode }))
-			.catch(() => finish({ ok: false, timedOut, exitCode: null }))
+			.then((exitCode) => {
+				if (killTimer) clearTimeout(killTimer)
+				finish({ ok: !timedOut && exitCode === 0, timedOut, exitCode })
+			})
+			.catch(() => {
+				if (killTimer) clearTimeout(killTimer)
+				finish({ ok: false, timedOut, exitCode: null })
+			})
 	})
 }
 
-const defaultFactoryHome = () => join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'factory')
+const defaultFactoryHome = (baseEnv: NodeJS.ProcessEnv = process.env) =>
+	resolve(join(baseEnv.XDG_DATA_HOME || join(baseEnv.HOME || homedir(), '.local', 'share'), 'factory'))
 
 /** Builds the reload helper's environment so `cli.ts` uses the installed unit when running on default home/port. */
 export function buildReloadEnv(home: string, port: number, baseEnv: NodeJS.ProcessEnv = process.env) {
@@ -172,7 +166,7 @@ export function buildReloadEnv(home: string, port: number, baseEnv: NodeJS.Proce
 		if (value !== undefined && key !== 'FACTORY_VERSION') env[key] = value
 	}
 	env.FACTORY_PORT = String(port)
-	if (home === defaultFactoryHome() && port === DEFAULT_PORT) {
+	if (resolve(home) === defaultFactoryHome(baseEnv) && port === DEFAULT_PORT) {
 		delete env.FACTORY_HOME
 	} else {
 		env.FACTORY_HOME = home
@@ -194,7 +188,7 @@ async function defaultRunReload(home: string, port: number, appDir: string, time
 	const cwd = stableCwd(home)
 	const env = buildReloadEnv(home, port)
 	const cliPath = join(appDir, 'cli.ts')
-	if (hasSystemd()) {
+	if (await hasSystemdAsync()) {
 		// Run the reloader in its own transient unit so stopping this server's cgroup never kills the reloader mid-restart.
 		const unit = `factory-reload-${port}-${Date.now()}-${process.pid}`
 		const setenv = RELOAD_ENV_KEYS.filter((key) => env[key]).map((key) => `--setenv=${key}=${env[key]}`)

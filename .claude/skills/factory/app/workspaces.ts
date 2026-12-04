@@ -72,20 +72,33 @@ function systemTimezone(): string {
 	return 'UTC'
 }
 
+const validTzCache = new Map<string, boolean>()
+
 export function isValidTimezone(tz: string): boolean {
 	if (!tz || typeof tz !== 'string' || tz.length > 80 || /\s/.test(tz)) return false
+	const cached = validTzCache.get(tz)
+	if (cached !== undefined) return cached
+	let ok = false
 	try {
 		new Intl.DateTimeFormat('en-US', { timeZone: tz })
-		return true
+		ok = true
 	} catch {
 		// Invalid IANA timezone identifier.
-		return false
+		ok = false
 	}
+	if (validTzCache.size >= 256) {
+		const oldest = validTzCache.keys().next().value
+		if (oldest !== undefined) validTzCache.delete(oldest)
+	}
+	validTzCache.set(tz, ok)
+	return ok
 }
 
 function createWorkspaceId(): string {
 	return `ws_${randomBytes(4).toString('hex')}`
 }
+
+const SCOPE_WS_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 
 /** Parses `""` -> all, `"ws:<id>"` -> workspace, `"<owner/name>"` -> repo (preserving existing storage and embed format). */
 export function parseScope(raw: string | null | undefined): ScopeSpec {
@@ -93,9 +106,10 @@ export function parseScope(raw: string | null | undefined): ScopeSpec {
 	if (!value) return { kind: 'all' }
 	if (value.startsWith('ws:')) {
 		const id = value.slice(3).trim()
-		if (id) return { kind: 'workspace', id }
+		if (id && SCOPE_WS_ID_RE.test(id)) return { kind: 'workspace', id }
 		return { kind: 'all' }
 	}
+	if (!REPO_SLUG_RE.test(value)) return { kind: 'all' }
 	return { kind: 'repo', repo: value.toLowerCase() }
 }
 
@@ -109,7 +123,7 @@ export function scopeRepos(spec: ScopeSpec, workspaces: Workspace[]): Set<string
 	if (spec.kind === 'all') return null
 	if (spec.kind === 'repo') return new Set([spec.repo.toLowerCase()])
 	const ws = workspaces.find((w) => w.id === spec.id)
-	if (!ws) return null
+	if (!ws) return new Set()
 	return new Set(ws.repos.map((r) => r.toLowerCase()))
 }
 

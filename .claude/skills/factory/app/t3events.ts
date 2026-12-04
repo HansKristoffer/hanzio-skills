@@ -10,6 +10,7 @@
 // protocol revision (2026-07-28), with `Mcp-Name` required.
 import type { Database } from 'bun:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
+import { readJsonSetting, writeJsonSetting } from './db.ts'
 import { pairingCode, t3Origin } from './t3.ts'
 
 const SCOPE = 't3-events'
@@ -85,21 +86,16 @@ export function createT3Events(options: T3EventsOptions) {
 	let abort: AbortController | null = null
 	let wake: (() => void) | null = null
 	let signInInflight: Promise<Stored> | null = null
+	let loopGen = 0
 	let mcpCallId = 100
 
 	const setState = (state: T3EventsState, error: string | null = null) => {
 		if (status.state !== state || status.error !== error) status = { ...status, state, since: now(), error }
 	}
 
-	const load = () => {
-		const row = db.query('select value from settings where scope = $scope').get({ scope: SCOPE }) as { value: string } | null
-		return row ? (JSON.parse(row.value) as Stored) : null
-	}
+	const load = () => readJsonSetting<Stored>(db, SCOPE, true)
 	const save = (stored: Stored) => {
-		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
-			scope: SCOPE,
-			value: JSON.stringify(stored)
-		})
+		writeJsonSetting(db, SCOPE, stored)
 		status = { ...status, signedInUntil: stored.token ? stored.expiresAt : null }
 	}
 	/** Compare-and-clear so a stale 401 never wipes a newer token minted by another caller. */
@@ -141,44 +137,64 @@ export function createT3Events(options: T3EventsOptions) {
 
 		// A client the same T3 Code registered before is used again, so sign-ins do not pile up clients.
 		let clientId = before?.redirectUri === options.redirectUri ? before.clientId : null
-		if (!clientId) {
+		const registerClient = async () => {
 			const client = await json(
 				await post('/oauth/mcp/register', { client_name: LABEL, redirect_uris: [options.redirectUri], token_endpoint_auth_method: 'none' }),
 				'MCP sign-in'
 			)
-			clientId = String(client.client_id)
+			if (typeof client.client_id !== 'string' || !client.client_id) throw new Error('MCP sign-in returned no client_id')
+			return client.client_id
 		}
-		const verifier = randomBytes(32).toString('base64url')
-		const authorization = {
-			response_type: 'code',
-			client_id: clientId,
-			redirect_uri: options.redirectUri,
-			code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-			code_challenge_method: 'S256',
-			state: randomBytes(16).toString('base64url'),
-			resource: `${origin}/mcp`
+		if (!clientId) clientId = await registerClient()
+		const runExchange = async (cid: string) => {
+			const verifier = randomBytes(32).toString('base64url')
+			const authorization = {
+				response_type: 'code',
+				client_id: cid,
+				redirect_uri: options.redirectUri,
+				code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+				code_challenge_method: 'S256',
+				state: randomBytes(16).toString('base64url'),
+				resource: `${origin}/mcp`
+			}
+			const code = await pairingCode(LABEL)
+			const decided = await json(await post('/oauth/mcp/decision', { authorization, decision: { _tag: 'pairing-code', access: 'read-only', code } }), 'MCP approval')
+			const redirect = new URL(String(decided.redirectTo))
+			const granted = redirect.searchParams.get('code')
+			if (!granted || redirect.searchParams.get('state') !== authorization.state) {
+				throw new Error(`T3 Code did not approve the sign-in: ${redirect.searchParams.get('error') ?? 'no code came back'}`)
+			}
+			return json(
+				await post(
+					'/oauth/mcp/token',
+					{ grant_type: 'authorization_code', code: granted, redirect_uri: options.redirectUri, client_id: cid, code_verifier: verifier, resource: authorization.resource },
+					true
+				),
+				'MCP token'
+			)
 		}
-		const code = await pairingCode(LABEL)
-		const decided = await json(await post('/oauth/mcp/decision', { authorization, decision: { _tag: 'pairing-code', access: 'read-only', code } }), 'MCP approval')
-		const redirect = new URL(String(decided.redirectTo))
-		const granted = redirect.searchParams.get('code')
-		if (!granted || redirect.searchParams.get('state') !== authorization.state) {
-			throw new Error(`T3 Code did not approve the sign-in: ${redirect.searchParams.get('error') ?? 'no code came back'}`)
+		let token: Record<string, unknown>
+		try {
+			token = await runExchange(clientId)
+		} catch (err) {
+			// If a reused clientId was rejected (e.g. T3 Code cleared OAuth registrations on restart), register once and retry.
+			if (before?.clientId === clientId && /answered 400\b/.test((err as Error).message)) {
+				clientId = await registerClient()
+				token = await runExchange(clientId)
+			} else {
+				throw err
+			}
 		}
-		const token = await json(
-			await post(
-				'/oauth/mcp/token',
-				{ grant_type: 'authorization_code', code: granted, redirect_uri: options.redirectUri, client_id: clientId, code_verifier: verifier, resource: authorization.resource },
-				true
-			),
-			'MCP token'
-		)
+		const accessToken = typeof token.access_token === 'string' && token.access_token ? token.access_token : null
+		if (!accessToken) throw new Error('MCP token returned no access_token')
+		const rawExpires = Number(token.expires_in)
+		const expiresInSec = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : 30 * 24 * 60 * 60
 		const stored: Stored = {
 			origin,
 			clientId,
 			redirectUri: options.redirectUri,
-			token: String(token.access_token),
-			expiresAt: now() + Number(token.expires_in) * 1000,
+			token: accessToken,
+			expiresAt: now() + expiresInSec * 1000,
 			// A cursor from another T3 Code means nothing to this one.
 			cursor: before?.origin === origin ? before.cursor : null
 		}
@@ -189,7 +205,7 @@ export function createT3Events(options: T3EventsOptions) {
 	}
 
 	/** Holds one stream open until it ends, fails, or goes silent for three heartbeats. */
-	async function listen(stored: Stored) {
+	async function listen(stored: Stored, onLive: () => void) {
 		abort = new AbortController()
 		const controller = abort
 		const meta = {
@@ -226,6 +242,7 @@ export function createT3Events(options: T3EventsOptions) {
 			if (code === -32024) throw new Unauthorized(message, stored.token)
 			throw new Error(`events/stream: ${message}`)
 		}
+		if (!res.body) throw new Error('events/stream: empty response body')
 
 		let heartbeat = HEARTBEAT_MS
 		let watchdog: Timer | undefined
@@ -233,20 +250,29 @@ export function createT3Events(options: T3EventsOptions) {
 			clearTimeout(watchdog)
 			watchdog = setTimeout(() => controller.abort(), heartbeat * 3)
 		}
+		let lastSavedCursor = stored.cursor
 		const keep = (cursor: unknown) => {
 			if (typeof cursor !== 'string' && cursor !== null) return
-			stored.cursor = cursor
-			save(stored)
+			if (cursor === lastSavedCursor) return
+			lastSavedCursor = cursor
+			// Merge cursor onto the latest persisted row so a concurrent callTool() token renewal is never clobbered.
+			const latest = load()
+			if (latest && latest.origin === stored.origin) {
+				save({ ...latest, cursor })
+			} else {
+				stored.cursor = cursor
+				save(stored)
+			}
 		}
 		alive()
-		const reader = res.body!.getReader()
+		const reader = res.body.getReader()
 		const decoder = new TextDecoder()
 		let buffer = ''
 		try {
 			for (;;) {
 				const { value, done } = await reader.read()
 				if (done) return
-				buffer += decoder.decode(value, { stream: true })
+				buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n')
 				for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
 					const frame = buffer.slice(0, end)
 					buffer = buffer.slice(end + 2)
@@ -257,7 +283,7 @@ export function createT3Events(options: T3EventsOptions) {
 						.join('\n')
 					if (!data) continue
 					alive()
-					const message = JSON.parse(data) as { method?: string; result?: unknown; params?: Record<string, any> }
+					const message = JSON.parse(data) as { method?: string; result?: unknown; params?: Record<string, unknown> }
 					const params = message.params ?? {}
 					switch (message.method) {
 						case 'notifications/events/active':
@@ -265,6 +291,7 @@ export function createT3Events(options: T3EventsOptions) {
 							alive()
 							keep(params.cursor)
 							setState('live')
+							onLive()
 							if (params.truncated) options.onGap()
 							break
 						case 'notifications/events/event': {
@@ -306,19 +333,23 @@ export function createT3Events(options: T3EventsOptions) {
 			}
 		})
 
-	async function loop() {
+	async function loop(gen: number) {
 		let retry = RETRY_MS.first
-		while (!stopped) {
+		while (!stopped && gen === loopGen) {
 			try {
 				if (status.state !== 'live') setState(status.state === 'off' ? 'starting' : status.state, status.error)
-				await listen(await session())
+				const sess = await session()
+				if (stopped || gen !== loopGen) break
+				await listen(sess, () => {
+					retry = RETRY_MS.first
+				})
 				// The stream ended cleanly, as when T3 Code restarts: connect again after a moment.
 				retry = RETRY_MS.first
-				if (stopped) break
+				if (stopped || gen !== loopGen) break
 				setState('retrying', 'the stream ended')
 				await pause(RETRY_MS.first)
 			} catch (error) {
-				if (stopped) break
+				if (stopped || gen !== loopGen) break
 				const message = (error as Error).message
 				if (error instanceof Unauthorized) {
 					// Clear only when the stored token is still the one that failed, so a concurrent callTool sign-in is preserved.
@@ -402,10 +433,12 @@ export function createT3Events(options: T3EventsOptions) {
 		start() {
 			if (!stopped) return
 			stopped = false
-			void loop()
+			const gen = ++loopGen
+			void loop(gen)
 		},
 		stop() {
 			stopped = true
+			loopGen++
 			abort?.abort()
 			wake?.()
 			setState('off')

@@ -182,7 +182,13 @@ export function deriveBrief(runs: RunRow[]): IssueBrief {
 		criteria: strList(plan?.criteria),
 		later,
 		claims,
-		measured: impl?.measured && typeof impl.measured === 'object' ? (impl.measured as Measured) : null,
+		measured:
+			impl?.measured &&
+			typeof impl.measured === 'object' &&
+			!Array.isArray(impl.measured) &&
+			Array.isArray((impl.measured as { rows?: unknown }).rows)
+				? (impl.measured as Measured)
+				: null,
 		media: strOrNull(impl?.media),
 		tryIt: strOrNull(impl?.tryIt),
 		notChecked,
@@ -313,17 +319,25 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		running = true
 		label = review.stack ? `Reviewing stack (${review.stack.reviewed}/${review.stack.open})` : `Review round ${review.running.n} running`
 		since = review.running.since
-	} else if (review?.stack && (review.stack.pending > 0 || review.stack.chat > 0)) {
+	} else if (review?.stack && review.stack.pending > 0) {
 		group = 'needs'
 		tone = 'warn'
-		const pendingN = review.stack.pending + review.stack.chat
+		const pendingN = review.stack.pending
 		label = pendingN === 1 ? 'Submit your review' : `Submit ${pendingN} reviews`
 		actionLabel = pendingN === 1 ? 'Submit review' : 'Submit reviews'
 		detail = dotted(
 			`${review.stack.total} PR stack`,
 			`${review.stack.blocking} blocking`,
-			plural(review.stack.comments, 'comment')
+			plural(review.stack.comments, 'comment'),
+			review.stack.chat > 0 ? `${review.stack.chat} in thread` : null
 		)
+		since = lastReview?.created_at ?? null
+		alarm = dotted(review.stack.stale && 'New commits since a pending review', review.unseen)
+	} else if (review?.stack && review.stack.chat > 0) {
+		group = 'needs'
+		tone = 'warn'
+		label = review.stack.chat === 1 ? 'Review is in the thread' : `${review.stack.chat} reviews in the thread`
+		detail = dotted(`${review.stack.total} PR stack`, 'Your pending draft on GitHub blocked saving it')
 		since = lastReview?.created_at ?? null
 		alarm = dotted(review.stack.stale && 'New commits since a pending review', review.unseen)
 	} else if (lastReview?.state === 'pending') {
@@ -390,9 +404,9 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		const mine = runs.filter((r) => (r.stage === 'review' && r.subject === 'plan' ? 'plan' : r.stage) === st)
 		const last = mine.at(-1) ?? null
 		const isNow = n === at && !closed
-		const isRun = isNow && running && activeRun !== null
+		const isRun = !closed && last?.state === 'running'
 		const isFail = last?.state === 'failed' && !isRun
-		const isDone = (n < at && mine.length > 0) || (closed && outcome === 'shipped' && mine.length > 0)
+		const isDone = (n < at && mine.length > 0) || (closed && outcome === 'shipped' && mine.length > 0) || mine.some((r) => r.state === 'done')
 		const isSkip = n < at && mine.length === 0
 		const revOpen = st === 'review' ? openFindingsCount : 0
 		const revImportant = st === 'review' ? importantFindingsCount : 0

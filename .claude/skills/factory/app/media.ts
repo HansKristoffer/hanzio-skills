@@ -61,7 +61,7 @@ function git(cwd: string, args: string[], stdin?: string) {
 		...(stdin !== undefined && { stdin: Buffer.from(stdin) }),
 		stdout: 'pipe',
 		stderr: 'pipe',
-		env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+		env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' }
 	})
 	if (result.exitCode !== 0) throw new Error(`git ${args.slice(0, 2).join(' ')}: ${result.stderr.toString().trim() || 'failed'}`)
 	return result.stdout.toString().trim()
@@ -75,15 +75,23 @@ function git(cwd: string, args: string[], stdin?: string) {
  */
 export function pushEvidence(cwd: string, ref: string, files: { name: string; path: string }[], message: string) {
 	if (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) throw new Error(`${ref} is not a ref outside refs/heads`)
+	if (!files.length) throw new Error('pushEvidence: no files to push')
 	const entries = files.map((file) => `100644 blob ${git(cwd, ['hash-object', '-w', '--', file.path])}\t${file.name}`)
 	const tree = git(cwd, ['mktree'], `${entries.join('\n')}\n`)
-	const parent = git(cwd, ['ls-remote', 'origin', ref]).split(/\s+/)[0] || null
-	if (parent) {
+	const listed = git(cwd, ['ls-remote', 'origin', ref]).split(/\s+/)[0] || null
+	let parent: string | null = null
+	if (listed) {
 		git(cwd, ['fetch', '--quiet', '--no-tags', 'origin', ref])
+		parent = git(cwd, ['rev-parse', 'FETCH_HEAD'])
 		if (git(cwd, ['rev-parse', `${parent}^{tree}`]) === tree) return { commit: parent, pushed: false }
 	}
 	// commit-tree refuses to guess an identity on a machine that has none configured.
-	const identity = sh(['git', 'config', 'user.email'], { cwd }).out ? [] : ['-c', 'user.name=factory', '-c', 'user.email=factory@localhost']
+	const hasName = !!sh(['git', 'config', 'user.name'], { cwd }).out
+	const hasEmail = !!sh(['git', 'config', 'user.email'], { cwd }).out
+	const identity = [
+		...(!hasName ? ['-c', 'user.name=factory'] : []),
+		...(!hasEmail ? ['-c', 'user.email=factory@localhost'] : [])
+	]
 	const commit = git(cwd, [...identity, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message])
 	git(cwd, ['push', '--quiet', 'origin', `${commit}:${ref}`])
 	return { commit, pushed: true }

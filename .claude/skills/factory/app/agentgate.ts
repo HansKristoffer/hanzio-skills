@@ -76,12 +76,21 @@ export function parseAgentgateStatus(raw: unknown, checkedAt: number): Agentgate
 			lowestRemainingPct = Math.max(0, Math.min(100, 100 - num(rec.usedPct)!))
 		}
 		let resetsAt = parseMs(rec.resetsAt)
+		let exhaustedResetsAt: number | null = null
 		for (const w of windows) {
 			const rem = num(w.remainingPct) ?? (num(w.usedPct) !== null ? Math.max(0, Math.min(100, 100 - num(w.usedPct)!)) : null)
-			if (rem !== null && (lowestRemainingPct === null || rem < lowestRemainingPct)) lowestRemainingPct = rem
 			const rAt = parseMs(w.resetsAt)
-			if (rAt !== null && (resetsAt === null || rAt < resetsAt)) resetsAt = rAt
+			if (rem !== null && rem <= 0 && rAt !== null) {
+				exhaustedResetsAt = exhaustedResetsAt === null ? rAt : Math.max(exhaustedResetsAt, rAt)
+			}
+			if (rem !== null && (lowestRemainingPct === null || rem < lowestRemainingPct)) {
+				lowestRemainingPct = rem
+				if (rAt !== null) resetsAt = rAt
+			} else if (lowestRemainingPct === null && rAt !== null && (resetsAt === null || rAt < resetsAt)) {
+				resetsAt = rAt
+			}
 		}
+		if (exhaustedResetsAt !== null) resetsAt = exhaustedResetsAt
 
 		const activeExhausted = rec.activeExhausted === true || rec.exhausted === true || (lowestRemainingPct !== null && lowestRemainingPct <= 0)
 		providers.push({ provider: key, activeExhausted, lowestRemainingPct, resetsAt })
@@ -169,12 +178,19 @@ export function parseAgentgateStatus(raw: unknown, checkedAt: number): Agentgate
 	// 5. Managed file / sync errors.
 	const files = asRecord(root.files)
 	const fileErrors = asArray(files?.errors)
-	if (fileErrors.length > 0 || typeof files?.error === 'string') {
+	const filesErrorText = typeof files?.error === 'string' && files.error.trim().length > 0 ? files.error.trim() : null
+	if (fileErrors.length > 0 || filesErrorText) {
+		const firstErr = fileErrors[0]
+		const firstErrObj = asRecord(firstErr)
+		const detailRaw =
+			filesErrorText ??
+			(firstErrObj ? (firstErrObj.message ?? firstErrObj.error ?? firstErrObj.path ?? 'Managed files out of sync.') : firstErr) ??
+			'Managed files out of sync.'
 		alerts.push({
 			severity: 'warn',
 			kind: 'files',
 			title: 'Agentgate file sync issue',
-			detail: sanitizeText(typeof files?.error === 'string' ? files.error : fileErrors[0] ?? 'Managed files out of sync.'),
+			detail: sanitizeText(detailRaw),
 			command: 'agentgate status'
 		})
 	}
