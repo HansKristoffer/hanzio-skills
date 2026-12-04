@@ -23,11 +23,11 @@ Reply with the new thread's link (and the PR numbers in merge order when it cove
 4. **Review and save the pending review.** Call the Skill tool with `review` on the PR's URL in GitHub PR mode (pending review only: `post-review.py --json`, never `--submit`). Because this worktree is already cleanly at the PR's head, `review` reuses it instead of creating a second reading copy. Hand its frame:
    - the ask, as the ticket's numbered requirements;
    - the stack (when part of one): this PR's position, parent and child PRs, and which requirements of a shared ticket belong to sibling PRs;
-   - `reviewPipeline.note` and `settings.rulings`: the checks and repositories they name, such as a command whose output the PR's deploy list must match, or a repository of decision records;
+   - `reviewPipeline.note` and `settings.rulings`: the checks, conventions, and ground-truth sources they name, such as deploy checks, decision-record paths, write schemas, or read-only data inspection commands;
    - every bot comment under Already raised.
    Keep the GitHub summary short and non-empty even with zero findings (following `review`'s summary shape, since GitHub can refuse a later submit of an empty review).
-5. **Record the round** from the `post-review.py --json` output that step 4 produced (do not call `post-review.py` a second time). See **Saving a round** for each exit code.
-6. **Close the turn** with one message: the recommendation, the blocking and comment counts, that they can submit it from the factory page or on `<pr url>/files`, any browser capture paths, what was not checked, how many findings were dropped as unconfirmed, and any drafted replies. With drafted replies, add that submitting from the page or GitHub does not post them: they go out on the user's word here. Then **settle and wait** (see **Waiting**).
+5. **Record the round** from the `post-review.py --json` output that step 4 produced (do not call `post-review.py` a second time). When step 4 produced **Needs your eyes** items (at most three short bullets on domain or direction assumptions or a kept comment resting on unverified data; omit the flag when empty), write them to a temp file and pass `--notes-file <path>` so they appear privately in the factory page's review drawer before submit. See **Saving a round** for each exit code.
+6. **Close the turn** with one message: the recommendation, the blocking and comment counts, that they can submit or trim comments from the factory page or on `<pr url>/files`, **Needs your eyes** (when non-empty), any browser capture paths, what was not checked, how many findings were dropped as unconfirmed or hypothetical, and any drafted replies. With drafted replies, add that submitting from the page or GitHub does not post them: they go out on the user's word here. Then **settle and wait** (see **Waiting**).
 
 **Done when** `factory review status` shows round 1 as `pending` (or `chat`), the closing message is sent, and the settle is the turn's last call.
 
@@ -55,10 +55,10 @@ A wake message, or the user's word after a discard, starts the next round.
 
 `post-review.py --json` prints `{"state": "PENDING", "id": <n>, "url": "<html_url>", "inline": <n>, "summary": <n>}`. By exit code:
 
-- **0:** record the round with the review's id. `--comments` is `inline` plus `summary`:
+- **0:** record the round with the review's id. `--comments` is `inline` plus `summary`, and `--notes-file` is optional private markdown for the user (shown in the review drawer, never posted to GitHub):
 
   ```bash
-  factory review saved --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n> --review-id <id> --review-url <url>
+  factory review saved --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n> --review-id <id> --review-url <url> [--notes-file /tmp/<file>]
   ```
 
   It prints `{ round, since }`.
@@ -125,13 +125,13 @@ When this thread reviews a stack (`factory start --pr <root> --review` or `facto
    - The `App:` line from step 2, when there is one.
    - `reviewPipeline.note` and `settings.rulings`, when set.
    - The target PR URL and its stack position (`PR i of N`, parent `#parent`, merge order `#a -> #b -> ...`) so the `review` skill marks requirements owned by sibling PRs as `deferred` and skips "split into stacked PRs" feedback.
-   - The instruction to load the `review` skill in GitHub PR mode (pending review via `post-review.py --json`, never `--submit`), and return `{ pr, head, recommend, blocking, comments, reviewId, reviewUrl, summary, captures }` (or chat review text on exit 4). Do not let a child run `factory review submit` or `factory close`.
+   - The instruction to load the `review` skill in GitHub PR mode (pending review via `post-review.py --json`, never `--submit`), and return `{ pr, head, recommend, blocking, comments, reviewId, reviewUrl, summary, captures, needsYourEyes }` (or chat review text on exit 4). Do not let a child run `factory review submit` or `factory close`.
 4. As each child finishes, record its saved review with:
    ```bash
-   factory review saved --pr <pr url or #n> --head <sha> --recommend <it> --blocking <n> --comments <n> --review-id <id> --review-url <url>
+   factory review saved --pr <pr url or #n> --head <sha> --recommend <it> --blocking <n> --comments <n> --review-id <id> --review-url <url> [--notes-file /tmp/<file>]
    ```
-   (or `--chat` on exit 4). Once every open PR in the stack has a saved round, the factory clears the active round and marks the stack ready for the user.
-5. Close the turn with one grouped summary covering every PR in merge order: `#number`, recommendation, blocking/comment counts, link to `Files` / pending review (each can also be read and submitted from the factory page), any browser capture paths, and any cross-stack notes (shared contract issues, deferred requirements). Then settle and wait.
+   (passing `--notes-file` when `needsYourEyes` is non-empty, or `--chat` on exit 4). Once every open PR in the stack has a saved round, the factory clears the active round and marks the stack ready for the user.
+5. Close the turn with one grouped summary covering every PR in merge order: `#number`, recommendation, blocking/comment counts, link to `Files` / pending review (each can also be read, trimmed, and submitted from the factory page), any **Needs your eyes** items, any browser capture paths, and any cross-stack notes (shared contract issues, deferred requirements). Then settle and wait.
 6. On a later wake for a specific PR (`@author asked for your review again on <pr url>`, `New commits on <pr url>`, or `head moved`), run Round N only for that PR and pass `--pr <url>` to `factory review saved`. When it needs the browser, start the app on that PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. Ignore wakes for other PRs unless they also changed.
 7. Close the issue only when the factory sends the wake that every PR in the stack is merged or closed.
 

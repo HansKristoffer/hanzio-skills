@@ -1,6 +1,7 @@
 // A review issue end to end: the service starts its thread, the real CLI records each round the thread saves,
 // and the build pipeline's loops leave it alone apart from the checks a running round needs.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { FAKE_T3, freePort, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
@@ -262,6 +263,7 @@ test("the page's Read shows the pending review's summary, inline comments with i
 		reviewId: 11,
 		round: 1,
 		head: HEAD,
+		reviewerNotes: null,
 		missing: false,
 		state: 'PENDING',
 		body: 'Recommend request changes.',
@@ -665,4 +667,41 @@ test('Check GitHub wakes a re-requested round without waiting for the background
 	expect(checked.status).toBe(200)
 	expect(sends()).toHaveLength(before + 1)
 	expect(sends().at(-1)?.stdin).toContain('asked for your review again')
+})
+
+test('review saved --notes-file stores private reviewer notes, preserves them across chat fill, and returns them in the drawer payload', async () => {
+	await startReview()
+	const notesPath = join(h.dir, 'notes.md')
+	writeFileSync(notesPath, '- Check whether marking an item invoiced stays separate from approval.\n')
+	const chat = await saved(HEAD, ['--chat', '--notes-file', notesPath])
+	expect(chat.code).toBe(0)
+	expect(chat.json).toEqual({ round: 1, since: null })
+	// Filling that chat round with a pending review without passing --notes-file keeps the private notes intact.
+	const filled = await saved(HEAD, pending(11))
+	expect(filled.code).toBe(0)
+	expect(filled.json).toEqual({ round: 1, since: null })
+
+	h.gh.replies({
+		'review-by-id': { out: { node_id: 'PRR_11', state: 'PENDING', user: { login: 'factory-user' } } },
+		'review-detail': {
+			out: {
+				data: {
+					node: {
+						state: 'PENDING',
+						body: 'Good to merge.',
+						pullRequest: { state: 'OPEN', headRefOid: HEAD, title: 'Add CSV export', changedFiles: 0 },
+						comments: { totalCount: 0, nodes: [] }
+					}
+				}
+			}
+		},
+		'pr-files': { out: [] }
+	})
+	const detail = await h.call('GET', `/api/issues/${THREAD}/review`)
+	expect(detail.status).toBe(200)
+	expect(detail.body.reviewerNotes).toBe('- Check whether marking an item invoiced stays separate from approval.')
+
+	const status = await cli(['review', 'status'])
+	expect(status.code).toBe(0)
+	expect(status.json.rounds[0].reviewerNotes).toBe('- Check whether marking an item invoiced stays separate from approval.')
 })

@@ -305,6 +305,42 @@ describe('review drawer', () => {
 		expect(first.querySelectorAll('rv-file-diff')).toHaveLength(1)
 		expect(dialog().querySelectorAll('rv-file-diff')).toHaveLength(1)
 	})
+
+	test('shows private Needs your eyes box only when reviewerNotes is present', async () => {
+		const h = loadSheet()
+		h.open({ id: 'i_no_notes' }, [entry(1, 10)], { multi: false, submit: h.submit })
+		await settle()
+		expect(dialog().querySelectorAll('rv-eyes')).toHaveLength(0)
+
+		body.replaceChildren()
+		const sandbox: Record<string, unknown> = {
+			document,
+			Node: FakeNode,
+			setTimeout,
+			clearTimeout,
+			encodeURIComponent,
+			api: async () => ({ ...detail(10, 1), reviewerNotes: '- Confirm domain boundary between X and Y.' }),
+			icon: () => new FakeElement('svg'),
+			out: (_url: string, label: string) => Object.assign(new FakeElement('a'), { className: 'btn sm' }, { textContent: label }),
+			chip: (label: string) => { const el = new FakeElement('span'); el.textContent = label; return el },
+			count: (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`,
+			cap: (s: string) => s.charAt(0).toUpperCase() + s.slice(1),
+			shortSha: (s: string) => s.slice(0, 7),
+			md: (text: string) => { const el = new FakeElement('div'); el.textContent = text; return el }
+		}
+		vm.createContext(sandbox)
+		const domHelpers = slice('function appendNodes(parent, item)', '\nfunction render(')
+		const sheet = slice('const RECOMMEND_NAMES =', '\n/** A review issue\'s view')
+		vm.runInContext(`${domHelpers}\n${sheet}\nthis.openReviewSheet = openReviewSheet`, sandbox)
+		const open = sandbox.openReviewSheet as (issue: unknown, entries: unknown[], opts: unknown) => void
+		open({ id: 'i_notes' }, [entry(1, 10)], { multi: false, submit: async () => ({ ok: true }) })
+		await settle()
+		const box = dialog().querySelector('rv-eyes') as FakeElement
+		expect(box).not.toBeNull()
+		expect(box.textContent).toContain('Needs your eyes')
+		expect(box.textContent).toContain('Not posted to GitHub')
+		expect(box.textContent).toContain('Confirm domain boundary between X and Y.')
+	})
 })
 
 // The cockpit's Submit review button fetches the issue and opens the same drawer. A single-PR issue has no stack,

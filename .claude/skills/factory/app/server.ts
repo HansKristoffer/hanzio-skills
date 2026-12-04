@@ -4508,6 +4508,7 @@ export function startServer(options: ServerOptions) {
 		const chat = body.chat === true
 		const reviewId = body.reviewId === undefined ? null : count(body.reviewId, 'reviewId')
 		const reviewUrl = text(body.reviewUrl, 'reviewUrl', { max: 500 }) ?? null
+		const givenNotes = text(body.reviewerNotes, 'reviewerNotes', { max: 8_000 })?.trim() || null
 		if (chat === (reviewId !== null)) fail(400, 'give either reviewId and reviewUrl for a pending review, or chat for a review given in the thread')
 		if (reviewId !== null && !reviewUrl) fail(400, `reviewUrl: give the pending review's URL with its reviewId`)
 		const diffHash = text(body.diffHash, 'diffHash', { max: 64 }) ?? (await prDiffHash(prUrl).catch(() => null))
@@ -4521,18 +4522,19 @@ export function startServer(options: ServerOptions) {
 		const round = fills ? last.round : (last?.round ?? 0) + 1
 		// Redoing a discarded round never narrows the diff to the discarded head: diff from the last submitted round (or full PR).
 		const since = fills ? last.since : (last?.state === 'discarded' ? (lastSubmitted?.head ?? null) : (last?.head ?? null))
-		const fields = { prUrl, head, login, recommend, blocking, comments, reviewId, reviewUrl, state: chat ? 'chat' : 'pending', diffHash }
+		const reviewerNotes = givenNotes ?? (fills ? (last.reviewer_notes ?? null) : null)
+		const fields = { prUrl, head, login, recommend, blocking, comments, reviewId, reviewUrl, state: chat ? 'chat' : 'pending', diffHash, reviewerNotes }
 		const now = Date.now()
 		db.transaction(() => {
 			if (fills) {
 				db.query(
 					`update pr_reviews set head = $head, login = $login, recommend = $recommend, blocking = $blocking, comments = $comments,
-					review_id = $reviewId, review_url = $reviewUrl, state = $state, diff_hash = $diffHash, head_seen = null, head_seen_at = null, told_head = null where id = $id`
+					review_id = $reviewId, review_url = $reviewUrl, state = $state, diff_hash = $diffHash, reviewer_notes = $reviewerNotes, head_seen = null, head_seen_at = null, told_head = null where id = $id`
 				).run({ ...fields, id: last.id })
 			} else {
 				db.query(
-					`insert into pr_reviews (id, issue_id, pr_url, round, head, since, review_id, review_url, login, recommend, blocking, comments, state, diff_hash, created_at)
-					values ($id, $issueId, $prUrl, $round, $head, $since, $reviewId, $reviewUrl, $login, $recommend, $blocking, $comments, $state, $diffHash, $now)`
+					`insert into pr_reviews (id, issue_id, pr_url, round, head, since, review_id, review_url, login, recommend, blocking, comments, state, diff_hash, reviewer_notes, created_at)
+					values ($id, $issueId, $prUrl, $round, $head, $since, $reviewId, $reviewUrl, $login, $recommend, $blocking, $comments, $state, $diffHash, $reviewerNotes, $now)`
 				).run({ ...fields, id: randomId('rv'), issueId: issue.id, round, since, now })
 			}
 			const byPr = latestRoundsByPr(issue)
@@ -4671,6 +4673,7 @@ export function startServer(options: ServerOptions) {
 		prState: string
 		prHead: string
 		prTitle: string
+		reviewerNotes: string | null
 		stale?: boolean
 	}
 	const reviewDetailCache = new Map<string, { payload: PageReviewPayload; fetchedAt: number }>()
@@ -4737,7 +4740,14 @@ export function startServer(options: ServerOptions) {
 				fail(409, `GitHub no longer shows review ${reviewId} on ${url}; run Check GitHub`)
 			}
 			const { viewerLogin: _viewerLogin, ...detail } = rawDetail
-			const payload: PageReviewPayload = { pr: url, reviewId, round: round.round, head: round.head, ...detail }
+			const payload: PageReviewPayload = {
+				pr: url,
+				reviewId,
+				round: round.round,
+				head: round.head,
+				reviewerNotes: round.reviewer_notes ?? null,
+				...detail
+			}
 			if (epoch === reviewCacheEpoch) storeReviewCache(key, payload)
 			return payload
 		})().finally(() => {

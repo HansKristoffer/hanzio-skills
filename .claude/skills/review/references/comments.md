@@ -44,7 +44,9 @@ How the good ones read:
 - **Quote code from elsewhere only.** GitHub shows the anchored lines, so quote the other place: the reader that breaks, the helper that exists.
 - **Tests: name the mutation.** "Changing X to Y keeps every test green" turns "add more tests" into one assertion.
 - **Cite the source of a requirement**: the ticket, the decision record with its section, the rule file. The author then checks a source instead of weighing an opinion.
-- **Say what it is not.** "Not a regression: `main` does the same." "Not reachable today, since only the import writes this field; the trap is the next writer." "Not blocking."
+- **Say what it is not.** "Not a regression: `main` does the same." "Only affects users with the new flag on." "Not blocking."
+- **Do the legwork before asking.** Never push verification homework onto the author. When a `question` survives because real data or external behavior cannot be verified from the repository, state in one clause what you already checked (writers, schemas, callers) so the author can answer directly without re-investigating.
+- **Keep the comment count tight.** Every comment spends the author's attention. Cut speculative "what if" notes and optional polish so real defects and direction calls stand out.
 - **Say what you ran**, and what you did not.
 - **Give the reason in the same sentence as the request.** "Remove" gives the author nothing to weigh; "this has no caller since the list moved to the API, so it can go" does.
 - **Name the bug class when it repeats.** Put every affected `file:line` in one comment so the author fixes the whole class in one pass instead of hitting it again on re-review.
