@@ -27,6 +27,7 @@ export type WorkTone = 'bad' | 'warn' | 'live' | 'ok' | 'idle'
 export type ReactReason =
 	| 'ready-to-merge'
 	| 'needs-branch-update'
+	| 'needs-rebase'
 	| 'changes-requested'
 	| 'ci-failing'
 	| 'merge-conflict'
@@ -294,6 +295,8 @@ export type WorkItem = {
 		factoryMergeHeld: boolean
 	} | null
 	updateBranchPr: { repo: string; number: number; headOid: string; canUpdate: boolean } | null
+	/** The bottom open PR whose base PR merged. Cockpit rebases it, and the stack above it, onto `onto`. */
+	rebasePr: { repo: string; number: number; headOid: string; onto: string; parentNumber: number } | null
 	linear: CockpitLinearIssue | null
 	prs: StackPrPill[]
 	threads: {
@@ -467,6 +470,51 @@ const OVERDUE_WAIT_MS = 24 * 60 * 60 * 1000
 export const prAliasOf = (repo: string, number: number) => `pr:${repo.toLowerCase()}#${number}`
 export const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
 
+/** Long-lived integration/release branches that are never treated as a dead stacked-PR parent branch. */
+const LONG_LIVED_BRANCH_RE = /^(main|master|develop|development|dev|staging|stage|production|prod|release\/.+)$/i
+export const isLongLivedBranch = (branch: string | null | undefined) => !!branch && LONG_LIVED_BRANCH_RE.test(branch.trim())
+
+/** The latest merged PR for each `repo:headRef`, the key a stacked PR's base names. */
+export function mergedByHeadOf(merged: CockpitPr[]): Map<string, CockpitPr> {
+	const out = new Map<string, CockpitPr>()
+	for (const m of merged) {
+		if (!m.headRef) continue
+		const k = `${m.repo}:${m.headRef}`
+		const prev = out.get(k)
+		if (!prev || (m.mergedAt ?? 0) > (prev.mergedAt ?? 0)) out.set(k, m)
+	}
+	return out
+}
+
+/** The branch a stacked child PR should rebase onto once `parent` merged: the branch `parent` merged into, or `pr.defaultBranch`. */
+export function rebaseTargetBranchOf(
+	pr: { defaultBranch: string },
+	parent: { repo: string; baseRef?: string } | null | undefined,
+	mergedByHead: Map<string, CockpitPr>
+): string {
+	const target = parent?.baseRef?.trim()
+	if (target && (isLongLivedBranch(target) || !mergedByHead.has(`${parent!.repo}:${target}`))) return target
+	return pr.defaultBranch || 'main'
+}
+
+/**
+ * The merged PR an open PR's base branch belongs to, while GitHub has not moved the PR onto its new base.
+ * Ignores long-lived integration branches, base branches that currently have an open PR, and base branches whose tip
+ * (`baseOid`) has moved past the merged PR's head.
+ */
+export function mergedBaseOf(
+	pr: Pick<CockpitPr, 'repo' | 'state' | 'baseRef' | 'baseOid' | 'defaultBranch'>,
+	mergedByHead: Map<string, CockpitPr>,
+	opts?: { hasOpenStackParent?: boolean }
+): CockpitPr | null {
+	if (pr.state !== 'open' || !pr.baseRef || pr.baseRef === pr.defaultBranch || isLongLivedBranch(pr.baseRef)) return null
+	if (opts?.hasOpenStackParent) return null
+	const merged = mergedByHead.get(`${pr.repo}:${pr.baseRef}`) ?? null
+	if (!merged) return null
+	if (pr.baseOid && merged.headOid && pr.baseOid.toLowerCase() !== merged.headOid.toLowerCase()) return null
+	return merged
+}
+
 /**
  * Computes multi-reviewer, stack-aware GitHub merge readiness for one open PR:
  * - `waiting-on-base` strictly from the repo's open stack graph (never release branches)
@@ -480,11 +528,19 @@ export function computeMergeReadiness(
 	opts: {
 		hasOpenStackParent: boolean
 		requireReviewToMerge: boolean
+		/** The PR this one is stacked on merged while its base still names that PR's branch. */
+		mergedBase?: { number: number; onto?: string } | null
 		previousPr?: Pick<CockpitPr, 'headOid' | 'mergeReadiness' | 'mergeWarning' | 'mergeBlockedReason'> | null
 	}
 ): { readiness: MergeReadiness; warning: string | null; blockedReason: string | null } {
 	if (pr.state !== 'open' || pr.isDraft) {
 		return { readiness: 'blocked', warning: null, blockedReason: pr.isDraft ? 'Draft PR' : null }
+	}
+	// GitHub still calls it clean against the dead branch, but merging it lands nowhere useful, and the stack merge
+	// replays the merged PR's commits onto the base branch and conflicts with its squash commit.
+	// An open stack parent on the same branch name always wins (reused branch name).
+	if (opts.mergedBase && !opts.hasOpenStackParent) {
+		return { readiness: 'needs-rebase', warning: null, blockedReason: `Base PR #${opts.mergedBase.number} merged · rebase onto ${opts.mergedBase.onto || pr.defaultBranch}` }
 	}
 	if (pr.hasConflict) {
 		return { readiness: 'blocked', warning: null, blockedReason: 'Merge conflict' }
@@ -587,14 +643,12 @@ function toPrPill(
 	pr: CockpitPr,
 	isBottomOpen: boolean,
 	threads: T3ThreadSummary[] = [],
-	mergedHeadRefs?: Set<string>,
-	mentions: LinearMention[] = []
+	mergedByHead?: Map<string, CockpitPr>,
+	mentions: LinearMention[] = [],
+	hasOpenStackParent = false
 ): StackPrPill {
 	const thread = matchPrThread(pr, threads)
-	const baseMerged =
-		pr.state === 'open'
-		&& pr.baseRef !== pr.defaultBranch
-		&& !!mergedHeadRefs?.has(`${pr.repo}:${pr.baseRef}`)
+	const baseMerged = !!mergedByHead && !!mergedBaseOf(pr, mergedByHead, { hasOpenStackParent })
 	return {
 		repo: pr.repo,
 		number: pr.number,
@@ -1182,6 +1236,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// Step 1: Scope & enrich open/merged PRs per repo with stack graph + exact mergeReadiness.
 	const rawOpen = (input.github?.openPrs ?? []).filter((p) => !scopeReposSet || scopeReposSet.has(p.repo))
 	const rawMerged = (input.github?.mergedPrs ?? []).filter((p) => !scopeReposSet || scopeReposSet.has(p.repo))
+	const mergedByHead = mergedByHeadOf(rawMerged)
 
 	const openByRepo = new Map<string, CockpitPr[]>()
 	for (const p of rawOpen) {
@@ -1202,11 +1257,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	const stackGroups: PrStackGroup[] = []
 
 	for (const [repo, repoPrs] of openByRepo) {
-		const { sorted, parentOf, walkBottomUp } = buildStackGraph(repoPrs)
+		const { sorted, parentOf: rawParentOf } = buildStackGraph(repoPrs)
+		// Never treat a long-lived integration/release branch (e.g. develop -> main) as a stacked-PR parent.
+		const parentOf = new Map<number, CockpitPr>()
 		const childrenOf = new Map<number, number[]>()
 		for (const p of sorted) {
-			const parent = parentOf.get(p.number)
-			if (parent) {
+			const parent = rawParentOf.get(p.number)
+			if (parent && !isLongLivedBranch(parent.headRef)) {
+				parentOf.set(p.number, parent)
 				const kids = childrenOf.get(parent.number) ?? []
 				kids.push(p.number)
 				childrenOf.set(parent.number, kids)
@@ -1222,9 +1280,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				? extractLinearIds(p.bodyExcerpt, allLinearTeamKeys).filter((id) => !idSet.has(id))
 				: p.mentionedLinearIds
 			const prevPr = input.previousPrs?.get(prAliasOf(repo, p.number)) ?? null
+			const hasParent = parentOf.has(p.number)
+			const mb = mergedBaseOf(p, mergedByHead, { hasOpenStackParent: hasParent })
 			const readiness = computeMergeReadiness(p, {
-				hasOpenStackParent: parentOf.has(p.number),
+				hasOpenStackParent: hasParent,
 				requireReviewToMerge,
+				mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(p, mb, mergedByHead) } : null,
 				previousPr: prevPr
 			})
 			const enriched: CockpitPr = {
@@ -1242,11 +1303,25 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const visited = new Set<number>()
 		const roots = sorted.filter((p) => !parentOf.has(p.number))
 		const orderedRoots = [...roots, ...sorted.filter((p) => parentOf.has(p.number))]
+		const walkChain = (root: CockpitPr): CockpitPr[] => {
+			const ordered: CockpitPr[] = []
+			const queue: CockpitPr[] = [root]
+			const seen = new Set<number>([root.number])
+			while (queue.length) {
+				const cur = queue.shift()!
+				ordered.push(cur)
+				for (const num of childrenOf.get(cur.number) ?? []) {
+					if (seen.has(num)) continue
+					seen.add(num)
+					const child = enrichedByNum.get(num)
+					if (child) queue.push(child)
+				}
+			}
+			return ordered
+		}
 		for (const root of orderedRoots) {
 			if (visited.has(root.number)) continue
-			const chain = walkBottomUp(root)
-				.filter((p) => !visited.has(p.number))
-				.map((p) => enrichedByNum.get(p.number)!)
+			const chain = walkChain(enrichedByNum.get(root.number)!).filter((p) => !visited.has(p.number))
 			for (const p of chain) visited.add(p.number)
 			stackGroups.push({
 				id: `pr:${repo}#${chain[0]!.number}`,
@@ -1662,15 +1737,6 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Step 3: Materialize WorkItems with exact bucket, priorityScore, nextStep, and Snooze state.
-	const mergedHeadRefs = new Set<string>(
-		(input.github?.mergedPrs ?? []).filter((m) => m.headRef).map((m) => `${m.repo}:${m.headRef}`)
-	)
-	const mergedByHead = new Map<string, CockpitPr>()
-	for (const m of rawMerged) {
-		const k = `${m.repo}:${m.headRef}`
-		const prev = mergedByHead.get(k)
-		if (m.headRef && (!prev || (m.mergedAt ?? 0) > (prev.mergedAt ?? 0))) mergedByHead.set(k, m)
-	}
 	/** The PR a row's bottom open PR is stacked on when that PR is not on the row: still open elsewhere, or merged. */
 	const stackedOnOf = (c: Cluster, bottom: CockpitPr | undefined): StackedOn | null => {
 		if (!bottom) return null
@@ -1688,14 +1754,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			// GitHub moves a PR onto the default branch once its base merges. The snapshot before still names the old base;
 			// without one, a PR of the same issue that merged while this one was open is the base it sat on.
 			const prevBase = input.previousPrs?.get(alias)?.baseRef
-			const viaPrev = prevBase && prevBase !== bottom.baseRef ? mergedByHead.get(`${bottom.repo}:${prevBase}`) : undefined
+			const viaPrev = prevBase && prevBase !== bottom.baseRef && !isLongLivedBranch(prevBase) ? mergedByHead.get(`${bottom.repo}:${prevBase}`) : undefined
 			if (viaPrev) return of(viaPrev)
 			const sameIssue = [...c.prs, ...(c.splitFrom ? (clusters.get(c.splitFrom)?.prs ?? []) : [])]
-				.filter((m) => m.state === 'merged' && m.repo === bottom.repo && m.createdAt < bottom.createdAt && (m.mergedAt ?? 0) > bottom.createdAt)
+				.filter((m) => m.state === 'merged' && m.repo === bottom.repo && !isLongLivedBranch(m.headRef) && m.createdAt < bottom.createdAt && (m.mergedAt ?? 0) > bottom.createdAt)
 				.sort((a, b) => (b.mergedAt ?? 0) - (a.mergedAt ?? 0))[0]
 			return sameIssue ? of(sameIssue) : null
 		}
-		const merged = mergedByHead.get(`${bottom.repo}:${bottom.baseRef}`)
+		const merged = mergedBaseOf(bottom, mergedByHead)
 		return merged ? of(merged) : null
 	}
 	const buckets: CockpitResponse['buckets'] = { react: [], motion: [], waiting: [], pickup: [], wrapup: [] }
@@ -1754,6 +1820,27 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			? { repo: needsUpdatePr.repo, number: needsUpdatePr.number, headOid: needsUpdatePr.headOid, canUpdate: needsUpdatePr.viewerCanUpdateBranch }
 			: null
 
+		// A PR still based on its merged parent's branch; or one GitHub already moved onto the default branch that now
+		// conflicts, because it still carries the commits the parent's squash merge replaced.
+		const stackedOn = stackedOnOf(c, openPrs[0])
+		const staleBase = openPrs.find((p) => p.mergeReadiness === 'needs-rebase') ?? null
+		const rebaseTarget = staleBase ?? (openPrs[0] && !openPrs[0].isDraft && openPrs[0].hasConflict && stackedOn?.state === 'merged' ? openPrs[0] : null)
+		const rebaseParent = staleBase
+			? mergedBaseOf(staleBase, mergedByHead, { hasOpenStackParent: hasOpenStackParent.has(prAliasOf(staleBase.repo, staleBase.number)) })
+			: rebaseTarget && stackedOn
+				? rawMerged.find((m) => m.repo === stackedOn.repo && m.number === stackedOn.number) ?? null
+				: null
+		const rebaseParentNumber = rebaseParent?.number ?? (rebaseTarget ? stackedOn?.number ?? null : null)
+		const rebasePr: WorkItem['rebasePr'] = rebaseTarget && rebaseParentNumber
+			? {
+					repo: rebaseTarget.repo,
+					number: rebaseTarget.number,
+					headOid: rebaseTarget.headOid,
+					onto: rebaseTargetBranchOf(rebaseTarget, rebaseParent, mergedByHead),
+					parentNumber: rebaseParentNumber
+				}
+			: null
+
 		// Tiered missing-Linear check.
 		let missingLinear: WorkItem['missingLinear'] = null
 		const hasLinear = !!c.linear || c.key.startsWith('linear:')
@@ -1792,6 +1879,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const reasons: ReactReason[] = []
 		if (mergeReadyPr) reasons.push('ready-to-merge')
 		if (updateBranchPr) reasons.push('needs-branch-update')
+		if (rebasePr) reasons.push('needs-rebase')
 		if (openPrs.some((p) => p.changesRequestedBy.length > 0)) reasons.push('changes-requested')
 		if (openPrs.some((p) => p.checksState === 'failing')) reasons.push('ci-failing')
 		if (openPrs.some((p) => p.hasConflict)) reasons.push('merge-conflict')
@@ -1866,6 +1954,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				tone = 'warn'
 				priorityScore = 900
 				nextStep = c.factory?.actionLabel || 'Answer Factory decision'
+			} else if (rebasePr) {
+				tone = 'warn'
+				priorityScore = 870
+				nextStep = `Rebase #${rebasePr.number} onto ${rebasePr.onto}`
 			} else if (reasons.includes('changes-requested') || reasons.includes('ci-failing') || reasons.includes('merge-conflict')) {
 				tone = 'bad'
 				priorityScore = 850
@@ -1977,14 +2069,16 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			openComment,
 			mergeReadyPr,
 			updateBranchPr,
+			rebasePr,
 			linear: c.linear,
 			prs: [
 				...openPrs.map((p, idx) => {
 					// Only a stack's root (no open parent) in the first position is the row's head PR.
-					const isHead = idx === 0 && !hasOpenStackParent.has(prAliasOf(p.repo, p.number))
-					return toPrPill(p, isHead, c.threads, mergedHeadRefs, mentionsOf(p))
+					const hasParent = hasOpenStackParent.has(prAliasOf(p.repo, p.number))
+					const isHead = idx === 0 && !hasParent
+					return toPrPill(p, isHead, c.threads, mergedByHead, mentionsOf(p), hasParent)
 				}),
-				...mergedPrs.map((p) => toPrPill(p, false, c.threads, mergedHeadRefs, mentionsOf(p)))
+				...mergedPrs.map((p) => toPrPill(p, false, c.threads, mergedByHead, mentionsOf(p)))
 			],
 			threads: c.threads.map((t) => ({
 				environmentId: t.environmentId,
@@ -2010,10 +2104,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			...(c.factory?.planned ? { factoryPlanned: c.factory.planned } : {}),
 			digest,
 			note: matchNoteForAliases(matchableAliases(c.key, uniqueAliases, notesByAlias, noteAliasesByGroup, liveRowKeys), notesByAlias),
-			stackedOn: stackedOnOf(c, openPrs[0]),
+			stackedOn,
 			splitRows: (c.splitRows ?? []).map((r) => {
 				const threads = clusters.get(r.rowKey)?.threads ?? []
-				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedHeadRefs, mentionsOf(p))) }
+				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedByHead, mentionsOf(p), hasOpenStackParent.has(prAliasOf(p.repo, p.number)))) }
 			}),
 			updatedAt,
 			movedSinceMs
@@ -2302,6 +2396,7 @@ export function computeEnrichedOpenPrs(
 ): Map<string, CockpitPr> {
 	const out = new Map<string, CockpitPr>()
 	if (!github?.openPrs.length) return out
+	const mergedByHead = mergedByHeadOf(github.mergedPrs)
 
 	const byRepo = new Map<string, CockpitPr[]>()
 	for (const p of github.openPrs) {
@@ -2312,12 +2407,16 @@ export function computeEnrichedOpenPrs(
 	for (const [repo, repoPrs] of byRepo) {
 		const ws = workspaces.find((w) => w.repos.includes(repo))
 		const requireReviewToMerge = ws ? ws.requireReviewToMerge : true
-		const { sorted, parentOf } = buildStackGraph(repoPrs)
+		const { sorted, parentOf: rawParentOf } = buildStackGraph(repoPrs)
 		for (const p of sorted) {
 			const alias = prAliasOf(repo, p.number)
+			const parent = rawParentOf.get(p.number)
+			const hasParent = !!parent && !isLongLivedBranch(parent.headRef)
+			const mb = mergedBaseOf(p, mergedByHead, { hasOpenStackParent: hasParent })
 			const readiness = computeMergeReadiness(p, {
-				hasOpenStackParent: parentOf.has(p.number),
+				hasOpenStackParent: hasParent,
 				requireReviewToMerge,
+				mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(p, mb, mergedByHead) } : null,
 				previousPr: previousPrs?.get(alias) ?? null
 			})
 			out.set(alias, {
@@ -3009,6 +3108,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			unreadUpdates: [],
 			mergeReadyPr: null,
 			updateBranchPr: null,
+			rebasePr: null,
 			linear: grp.linear,
 			prs: grp.prs.map((mp) => toPrPill(mp, false)),
 			threads: [],
@@ -3057,6 +3157,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			unreadUpdates: [],
 			mergeReadyPr: null,
 			updateBranchPr: null,
+			rebasePr: null,
 			linear: lin,
 			prs: [],
 			threads: [],
@@ -3479,6 +3580,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			entry.item.needsWrapUp ||
 			entry.item.reasons.includes('factory-review-submit') ||
 			entry.item.reasons.includes('needs-branch-update') ||
+			entry.item.reasons.includes('needs-rebase') ||
 			entry.item.reasons.includes('missing-linear') ||
 			entry.standupItem.ownPrerequisites.length > 0 ||
 			(entry.item.linear?.stateType === 'started' && !entry.item.prs.length)

@@ -11,6 +11,8 @@
 // A Cockpit merge reads the pull request right before merging (`cockpit-merge-check`, as
 // `{ data: { repository: { pullRequest } } }`) and right after (`cockpit-merge-result`). It merges through REST
 // `PUT .../merge-async` (`merge-async`) and polls `GET .../merge-async/<uuid>` (`merge-async-result`) while pending.
+// A Cockpit rebase reads the PR, its merged base PR and the default branch in one query (`cockpit-rebase-check`), then
+// points the PR at the default branch with REST `PATCH .../pulls/<n>` (`pr-retarget`).
 // The Following reads the viewer's comments (`cockpit-my-comments`), then each thread lightly (`cockpit-follow-light`)
 // and, when it moved, in full (`cockpit-follow-details`). A test gives the full thread nodes once, under
 // `cockpit-follow-details` as `{ data: { nodes } }`: both reads answer the ids they ask for from them, and a lookup of
@@ -42,6 +44,7 @@ const keys: [string, boolean][] = [
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
 	['cockpit-pr-details', !!detailIds],
 	['intake-issues', query.includes('issues(states: OPEN')],
+	['cockpit-rebase-check', query.includes('parent: pullRequest(')],
 	['cockpit-merge-check', query.includes('pullRequest(number:') && query.includes('isInMergeQueue') && query.includes('headRefOid')],
 	['cockpit-merge-result', query.includes('pullRequest(number:') && query.includes('isInMergeQueue')],
 	[args[1]!, args[0] === 'pr'],
@@ -62,6 +65,7 @@ const keys: [string, boolean][] = [
 	['merge-async', method === 'PUT' && /\/pulls\/\d+\/merge-async$/.test(path)],
 	['merge-async-result', /\/pulls\/\d+\/merge-async\/[^/]+$/.test(path)],
 	['update-branch', method === 'PUT' && /\/pulls\/\d+\/update-branch$/.test(path)],
+	['pr-retarget', method === 'PATCH' && /\/pulls\/\d+$/.test(path)],
 	['review-comment-delete', query.includes('deletePullRequestReviewComment')],
 	['review-detail', query.includes('on PullRequestReview')],
 	['review-state', query.includes('timelineItems(')],

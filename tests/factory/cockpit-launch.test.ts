@@ -300,7 +300,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		})
 		expect(partial.status).toBe(409)
 
-		// 5. Merge-queue enqueue (queued: true, merged: false) skips auto-ack and skips rebase thread steer!
+		// 5. Merge-queue enqueue (queued: true, merged: false) skips auto-ack and rebases no stack child.
 		h.gh.replies(
 			baseGhReplies({
 				'cockpit-merge-check': livePr({
@@ -324,14 +324,14 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			number: 101,
 			headOid: HEAD_SHA,
 			method: 'squash',
-			rebaseThreadId: 'th-local-1'
+			rebaseChildren: true
 		})
 		expect(queuedRes.status).toBe(200)
-		expect(queuedRes.body).toEqual({ ok: true, merged: false, queued: true, pending: false, rebasedNotified: false })
+		expect(queuedRes.body).toEqual({ ok: true, merged: false, queued: true, pending: false, childRebases: [] })
 		expect(h.calls().some((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toBe(false)
 
 		// 6. A background merge (202 pending, then merged on the poll) guards the head, never bypasses rules, auto-acks the
-		// approval comment, and steers rebaseThreadId. A stacked PR is merged this way: GraphQL `mergePullRequest` refuses it.
+		// approval comment, and has no stack child to rebase. A stacked PR is merged this way: GraphQL `mergePullRequest` refuses it.
 		h.gh.replies(
 			baseGhReplies({
 				'cockpit-merge-check': livePr({
@@ -356,10 +356,10 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			number: 101,
 			headOid: HEAD_SHA,
 			method: 'squash',
-			rebaseThreadId: 'th-local-1'
+			rebaseChildren: true
 		})
 		expect(mergedRes.status).toBe(200)
-		expect(mergedRes.body).toEqual({ ok: true, merged: true, queued: false, pending: false, rebasedNotified: true })
+		expect(mergedRes.body).toEqual({ ok: true, merged: true, queued: false, pending: false, childRebases: [] })
 
 		// Older gh releases reject `isInMergeQueue` in `gh pr view --json`, so the merge reads it over GraphQL.
 		expect(h.gh.calls().some((c) => c.args[0] === 'pr' && c.args[1] === 'view')).toBe(false)
@@ -374,7 +374,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		}
 		expect(h.gh.calls().filter((c) => c.args.includes('repos/acme/api/pulls/101/merge-async/mrg-1'))).toHaveLength(1)
 
-		// Approval comment auto-acked in cockpit_acks & local thread steered!
+		// Approval comment auto-acked in cockpit_acks; no thread is steered without a conflict to hand over.
 		const db = openDatabase(h.home)
 		try {
 			const acked = db.query(`select item_id from cockpit_acks where item_id = 'gh-rev:rev-101'`).all()
@@ -382,9 +382,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		} finally {
 			db.close()
 		}
-		const sendCalls = h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send' && c.args[2] === 'th-local-1')
-		expect(sendCalls).toHaveLength(1)
-		expect(sendCalls[0]!.stdin).toContain('rebase')
+		expect(h.calls().some((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toBe(false)
 
 		// 7. A background merge that fails returns GitHub's reason and steers no thread.
 		const readyPr = livePr({
@@ -407,7 +405,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			})
 		)
 		const sendsBefore = h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send').length
-		const failed = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash', rebaseThreadId: 'th-local-1' })
+		const failed = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash', rebaseChildren: true })
 		expect(failed.status).toBe(409)
 		expect(String(failed.body.error)).toContain('Head branch was modified')
 		expect(h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toHaveLength(sendsBefore)

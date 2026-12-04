@@ -6766,6 +6766,9 @@ export function startServer(options: ServerOptions) {
 		if (method === 'POST' && url.pathname === '/api/cockpit/pr/update-branch') {
 			return cockpit.prUpdateBranch(await body())
 		}
+		if (method === 'POST' && url.pathname === '/api/cockpit/pr/rebase') {
+			return cockpit.prRebase(await body())
+		}
 		if (method === 'POST' && url.pathname === '/api/cockpit/thread/start') {
 			return cockpit.threadStart(await body())
 		}
