@@ -6926,6 +6926,8 @@ function openCockpitMergeModal(item) {
 				})
 				if (res.queued) {
 					toast(`PR #${pr.number} added to merge queue`)
+				} else if (res.pending) {
+					toast(`GitHub is still merging #${pr.number}; Cockpit shows it once it lands`)
 				} else {
 					toast(res.rebasedNotified ? `Merged #${pr.number} and notified thread to rebase` : `Merged #${pr.number}`)
 				}
@@ -6938,7 +6940,7 @@ function openCockpitMergeModal(item) {
 
 		return [
 			pr.warning ? h('div', { class: 'notice warn' }, pr.warning) : null,
-			pr.unresolvedThreads > 0 ? h('div', { class: 'notice warn' }, `${pr.unresolvedThreads} unresolved review thread${pr.unresolvedThreads === 1 ? '' : 's'} remain open on GitHub.`) : null,
+			pr.unresolvedThreads > 0 ? h('div', { class: 'notice warn' }, `${pr.unresolvedThreads} unresolved review thread${pr.unresolvedThreads === 1 ? ' remains' : 's remain'} open on GitHub.`) : null,
 			approvalComments.length ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' },
 					h('strong', {}, `${approvalComments[0].who} approved with comment: `),

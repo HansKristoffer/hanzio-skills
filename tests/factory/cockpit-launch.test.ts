@@ -315,7 +315,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
 					}),
-				merge: { out: 'Added to merge queue' },
+				'merge-async': { out: { status: 'enqueued', details: { message: 'Added to the merge queue.' } } },
 				'cockpit-merge-result': livePr({ state: 'OPEN', isInMergeQueue: true, mergedAt: null })
 			})
 		)
@@ -327,10 +327,11 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			rebaseThreadId: 'th-local-1'
 		})
 		expect(queuedRes.status).toBe(200)
-		expect(queuedRes.body).toEqual({ ok: true, merged: false, queued: true, rebasedNotified: false })
+		expect(queuedRes.body).toEqual({ ok: true, merged: false, queued: true, pending: false, rebasedNotified: false })
 		expect(h.calls().some((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toBe(false)
 
-		// 6. Immediate merge (merged: true) passes --squash --match-head-commit, NEVER --admin, auto-acks approval comment, and steers rebaseThreadId.
+		// 6. A background merge (202 pending, then merged on the poll) guards the head, never bypasses rules, auto-acks the
+		// approval comment, and steers rebaseThreadId. A stacked PR is merged this way: GraphQL `mergePullRequest` refuses it.
 		h.gh.replies(
 			baseGhReplies({
 				'cockpit-merge-check': livePr({
@@ -345,7 +346,8 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
 					}),
-				merge: { out: 'Merged' },
+				'merge-async': { out: { status: 'pending', details: { message: 'Merge requested.', uuid: 'mrg-1' } } },
+				'merge-async-result': { out: { status: 'merged', details: { message: 'Merged.', sha: 'c'.repeat(40) } } },
 				'cockpit-merge-result': livePr({ state: 'MERGED', isInMergeQueue: false, mergedAt: '2026-12-02T11:00:00Z' })
 			})
 		)
@@ -357,20 +359,20 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			rebaseThreadId: 'th-local-1'
 		})
 		expect(mergedRes.status).toBe(200)
-		expect(mergedRes.body).toEqual({ ok: true, merged: true, queued: false, rebasedNotified: true })
+		expect(mergedRes.body).toEqual({ ok: true, merged: true, queued: false, pending: false, rebasedNotified: true })
 
 		// Older gh releases reject `isInMergeQueue` in `gh pr view --json`, so the merge reads it over GraphQL.
 		expect(h.gh.calls().some((c) => c.args[0] === 'pr' && c.args[1] === 'view')).toBe(false)
 
-		const mergeCalls = h.gh.calls().filter((c) => c.args[0] === 'pr' && c.args[1] === 'merge')
-		expect(mergeCalls.length).toBeGreaterThan(0)
+		expect(h.gh.calls().some((c) => c.args[0] === 'pr' && c.args[1] === 'merge')).toBe(false)
+		const mergeCalls = h.gh.calls().filter((c) => c.args.includes('repos/acme/api/pulls/101/merge-async'))
+		expect(mergeCalls).toHaveLength(2)
 		for (const mc of mergeCalls) {
-			expect(mc.args).toContain('--squash')
-			expect(mc.args).toContain('--match-head-commit')
-			expect(mc.args).toContain(HEAD_SHA)
-			expect(mc.args).not.toContain('--admin')
-			expect(mc.args).not.toContain('--auto')
+			expect(mc.args).toEqual(
+				expect.arrayContaining(['-X', 'PUT', 'merge_method=squash', `sha=${HEAD_SHA}`, 'merge_action=default', 'bypass_rules=false'])
+			)
 		}
+		expect(h.gh.calls().filter((c) => c.args.includes('repos/acme/api/pulls/101/merge-async/mrg-1'))).toHaveLength(1)
 
 		// Approval comment auto-acked in cockpit_acks & local thread steered!
 		const db = openDatabase(h.home)
@@ -384,7 +386,44 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		expect(sendCalls).toHaveLength(1)
 		expect(sendCalls[0]!.stdin).toContain('rebase')
 
-		// 7. Factory-gate-held PR -> 403!
+		// 7. A background merge that fails returns GitHub's reason and steers no thread.
+		const readyPr = livePr({
+			state: 'OPEN',
+			isDraft: false,
+			headRefOid: HEAD_SHA,
+			baseRefName: 'main',
+			reviewDecision: 'APPROVED',
+			mergeStateStatus: 'CLEAN',
+			mergeable: 'MERGEABLE',
+			isInMergeQueue: false,
+			autoMergeRequest: null,
+			author: { login: 'person-0' }
+		})
+		h.gh.replies(
+			baseGhReplies({
+				'cockpit-merge-check': readyPr,
+				'merge-async': { out: { status: 'pending', details: { message: 'Merge requested.', uuid: 'mrg-2' } } },
+				'merge-async-result': { out: { status: 'failed', details: { message: 'Head branch was modified. Review and try the merge again.' } } }
+			})
+		)
+		const sendsBefore = h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send').length
+		const failed = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash', rebaseThreadId: 'th-local-1' })
+		expect(failed.status).toBe(409)
+		expect(String(failed.body.error)).toContain('Head branch was modified')
+		expect(h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toHaveLength(sendsBefore)
+
+		// 8. GitHub refusing the request outright (here another merge is pending) returns its message.
+		h.gh.replies(
+			baseGhReplies({
+				'cockpit-merge-check': readyPr,
+				'merge-async': { code: 1, out: { message: 'An async merge is already pending for this pull request.' }, err: 'gh: An async merge is already pending for this pull request. (HTTP 409)' }
+			})
+		)
+		const refused = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash' })
+		expect(refused.status).toBe(409)
+		expect(String(refused.body.error)).toBe('An async merge is already pending for this pull request.')
+
+		// 9. Factory-gate-held PR -> 403!
 		const db2 = openDatabase(h.home)
 		try {
 			db2.query(

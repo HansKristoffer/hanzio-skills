@@ -9,7 +9,8 @@
 // the details are answered from the same nodes unless a `cockpit-pr-details` reply says otherwise.
 // A GitHub intake source lists its open issues over GraphQL (`intake-issues`), one page per call.
 // A Cockpit merge reads the pull request right before merging (`cockpit-merge-check`, as
-// `{ data: { repository: { pullRequest } } }`) and right after (`cockpit-merge-result`).
+// `{ data: { repository: { pullRequest } } }`) and right after (`cockpit-merge-result`). It merges through REST
+// `PUT .../merge-async` (`merge-async`) and polls `GET .../merge-async/<uuid>` (`merge-async-result`) while pending.
 // The Following reads the viewer's comments (`cockpit-my-comments`), then each thread lightly (`cockpit-follow-light`)
 // and, when it moved, in full (`cockpit-follow-details`). A test gives the full thread nodes once, under
 // `cockpit-follow-details` as `{ data: { nodes } }`: both reads answer the ids they ask for from them, and a lookup of
@@ -58,6 +59,8 @@ const keys: [string, boolean][] = [
 	['cockpit-reviews-any', isCockpitSearch && qParam.includes('review-requested:@me')],
 	['cockpit-live-search', isCockpitSearch && query.includes('... on Issue')],
 	['search-reviews', query.includes('search(')],
+	['merge-async', method === 'PUT' && /\/pulls\/\d+\/merge-async$/.test(path)],
+	['merge-async-result', /\/pulls\/\d+\/merge-async\/[^/]+$/.test(path)],
 	['update-branch', method === 'PUT' && /\/pulls\/\d+\/update-branch$/.test(path)],
 	['review-comment-delete', query.includes('deletePullRequestReviewComment')],
 	['review-detail', query.includes('on PullRequestReview')],

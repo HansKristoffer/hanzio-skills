@@ -122,6 +122,12 @@ type LiveMergePr = {
 	author?: { login?: string } | null
 }
 
+/** GitHub's reply from `PUT .../pulls/{n}/merge-async` and from polling `GET .../merge-async/{uuid}`. */
+type AsyncMerge = { status?: string; details?: { message?: string; uuid?: string } }
+
+/** Waits between polls of a background merge, about 30 seconds in all before Cockpit reports it as still running. */
+const MERGE_POLL_MS = [250, 500, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 5000, 5000, 5000]
+
 export type CockpitServiceDeps = {
 	db: Database
 	fail: (status: number, message: string) => never
@@ -1332,6 +1338,49 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return pr
 	}
 
+	// The async merge endpoint is the only one GitHub accepts for a PR in a stack; `gh pr merge` (GraphQL
+	// `mergePullRequest`) refuses those. `sha` guards the head like `--match-head-commit`, `merge_action: default`
+	// enters a merge queue when the base branch has one (as `gh pr merge` does), and `bypass_rules` stays false (never `--admin`).
+	async function mergeAsync(repo: string, number: number, method: MergeMethod, headOid: string): Promise<'merged' | 'enqueued' | 'pending'> {
+		const path = `repos/${repo}/pulls/${number}/merge-async`
+		const parse = (out: string): AsyncMerge | null => {
+			try {
+				return JSON.parse(out) as AsyncMerge
+			} catch {
+				return null
+			}
+		}
+		const reject = (msg: string): never =>
+			fail(/head|conflict|protected|behind|not mergeable|review|pending|draft|closed/i.test(msg) ? 409 : 422, msg.slice(0, 400))
+		const settle = (reply: AsyncMerge | null, res: { err: string; out: string }) => {
+			const status = String(reply?.status ?? '')
+			if (status === 'merged' || status === 'enqueued') return status
+			if (status === 'pending') return null
+			return reject(reply?.details?.message || res.err || res.out || 'GitHub could not merge the pull request')
+		}
+		const put = await gh(
+			['api', '-X', 'PUT', path, '-f', `merge_method=${method}`, '-f', `sha=${headOid}`, '-f', 'merge_action=default', '-F', 'bypass_rules=false'],
+			undefined,
+			{ cwd: tmpdir() }
+		)
+		const first = parse(put.out)
+		// A 4xx (draft, closed, another merge already pending) carries GitHub's reason as `message` or `details.message`.
+		if (!put.ok) reject((first as { message?: string } | null)?.message || first?.details?.message || put.err || put.out || 'GitHub refused the merge')
+		const done = settle(first, put)
+		if (done) return done
+		const uuid = first?.details?.uuid
+		if (!uuid) return 'pending'
+		for (const wait of MERGE_POLL_MS) {
+			await Bun.sleep(wait)
+			const res = await gh(['api', `${path}/${uuid}`], undefined, { cwd: tmpdir() })
+			// A failed poll is not a failed merge: keep waiting, and let the re-read after decide.
+			if (!res.ok) continue
+			const polled = settle(parse(res.out), res)
+			if (polled) return polled
+		}
+		return 'pending'
+	}
+
 	async function prMerge(b: Record<string, unknown>) {
 		const { repo, number, headOid, viewerLogin, prUrl, cachedPr } = await parseTrackedPrTarget(b)
 		const method = oneOf(b.method, ['squash', 'merge', 'rebase'] as const, 'method') as MergeMethod
@@ -1389,7 +1438,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			fail(400, `Merge method "${method}" is not enabled on ${repo}. Allowed: ${allowedMethods.join(', ')}`)
 		}
 
-		// Live-verify authorship, headRefOid, and merge readiness right before calling `gh pr merge`.
+		// Live-verify authorship, headRefOid, and merge readiness right before merging.
 		let live: LiveMergePr
 		try {
 			live = await readLivePr(
@@ -1481,28 +1530,22 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			fail(409, `PR #${number} is not ready to merge (${readiness.readiness}${readiness.blockedReason ? `: ${readiness.blockedReason}` : ''}).`)
 		}
 
-		// Merge in tmpdir() with --match-head-commit and NEVER --admin or --auto.
-		const mergeRes = await gh(['pr', 'merge', prUrl, `--${method}`, '--match-head-commit', headOid], undefined, { cwd: tmpdir() })
-		if (!mergeRes.ok) {
-			const msg = (mergeRes.err || mergeRes.out || 'gh pr merge failed').slice(0, 400)
-			const status = /head|conflict|protected|behind|not mergeable|review/i.test(msg) ? 409 : 422
-			fail(status, msg)
-		}
+		const outcome = await mergeAsync(repo, number, method, headOid)
 
-		// Re-read PR state to distinguish immediate merge from merge-queue enqueue.
-		let merged = false
-		let queued = false
+		// Re-read the PR for its merge time, and to catch a merge that finished after polling stopped.
+		let merged = outcome === 'merged'
+		let queued = outcome === 'enqueued'
 		let mergedAtMs = Date.now()
 		try {
 			const post = await readLivePr(repo, number, 'state isInMergeQueue mergedAt')
-			merged = String(post.state ?? '').toUpperCase() === 'MERGED'
-			queued = !merged && post.isInMergeQueue === true
+			merged ||= String(post.state ?? '').toUpperCase() === 'MERGED'
+			queued = !merged && (queued || post.isInMergeQueue === true)
 			const parsed = post.mergedAt ? Date.parse(post.mergedAt) : Number.NaN
 			if (Number.isFinite(parsed)) mergedAtMs = parsed
 		} catch {
-			// gh pr merge succeeded but the re-read failed: assume merged and let the next refresh reconcile.
-			merged = true
+			// The re-read failed: keep what GitHub's merge result said and let the next refresh reconcile.
 		}
+		const pending = !merged && !queued
 
 		let rebasedNotified = false
 		const alias = prAliasOf(repo, number)
@@ -1544,7 +1587,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		emitCockpit()
-		return { ok: true, merged, queued, rebasedNotified }
+		return { ok: true, merged, queued, pending, rebasedNotified }
 	}
 
 	async function prUpdateBranch(b: Record<string, unknown>) {
