@@ -840,6 +840,8 @@
 	}
 	.chart-badge.ok { border-color: color-mix(in oklab, var(--ok) 28%, transparent); background: var(--ok-soft); color: var(--ok); }
 	.chart-badge.accent { border-color: color-mix(in oklab, var(--accent) 28%, transparent); background: var(--accent-soft); color: var(--accent-text); }
+	.chart-badge.warn { border-color: color-mix(in oklab, var(--warn) 28%, transparent); background: var(--warn-soft); color: var(--warn); }
+	.chart-badge.bad { border-color: color-mix(in oklab, var(--bad) 28%, transparent); background: var(--bad-soft); color: var(--bad); }
 
 	/* Interactive Velocity Hero Chart */
 	.vel-toggles { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
@@ -896,6 +898,21 @@
 	.verdict-lbl i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 	.verdict-val { text-align: right; font: 500 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
 	.verdict-val span { color: var(--fg-subtle); margin-left: 4px; font-weight: 400; }
+	.fb-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+	.fb-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+	.fb-metric-lbl { font-size: var(--text-2xs); color: var(--fg-muted); }
+	.fb-metric-val { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+	.fb-metric-sub { font-size: var(--text-xs); color: var(--fg-muted); }
+	.fb-block-tag {
+		display: inline-flex; align-items: center; padding: 1px 5px; margin-left: 2px;
+		border-radius: 4px; background: var(--bad-soft); color: var(--bad);
+		font: 500 10px/1.3 var(--mono); font-variant-numeric: tabular-nums;
+	}
+	.verdict-row.fb-type-row { grid-template-columns: 168px minmax(0, 1fr) 62px; }
+	.hbar-stack { display: flex; height: 100%; border-radius: 4px; overflow: hidden; }
+	.size-bars.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); height: 84px; padding-top: 8px; }
+	.fb-hist-lbl { font-size: var(--text-2xs); color: var(--fg-subtle); margin-bottom: -8px; }
+	.rev-ratio strong.bad { color: var(--bad); }
 	.dash-foot-line {
 		margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
 		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
@@ -3941,7 +3958,7 @@ function dashSourceNotice(data) {
 // ---- Page: Dashboard (#/dashboard) ----
 
 function dashCacheKey(scope = repoScope, days = dashDays) {
-	return `factory-dash-cache-v1:${scope || ''}:${days}`
+	return `factory-dash-cache-v2:${scope || ''}:${days}`
 }
 
 async function fetchDashboardStats(opts = {}) {
@@ -4269,6 +4286,198 @@ function buildReviewsCard(data) {
 			rev.factoryAssisted > 0
 				? h('span', {}, h('strong', {}, rev.factoryAssisted), ' Factory-assisted')
 				: h('span', {}, rev.open > 0 ? `${rev.open} awaiting merge` : 'All resolved')
+		)
+	)
+}
+
+function buildPrReadinessCard(data) {
+	const fb = data.prFeedback || {
+		reviewedPrs: 0, totalComments: 0, blockingComments: 0, nonBlockingComments: 0,
+		blockingCommentPct: null, resolvedComments: 0, resolvedPct: null,
+		avgCommentsPerPr: null, prevAvgCommentsPerPr: null, medianCommentsPerPr: null, avgBlockingPerPr: null,
+		firstPassApproved: 0, firstPassApprovedPct: null, prevFirstPassApprovedPct: null,
+		cleanApproved: 0, approvedWithComments: 0, neededRevision: 0, hadBlocking: 0, hadBlockingPct: null,
+		commentsPerPrBuckets: [
+			{ key: '0', label: '0', count: 0, pct: 0 },
+			{ key: '1-2', label: '1-2', count: 0, pct: 0 },
+			{ key: '3-5', label: '3-5', count: 0, pct: 0 },
+			{ key: '6+', label: '6+', count: 0, pct: 0 }
+		],
+		types: []
+	}
+	const reviewed = fb.reviewedPrs
+	const badgeTone = fb.firstPassApprovedPct === null ? '' : fb.firstPassApprovedPct >= 75 ? ' ok' : fb.firstPassApprovedPct < 50 ? ' warn' : ''
+	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
+		? formatDashDelta(fb.firstPassApprovedPct - fb.prevFirstPassApprovedPct, data.days, { unit: 'pt' })
+		: null
+	const avgDelta = fb.avgCommentsPerPr !== null && fb.prevAvgCommentsPerPr !== null
+		? formatDashDelta(Number((fb.avgCommentsPerPr - fb.prevAvgCommentsPerPr).toFixed(1)), data.days, { invert: true })
+		: null
+
+	const outcomes = [
+		{ label: 'Clean (0 comments)', count: fb.cleanApproved, color: 'var(--ok)' },
+		{ label: 'Approved w/ comments', count: fb.approvedWithComments, color: 'var(--series-3)' },
+		{ label: 'Revision round', count: fb.neededRevision, color: 'var(--warn-dot)' },
+		{ label: 'Had blocking', count: fb.hadBlocking, color: 'var(--bad)' }
+	]
+	const buckets = fb.commentsPerPrBuckets || []
+	const maxBucket = Math.max(1, ...buckets.map((b) => b.count))
+
+	return h('section', { class: 'card chart-card', 'data-pr-readiness-card': '1' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'PR approval readiness'),
+				h('p', {}, reviewed > 0
+					? `First-pass approval and comments per PR across ${count(reviewed, 'reviewed PR')} in the last ${data.days} days`
+					: `Human review outcomes on your PRs in the last ${data.days} days`)
+			),
+			fb.firstPassApprovedPct !== null
+				? h('span', { class: `chart-badge${badgeTone}` }, `${fb.firstPassApprovedPct}% straight away`)
+				: null
+		),
+		reviewed > 0 ? h('div', { class: 'fb-metrics' },
+			h('div', { class: 'fb-metric' },
+				h('span', { class: 'fb-metric-lbl' }, 'Approved straight away'),
+				h('div', { class: 'fb-metric-val' },
+					h('span', { class: 'rev-big' }, `${fb.firstPassApprovedPct}%`),
+					passDelta ? h('span', { class: `stat-delta${passDelta.cls ? ` ${passDelta.cls}` : ''}` }, passDelta.text) : null
+				),
+				h('span', { class: 'fb-metric-sub' }, `${fb.firstPassApproved} of ${reviewed} reviewed PRs`)
+			),
+			h('div', { class: 'fb-metric' },
+				h('span', { class: 'fb-metric-lbl' }, 'Comments per PR'),
+				h('div', { class: 'fb-metric-val' },
+					h('span', { class: 'rev-big' }, fb.avgCommentsPerPr !== null ? String(fb.avgCommentsPerPr) : '0'),
+					avgDelta ? h('span', { class: `stat-delta${avgDelta.cls ? ` ${avgDelta.cls}` : ''}` }, avgDelta.text) : null
+				),
+				h('span', { class: 'fb-metric-sub' }, `median ${fb.medianCommentsPerPr ?? 0} · ${count(fb.totalComments, 'comment')}`)
+			)
+		) : h('div', { class: 'sankey-empty' }, `No peer-reviewed PRs in the last ${data.days} days yet.`),
+		reviewed > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+			h('div', {
+				class: 'seg-bar',
+				role: 'img',
+				'aria-label': `${fb.cleanApproved} clean, ${fb.approvedWithComments} approved with comments, ${fb.neededRevision} revision round, ${fb.hadBlocking} had blocking`
+			},
+				...outcomes.filter((o) => o.count > 0).map((o) =>
+					h('div', {
+						class: 'seg-bar-part',
+						style: `flex:${o.count};background:${o.color}`,
+						title: `${o.label}: ${o.count}`
+					})
+				)
+			),
+			h('div', { class: 'legend' },
+				...outcomes.filter((o) => o.count > 0).map((o) =>
+					h('span', {}, h('i', { style: `background:${o.color}` }), `${o.label} ${o.count}`)
+				)
+			)
+		) : null,
+		reviewed > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' },
+			h('span', { class: 'fb-hist-lbl' }, 'Comments per reviewed PR'),
+			h('div', { class: 'size-bars cols-4' }, ...buckets.map((b) => {
+				const hPx = Math.max(2, Math.round((b.count / maxBucket) * 44))
+				const color = b.key === '0' ? 'var(--ok)' : b.key === '1-2' ? 'var(--series-1)' : b.key === '3-5' ? 'var(--series-4)' : 'var(--bad)'
+				return h('div', { class: 'size-col', title: `${b.label} comments: ${count(b.count, 'PR')} (${b.pct}%)` },
+					h('span', { class: 'size-num' }, b.count || ''),
+					h('div', { class: 'size-bar-box', style: `height:${hPx}px;background:${b.count ? color : 'var(--chart-empty)'}` }),
+					h('span', { class: 'size-lbl' }, b.label)
+				)
+			}))
+		) : null,
+		h('div', { class: 'dash-foot-line' },
+			fb.blockingComments > 0
+				? h('span', {}, 'Avg ', h('strong', {}, fb.avgBlockingPerPr), ' blocking / PR')
+				: h('span', {}, h('strong', { style: reviewed > 0 ? 'color:var(--ok)' : '' }, reviewed > 0 ? '0 blocking issues' : 'Waiting for reviews')),
+			reviewed > 0
+				? h('span', {}, fb.hadBlocking > 0
+					? [h('strong', {}, `${fb.hadBlockingPct ?? 0}%`), ` of PRs had blocking feedback (${fb.hadBlocking}/${reviewed})`]
+					: 'All reviewed PRs unblocked')
+				: h('span', {}, 'Excludes bot and self reviews')
+		)
+	)
+}
+
+function buildPrCommentsCard(data) {
+	const fb = data.prFeedback || {
+		reviewedPrs: 0, totalComments: 0, blockingComments: 0, nonBlockingComments: 0,
+		blockingCommentPct: null, resolvedComments: 0, resolvedPct: null, types: []
+	}
+	const total = fb.totalComments
+	const blocking = fb.blockingComments
+	const nonBlocking = fb.nonBlockingComments
+	const nonBlockingPct = total > 0 ? Math.max(0, 100 - (fb.blockingCommentPct ?? 0)) : 0
+	const types = fb.types || []
+	const maxType = Math.max(1, ...types.map((t) => t.count))
+	const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
+
+	const badge = total > 0
+		? (blocking > 0
+			? h('span', { class: 'chart-badge bad' }, `${blocking} blocking (${fb.blockingCommentPct ?? 0}%)`)
+			: h('span', { class: 'chart-badge ok' }, '0 blocking'))
+		: fb.reviewedPrs > 0
+			? h('span', { class: 'chart-badge ok' }, 'All clean')
+			: null
+
+	return h('section', { class: 'card chart-card', 'data-pr-comments-card': '1' },
+		h('div', { class: 'chart-top' },
+			h('div', {},
+				h('h3', {}, 'Review comments by type'),
+				h('p', {}, 'Blocking issues vs non-blocking comments received on your PRs')
+			),
+			badge
+		),
+		total > 0 ? h('div', { class: 'rev-headline' },
+			h('span', { class: 'rev-big' }, total),
+			h('span', { class: 'rev-ratio' },
+				blocking > 0
+					? [h('strong', { class: 'bad' }, `${blocking} blocking`), ` · ${count(nonBlocking, 'non-blocking comment')}`]
+					: [h('strong', {}, '0 blocking'), ` · ${count(nonBlocking, 'non-blocking comment')}`]
+			)
+		) : null,
+		total > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+			h('div', { class: 'seg-bar', role: 'img', 'aria-label': `${blocking} blocking, ${nonBlocking} non-blocking` },
+				blocking > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${blocking};background:var(--bad)`, title: `Blocking: ${blocking} (${fb.blockingCommentPct ?? 0}%)` }) : null,
+				nonBlocking > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${nonBlocking};background:var(--series-1)`, title: `Non-blocking: ${nonBlocking} (${nonBlockingPct}%)` }) : null
+			),
+			h('div', { class: 'legend' },
+				h('span', {}, h('i', { style: 'background:var(--bad)' }), `Blocking ${blocking} (${fb.blockingCommentPct ?? 0}%)`),
+				h('span', {}, h('i', { style: 'background:var(--series-1)' }), `Non-blocking ${nonBlocking} (${nonBlockingPct}%)`)
+			)
+		) : null,
+		total > 0 ? h('div', { class: 'verdict-list' }, ...types.map((t) => {
+			const color = safeColorToken(t.colorToken)
+			const totalWidthPct = (t.count / maxType) * 100
+			const blockSharePct = t.count > 0 ? (t.blockingCount / t.count) * 100 : 0
+			const barContent = t.blockingCount > 0 && t.nonBlockingCount > 0
+				? h('div', { class: 'hbar-stack', style: `width:${totalWidthPct}%` },
+					h('div', { style: `width:${blockSharePct}%;background:var(--bad)`, title: `${t.blockingCount} blocking` }),
+					h('div', { style: `flex:1;background:${color}`, title: `${t.nonBlockingCount} non-blocking` })
+				)
+				: h('div', { class: 'hbar-fill', style: `width:${totalWidthPct}%;background:${t.blockingCount > 0 ? 'var(--bad)' : color}` })
+			return h('div', { class: 'verdict-row fb-type-row', title: `${t.label}: ${t.count} (${t.pct}%)${t.blockingCount ? `, ${t.blockingCount} blocking` : ''}` },
+				h('span', { class: 'verdict-lbl' },
+					h('i', { style: `background:${color}` }),
+					t.label,
+					t.blockingCount > 0
+						? h('span', { class: 'fb-block-tag' }, t.blockingCount === t.count ? 'blocking' : `${t.blockingCount} blk`)
+						: null
+				),
+				h('div', { class: 'hbar-track' }, barContent),
+				h('span', { class: 'verdict-val' }, t.count, h('span', {}, `${t.pct}%`))
+			)
+		})) : h('div', { class: 'sankey-empty' },
+			fb.reviewedPrs > 0
+				? `Zero review comments across ${count(fb.reviewedPrs, 'reviewed PR')}: every review came back clean.`
+				: 'Comment types and blocking ratio appear once peers review your PRs.'
+		),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, total > 0
+				? `${count(total, 'human comment')} across ${count(fb.reviewedPrs, 'PR')}`
+				: 'Conventional Comments + review verdict'),
+			fb.resolvedPct !== null
+				? h('span', {}, h('strong', {}, `${fb.resolvedPct}%`), ` resolved (${fb.resolvedComments}/${total})`)
+				: h('span', {}, 'Bots and self-comments excluded')
 		)
 	)
 }
@@ -4960,6 +5169,10 @@ async function drawDashboard() {
 		h('div', { class: 'dash-hero' },
 			buildVelocityCard(data),
 			buildReviewsCard(data)
+		),
+		h('div', { class: 'dash-grid-2 dash-section' },
+			buildPrReadinessCard(data),
+			buildPrCommentsCard(data)
 		),
 		buildIssuesFunnelCard(data),
 		h('div', { class: 'dash-grid-2 dash-section' },

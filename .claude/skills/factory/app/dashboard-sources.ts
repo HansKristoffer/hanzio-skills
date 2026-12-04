@@ -6,12 +6,19 @@ import type {
 	DashboardLinearHistory,
 	DashboardLinearIssue,
 	DashboardPr,
+	DashboardPrReview,
+	DashboardReviewComment,
 	DashboardReviewEntry,
 	DashboardReviewGiven,
 	DashboardSnapshot,
 	DashboardT3Thread
 } from './dashboard-stats.ts'
-import { DASHBOARD_WINDOWS } from './dashboard-stats.ts'
+import {
+	classifyReviewComment,
+	DASHBOARD_SNAPSHOT_VERSION,
+	DASHBOARD_WINDOWS,
+	isSubstantiveReviewSummary
+} from './dashboard-stats.ts'
 import { ghGraphQl, login as ghLogin } from './gh.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
@@ -42,7 +49,20 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 				number title url state isDraft createdAt updatedAt mergedAt closedAt baseRefName headRefName
 				additions deletions changedFiles
 				reviewRequests(first: 5) { totalCount }
-				reviews(first: 30) { nodes { author { login __typename } state submittedAt } }
+				reviews(first: 30) { nodes { author { login __typename } state submittedAt body comments { totalCount } } }
+				reviewThreads(first: 40) {
+					nodes {
+						isResolved
+						comments(first: 1) {
+							nodes {
+								author { login __typename }
+								body
+								createdAt
+								pullRequestReview { state }
+							}
+						}
+					}
+				}
 				timelineItems(first: 20, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
 					nodes {
 						__typename
@@ -147,11 +167,50 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 
 	let firstHumanReviewAt: number | null = null
 	let humanReviewCount = 0
+	const humanReviews: DashboardPrReview[] = []
+	const reviewComments: DashboardReviewComment[] = []
 	for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
 		if (!rev?.author?.login || isBotActor(rev.author) || sameLogin(rev.author.login, viewer)) continue
+		const stateRaw = String(rev.state ?? '')
+		if (stateRaw === 'PENDING') continue
 		humanReviewCount++
 		const at = parseMs(rev.submittedAt)
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
+		if (REVIEW_STATES.has(stateRaw)) {
+			const revState = stateRaw as DashboardPrReview['state']
+			humanReviews.push({ at, author: String(rev.author.login), state: revState })
+			const inlineCount = Number(rev.comments?.totalCount ?? 0)
+			const body = typeof rev.body === 'string' ? rev.body : ''
+			if (inlineCount === 0 && isSubstantiveReviewSummary(body, revState)) {
+				const classified = classifyReviewComment(body, revState)
+				reviewComments.push({
+					at,
+					type: classified.type,
+					blocking: classified.blocking,
+					reviewState: revState,
+					resolved: rawState === 'MERGED'
+				})
+			}
+		}
+	}
+	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
+		const first = Array.isArray(th?.comments?.nodes) ? th.comments.nodes[0] : null
+		if (!first?.author?.login || isBotActor(first.author) || sameLogin(first.author.login, viewer)) continue
+		const rawRevState = String(first.pullRequestReview?.state ?? '')
+		if (rawRevState === 'PENDING') continue
+		const reviewState = REVIEW_STATES.has(rawRevState)
+			? (rawRevState as DashboardReviewComment['reviewState'])
+			: null
+		const classified = classifyReviewComment(String(first.body ?? ''), reviewState)
+		const at = parseMs(first.createdAt)
+		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
+		reviewComments.push({
+			at,
+			type: classified.type,
+			blocking: classified.blocking,
+			reviewState,
+			resolved: th?.isResolved === true
+		})
 	}
 
 	return {
@@ -176,6 +235,8 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 		firstHumanReviewAt,
 		hasActiveReviewRequest: Number(node.reviewRequests?.totalCount ?? 0) > 0,
 		humanReviewCount,
+		humanReviews,
+		reviewComments,
 		linearIds: extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
 	}
 }
@@ -786,6 +847,7 @@ export async function fetchDashboardSnapshot(options: {
 	])
 
 	return {
+		schemaVersion: DASHBOARD_SNAPSHOT_VERSION,
 		scopeKey,
 		fetchedAt: nowFn(),
 		lookbackDays,
