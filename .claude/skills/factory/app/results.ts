@@ -212,7 +212,7 @@ export function check(value: unknown, shape: Shape, path = 'result'): string | n
 		case 'object': {
 			if (!isObject(value)) return `${path}: must be an object`
 			for (const key of Object.keys(value)) {
-				if (!(key in shape.fields)) return `${path}.${key}: unknown key; the keys are ${Object.keys(shape.fields).join(', ')}`
+				if (!Object.hasOwn(shape.fields, key)) return `${path}.${key}: unknown key; the keys are ${Object.keys(shape.fields).join(', ')}`
 			}
 			for (const [key, field] of Object.entries(shape.fields)) {
 				if (value[key] === undefined) {
@@ -228,9 +228,10 @@ export function check(value: unknown, shape: Shape, path = 'result'): string | n
 			const problems = shape.of.map((option) => check(value, option, path))
 			if (problems.some((p) => p === null)) return null
 			// For outcomes, explain against the branch the value names, not the first branch.
-			if (isObject(value) && 'outcome' in value) {
+			const hasOutcomeBranch = shape.of.some((o) => o.t === 'object' && Object.hasOwn(o.fields, 'outcome'))
+			if (hasOutcomeBranch && isObject(value) && Object.hasOwn(value, 'outcome')) {
 				const named = shape.of.findIndex(
-					(option) => option.t === 'object' && check(value.outcome, option.fields.outcome ?? str, '') === null
+					(option) => option.t === 'object' && option.fields.outcome !== undefined && check(value.outcome, option.fields.outcome, '') === null
 				)
 				if (named >= 0) return problems[named]!
 				const outcomes = shape.of.flatMap((o) => (o.t === 'object' && o.fields.outcome?.t === 'enum' ? o.fields.outcome.values : []))

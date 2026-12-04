@@ -37,6 +37,8 @@ export type T3ThreadSummary = {
 	branch: string | null
 	latestRunRequestedAt: number | null
 	lastAssistantExcerpt: string | null
+	/** `updatedAt` value at which `t3_thread_read` last enriched this thread, so unchanged threads skip re-reads. */
+	enrichedUpdatedAt?: number | null
 	pullRequests: T3ThreadPr[]
 	createdAt: number
 	updatedAt: number
@@ -316,15 +318,17 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 					pinned: t.pinned === true,
 					blockedOnThreadWait: t.blockedOnThreadWait === true,
 					pendingBackgroundTasks: Array.isArray(pendingBg) ? pendingBg.length : Number(pendingBg ?? 0) || 0,
+					// Preserve prior enrichment across settles/read failures until overwritten by a fresh t3_thread_read.
 					pendingRequestCount:
 						typeof t.pendingRequestCount === 'number'
 							? t.pendingRequestCount
 							: canReuseEnrichment
 								? prev.pendingRequestCount
 								: null,
-					branch: typeof t.branch === 'string' ? t.branch : canReuseEnrichment ? prev.branch : null,
-					latestRunRequestedAt: canReuseEnrichment ? prev.latestRunRequestedAt : null,
-					lastAssistantExcerpt: canReuseEnrichment ? prev.lastAssistantExcerpt : null,
+					branch: typeof t.branch === 'string' && t.branch ? t.branch : (prev?.branch ?? null),
+					latestRunRequestedAt: prev?.latestRunRequestedAt ?? null,
+					lastAssistantExcerpt: prev?.lastAssistantExcerpt ?? null,
+					enrichedUpdatedAt: canReuseEnrichment ? (prev.enrichedUpdatedAt ?? (prev.pendingRequestCount !== null ? prev.updatedAt : null)) : null,
 					pullRequests,
 					createdAt,
 					updatedAt
@@ -335,33 +339,40 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 	)
 	const allThreads = envResults.flat()
 
-	// Enrich at most `maxThreadReadsPerPass` unsettled/active threads sorted by updatedAt desc,
-	// skipping threads whose updatedAt matches the previously cached enrichment.
+	// Enrich at most `maxThreadReadsPerPass` active/unsettled or newly-updated threads sorted by updatedAt desc,
+	// skipping threads whose updatedAt was already enriched.
 	const limit = Math.max(0, Math.min(50, options.maxThreadReadsPerPass))
 	const candidates = allThreads
 		.filter((t) => {
 			if (t.snoozed) return false
 			const prev = prevByKey.get(`${t.environmentId}:${t.threadId}`)
-			if (prev && prev.updatedAt === t.updatedAt && prev.updatedAt > 0 && prev.pendingRequestCount !== null) return false
-			return !t.settled || t.running || t.pullRequests.length > 0
+			if (t.enrichedUpdatedAt && t.enrichedUpdatedAt === t.updatedAt) return false
+			const movedSincePrev = !!prev && t.updatedAt > prev.updatedAt
+			return !t.settled || t.running || t.pullRequests.length > 0 || (movedSincePrev && !!prev.branch)
 		})
 		.sort((a, b) => b.updatedAt - a.updatedAt)
 		.slice(0, limit)
 
+	const READ_CONCURRENCY = 6
+	let cursor = 0
 	await Promise.all(
-		candidates.map(async (thread) => {
-			const args: Record<string, unknown> = { threadId: thread.threadId, limit: 6, maxCharsPerItem: 800 }
-			if (!thread.isLocal) args.environmentId = thread.environmentId
-			const res = await options.callTool('t3_thread_read', args)
-			if (!res.ok) return
-			const payload = extractMcpPayload(res.data)
-			const detail = (payload.thread && typeof payload.thread === 'object' ? payload.thread : payload) as Record<string, unknown>
-			if (typeof detail.pendingRequestCount === 'number') thread.pendingRequestCount = detail.pendingRequestCount
-			if (typeof detail.branch === 'string' && detail.branch) thread.branch = detail.branch
-			const latestRun = extractLatestRunRequestedAt(detail) ?? extractLatestRunRequestedAt(payload)
-			if (latestRun) thread.latestRunRequestedAt = latestRun
-			const excerpt = extractLastAssistantExcerpt(payload.items ?? detail.items ?? payload.messages ?? detail.messages)
-			if (excerpt) thread.lastAssistantExcerpt = excerpt
+		Array.from({ length: Math.min(READ_CONCURRENCY, candidates.length) }, async () => {
+			while (cursor < candidates.length) {
+				const thread = candidates[cursor++]!
+				const args: Record<string, unknown> = { threadId: thread.threadId, limit: 6, maxCharsPerItem: 800 }
+				if (!thread.isLocal) args.environmentId = thread.environmentId
+				const res = await options.callTool('t3_thread_read', args)
+				if (!res.ok) continue
+				const payload = extractMcpPayload(res.data)
+				const detail = (payload.thread && typeof payload.thread === 'object' ? payload.thread : payload) as Record<string, unknown>
+				if (typeof detail.pendingRequestCount === 'number') thread.pendingRequestCount = detail.pendingRequestCount
+				if (typeof detail.branch === 'string' && detail.branch) thread.branch = detail.branch
+				const latestRun = extractLatestRunRequestedAt(detail) ?? extractLatestRunRequestedAt(payload)
+				if (latestRun) thread.latestRunRequestedAt = latestRun
+				const excerpt = extractLastAssistantExcerpt(payload.items ?? detail.items ?? payload.messages ?? detail.messages)
+				if (excerpt) thread.lastAssistantExcerpt = excerpt
+				thread.enrichedUpdatedAt = thread.updatedAt
+			}
 		})
 	)
 

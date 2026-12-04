@@ -32,7 +32,9 @@ export function t3Binary() {
 	return 't3'
 }
 
-async function run(args: string[], stdin?: string) {
+const T3_CMD_TIMEOUT_MS = 30_000
+
+async function run(args: string[], stdin?: string, timeoutMs = T3_CMD_TIMEOUT_MS) {
 	let proc: ReturnType<typeof Bun.spawn>
 	try {
 		proc = Bun.spawn([t3Binary(), ...args], {
@@ -44,12 +46,24 @@ async function run(args: string[], stdin?: string) {
 	} catch (error) {
 		return { ok: false, out: '', err: `T3 Code's t3 command could not run: ${(error as Error).message}` }
 	}
-	const [out, err, code] = await Promise.all([
-		new Response(proc.stdout as ReadableStream).text(),
-		new Response(proc.stderr as ReadableStream).text(),
-		proc.exited
-	])
-	return { ok: code === 0, out: out.trim(), err: err.trim() }
+	let timedOut = false
+	const timer = setTimeout(() => {
+		timedOut = true
+		try {
+			proc.kill('SIGTERM')
+		} catch {}
+	}, timeoutMs)
+	try {
+		const [out, err, code] = await Promise.all([
+			new Response(proc.stdout as ReadableStream).text(),
+			new Response(proc.stderr as ReadableStream).text(),
+			proc.exited
+		])
+		if (timedOut) return { ok: false, out: out.trim(), err: `t3 ${args[0] ?? ''} timed out after ${timeoutMs}ms` }
+		return { ok: code === 0, out: out.trim(), err: err.trim() }
+	} finally {
+		clearTimeout(timer)
+	}
 }
 
 /** Gives the thread a message as its next turn. A busy thread is not interrupted. */
@@ -109,6 +123,7 @@ const squash = (text: string) => text.replace(/\s+/g, ' ').trim()
 /** Whether a message the service sent shows among the thread's messages, matched on its start. */
 export const showsMessage = (state: ThreadState, head: string) => {
 	const start = squash(head).slice(0, 80)
+	if (!start) return false
 	return state.messages.some((m) => m.role === 'user' && squash(m.text).startsWith(start))
 }
 
@@ -224,7 +239,7 @@ export function parseStarted(out: string): { threadId: string; link?: string } {
 		const parsed = JSON.parse(out)
 		const thread = parsed.thread ?? parsed
 		const threadId = thread.threadId ?? thread.id
-		if (typeof threadId === 'string') return { threadId, link: thread.link }
+		if (typeof threadId === 'string' && threadId.trim().length > 0) return { threadId: threadId.trim(), link: thread.link }
 	} catch {
 		// Not JSON: a bare id.
 	}

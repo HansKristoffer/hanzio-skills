@@ -74,7 +74,11 @@ export type PrItem = {
 	truncated: boolean
 }
 
-const time = (value: unknown) => (typeof value === 'string' && value ? Date.parse(value) : 0)
+const time = (value: unknown) => {
+	if (typeof value !== 'string' || !value) return 0
+	const ms = Date.parse(value)
+	return Number.isFinite(ms) ? ms : 0
+}
 
 function author(node: Record<string, any>) {
 	const login = String(node.author?.login ?? 'ghost')
@@ -116,15 +120,42 @@ function checksOf(raw: RawPr): PrState['checks'] {
 	} else {
 		const rollup = (raw.view.statusCheckRollup ?? []) as Record<string, any>[]
 		if (!rollup.length) return { state: raw.workflows === 0 ? 'absent' : 'none', failing }
+		// Deduplicate CheckRuns by (workflowName, name) and StatusContexts by context (newest wins, pending beats older
+		// completed), so a flaky CI job re-run to green clears its old failure without letting another workflow's job
+		// of the same name mask a failure.
+		const checkRuns = new Map<string, { name: string; pending: boolean; failed: boolean; at: number }>()
+		const statuses = new Map<string, { state: string; at: number }>()
 		for (const check of rollup) {
-			const name = String(check.name ?? check.context ?? 'check')
-			if (check.__typename === 'StatusContext') {
-				if (check.state === 'FAILURE' || check.state === 'ERROR') failing.push(name)
-				if (check.state === 'PENDING' || check.state === 'EXPECTED') pending = true
+			if (!check || typeof check !== 'object') continue
+			if (check.__typename === 'StatusContext' || (typeof check.context === 'string' && typeof check.name !== 'string')) {
+				const name = String(check.context ?? check.name ?? 'check')
+				const state = String(check.state ?? '').toUpperCase()
+				const at = time(check.createdAt)
+				const prev = statuses.get(name)
+				if (!prev || at >= prev.at) statuses.set(name, { state, at })
 				continue
 			}
-			if (check.status !== 'COMPLETED') pending = true
-			else if (['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(check.conclusion)) failing.push(name)
+			const name = String(check.name ?? check.context ?? 'check')
+			const workflow = typeof check.workflowName === 'string' ? check.workflowName : ''
+			const key = `${workflow}\0${name}`
+			const isPending = check.status !== 'COMPLETED'
+			const isFailed =
+				!isPending &&
+				['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'].includes(String(check.conclusion ?? '').toUpperCase())
+			const at = time(check.completedAt ?? check.startedAt)
+			const prev = checkRuns.get(key)
+			if (!prev) checkRuns.set(key, { name, pending: isPending, failed: isFailed, at })
+			else if (isPending && !prev.pending) checkRuns.set(key, { name, pending: true, failed: false, at: Math.max(at, prev.at) })
+			else if (!isPending && prev.pending) continue
+			else if (at >= prev.at) checkRuns.set(key, { name, pending: isPending, failed: isFailed, at })
+		}
+		for (const c of checkRuns.values()) {
+			if (c.pending) pending = true
+			else if (c.failed) failing.push(c.name)
+		}
+		for (const [name, s] of statuses) {
+			if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(name)
+			else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
 		}
 	}
 	if (failing.length) return { state: 'failing', failing }
@@ -133,11 +164,12 @@ function checksOf(raw: RawPr): PrState['checks'] {
 
 function rulesOf(raw: RawPr): PrState['rules'] {
 	if (!raw.rules) return null
-	const rule = raw.rules.find((r) => r.type === 'pull_request')?.parameters ?? {}
+	const prRules = raw.rules.filter((r) => r.type === 'pull_request').map((r) => r.parameters ?? {})
+	if (!prRules.length) return { approvals: 0, resolveThreads: false, dismissStale: false }
 	return {
-		approvals: Number(rule.required_approving_review_count ?? 0),
-		resolveThreads: rule.required_review_thread_resolution === true,
-		dismissStale: rule.dismiss_stale_reviews_on_push === true
+		approvals: Math.max(...prRules.map((rule) => Number(rule.required_approving_review_count ?? 0))),
+		resolveThreads: prRules.some((rule) => rule.required_review_thread_resolution === true),
+		dismissStale: prRules.some((rule) => rule.dismiss_stale_reviews_on_push === true)
 	}
 }
 
@@ -200,7 +232,14 @@ export function normalize(raw: RawPr, settings: Settings, written: Set<string> =
 	const standing = new Map<string, Item>()
 	for (const item of items.filter((i) => i.kind === 'review').sort((a, b) => a.createdAt - b.createdAt)) {
 		const c = item.comments[0]!
-		if (!c.trusted || c.authorKind !== 'person' || !['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(item.state)) continue
+		if (
+			!c.trusted ||
+			c.authorKind !== 'person' ||
+			settings.bots.some((b) => sameLogin(b, c.author)) ||
+			!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(item.state)
+		) {
+			continue
+		}
 		standing.set(c.author.toLowerCase(), item)
 	}
 	const approvedBy = [...standing.values()]
@@ -261,7 +300,8 @@ export function blocksMerge(item: Item, pr: PrState) {
 	if (item.kind !== 'thread' || item.state === 'resolved') return false
 	const person = owner(item)
 	if (!person) return false
-	const newest = Math.max(...item.comments.map(lastTouch))
+	const counted = item.comments.filter(counts)
+	const newest = counted.length ? Math.max(...counted.map(lastTouch)) : 0
 	return !pr.approvedBy.some((a) => sameLogin(a.login, person) && a.at > newest)
 }
 

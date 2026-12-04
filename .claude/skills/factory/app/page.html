@@ -18,16 +18,18 @@
 		// Start fetching initial data before CSS and main script finish parsing.
 		var boot = window.__boot = { board: fetch('/api/board') };
 		var hp = location.hash.replace(/^#\/?/, '').split('/');
+		var startPref = !location.hash ? (localStorage.getItem('factory-start-page') || 'cockpit') : '';
+		var initHead = hp[0] || (startPref === 'dashboard' ? 'dashboard' : startPref === 'board' ? 'board' : 'cockpit');
 		var savedScope = localStorage.getItem('factory-repo-scope') || '';
 		var tz = '';
 		try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
-		if (!hp[0] || hp[0] === 'cockpit' || hp[0] === 'reviews' || hp[0] === 'standup') {
+		if (initHead === 'cockpit' || initHead === 'reviews' || initHead === 'standup' || initHead === 'following') {
 			var qScope = '?scope=' + encodeURIComponent(savedScope) + (tz ? '&tz=' + encodeURIComponent(tz) : '');
-			boot.cockpit = fetch('/api/cockpit' + qScope);
-			if (hp[0] === 'standup') {
-				boot.standup = fetch('/api/cockpit/standup' + qScope + '&window=auto');
+			boot.cockpit = { scope: savedScope, p: fetch('/api/cockpit' + qScope) };
+			if (initHead === 'standup') {
+				boot.standup = { scope: savedScope, window: 'auto', p: fetch('/api/cockpit/standup' + qScope + '&window=auto') };
 			}
-		} else if (hp[0] === 'dashboard') {
+		} else if (initHead === 'dashboard') {
 			var savedDays = Number(localStorage.getItem('factory-dash-days') || '14');
 			if (savedDays !== 7 && savedDays !== 14 && savedDays !== 30 && savedDays !== 90) savedDays = 14;
 			boot.dashboard = {
@@ -35,12 +37,12 @@
 				days: savedDays,
 				p: fetch('/api/dashboard/stats?scope=' + encodeURIComponent(savedScope) + '&days=' + savedDays)
 			};
-		} else if (hp[0] === 'issue' && hp[1]) {
+		} else if (initHead === 'issue' && hp[1]) {
 			var bid = decodeURIComponent(hp[1]);
 			boot.issue = { id: bid, p: fetch('/api/issues/' + encodeURIComponent(bid)) };
-		} else if (hp[0] === 'settings') {
+		} else if (initHead === 'settings') {
 			boot.settings = [fetch('/api/settings'), fetch('/api/mcp'), fetch('/api/webhook')];
-		} else if (hp[0] === 'intake') {
+		} else if (initHead === 'intake') {
 			boot.intake = fetch('/api/intake');
 		}
 	} catch (e) {}
@@ -135,17 +137,17 @@
 		--accent-soft: var(--t3-update-surface);
 		--accent-text: var(--t3-update-fg);
 		--ok: oklch(0.508 0.118 165.612);
-		--ok-solid: oklch(0.56 0.14 163.225);
-		--ok-solid-hover: oklch(0.508 0.13 163.225);
+		--ok-solid: oklch(0.47 0.13 163.225);
+		--ok-solid-hover: oklch(0.42 0.12 163.225);
 		--ok-soft: oklch(0.945 0.024 163);
 		--warn: var(--t3-warning-fg);
 		--warn-dot: var(--t3-warning);
 		--warn-soft: var(--t3-warning-surface);
 		--warn-line: color-mix(in oklab, var(--t3-warning) 32%, transparent);
 		--bad: var(--t3-error-fg);
-		--bad-solid: var(--t3-error);
+		--bad-solid: oklch(0.51 0.21 25.436);
 		--bad-soft: var(--t3-error-surface);
-		--agent: oklch(0.58 0.18 40);
+		--agent: oklch(0.50 0.16 40);
 		--agent-soft: oklch(0.955 0.025 48);
 		--focus: var(--t3-focus);
 		--ring: color-mix(in oklab, var(--t3-focus) 26%, transparent);
@@ -175,7 +177,6 @@
 		--sk-link-alpha: 0.24;
 		--chart-grid: var(--t3-border);
 		--chart-empty: var(--t3-accent-surface);
-		--surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.022'/%3E%3C/svg%3E");
 		--r-sm: 6px;
 		--r-md: 8px;
 		--r-lg: 10px;
@@ -279,15 +280,15 @@
 		--accent-soft: var(--t3-update-surface);
 		--accent-text: var(--t3-update-fg);
 		--ok: oklch(0.765 0.16 163.223);
-		--ok-solid: oklch(0.56 0.14 163.225);
-		--ok-solid-hover: oklch(0.61 0.15 163.225);
+		--ok-solid: oklch(0.47 0.13 163.225);
+		--ok-solid-hover: oklch(0.52 0.14 163.225);
 		--ok-soft: oklch(0.275 0.042 163);
 		--warn: var(--t3-warning-fg);
 		--warn-dot: var(--t3-warning);
 		--warn-soft: var(--t3-warning-surface);
 		--warn-line: color-mix(in oklab, var(--t3-warning) 30%, transparent);
 		--bad: var(--t3-error-fg);
-		--bad-solid: var(--t3-error);
+		--bad-solid: oklch(0.51 0.21 23.473);
 		--bad-soft: var(--t3-error-surface);
 		--agent: oklch(0.77 0.15 56);
 		--agent-soft: oklch(0.29 0.045 50);
@@ -328,6 +329,7 @@
 	}
 
 	* { box-sizing: border-box; }
+	[hidden] { display: none !important; }
 	html {
 		font-size: 16px;
 		-webkit-font-smoothing: antialiased;
@@ -338,9 +340,6 @@
 	body {
 		margin: 0;
 		background-color: var(--bg);
-		background-image: var(--surface-grain);
-		background-repeat: repeat;
-		background-size: 256px 256px;
 		color: var(--fg);
 		font: 14px/1.5 var(--sans);
 	}
@@ -463,7 +462,7 @@
 	html[data-sb="collapsed"] .scope-dot { position: absolute; top: 5px; right: 5px; }
 	.scope-wrap { position: relative; }
 	.scope-menu {
-		position: absolute; left: 0; top: calc(100% + 5px); z-index: 50;
+		position: absolute; left: 0; top: calc(100% + 5px); z-index: 60;
 		min-width: 228px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain;
 		padding: 4px; border: 1px solid var(--border-strong); border-radius: 10px;
 		background: color-mix(in srgb, var(--t3-surface-overlay) var(--glass-opacity), transparent);
@@ -796,9 +795,9 @@
 		.stat-strip.ck-stats .stat-tile { padding: 10px 10px; }
 		.stat-strip.ck-stats .stat-val { font-size: 20px; }
 	}
-	@container (max-width: 560px) {
+	@container (max-width: 600px) {
 		.stat-strip.ck-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-		.stat-strip.ck-stats .stat-tile:first-child { grid-column: span 2; }
+		.stat-strip.ck-stats:not(.cols-4) .stat-tile:first-child { grid-column: span 2; }
 	}
 
 	/* Dashboard charts & list cards */
@@ -1608,7 +1607,7 @@
 		dialog.sheet[open], dialog.drawer-nav[open] { transform: var(--sheet-from); }
 		dialog.sheet[open]::backdrop, dialog.drawer-nav[open]::backdrop { background: transparent; }
 	}
-	html:has(dialog.sheet[open], dialog.drawer-nav[open], dialog.modal[open]) { overflow: hidden; }
+	html:has(dialog.sheet[open], dialog.drawer-nav[open], dialog.modal[open], dialog.view[open]) { overflow: hidden; }
 	.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 20px 24px 36px; display: grid; gap: 16px; align-content: start; min-width: 0; }
 	.sheet-body > * { min-width: 0; }
 	dialog.sheet .ck-note-txt { white-space: normal; }
@@ -1823,7 +1822,7 @@
 
 	/* Toast notification */
 	.toast {
-		position: fixed; right: 20px; bottom: 20px; z-index: 90;
+		position: fixed; inset: auto 20px 20px auto; margin: 0; border: 0; z-index: 90;
 		padding: 9px 14px; border-radius: var(--r-lg);
 		background: var(--fg); color: var(--bg); font: 500 13px/1.3 var(--sans);
 		box-shadow: var(--shadow-md); opacity: 0; pointer-events: none;
@@ -2400,7 +2399,7 @@
 		<main class="main" id="main" tabindex="-1"></main>
 	</div>
 </div>
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="toast" id="toast" popover="manual" role="status" aria-live="polite"></div>
 
 <script>
 const STAGES = ['research', 'plan', 'implement', 'review', 'land']
@@ -2492,16 +2491,36 @@ const writeSess = (k, value) => {
 	try { sessionStorage.setItem(k, JSON.stringify({ at: Date.now(), value })) } catch {}
 }
 const pendingSessWrites = new Map()
+let sessWriteScheduled = false
 const scheduleSessionWrite = (k, value) => {
 	pendingSessWrites.set(k, value)
-	if (pendingSessWrites.size > 1) return
+	if (sessWriteScheduled) return
+	sessWriteScheduled = true
 	const flush = () => {
+		sessWriteScheduled = false
 		const entries = [...pendingSessWrites.entries()]
 		pendingSessWrites.clear()
 		for (const [key, val] of entries) writeSess(key, val)
 	}
 	if (typeof requestIdleCallback === 'function') requestIdleCallback(flush, { timeout: 600 })
 	else setTimeout(flush, 80)
+}
+const pruneExpiredSessionCaches = () => {
+	try {
+		const now = Date.now()
+		const stale = []
+		for (let i = 0; i < sessionStorage.length; i++) {
+			const k = sessionStorage.key(i)
+			if (!k || !k.startsWith('factory-')) continue
+			try {
+				const parsed = JSON.parse(sessionStorage.getItem(k) || '')
+				if (parsed && typeof parsed.at === 'number' && now - parsed.at > SESS_MAX_AGE_MS) stale.push(k)
+			} catch {
+				stale.push(k)
+			}
+		}
+		for (const k of stale) sessionStorage.removeItem(k)
+	} catch {}
 }
 let loaded = false
 let sseConnected = false
@@ -2623,7 +2642,7 @@ function h(tag, attrs, ...children) {
 // Opens a side sheet with focus on the sheet itself, so its Close button does not light up a focus ring.
 // Tab still moves into the sheet and Esc closes it.
 function showSheet(el) {
-	el.showModal()
+	if (!el.open) el.showModal()
 	el.focus()
 }
 
@@ -2692,11 +2711,26 @@ function ask(message, { action = 'OK', danger = false } = {}) {
 	})
 }
 
+let toastHideTimer
 function toast(msg) {
 	toastEl.textContent = msg
-	toastEl.classList.add('show')
 	clearTimeout(toastTimer)
-	toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200)
+	clearTimeout(toastHideTimer)
+	if (toastEl.showPopover) {
+		try {
+			if (toastEl.matches(':popover-open')) toastEl.hidePopover()
+			toastEl.showPopover()
+		} catch {}
+	}
+	toastEl.classList.add('show')
+	toastTimer = setTimeout(() => {
+		toastEl.classList.remove('show')
+		toastHideTimer = setTimeout(() => {
+			if (!toastEl.classList.contains('show') && toastEl.hidePopover && toastEl.matches(':popover-open')) {
+				try { toastEl.hidePopover() } catch {}
+			}
+		}, 180)
+	}, 2200)
 }
 
 async function copyText(text, label = 'Copied') {
@@ -2781,7 +2815,9 @@ const plain = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, x]
 const dotted = (...parts) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== '').flatMap((p, n) => (n ? [' · ', p] : [p]))
 const isUrl = (url) => !!url && /^https?:\/\//.test(url)
 const isThreadUrl = (url) => !!url && /^(https?:|t3:|t3-thread:)\/\//i.test(url)
-const safeLink = (url, label) => (isUrl(url) ? h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label) : null)
+const extLink = (url, attrs, ...children) => (isUrl(url) ? h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener noreferrer' }, ...children) : null)
+const threadLink = (url, attrs, ...children) => (isThreadUrl(url) ? h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener noreferrer' }, ...children) : null)
+const safeLink = (url, label) => extLink(url, {}, label)
 const shortSha = (sha) => (sha ? sha.slice(0, 7) : '')
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -2797,7 +2833,7 @@ const out = (url, label, name, cls = 'btn sm', title) => (isUrl(url) ? h('a', { 
 
 // ---- Safe Markdown renderer (DOM nodes only, never innerHTML with user text) ----
 const MD_INLINE = /\\([\\`*_{}[\]()#+\-.!|>~])|(`+)([\s\S]+?)\2(?!`)|\*\*(?=\S)([\s\S]+?)\*\*|__(?=\S)([\s\S]+?)__(?!\w)|~~(?=\S)([\s\S]+?)~~|\*(?=[^\s*])([\s\S]*?[^\s\\])\*|(?<![\w\\])_(?=[^\s_])([\s\S]*?[^\s\\])_(?!\w)|\[([^\]]+)\]\((\S+?)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]])/g
-function mdInline(text) {
+function mdInline(text, inLink = false) {
 	const res = []
 	let last = 0
 	for (const m of text.matchAll(MD_INLINE)) {
@@ -2805,11 +2841,11 @@ function mdInline(text) {
 		const [all, escaped, , code, strong, strong2, strike, em, em2, label, href, bare] = m
 		if (escaped) res.push(escaped)
 		else if (code !== undefined) res.push(h('code', {}, code.length > 2 && code.startsWith(' ') && code.endsWith(' ') ? code.slice(1, -1) : code))
-		else if (strong || strong2) res.push(h('strong', {}, mdInline(strong || strong2)))
-		else if (strike) res.push(h('s', {}, mdInline(strike)))
-		else if (em || em2) res.push(h('em', {}, mdInline(em || em2)))
-		else if (label) res.push(isUrl(href) ? h('a', { href, target: '_blank', rel: 'noreferrer' }, mdInline(label)) : all)
-		else if (bare) res.push(safeLink(bare, bare))
+		else if (strong || strong2) res.push(h('strong', {}, mdInline(strong || strong2, inLink)))
+		else if (strike) res.push(h('s', {}, mdInline(strike, inLink)))
+		else if (em || em2) res.push(h('em', {}, mdInline(em || em2, inLink)))
+		else if (label) res.push(!inLink && isUrl(href) ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, mdInline(label, true)) : all)
+		else if (bare) res.push(inLink ? bare : safeLink(bare, bare))
 		last = m.index + all.length
 	}
 	if (last < text.length) res.push(text.slice(last))
@@ -2973,7 +3009,7 @@ function isValidScope(scope, repos, workspaces) {
 	const spec = parseScope(scope)
 	if (spec.kind === 'all') return true
 	if (spec.kind === 'workspace') return !!workspaceById(spec.id, workspaces)
-	return !repos.length || repos.includes(spec.repo)
+	return !repos.length || repos.some((r) => String(r).toLowerCase() === spec.repo)
 }
 
 function scopeLabel(scope, workspaces = knownWorkspaces()) {
@@ -3013,6 +3049,10 @@ function inScope(item, scope, workspaces) {
 
 // ---- Cockpit pure helpers ----
 
+function safeDecodeSegment(s) {
+	try { return decodeURIComponent(s) } catch { return s }
+}
+
 function cockpitRoute(rawHash) {
 	const hash = String(rawHash || '').replace(/^#\/?/, '')
 	const parts = hash.split('/')
@@ -3022,8 +3062,8 @@ function cockpitRoute(rawHash) {
 	if (head === 'standup') return { page: 'cockpit', id: null, tab: 'overview', lens: 'standup' }
 	if (head === 'following') return { page: 'cockpit', id: null, tab: 'overview', lens: 'following' }
 	if (head === 'board') return { page: 'board', id: null, tab: 'overview', lens: 'factory' }
-	const id = parts[1] ? decodeURIComponent(parts[1]) : null
-	const tab = parts[2] ? decodeURIComponent(parts[2]) : 'overview'
+	const id = parts[1] ? safeDecodeSegment(parts[1]) : null
+	const tab = parts[2] ? safeDecodeSegment(parts[2]) : 'overview'
 	return { page: head, id, tab, lens: null }
 }
 
@@ -3170,11 +3210,11 @@ function cockpitOldestSourceAt(sources) {
 
 function cockpitItemSig(it) {
 	if (!it) return ''
-	const prs = (it.prs || []).map((p) => `${p.number}:${p.state}:${p.mergeReadiness || ''}:${p.checksState || ''}:${p.baseMerged ? 1 : 0}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
+	const prs = (it.prs || []).map((p) => `${p.number}:${p.state}:${p.mergeReadiness || ''}:${p.checksState || ''}:${p.baseMerged ? 1 : 0}:${p.hasConflict ? 1 : 0}:${p.changesRequestedCount || 0}:${(p.failingChecks || []).join('+')}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
 	const ths = (it.threads || []).map((t) => `${t.threadId}:${t.running ? 1 : 0}:${t.link || ''}`).join(',')
 	const unread = (it.unreadUpdates || []).map((u) => u.id).join(',')
 	const note = it.note ? `${it.note.updatedAt || 0}:${it.note.updatedBy || ''}:${it.note.body || ''}` : ''
-	const snz = it.snooze ? `${it.snooze.groupId}:${it.snooze.presetLabel}:${it.snooze.note || ''}` : ''
+	const snz = it.snooze ? `${it.snooze.groupId}:${it.snooze.presetLabel}:${it.snooze.untilAt || 0}:${it.snooze.note || ''}` : ''
 	const wk = it.wokeFromSnooze ? `${it.wokeFromSnooze.groupId}:${it.wokeFromSnooze.reason}` : ''
 	const mr = it.mergeReadyPr ? `${it.mergeReadyPr.number}:${it.mergeReadyPr.factoryMergeHeld ? 1 : 0}:${it.mergeReadyPr.isInMergeQueue ? 1 : 0}:${it.mergeReadyPr.warning || ''}:${it.mergeReadyPr.unresolvedThreads || 0}` : ''
 	const ub = it.updateBranchPr ? `${it.updateBranchPr.number}:${it.updateBranchPr.canUpdate ? 1 : 0}` : ''
@@ -3182,19 +3222,19 @@ function cockpitItemSig(it) {
 	const split = (it.splitRows || []).map((r) => `${r.rowKey}=${r.prs.map((p) => `${p.number}:${p.state}`).join('+')}`).join(',')
 	return [
 		it.key, it.bucket, it.tone, it.title, it.nextStep, it.updatedAt,
-		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '',
-		it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
+		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '', it.factoryRunning ? 1 : 0,
+		it.digest?.summary || '', it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
 		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub, on, split
 	].join('|')
 }
 
 function cockpitReviewSig(r) {
 	if (!r) return ''
-	const prs = (r.prs || []).map((p) => `${p.number}:${p.state}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}`).join(',')
+	const prs = (r.prs || []).map((p) => `${p.number}:${p.state}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
 	return [
-		r.key, r.origin, r.title, r.author, r.checksState, (r.humanApprovals || []).length,
-		r.factoryIssueId || '', r.factoryReviewState || '', r.skipped ? 1 : 0,
-		r.snooze ? `${r.snooze.groupId}:${r.snooze.presetLabel}` : '',
+		r.key, r.origin, r.via || '', r.title, r.author, r.checksState, (r.humanApprovals || []).length,
+		r.oldestCreatedAt || 0, r.factoryIssueId || '', r.factoryReviewState || '', r.skipped ? 1 : 0,
+		r.snooze ? `${r.snooze.groupId}:${r.snooze.presetLabel}:${r.snooze.untilAt || 0}` : '',
 		r.wokeFromSnooze ? `${r.wokeFromSnooze.groupId}:${r.wokeFromSnooze.reason}` : '',
 		r.linearId || '', r.additions, r.deletions, r.asCodeOwner ? 1 : 0, prs,
 		r.note ? `${r.note.updatedAt || 0}:${r.note.updatedBy || ''}:${r.note.body || ''}` : ''
@@ -3355,7 +3395,7 @@ function openMobileNav() {
 		document.body.append(mobileNav.el)
 	}
 	fill(mobileNav.el, ...buildSidebarContent(() => mobileNav.el.close(), true))
-	mobileNav.el.showModal()
+	if (!mobileNav.el.open) mobileNav.el.showModal()
 }
 
 function buildSidebarContent(onNavigate, isMobile = false) {
@@ -3421,11 +3461,12 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 		...(repos.length ? [
 			workspaces.length ? h('div', { class: 'scope-sep' }, 'Repositories') : null,
 			...repos.map((r) => {
-				const cnt = board.issues.filter((i) => i.repo === r).length
-				const need = board.issues.filter((i) => i.repo === r && i.needsYou).length
+				const rl = r.toLowerCase()
+				const cnt = board.issues.filter((i) => String(i.repo || '').toLowerCase() === rl).length
+				const need = board.issues.filter((i) => String(i.repo || '').toLowerCase() === rl && i.needsYou).length
 				return h('button', {
 					type: 'button',
-					class: `scope-opt${repoScope === r ? ' on' : ''}`,
+					class: `scope-opt${activeSpec.kind === 'repo' && activeSpec.repo === rl ? ' on' : ''}`,
 					onclick: () => { setRepoScope(r); onNavigate && onNavigate() }
 				},
 					icon('repo', 'sm'),
@@ -3466,7 +3507,7 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 					class: 'scope-btn',
 					'aria-expanded': scopeMenuOpen ? 'true' : 'false',
 					title: activeSpec.kind === 'workspace' ? scopeLabel(repoScope, workspaces) : (repoScope || 'All repos'),
-					onclick: (e) => { e.stopPropagation(); scopeMenuOpen = !scopeMenuOpen; drawSidebar() }
+					onclick: (e) => { e.stopPropagation(); closeCockpitPopovers(); scopeMenuOpen = !scopeMenuOpen; drawSidebar() }
 				},
 					icon(activeSpec.kind === 'workspace' ? 'folder' : repoScope ? 'repo' : 'globe', 'sm'),
 					h('span', { class: 'scope-name' }, scopeLabel(repoScope, workspaces)),
@@ -3539,15 +3580,19 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 	]
 }
 
+let lastEmbedWsKey = ''
 function drawEmbedWorkspaceBar() {
 	if (!embedWsBarEl) return
 	const workspaces = knownWorkspaces()
 	const { page } = route()
 	if (!EMBED || !workspaces.length || page === 'issue' || page === 'settings' || page === 'new') {
-		embedWsBarEl.hidden = true
+		if (!embedWsBarEl.hidden) embedWsBarEl.hidden = true
 		return
 	}
 	embedWsBarEl.hidden = false
+	const sig = `${repoScope}|${workspaces.map((w) => `${w.id}:${w.name}`).join(';')}`
+	if (sig === lastEmbedWsKey && embedWsBarEl.childElementCount > 0) return
+	lastEmbedWsKey = sig
 	const activeSpec = parseScope(repoScope)
 	fill(embedWsBarEl,
 		h('button', {
@@ -3567,7 +3612,12 @@ function drawEmbedWorkspaceBar() {
 }
 
 function drawSidebar() {
-	const n = cockpitState.data ? cockpitState.data.counts.react : board.issues.filter((i) => inScope(i)).filter((i) => i.needsYou).length
+	const scopedOpen = board.issues.filter((i) => inScope(i))
+	const scopedNeeds = scopedOpen.filter((i) => i.needsYou).length
+	const scopedWorking = scopedOpen.filter((i) => !!i.run || !!i.review?.running).length
+	const scopedDone = board.done.filter((i) => inScope(i)).length
+	const hasCk = !!cockpitState.data
+	const n = hasCk ? cockpitState.data.counts.react : scopedNeeds
 	const r = route()
 	const { page } = r
 	const label = page === 'cockpit' ? (r.lens === 'reviews' ? 'Reviews' : r.lens === 'standup' ? 'Standup' : r.lens === 'following' ? 'Following' : 'Cockpit') : page === 'dashboard' ? 'Dashboard' : page === 'intake' ? 'Intake' : page === 'done' ? 'Done' : page === 'settings' ? 'Settings' : page === 'new' ? 'New issue' : page === 'issue' ? (currentIssueData?.issue?.title || 'Issue') : 'Board'
@@ -3577,7 +3627,7 @@ function drawSidebar() {
 	topConnEl.hidden = sseConnected
 	const activeNav = (page === 'cockpit' || page === 'issue') ? 'board' : page
 	const wsSig = knownWorkspaces().map((w) => `${w.id}:${w.name}:${w.repos.join(',')}`).join(';')
-	const key = `${boardVersion}|${n}|${repoScope}|${wsSig}|${sidebarCollapsed}|${scopeMenuOpen}|${sseConnected}|${themePref}`
+	const key = `${boardVersion}|${hasCk ? 1 : 0}|${n}|${scopedWorking}|${scopedDone}|${repoScope}|${wsSig}|${sidebarCollapsed}|${scopeMenuOpen}|${sseConnected}|${themePref}`
 	if (key === lastSidebarKey && sidebarEl.childElementCount > 0) {
 		for (const a of sidebarEl.querySelectorAll('a.nav-link[data-nav]')) {
 			const on = a.dataset.nav === activeNav
@@ -3651,11 +3701,12 @@ function formatDashDelta(delta, days, opts = {}) {
 
 function buildDonutArcs(slices, radius = 62) {
 	const circ = 2 * Math.PI * radius
-	const total = slices.reduce((s, x) => s + (x.count || 0), 0)
+	const nonZero = (slices || []).filter((x) => (x.count || 0) > 0)
+	const total = nonZero.reduce((s, x) => s + x.count, 0)
 	if (!total) return []
-	const gap = slices.length > 1 ? 2.2 : 0
+	const gap = nonZero.length > 1 ? 2.2 : 0
 	let offset = 0
-	return slices.map((s) => {
+	return nonZero.map((s) => {
 		const rawLen = (s.count / total) * circ
 		const len = Math.max(2, rawLen - gap)
 		const out = {
@@ -3684,6 +3735,9 @@ function buildSankeyLayout(graph, opts = {}) {
 	}
 
 	const rawNodes = graph.nodes.filter((n) => n.value > 0)
+	if (!rawNodes.length) {
+		return { empty: true, width, height, barWidth, maxCol: 0, nodes: [], links: [] }
+	}
 	const rawLinks = (graph.links || []).filter((l) => l.value > 0)
 	const maxCol = Math.max(1, ...rawNodes.map((n) => n.column))
 	const colSpan = (width - padLeft - rightGutter - barWidth) / maxCol
@@ -3894,6 +3948,7 @@ async function fetchDashboardStats(opts = {}) {
 	const scope = repoScope || ''
 	const days = dashDays
 	const reqKey = `${scope}\0${days}`
+	if (dashInflight && dashInflightKey === reqKey && !opts.ignoreEtag) return dashInflight
 	const url = `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}`
 	const scopeChanged = dashState.scope !== scope || dashState.days !== days
 	if (scopeChanged) dashState.etag = ''
@@ -3924,7 +3979,7 @@ async function fetchDashboardStats(opts = {}) {
 			dashState.days = days
 			dashState.error = null
 			dashState.rev++
-			writeSess(dashCacheKey(scope, days), data)
+			scheduleSessionWrite(dashCacheKey(scope, days), data)
 
 			// Trigger background historical sync automatically if cold or older than 5 minutes.
 			const newestFetch = Math.max(
@@ -3980,6 +4035,14 @@ async function triggerDashboardRefresh() {
 		dashState.rev++
 		if (route().page === 'dashboard') drawDashboard()
 	}
+}
+
+function dashboardViewSig(scope = repoScope || '') {
+	return `${dashState.rev}|${scope}|${dashDays}|${dashState.flowFilter}|${dashState.pieMode}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+}
+function syncDashboardCacheSig() {
+	const hit = viewCache.get('dashboard')
+	if (hit) hit.sig = dashboardViewSig()
 }
 
 function buildVelocityCard(data) {
@@ -4043,7 +4106,9 @@ function buildVelocityCard(data) {
 		const svgEl = svgWrap.querySelector('svg')
 		const guideEl = svgEl.querySelector('[data-vel-guide]')
 		const dotMap = new Map(visibleSeries.map((s) => [s.key, svgEl.querySelector(`[data-vel-dot="${s.key}"]`)]))
+		let lastIdx = -1
 		const hideTip = () => {
+			lastIdx = -1
 			tipEl.classList.remove('show')
 			guideEl.setAttribute('opacity', '0')
 			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
@@ -4051,11 +4116,22 @@ function buildVelocityCard(data) {
 		svgEl.addEventListener('mousemove', (e) => {
 			const rect = svgEl.getBoundingClientRect()
 			if (!rect.width) return
-			const relX = ((e.clientX - rect.left) / rect.width) * W
+			let relX
+			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
+			if (ctm && ctm.a) {
+				relX = (e.clientX - ctm.e) / ctm.a
+			} else {
+				const scale = Math.min(rect.width / W, rect.height / Hc)
+				const drawnW = W * scale
+				const padX = (rect.width - drawnW) / 2
+				relX = scale ? (e.clientX - rect.left - padX) / scale : ((e.clientX - rect.left) / rect.width) * W
+			}
 			const frac = Math.max(0, Math.min(1, (relX - padL) / plotW))
 			const idx = pts.length <= 1 ? 0 : Math.round(frac * (pts.length - 1))
+			if (idx === lastIdx) return
 			const pt = pts[idx]
 			if (!pt) return
+			lastIdx = idx
 			const xPos = px(idx)
 			guideEl.setAttribute('x1', xPos.toFixed(1))
 			guideEl.setAttribute('x2', xPos.toFixed(1))
@@ -4073,7 +4149,9 @@ function buildVelocityCard(data) {
 					h('b', {}, pt[s.key] || 0)
 				))
 			)
-			const pctX = (xPos / W) * 100
+			const pctX = ctm && rect.width
+				? Math.max(0, Math.min(100, (((xPos * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+				: (xPos / W) * 100
 			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
 			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
 			tipEl.classList.add('show')
@@ -4085,7 +4163,7 @@ function buildVelocityCard(data) {
 		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
 		: pts.map((p) => p.label)
 
-	return h('section', { class: 'card chart-card' },
+	const card = h('section', { class: 'card chart-card' },
 		h('div', { class: 'chart-top' },
 			h('div', {},
 				h('h3', {}, 'Delivery and review velocity'),
@@ -4098,8 +4176,14 @@ function buildVelocityCard(data) {
 					onclick: () => {
 						if (dashState.hiddenSeries.has(s.key)) dashState.hiddenSeries.delete(s.key)
 						else if (dashState.hiddenSeries.size < seriesDefs.length - 1) dashState.hiddenSeries.add(s.key)
-						dashState.rev++
-						drawDashboard()
+						else return
+						if (card.isConnected) {
+							card.replaceWith(buildVelocityCard(data))
+							syncDashboardCacheSig()
+						} else {
+							dashState.rev++
+							drawDashboard()
+						}
 					}
 				}, h('i', { style: `background:${s.color}` }), s.label)
 			))
@@ -4124,6 +4208,7 @@ function buildVelocityCard(data) {
 				: null
 		)
 	)
+	return card
 }
 
 function buildReviewsCard(data) {
@@ -4413,7 +4498,7 @@ function buildIssuesFunnelCard(data) {
 			? `No self-started ideas tracked in the last ${data.days} days.`
 			: `No assigned issues or ideas tracked in the last ${data.days} days.`
 
-	return h('section', { class: 'card chart-card dash-section', 'data-work-flow-card': mode },
+	const card = h('section', { class: 'card chart-card dash-section', 'data-work-flow-card': mode },
 		h('div', { class: 'chart-top' },
 			h('div', {},
 				h('h3', {}, 'Work flow and time per step'),
@@ -4430,8 +4515,13 @@ function buildIssuesFunnelCard(data) {
 						onclick: () => {
 							if (dashState.flowFilter === t.key) return
 							dashState.flowFilter = t.key
-							dashState.rev++
-							drawDashboard()
+							if (card.isConnected) {
+								card.replaceWith(buildIssuesFunnelCard(data))
+								syncDashboardCacheSig()
+							} else {
+								dashState.rev++
+								drawDashboard()
+							}
 						}
 					}, t.label, ' ', h('span', { class: 'cnt' }, t.count)))
 				),
@@ -4472,6 +4562,7 @@ function buildIssuesFunnelCard(data) {
 				: null
 		) : null
 	)
+	return card
 }
 
 function buildPrFunnelCard(data) {
@@ -4569,21 +4660,34 @@ function buildIssueTypesCard(data) {
 	if (mode === 'assigned' && assigned.total === 0 && workedOn.total > 0) mode = 'workedOn'
 	const current = mode === 'assigned' ? assigned : workedOn
 	const slices = current.slices || []
-	const arcs = buildDonutArcs(slices, 62)
+	const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
+	const indexedSlices = slices.map((s, idx) => ({ ...s, _origIdx: idx, colorToken: safeColorToken(s.colorToken) }))
+	const arcs = buildDonutArcs(indexedSlices, 62)
 
 	const centerValEl = h('span', { class: 'donut-center-val' }, current.total)
 	const centerLblEl = h('span', { class: 'donut-center-lbl' }, mode === 'assigned' ? 'Assigned' : 'Worked on')
-	const donutWrap = h('div', { class: 'donut-wrap' })
+	const donutSvg = svgNode('svg', { class: 'donut-svg', viewBox: '0 0 164 164', role: 'img', 'aria-label': 'Issue types breakdown' })
+	if (arcs.length) {
+		for (const a of arcs) {
+			donutSvg.appendChild(svgNode('circle', {
+				class: 'donut-arc',
+				'data-slice': String(a._origIdx),
+				cx: '82',
+				cy: '82',
+				r: '62',
+				fill: 'none',
+				stroke: a.colorToken,
+				'stroke-width': '20',
+				'stroke-dasharray': a.dashArray,
+				'stroke-dashoffset': a.dashOffset
+			}))
+		}
+	} else {
+		donutSvg.appendChild(svgNode('circle', { cx: '82', cy: '82', r: '62', fill: 'none', stroke: 'var(--chart-empty)', 'stroke-width': '20' }))
+	}
+	const donutWrap = h('div', { class: 'donut-wrap' }, donutSvg, h('div', { class: 'donut-center' }, centerValEl, centerLblEl))
 
-	const svgCircles = arcs.length
-		? arcs.map((a, idx) =>
-			`<circle class="donut-arc" data-slice="${idx}" cx="82" cy="82" r="62" fill="none" stroke="${a.colorToken}" stroke-width="20" stroke-dasharray="${a.dashArray}" stroke-dashoffset="${a.dashOffset}"/>`
-		).join('')
-		: '<circle cx="82" cy="82" r="62" fill="none" stroke="var(--chart-empty)" stroke-width="20"/>'
-	donutWrap.innerHTML = `<svg class="donut-svg" viewBox="0 0 164 164" role="img" aria-label="Issue types breakdown">${svgCircles}</svg>`
-	donutWrap.appendChild(h('div', { class: 'donut-center' }, centerValEl, centerLblEl))
-
-	const legendRows = slices.map((s, idx) =>
+	const legendRows = indexedSlices.map((s, idx) =>
 		h('div', { class: 'donut-row', 'data-slice-row': String(idx) },
 			h('span', { class: 'donut-dot', style: `background:${s.colorToken}` }),
 			h('span', { class: 'donut-name', title: s.label }, s.label),
@@ -4592,7 +4696,7 @@ function buildIssueTypesCard(data) {
 		)
 	)
 
-	const arcEls = [...donutWrap.querySelectorAll('[data-slice]')]
+	const arcEls = [...donutSvg.querySelectorAll('[data-slice]')]
 	const setActiveSlice = (idx) => {
 		if (idx === null || !slices[idx]) {
 			centerValEl.textContent = String(current.total)
@@ -4604,9 +4708,10 @@ function buildIssueTypesCard(data) {
 		const s = slices[idx]
 		centerValEl.textContent = `${s.pct}%`
 		centerLblEl.textContent = `${s.label} (${s.count})`
-		arcEls.forEach((el, i) => {
-			el.style.opacity = i === idx ? '1' : '0.32'
-			el.setAttribute('stroke-width', i === idx ? '23' : '20')
+		arcEls.forEach((el) => {
+			const match = Number(el.getAttribute('data-slice')) === idx
+			el.style.opacity = match ? '1' : '0.32'
+			el.setAttribute('stroke-width', match ? '23' : '20')
 		})
 		legendRows.forEach((row, i) => {
 			row.classList.toggle('active', i === idx)
@@ -4622,7 +4727,18 @@ function buildIssueTypesCard(data) {
 		row.addEventListener('mouseleave', () => setActiveSlice(null))
 	})
 
-	return h('section', { class: 'card chart-card' },
+	const switchPieMode = (nextMode) => {
+		if (dashState.pieMode === nextMode) return
+		dashState.pieMode = nextMode
+		if (card.isConnected) {
+			card.replaceWith(buildIssueTypesCard(data))
+			syncDashboardCacheSig()
+		} else {
+			dashState.rev++
+			drawDashboard()
+		}
+	}
+	const card = h('section', { class: 'card chart-card' },
 		h('div', { class: 'chart-top' },
 			h('div', {},
 				h('h3', {}, 'Issue types'),
@@ -4632,12 +4748,12 @@ function buildIssueTypesCard(data) {
 				h('button', {
 					type: 'button',
 					class: mode === 'assigned' ? 'on' : '',
-					onclick: () => { dashState.pieMode = 'assigned'; dashState.rev++; drawDashboard() }
+					onclick: () => switchPieMode('assigned')
 				}, 'Assigned ', h('span', { class: 'cnt' }, assigned.total)),
 				h('button', {
 					type: 'button',
 					class: mode === 'workedOn' ? 'on' : '',
-					onclick: () => { dashState.pieMode = 'workedOn'; dashState.rev++; drawDashboard() }
+					onclick: () => switchPieMode('workedOn')
 				}, 'Worked on ', h('span', { class: 'cnt' }, workedOn.total))
 			)
 		),
@@ -4648,6 +4764,7 @@ function buildIssueTypesCard(data) {
 				h('p', { class: 'muted', style: 'font-size:12.5px' }, 'No categorized issues in this range yet.')
 			)
 	)
+	return card
 }
 
 function buildDeliveryHealthCard(data) {
@@ -4749,7 +4866,7 @@ async function drawDashboard() {
 		return
 	}
 
-	const dashSig = `${dashState.rev}|${scope}|${dashDays}|${dashState.flowFilter}|${dashState.pieMode}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	const dashSig = dashboardViewSig(scope)
 	const cachedView = getCachedView('dashboard', dashSig)
 	if (cachedView) return render(cachedView)
 
@@ -5039,8 +5156,8 @@ async function loadCockpit({ force = false, live = false } = {}) {
 	const req = (async () => {
 		try {
 			let res
-			if (!force && window.__boot?.cockpit && scope === (readStore('factory-repo-scope', '') || '')) {
-				const p = window.__boot.cockpit
+			if (!force && window.__boot?.cockpit && window.__boot.cockpit.scope === scope) {
+				const p = window.__boot.cockpit.p
 				window.__boot.cockpit = null
 				res = await p
 			} else {
@@ -5071,7 +5188,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 			if (Array.isArray(data.workspaces) && data.workspaces.length) board.workspaces = data.workspaces
 			if (!unchanged) {
 				cockpitState.rev++
-				scheduleSessionWrite(cockpitCacheKey(scope), data)
+				if (!data.cold) scheduleSessionWrite(cockpitCacheKey(scope), data)
 			}
 			if (data.cold && !cockpitState.coldTriggered) {
 				cockpitState.coldTriggered = true
@@ -5157,6 +5274,8 @@ const reviewPrefetchProps = (issueId, pr = null, includeIssue = false) => ({
 })
 
 async function openCockpitReviewSheet(factoryIssueId) {
+	if (openCockpitReviewSheet._busy) return
+	openCockpitReviewSheet._busy = true
 	try {
 		if (typeof prefetchReviewIssue === 'function') prefetchReviewIssue(factoryIssueId, null, false)
 		const cached = typeof issueCache !== 'undefined' ? issueCache.get(factoryIssueId) : null
@@ -5200,7 +5319,19 @@ async function openCockpitReviewSheet(factoryIssueId) {
 		})
 	} catch (e) {
 		toast(e.message)
+	} finally {
+		openCockpitReviewSheet._busy = false
 	}
+}
+
+function recomputeReviewCounts(d) {
+	if (!d?.counts) return
+	const active = (d.reviewQueue || []).filter((r) => !r.skipped && !r.snooze)
+	d.counts.teamReviews = active.length
+	d.counts.directReviews = active.filter((r) => r.origin === 'direct').length
+	d.counts.ownTeamReviews = active.filter((r) => r.origin === 'own-team').length
+	d.counts.crossTeamReviews = active.filter((r) => r.origin === 'cross-team').length
+	d.counts.untaggedReviews = active.filter((r) => r.origin !== 'direct' && r.origin !== 'own-team' && r.origin !== 'cross-team').length
 }
 
 /** Takes the PRs a submit just reviewed out of the shown review rows, at once: GitHub drops the review request on any
@@ -5221,15 +5352,18 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 		else if (prs.length) reviewQueue.push({ ...r, prs })
 	}
 	if (reviewQueue.length === data.reviewQueue.length && reviewQueue.every((r, i) => r === data.reviewQueue[i])) return
-	cockpitState.data = { ...data, reviewQueue }
+	const next = { ...data, ...(data.counts ? { counts: { ...data.counts } } : {}), reviewQueue }
+	recomputeReviewCounts(next)
+	cockpitState.data = next
 	cockpitState.contentKey = cockpitContentSignature(cockpitState.data)
 	cockpitState.etag = ''
 	cockpitState.rev++
 	cockpitShownSeq = ++cockpitReadSeq
 	if (route().page === 'cockpit') drawCockpit({ live: true })
+	if (typeof drawSidebar === 'function') drawSidebar()
 }
 
-const cockpitDialog = { el: null }
+const cockpitDialog = { el: null, gen: 0 }
 /** A side sheet by default; `centered` opens it as a modal in the middle of the page, for a short choice. */
 function openCockpitDialog(title, subtitle, renderContent, { centered = false } = {}) {
 	if (!cockpitDialog.el) {
@@ -5238,16 +5372,18 @@ function openCockpitDialog(title, subtitle, renderContent, { centered = false } 
 			'aria-label': 'Cockpit action',
 			onclick: (e) => { if (e.target === cockpitDialog.el) cockpitDialog.el.close() },
 			tabindex: '-1',
-			onclose: () => emptyAfterClose(cockpitDialog.el)
+			onclose: () => { cockpitDialog.gen++; emptyAfterClose(cockpitDialog.el) }
 		})
 		document.body.append(cockpitDialog.el)
 	}
 	const el = cockpitDialog.el
-	if (!el.open) el.className = centered ? 'modal' : 'sheet no-foot'
+	const myGen = ++cockpitDialog.gen
+	el.className = centered ? 'modal' : 'sheet no-foot'
 	el.setAttribute('aria-label', title)
-	const close = () => { if (el.open) el.close() }
+	const close = () => { if (myGen === cockpitDialog.gen && el.open) el.close() }
 	// A redraw rebuilds the dialog, so the control that had focus (marked with data-fk) gets it back.
 	const draw = ({ focus } = {}) => {
+		if (myGen !== cockpitDialog.gen) return
 		const active = el.contains(document.activeElement) ? document.activeElement : null
 		const focusKey = focus || active?.dataset?.fk || null
 		const content = renderContent({ close, redraw: draw })
@@ -5319,13 +5455,20 @@ function applyOptimisticCockpit(mutator) {
 	cockpitState.etag = ''
 	cockpitState.contentKey = cockpitContentSignature(next)
 	cockpitState.rev++
+	cockpitShownSeq = ++cockpitReadSeq
 	if (route().page === 'cockpit') drawCockpit()
 	drawSidebar()
 	return () => {
+		if (cockpitState.data !== next) {
+			cockpitState.etag = ''
+			void loadCockpit({ force: true })
+			return
+		}
 		cockpitState.data = prev
 		cockpitState.etag = ''
 		cockpitState.contentKey = cockpitContentSignature(prev)
 		cockpitState.rev++
+		cockpitShownSeq = ++cockpitReadSeq
 		if (route().page === 'cockpit') drawCockpit()
 		drawSidebar()
 	}
@@ -5840,16 +5983,20 @@ function closeCockpitPopovers({ except = null } = {}) {
 
 function buildOverflowMenuPop(list) {
 	return h('div', { class: 'ck-more-pop', role: 'menu' },
-		...list.map((entry) => entry.href
-			? h('a', {
-				class: 'ck-more-item',
-				role: 'menuitem',
-				href: entry.href,
-				target: entry.href.startsWith('#/') ? undefined : '_blank',
-				rel: entry.href.startsWith('#/') ? undefined : 'noopener noreferrer',
-				onclick: () => { closeCockpitPopovers() }
-			}, entry.label)
-			: h('button', {
+		...list.map((entry) => {
+			if (entry.href) {
+				const isInternal = entry.href.startsWith('#/')
+				if (!isInternal && !isThreadUrl(entry.href)) return null
+				return h('a', {
+					class: 'ck-more-item',
+					role: 'menuitem',
+					href: entry.href,
+					target: isInternal ? undefined : '_blank',
+					rel: isInternal ? undefined : 'noopener noreferrer',
+					onclick: () => { closeCockpitPopovers() }
+				}, entry.label)
+			}
+			return h('button', {
 				type: 'button',
 				class: 'ck-more-item',
 				role: 'menuitem',
@@ -5860,7 +6007,7 @@ function buildOverflowMenuPop(list) {
 					entry.onclick()
 				}
 			}, entry.label)
-		)
+		}).filter(Boolean)
 	)
 }
 
@@ -5973,7 +6120,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	} else if (localThreads.length && (item.bucket === 'react' || item.bucket === 'motion')) {
 		primaryKind = 'steer'
 		primary = h('button', { type: 'button', class: `btn${item.bucket === 'react' ? ' primary' : ''} sm`, 'data-primary-act': '1', onclick: () => openCockpitSteerModal(item) }, 'Steer')
-	} else if (item.bucket === 'pickup' && bestThread) {
+	} else if (item.bucket === 'pickup' && bestThread && isThreadUrl(bestThread.link)) {
 		primaryKind = 'open-thread'
 		primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
 	} else if (item.waitingOn) {
@@ -5989,13 +6136,13 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	}
 
 	if (!primary) {
-		if (item.prs[0]?.url) {
+		if (isUrl(item.prs[0]?.url)) {
 			primaryKind = 'open-pr'
 			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'View PR')
-		} else if (item.linear?.url) {
+		} else if (isUrl(item.linear?.url)) {
 			primaryKind = 'open-linear'
 			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open Linear')
-		} else if (bestThread) {
+		} else if (bestThread && isThreadUrl(bestThread.link)) {
 			primaryKind = 'open-thread'
 			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
 		}
@@ -6058,6 +6205,7 @@ async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }
 			d.snoozed = d.snoozed.filter((w) => !matchesItem(w))
 			if (d.snoozed.length < before) d.counts.snoozed = Math.max(0, d.counts.snoozed - (before - d.snoozed.length))
 			d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, snooze: null } : r))
+			recomputeReviewCounts(d)
 		}
 	})
 	try {
@@ -6095,6 +6243,10 @@ function placeSnoozePop() {
 	const { el, anchor } = snoozePop
 	if (!el || !anchor?.isConnected) return
 	const r = anchor.getBoundingClientRect()
+	if (r.bottom < 0 || r.top > window.innerHeight || (r.width === 0 && r.height === 0)) {
+		if (el.matches(':popover-open')) el.hidePopover()
+		return
+	}
 	// offset sizes, not the rect: the rect is still scaled down while the popover animates in.
 	const width = el.offsetWidth
 	const height = el.offsetHeight
@@ -6113,6 +6265,20 @@ function openCockpitSnoozePopover(target, anchor) {
 	let note = target.snooze?.note || ''
 
 	if (!snoozePop.el) {
+		let repositionRaf = 0
+		const reposition = () => {
+			if (repositionRaf || !snoozePop.el?.matches(':popover-open')) return
+			repositionRaf = requestAnimationFrame(() => {
+				repositionRaf = 0
+				if (snoozePop.el?.matches(':popover-open')) placeSnoozePop()
+			})
+		}
+		const setRepositionListeners = (on) => {
+			const fn = on ? 'addEventListener' : 'removeEventListener'
+			window[fn]('resize', reposition, { passive: true })
+			window[fn]('scroll', reposition, { passive: true, capture: true })
+			if (!on && repositionRaf) { cancelAnimationFrame(repositionRaf); repositionRaf = 0 }
+		}
 		snoozePop.el = h('div', {
 			class: 'ck-snooze-pop',
 			popover: 'auto',
@@ -6120,7 +6286,9 @@ function openCockpitSnoozePopover(target, anchor) {
 			// beforetoggle runs inside the light dismiss, before the click that caused it; toggle runs after.
 			onbeforetoggle: (e) => { if (e.newState === 'closed') snoozePop.closedAt = Date.now() },
 			ontoggle: (e) => {
-				if (e.newState !== 'closed') return
+				const opened = e.newState === 'open'
+				setRepositionListeners(opened)
+				if (opened) return
 				const { el, anchor: from } = snoozePop
 				if ((el.contains(document.activeElement) || document.activeElement === document.body) && from?.isConnected) from.focus()
 			},
@@ -6135,9 +6303,6 @@ function openCockpitSnoozePopover(target, anchor) {
 			}
 		})
 		document.body.append(snoozePop.el)
-		const reposition = () => { if (snoozePop.el.matches(':popover-open')) placeSnoozePop() }
-		window.addEventListener('resize', reposition, { passive: true })
-		window.addEventListener('scroll', reposition, { passive: true, capture: true })
 	}
 	const el = snoozePop.el
 	if (el.matches(':popover-open')) el.hidePopover()
@@ -6152,7 +6317,7 @@ function openCockpitSnoozePopover(target, anchor) {
 		const rollback = applyOptimisticCockpit((d) => {
 			if (isReview) {
 				d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
-				if (!target.snooze) d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
+				recomputeReviewCounts(d)
 			} else {
 				for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
 					const before = d.buckets[bName].length
@@ -6343,6 +6508,9 @@ async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
 	if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = saved
 	cockpitState.etag = ''
 	cockpitState.contentKey = ''
+	cockpitShownSeq = ++cockpitReadSeq
+	cockpitStandup.etag = ''
+	cockpitStandup.rev++
 	if (noteEdit === edit) noteEdit = null
 	redrawNoteHost(edit.id, saved)
 	try {
@@ -6589,7 +6757,7 @@ function openCockpitMergeModal(item) {
 			) : null,
 			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
 			h('div', { style: 'display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:8px' },
-				h('a', { class: 'btn sm', href: pr.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open on GitHub'),
+				extLink(pr.url, { class: 'btn sm' }, 'Open on GitHub') || h('span', {}),
 				h('div', { style: 'display:flex;gap:6px' },
 					h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
 					h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? 'Merging...' : `Merge #${pr.number}`)
@@ -6617,11 +6785,7 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 	await withCockpitBusy(`review:${rev.key}`, async () => {
 		const rollback = skip ? applyOptimisticCockpit((d) => {
 			d.reviewQueue = d.reviewQueue.map((r) => (r.key === rev.key ? { ...r, skipped: true } : r))
-			d.counts.teamReviews = Math.max(0, d.counts.teamReviews - 1)
-			if (rev.origin === 'direct') d.counts.directReviews = Math.max(0, d.counts.directReviews - 1)
-			else if (rev.origin === 'own-team') d.counts.ownTeamReviews = Math.max(0, d.counts.ownTeamReviews - 1)
-			else if (rev.origin === 'cross-team') d.counts.crossTeamReviews = Math.max(0, d.counts.crossTeamReviews - 1)
-			else d.counts.untaggedReviews = Math.max(0, d.counts.untaggedReviews - 1)
+			recomputeReviewCounts(d)
 		}) : null
 		try {
 			if (skip) {
@@ -6700,7 +6864,7 @@ function openCockpitLaunchModal(item, opts = {}) {
 		return [
 			linkedThread ? h('div', { class: 'subtle', style: 'font-size:12.5px' },
 				'Already linked: ',
-				h('a', { href: linkedThread.link, target: '_blank', rel: 'noopener noreferrer', title: threadTip(linkedThread) }, linkedThread.title),
+				threadLink(linkedThread.link, { title: threadTip(linkedThread) }, linkedThread.title) || linkedThread.title,
 				'. This starts another thread next to it.'
 			) : null,
 			h('div', { class: 'seg', style: 'align-self:flex-start' },
@@ -7053,11 +7217,14 @@ function renderCockpitSubhead({ label = '', dotColor = '', count = null, statusL
 
 function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0 } = {}) {
 	if (!prs || !prs.length) return null
+	const prLink = (p, attrs, ...children) => isUrl(p.url)
+		? h('a', { ...attrs, href: p.url, target: '_blank', rel: 'noopener noreferrer' }, ...children)
+		: h('span', { class: attrs.class, 'data-tip': attrs['data-tip'], 'aria-label': attrs['aria-label'] }, ...children)
 	if (prs.length === 1 && !(stackKey && toggleCount > 1)) {
 		const p = prs[0]
 		const st = stackPillState(p)
 		const prefix = showRepo && p.repo ? repoShort(p.repo) : ''
-		return h('a', { class: 'ck-stack', href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip, onclick: (e) => e.stopPropagation() },
+		return prLink(p, { class: 'ck-stack', 'data-tip': st.tip, onclick: (e) => e.stopPropagation() },
 			icon('github', 'sm'),
 			h('span', { class: `ck-pr ${st.cls}` }, h('i'), `${prefix}#${p.number}`)
 		)
@@ -7075,11 +7242,11 @@ function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggl
 		const lastSt = stackPillState(last)
 		const hiddenTip = `${hidden.length} more PRs in stack: ${hidden.slice(0, 6).map((p) => `#${p.number}`).join(', ')}${hidden.length > 6 ? `, +${hidden.length - 6} more` : ''}`
 		nodes.push(
-			h('a', { class: `ck-pr ${firstSt.cls}`, href: first.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': firstSt.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${first.number}`),
+			prLink(first, { class: `ck-pr ${firstSt.cls}`, 'data-tip': firstSt.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${first.number}`),
 			h('span', { class: 'sep', 'aria-hidden': 'true' }, '›'),
 			h('span', { class: 'ck-stack-more', 'data-tip': hiddenTip, 'aria-label': hiddenTip }, `+${hidden.length}`),
 			h('span', { class: 'sep', 'aria-hidden': 'true' }, '›'),
-			h('a', { class: `ck-pr ${lastSt.cls}`, href: last.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': lastSt.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${last.number}`)
+			prLink(last, { class: `ck-pr ${lastSt.cls}`, 'data-tip': lastSt.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${last.number}`)
 		)
 	} else {
 		for (let idx = 0; idx < prs.length; idx++) {
@@ -7089,8 +7256,8 @@ function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggl
 			if (idx) nodes.push(h('span', { class: 'sep', 'aria-hidden': 'true' }, '›'))
 			nodes.push(
 				isMiddle
-					? h('a', { class: `ck-pr ${st.cls} dot-only`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip, 'aria-label': st.tip, onclick: (e) => e.stopPropagation() }, h('i'))
-					: h('a', { class: `ck-pr ${st.cls}`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': st.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${p.number}`)
+					? prLink(p, { class: `ck-pr ${st.cls} dot-only`, 'data-tip': st.tip, 'aria-label': st.tip, onclick: (e) => e.stopPropagation() }, h('i'))
+					: prLink(p, { class: `ck-pr ${st.cls}`, 'data-tip': st.tip, onclick: (e) => e.stopPropagation() }, h('i'), `#${p.number}`)
 			)
 		}
 	}
@@ -7131,7 +7298,8 @@ function renderStackToggle(stackKey, count) {
 				btn.textContent = `${count} PRs${nextOpen ? ' ▴' : ' ▾'}`
 				const existing = row.querySelector(':scope > .ck-stack-drawer')
 				if (nextOpen && !existing) {
-					row.append(renderStackLayers(row._ckItem, { reviewMode: !!row._ckReviewMode }))
+					const drawer = renderStackLayers(row._ckItem, { reviewMode: !!row._ckReviewMode })
+					if (drawer) row.append(drawer)
 				} else if (!nextOpen && existing) {
 					existing.remove()
 				}
@@ -7219,7 +7387,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				h('span', { class: 'ck-stack-idx' }, `${idx + 1}/${total}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
-						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
+						extLink(p.url, { class: `ck-pr ${pill.cls} mono`, 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`)
+							|| h('span', { class: `ck-pr ${pill.cls} mono`, 'data-tip': pill.tip }, icon('github', 'sm'), h('i'), `#${p.number}`),
 						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
 						chip(st.text, st.tone),
 						renderPrDiff(p.size)
@@ -7256,7 +7425,8 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 				h('span', { class: 'ck-stack-idx' }, `${prs.length + idx + 1}/${total}`),
 				h('div', { class: 'ck-stack-info' },
 					h('div', { class: 'ck-stack-line' },
-						h('a', { class: `ck-pr ${pill.cls} mono`, href: p.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`),
+						extLink(p.url, { class: `ck-pr ${pill.cls} mono`, 'data-tip': pill.tip, onclick: (e) => e.stopPropagation() }, icon('github', 'sm'), h('i'), `#${p.number}`)
+							|| h('span', { class: `ck-pr ${pill.cls} mono`, 'data-tip': pill.tip }, icon('github', 'sm'), h('i'), `#${p.number}`),
 						h('span', { class: 'ck-stack-title', title: p.title || `#${p.number}` }, p.title || `PR #${p.number}`),
 						chip(st.text, st.tone)
 					)
@@ -7286,7 +7456,7 @@ function renderStackedOnChip(item) {
 	const cls = `chip${tone ? ` ${tone}` : ''} ck-stacked-on`
 	return on.rowKey
 		? h('button', { type: 'button', class: cls, 'data-tip': `Show #${on.number} on its row`, onclick: (e) => { e.stopPropagation(); jumpToCockpitRow(on.rowKey) } }, text)
-		: h('a', { class: cls, href: on.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': on.title || `Open #${on.number}`, onclick: (e) => e.stopPropagation() }, text)
+		: (extLink(on.url, { class: cls, 'data-tip': on.title || `Open #${on.number}`, onclick: (e) => e.stopPropagation() }, text) || h('span', { class: cls }, text))
 }
 
 /** "2 in review · Show" on a ready row whose stack above still waits on review on its own row. */
@@ -7309,6 +7479,8 @@ function renderMovedButton(item) {
 function jumpToCockpitRow(key) {
 	const data = cockpitState.data
 	if (!data || !key) return
+	const r = route()
+	if (r.page !== 'cockpit' || r.lens !== 'now') navigateHash('#/')
 	const find = () => document.querySelector(`[data-list-row][data-work-key="${CSS.escape(key)}"]`)
 	let row = find()
 	if (!row) {
@@ -7322,6 +7494,10 @@ function jumpToCockpitRow(key) {
 			cockpitFilter.bucket = ''
 			cockpitFilter.quick = ''
 			cockpitFilter.query = ''
+			if (cockpitNowShell) {
+				cockpitNowShell.searchInput.value = ''
+				cockpitNowShell.searchKbd.hidden = false
+			}
 		}
 		if (bucket === 'wrapup') cockpitState.wrapupExpanded = true
 		patchCockpitNow(data)
@@ -7422,7 +7598,7 @@ function buildCockpitInboxPop(data) {
 						chip(isFollowInboxItem(item) ? 'Following' : item.source === 'github' ? 'GitHub' : 'Linear', item.kind === 'approved-with-comment' ? 'ok' : 'accent'),
 						h('div', { style: 'display:flex;gap:5px' },
 							// Opening a followed thread's item is reading it, as Open on its Following row is.
-							item.url ? h('a', { class: 'btn sm', href: item.url, target: '_blank', rel: 'noopener noreferrer', onclick: isFollowInboxItem(item) ? () => { void markFollowingSeen([item.prAlias]) } : undefined }, 'Open') : null,
+							extLink(item.url, { class: 'btn sm', onclick: isFollowInboxItem(item) ? () => { void markFollowingSeen([item.prAlias]) } : undefined }, 'Open'),
 							h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([item]) }, 'Mark read')
 						)
 					)
@@ -7470,9 +7646,11 @@ function isCockpitCollapsed(secKey, defaultCollapsed = false) {
 }
 
 function toggleCockpitSection(secKey, defaultCollapsed = false, secEl = null) {
-	const nextShut = !isCockpitCollapsed(secKey, defaultCollapsed)
+	const curShut = secEl && typeof secEl._shut === 'boolean' ? secEl._shut : isCockpitCollapsed(secKey, defaultCollapsed)
+	const nextShut = !curShut
 	cockpitState.collapsed.set(secKey, nextShut)
 	if (secEl && secEl.isConnected) {
+		secEl._shut = nextShut
 		const btn = secEl.querySelector(':scope > .q-group-head .ck-sec-btn')
 		if (btn) btn.setAttribute('aria-expanded', nextShut ? 'false' : 'true')
 		const chev = secEl.querySelector(':scope > .q-group-head .ck-sec-chev')
@@ -7503,22 +7681,20 @@ function toggleCockpitSection(secKey, defaultCollapsed = false, secEl = null) {
 // preserving keyboard focus, scroll position, stack SVGs, and open inline editors.
 function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {}) {
 	const hadRows = cardEl._hasKeyedRows === true
+	const keep = new Set(specs.map((s) => s.key))
 	const existing = new Map()
-	const stale = []
 	for (const ch of [...cardEl.children]) {
-		if (ch._ckKey) existing.set(ch._ckKey, ch)
-		else if (ch !== footerEl) stale.push(ch)
+		if (ch._ckKey && keep.has(ch._ckKey)) existing.set(ch._ckKey, ch)
+		else if (ch !== footerEl) ch.remove()
 	}
-	for (const el of stale) el.remove()
 
-	const keep = new Set()
 	let cursor = cardEl.firstElementChild
 	if (footerEl && cursor === footerEl) cursor = cursor.nextElementSibling
 	for (let i = 0; i < specs.length; i++) {
 		const spec = specs[i]
-		keep.add(spec.key)
 		const prev = existing.get(spec.key)
 		let node
+		let restoreFocus = null
 		if (prev && prev._ckSig === spec.sig) {
 			node = prev
 			if (spec.item) node._ckItem = spec.item
@@ -7540,15 +7716,7 @@ function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {
 				prev.replaceWith(node)
 				if (cursor === prev) cursor = node
 			}
-			if (hadFocus) {
-				const target = focusDraft
-					? node.querySelector(`[data-draft="${CSS.escape(focusDraft)}"]`)
-					: node.querySelector('[data-row-open]')
-				if (target) {
-					target.focus({ preventScroll: true })
-					if (focusCaret && typeof target.setSelectionRange === 'function') target.setSelectionRange(focusCaret[0], focusCaret[1])
-				}
-			}
+			if (hadFocus) restoreFocus = { focusDraft, focusCaret }
 		}
 		if (node !== cursor) {
 			const refNode = cursor || (footerEl && footerEl.parentNode === cardEl ? footerEl : null)
@@ -7557,9 +7725,15 @@ function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {
 			cursor = cursor.nextElementSibling
 			if (footerEl && cursor === footerEl) cursor = cursor.nextElementSibling
 		}
-	}
-	for (const [k, el] of existing) {
-		if (!keep.has(k)) el.remove()
+		if (restoreFocus) {
+			const target = restoreFocus.focusDraft
+				? node.querySelector(`[data-draft="${CSS.escape(restoreFocus.focusDraft)}"]`)
+				: node.querySelector('[data-row-open]')
+			if (target) {
+				target.focus({ preventScroll: true })
+				if (restoreFocus.focusCaret && typeof target.setSelectionRange === 'function') target.setSelectionRange(restoreFocus.focusCaret[0], restoreFocus.focusCaret[1])
+			}
+		}
 	}
 	if (footerEl && (footerEl.parentNode !== cardEl || cardEl.lastElementChild !== footerEl)) cardEl.append(footerEl)
 	cardEl._hasKeyedRows = specs.length > 0
@@ -7699,12 +7873,12 @@ function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const bestThread = pickBestCockpitThread(item)
 	const fallback = !launchBtn
-		? item.prs?.[0]?.url
-			? h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'View PR')
-			: item.linear?.url
-				? h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open')
-				: bestThread
-					? h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
+		? isUrl(item.prs?.[0]?.url)
+			? extLink(item.prs[0].url, { class: 'btn sm', 'data-primary-act': '1' }, 'View PR')
+			: isUrl(item.linear?.url)
+				? extLink(item.linear.url, { class: 'btn sm', 'data-primary-act': '1' }, 'Open')
+				: bestThread && isThreadUrl(bestThread.link)
+					? threadLink(bestThread.link, { class: 'btn sm', 'data-primary-act': '1' }, 'Open T3')
 					: null
 		: null
 
@@ -7765,12 +7939,9 @@ async function markFollowingSeen(aliases) {
 function renderFollowingRow(f) {
 	const m = followingRowModel(f)
 	const busy = cockpitBusyKeys.has(`follow-seen:${f.alias}`)
-	const open = h('a', {
+	const open = extLink(m.openUrl, {
 		class: 'btn sm',
 		'data-primary-act': '1',
-		href: m.openUrl,
-		target: '_blank',
-		rel: 'noopener noreferrer',
 		onclick: () => { void markFollowingSeen([f.alias]) }
 	}, 'Open')
 	const seen = h('button', { type: 'button', class: 'btn quiet sm', disabled: busy, onclick: () => markFollowingSeen([f.alias]) }, 'Mark seen')
@@ -7778,7 +7949,7 @@ function renderFollowingRow(f) {
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: m.title }, m.title),
 			h('div', { class: 'ck-meta' },
-				h('a', { class: 'subtle', style: 'font-size:11.5px', href: f.url, target: '_blank', rel: 'noopener noreferrer' }, m.ref),
+				extLink(f.url, { class: 'subtle', style: 'font-size:11.5px' }, m.ref) || h('span', { class: 'subtle', style: 'font-size:11.5px' }, m.ref),
 				m.stateLabel ? chip(m.stateLabel) : null,
 				h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline),
 				h('span', { class: 'subtle', style: 'font-size:11.5px' }, when(f.lastActivityAt))
@@ -7841,15 +8012,12 @@ function renderFollowingLensRow(f) {
 	const m = followingRowModel(f)
 	const fresh = m.count > 0
 	const menuKey = `follow:${f.alias}`
-	const open = h('a', {
+	const open = extLink(m.openUrl, {
 		class: `btn sm${fresh ? '' : ' quiet'}`,
-		href: m.openUrl,
-		target: '_blank',
-		rel: 'noopener noreferrer',
 		onclick: () => { if (fresh) void markFollowingSeen([f.alias]) }
 	}, 'Open')
 	const more = renderRowOverflowMenu(menuKey, [
-		{ label: f.kind === 'linear-issue' ? 'Open in Linear' : 'Open on GitHub', href: f.url },
+		isUrl(f.url) ? { label: f.kind === 'linear-issue' ? 'Open in Linear' : 'Open on GitHub', href: f.url } : null,
 		fresh ? { label: 'Mark seen', onclick: () => markFollowingSeen([f.alias]) } : null,
 		{ label: 'Unfollow', disabled: cockpitBusyKeys.has(`unfollow:${f.alias}`), onclick: () => unfollowThread(f.alias) }
 	])
@@ -7857,7 +8025,7 @@ function renderFollowingLensRow(f) {
 		h('div', { style: 'min-width:0;flex:1' },
 			h('div', { class: 'ck-title', title: m.title, style: fresh ? '' : 'font-weight:500' }, m.title),
 			h('div', { class: 'ck-meta' },
-				h('a', { class: 'subtle', style: 'font-size:11.5px', href: f.url, target: '_blank', rel: 'noopener noreferrer' }, m.ref),
+				extLink(f.url, { class: 'subtle', style: 'font-size:11.5px' }, m.ref) || h('span', { class: 'subtle', style: 'font-size:11.5px' }, m.ref),
 				m.stateLabel ? chip(m.stateLabel) : null,
 				// A quiet thread's headline only says who spoke last, which the line beside it already says.
 				fresh ? h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline) : null,
@@ -7969,8 +8137,8 @@ function renderDirectReviewRow(rev, { showRepo = false } = {}) {
 		),
 		renderSizeCol(rev, { showQuick: true }),
 		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : 'ok'}` },
-				h('span', { class: 'dot', style: `background:${rev.checksState === 'failing' ? 'var(--bad)' : 'var(--ok)'}` }),
+			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : rev.checksState === 'pending' ? 'warn' : rev.checksState === 'passing' ? 'ok' : 'idle'}` },
+				h('span', { class: 'dot', style: `background:${rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : rev.checksState === 'passing' ? 'var(--ok)' : 'var(--fg-subtle)'}` }),
 				`CI ${rev.checksState} · ${rev.humanApprovals.length} appr`
 			),
 			h('div', { class: 'ck-next-sub' },
@@ -8062,6 +8230,7 @@ function getOrPatchCockpitSection(sectionsMap, secKey, { title, dotColor, countV
 	sec._openHintText = hint || ''
 	sec._collapsedHintText = collapsedHint !== undefined ? collapsedHint : (hint || '')
 	const shut = !hasActiveFilters && isCockpitCollapsed(secKey, defaultCollapsed)
+	sec._shut = shut
 	sec._btn.setAttribute('aria-expanded', shut ? 'false' : 'true')
 	sec._chev.classList.toggle('shut', shut)
 	sec._cnt.textContent = String(countVal)
@@ -8256,11 +8425,20 @@ function ensureCockpitNowShell() {
 		)
 	)
 
+	const wrapupFooterBtn = h('button', {
+		type: 'button',
+		class: 'ck-wrapup-more',
+		onclick: () => {
+			cockpitState.wrapupExpanded = !cockpitState.wrapupExpanded
+			if (cockpitState.data) patchCockpitNowResults(cockpitState.data, { live: false })
+		}
+	})
+
 	cockpitNowShell = {
 		root, scopePill, subEl, agSlot, inboxSlot, coldCard, warmWrap,
 		bannersEl, tiles, searchInput, searchKbd, tpillsEl, resultsEl, footSlot,
 		pickupSplitEl, teamCntEl, teamCardEl, teamFootEl, teamFootStats, teamFootLink, pickupCntEl, pickupCardEl,
-		emptyFilterEl, emptyFilterDesc, emptyFilterSearchBtn, emptyFilterSearchTxt,
+		wrapupFooterBtn, emptyFilterEl, emptyFilterDesc, emptyFilterSearchBtn, emptyFilterSearchTxt,
 		sections: new Map(), _agSig: null, _inboxSig: null, _footSig: null, _bannersSig: null, _pillsSig: null, _lastPatchKey: ''
 	}
 	return cockpitNowShell
@@ -8447,16 +8625,12 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const wrapupSpecs = wrapupRowSpecs.length
 		? [...(showWrapupCols ? [cockpitSubheadSpec('wrap-cols', { statusLabel: 'Status' })] : []), ...wrapupRowSpecs]
 		: []
-	const wrapupFooterEl = !hasActiveFilters && wrapupItems.length > WRAPUP_COLLAPSED_LIMIT
-		? h('button', {
-			type: 'button',
-			class: 'ck-wrapup-more',
-			onclick: () => {
-				cockpitState.wrapupExpanded = !cockpitState.wrapupExpanded
-				patchCockpitNowResults(data, { live: false })
-			}
-		}, limitWrapup ? `Show all ${wrapupItems.length} wrap-ups` : 'Show fewer wrap-ups')
-		: null
+	let wrapupFooterEl = null
+	if (!hasActiveFilters && wrapupItems.length > WRAPUP_COLLAPSED_LIMIT) {
+		const lbl = limitWrapup ? `Show all ${wrapupItems.length} wrap-ups` : 'Show fewer wrap-ups'
+		if (shell.wrapupFooterBtn.textContent !== lbl) shell.wrapupFooterBtn.textContent = lbl
+		wrapupFooterEl = shell.wrapupFooterBtn
+	}
 
 	const visibleCount = cockpitFilter.bucket === 'snoozed'
 		? snoozedItems.length
@@ -8546,6 +8720,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				reconcileKeyedRows(shell.teamCardEl, topTeamPicks.map((rev) => ({
 					key: `team:${rev.key}`,
 					sig: `team|${showRepo ? 1 : 0}|${cockpitReviewSig(rev)}`,
+					item: rev,
 					render: () => renderTopTeamPickRow(rev, { showRepo })
 				})), { live, footerEl: shell.teamFootEl })
 			} else if (!shell.teamCardEl._emptyShown) {
@@ -9060,45 +9235,57 @@ function cockpitStandupCacheKey(scope = repoScope, win = cockpitStandup.window |
 	return `factory-cache-standup:v2:${scope || '__all__'}:${win}`
 }
 
+let standupReqSeq = 0
 async function loadCockpitStandup({ force = false } = {}) {
 	const scope = repoScope || ''
 	const win = cockpitStandup.window || 'auto'
-	if (!force && cockpitStandup.loading && cockpitStandup.scope === scope) return
-	if (cockpitStandup.scope !== scope) cockpitStandup.etag = ''
+	if (!force && cockpitStandup.loading && cockpitStandup.scope === scope && cockpitStandup.loadingWin === win) return
+	const seq = ++standupReqSeq
+	if (cockpitStandup.scope !== scope || cockpitStandup.dataWin !== win) {
+		cockpitStandup.etag = ''
+		if (cockpitStandup.scope !== scope) cockpitStandup.data = null
+	}
 	cockpitStandup.loading = true
+	cockpitStandup.loadingWin = win
 	cockpitStandup.scope = scope
-	const sendEtag = cockpitStandup.etag && cockpitStandup.data ? cockpitStandup.etag : ''
+	const sendEtag = cockpitStandup.etag && cockpitStandup.data && cockpitStandup.dataWin === win ? cockpitStandup.etag : ''
 	try {
 		const tz = browserTimezone()
 		const url = `/api/cockpit/standup?scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&tz=${encodeURIComponent(tz)}`
 		let res
-		if (!force && window.__boot?.standup && win === 'auto' && scope === (readStore('factory-repo-scope', '') || '')) {
-			const p = window.__boot.standup
+		if (!force && window.__boot?.standup && window.__boot.standup.scope === scope && window.__boot.standup.window === win) {
+			const p = window.__boot.standup.p
 			window.__boot.standup = null
 			res = await p
 		} else {
 			res = await fetch(url, sendEtag ? { headers: { 'if-none-match': sendEtag } } : undefined)
 		}
+		if (seq !== standupReqSeq) return
 		if (res.status === 304 && cockpitStandup.data) {
 			cockpitStandup.error = null
 			return
 		}
 		const nextEtag = res.headers?.get?.('etag') || ''
 		const data = await readJsonResponse(res)
+		if (seq !== standupReqSeq) return
 		cockpitStandup.data = data
+		cockpitStandup.dataWin = win
 		cockpitStandup.etag = nextEtag
 		cockpitStandup.error = null
 		cockpitStandup.rev++
-		scheduleSessionWrite(cockpitStandupCacheKey(scope, win), data)
+		if (!data.cold) scheduleSessionWrite(cockpitStandupCacheKey(scope, win), data)
 		if (data.cold && !cockpitState.coldTriggered) {
 			cockpitState.coldTriggered = true
 			api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
 		}
 	} catch (e) {
+		if (seq !== standupReqSeq) return
 		cockpitStandup.error = e.message
 	} finally {
-		cockpitStandup.loading = false
-		if (route().page === 'cockpit' && route().lens === 'standup') renderStandupView()
+		if (seq === standupReqSeq) {
+			cockpitStandup.loading = false
+			if (route().page === 'cockpit' && route().lens === 'standup') renderStandupView()
+		}
 	}
 }
 
@@ -9155,7 +9342,8 @@ function standupFactNodes(item) {
 	if (!item.did) return null
 	const did = String(item.did)
 	if (item.activityLabel && item.activityAt && item.movedInWindow) {
-		const leadRe = new RegExp(`^${item.activityLabel}\\s+`, 'i')
+		const escaped = String(item.activityLabel).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		const leadRe = new RegExp(`^${escaped}\\s+`, 'i')
 		const body = leadRe.test(did) ? did.replace(leadRe, '') : did
 		return h('div', { class: 'ck-su-fact' },
 			h('strong', {}, `${item.activityLabel} `, when(item.activityAt), ': '),
@@ -9290,8 +9478,8 @@ function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
 		? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: rev.title }, displayTitle)
 		: h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, target: '_blank', rel: 'noopener noreferrer', title: rev.title }, displayTitle)
 
-	const nextTone = pending ? 'ok' : rev.checksState === 'failing' ? 'bad' : 'ok'
-	const nextDot = pending ? 'var(--ok)' : rev.checksState === 'failing' ? 'var(--bad)' : 'var(--ok)'
+	const nextTone = pending ? 'ok' : rev.checksState === 'failing' ? 'bad' : rev.checksState === 'pending' ? 'warn' : rev.checksState === 'passing' ? 'ok' : 'idle'
+	const nextDot = pending ? 'var(--ok)' : rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : rev.checksState === 'passing' ? 'var(--ok)' : 'var(--fg-subtle)'
 	const nextText = pending ? 'Ready to submit' : `CI ${rev.checksState}`
 	const nextSub = pending ? 'Factory review' : `${rev.humanApprovals.length} approval${rev.humanApprovals.length === 1 ? '' : 's'}`
 
@@ -9380,10 +9568,17 @@ const STANDUP_PROGRESSED_LIMIT = 8
 
 function renderStandupView() {
 	const ck = cockpitState.data
-	const st = cockpitStandup.data
+	const st = cockpitStandup.scope === (repoScope || '') ? cockpitStandup.data : null
+	// Key only on the header/chrome slices Standup actually reads from ck so unrelated Now ticks don't rebuild Standup.
+	const ag = ck?.sources?.agentgate
+	const agSig = ag ? `${ag.checkedAt || 0}:${(ag.alerts || []).map((a) => `${a.severity}:${a.title}`).join(',')}` : ''
+	const inboxSig = ck ? `${ck.counts?.unreadInbox || 0}:${(ck.inbox || []).map((x) => x.id).join(',')}` : ''
+	const ckHeaderSig = ck
+		? `${ck.counts?.react || 0}:${ck.counts?.teamReviews || 0}:${ck.counts?.following || 0}:${inboxSig}:${ck.digestEnabled ? 1 : 0}:${agSig}:${cockpitState.inboxOpen ? 1 : 0}:${cockpitState.agOpen ? 1 : 0}`
+		: 'none'
 	const standupSig = [
 		cockpitStandup.rev,
-		cockpitState.rev,
+		ckHeaderSig,
 		boardVersion,
 		repoScope,
 		cockpitStandup.window,
@@ -10173,21 +10368,29 @@ function decisionWorkbench(data, pending, planRes) {
 			const planText = openPlan?.body || planRes?.plan || ''
 
 			const submitAll = async () => {
-				if (unselectedBlocking.length) return
+				const missingNow = openQuestions.filter((d) => !answerValueOf(d))
+				if (missingNow.length) return
+				const diffNow = openPlan ? openQuestions.filter((d) => { const v = answerValueOf(d); return v && v !== d.recommendation }) : []
+				const reviseNow = !!openPlan && (diffNow.length > 0 || planChangeOpen.has(issue.id))
+				const fbNow = (drafts.get(fbKey) || '').trim()
 				const answers = openQuestions.map((d) => ({ decision: d.id, answer: answerValueOf(d) }))
-				if (openPlan) answers.push({ decision: openPlan.id, answer: willRevise ? (fbText ? `Change: ${fbText}` : 'Change') : 'Approve' })
+				if (openPlan) answers.push({ decision: openPlan.id, answer: reviseNow ? (fbNow ? `Change: ${fbNow}` : 'Change') : 'Approve' })
 				for (const b of box.querySelectorAll('button')) b.disabled = true
 				errorEl.textContent = ''
 				try {
 					const res = await api('POST', `/api/issues/${encodeURIComponent(issue.id)}/answers`, {
 						answers,
-						autoShip: !!openPlan && !willRevise && !!autoShipDraft.get(issue.id)
+						autoShip: !!openPlan && !reviseNow && !!autoShipDraft.get(issue.id)
 					})
 					for (const d of openQuestions) { selections.delete(d.id); drafts.delete(`custom:${d.id}`) }
 					drafts.delete(fbKey); planChangeOpen.delete(issue.id); autoShipDraft.delete(issue.id)
-					if (res.error) { errorEl.textContent = `Saved, but not delivered: ${res.error}`; for (const b of box.querySelectorAll('button')) b.disabled = false; return }
-					justSubmitted = { issueId: issue.id, label: openPlan ? (willRevise ? 'Sent choices to revise the plan' : 'Plan approved, implementation starting') : 'Answers sent to thread' }
 					markIssueDirty(issue.id)
+					if (res.error) {
+						toast(`Saved, but not delivered: ${res.error}`)
+						await refreshBoard(); draw()
+						return
+					}
+					justSubmitted = { issueId: issue.id, label: openPlan ? (reviseNow ? 'Sent choices to revise the plan' : 'Plan approved, implementation starting') : 'Answers sent to thread' }
 					await refreshBoard(); draw()
 				} catch (e) {
 					errorEl.textContent = e.message
@@ -10923,6 +11126,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		loading: true,
 		loaded: false,
 		revalidating: false,
+		revalidateError: '',
 		error: '',
 		detail: null,
 		verdict: entry.r.recommend,
@@ -10963,8 +11167,13 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		const wasLoaded = st.loaded
 		const untouched = !wasLoaded || st.body === st.originalBody
 		st.detail = detail
+		st.revalidateError = ''
 		st.originalBody = detail.body ?? ''
 		if (untouched) st.body = st.originalBody
+		if (st.removed.size > 0 && Array.isArray(detail.comments)) {
+			const liveIds = new Set(detail.comments.map((c) => c.id))
+			for (const id of [...st.removed]) if (!liveIds.has(id)) st.removed.delete(id)
+		}
 		st.loaded = true
 		if (!wasLoaded) {
 			// Open files automatically when the diff is compact so changes are immediately visible.
@@ -10977,15 +11186,41 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		}
 	}
 
+	const syncTabButton = (idx) => {
+		if (!multi) return false
+		const tabBtn = el.querySelector(`.rv-pr-tabs .tab-btn[data-rv-tab="${idx}"]`)
+		if (!tabBtn) return false
+		const s = states[idx]
+		const sBlocked = s.loaded && blockersOf(s).length > 0
+		const badgeCls = s.submitted ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
+		const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
+		const badge = tabBtn.querySelector('.rv-tab-verdict')
+		if (badge) {
+			badge.className = `rv-tab-verdict ${badgeCls}`
+			badge.textContent = badgeText
+		}
+		const remaining = states.filter((x) => !x.submitted)
+		const anyBlocked = remaining.some((x) => x.loaded && blockersOf(x).length > 0)
+		const submitBtn = el.querySelector('.sheet-foot .btn.primary')
+		if (submitBtn && !submitting) submitBtn.disabled = anyBlocked || !remaining.length
+		return true
+	}
+
 	async function loadState(idx, { forceFresh = false, initial = false } = {}) {
 		const st = states[idx]
 		if (!st || st.submitted) return
 		if (!initial && (st.loading || st.loaded)) return
 		st.loading = true
 		st.revalidating = false
+		st.revalidateError = ''
 		st.error = ''
-		if (!initial) draw()
-		const baseUrl = `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(st.entry.r.prUrl)}`
+		if (!initial && idx === activeIdx) draw()
+		const prUrl = st.entry.r.prUrl || issue.prUrl || ''
+		const baseUrl = `/api/issues/${encodeURIComponent(issue.id)}/review?pr=${encodeURIComponent(prUrl)}`
+		const redrawForIdx = () => {
+			if (!current()) return
+			if (idx === activeIdx || !syncTabButton(idx)) draw()
+		}
 		try {
 			const detail = await api('GET', forceFresh ? `${baseUrl}&fresh=1` : baseUrl)
 			if (!current()) return
@@ -10993,19 +11228,17 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			st.loading = false
 			if (detail.stale) {
 				st.revalidating = true
-				draw()
+				redrawForIdx()
 				try {
 					const fresh = await api('GET', `${baseUrl}&revalidate=1`)
 					if (!current() || st.submitted) return
 					applyDetail(st, fresh)
 				} catch (e) {
 					if (!current() || st.submitted) return
-					st.loaded = false
-					st.detail = null
-					st.error = e.message
+					st.revalidateError = `Could not refresh latest GitHub state: ${e.message}`
 				} finally {
 					st.revalidating = false
-					if (current()) draw()
+					redrawForIdx()
 				}
 				return
 			}
@@ -11014,7 +11247,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			st.error = e.message
 		} finally {
 			st.loading = false
-			if (current()) draw()
+			redrawForIdx()
 		}
 	}
 
@@ -11027,7 +11260,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		let payload
 		if (!multi) {
 			const st = remaining[0]
-			payload = { event: st.verdict, pr: st.entry.r.prUrl, reviewIds: [st.entry.r.reviewId] }
+			payload = { event: st.verdict, pr: st.entry.r.prUrl || issue.prUrl, reviewIds: [st.entry.r.reviewId] }
 			if (st.loaded && st.body !== st.originalBody) payload.body = st.body
 			if (st.removed.size > 0) payload.removeComments = [...st.removed]
 		} else {
@@ -11054,8 +11287,10 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			return
 		}
 		submitError = res.error || 'Submit failed'
+		if (typeof markIssueDirty === 'function') markIssueDirty(issue.id)
 		// After a partial stack failure, mark any PRs that went in and refresh any tab whose comments may have changed.
-		const latest = await onReload?.()
+		let latest = null
+		try { latest = await onReload?.() } catch {}
 		if (!current()) return
 		if (latest?.reviews) {
 			const byId = new Map(latest.reviews.map((r) => [r.reviewId, r]))
@@ -11066,12 +11301,14 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			const firstOpen = states.findIndex((s) => !s.submitted)
 			if (firstOpen !== -1 && states[activeIdx]?.submitted) activeIdx = firstOpen
 		}
-		// If a tab had removals queued and failed mid-submit, re-read it so deleted comments stay in sync with GitHub.
-		const active = states[activeIdx]
-		if (active && !active.submitted && active.removed.size > 0) {
-			active.loaded = false
-			active.removed.clear()
-			loadState(activeIdx, { forceFresh: true })
+		// If any unsubmitted tab had removals queued and failed mid-submit, re-read it so deleted comments stay in sync with GitHub.
+		for (let i = 0; i < states.length; i++) {
+			const s = states[i]
+			if (!s.submitted && s.removed.size > 0) {
+				s.loaded = false
+				s.removed.clear()
+				loadState(i, { forceFresh: true })
+			}
 		}
 		draw()
 	}
@@ -11093,10 +11330,16 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 					return h('button', {
 						type: 'button',
 						role: 'tab',
+						'data-rv-tab': String(idx),
 						class: `tab-btn${idx === activeIdx ? ' on' : ''}`,
 						'aria-selected': String(idx === activeIdx),
 						title: s.entry.title ? `#${s.entry.number}: ${s.entry.title}` : s.entry.name,
-						onclick: () => { activeIdx = idx; draw({ resetScroll: true }); loadState(idx) }
+						onclick: () => {
+							if (activeIdx === idx) return
+							activeIdx = idx
+							if (!s.submitted && !s.loading && !s.loaded) loadState(idx, { initial: true })
+							draw({ resetScroll: true })
+						}
 					},
 						h('span', { class: 'mono' }, s.entry.number ? `#${s.entry.number}` : s.entry.name),
 						h('span', { class: `rv-tab-verdict ${badgeCls}` }, badgeText),
@@ -11135,10 +11378,17 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		} else if (st.detail) {
 			const d = st.detail
 			const prTitle = st.entry.title || d.prTitle
+			const prUrl = st.entry.r.prUrl || issue.prUrl || ''
 			const banner = prTitle
 				? h('div', { class: 'rv-pr-banner' },
 					h('span', { class: 'rv-pr-banner-title' }, st.entry.number ? [h('span', { class: 'mono subtle', style: 'margin-right:6px' }, `#${st.entry.number}`), prTitle] : prTitle),
-					out(`${st.entry.r.prUrl}/files`, 'Files on GitHub', 'out', 'btn sm quiet')
+					prUrl ? out(`${prUrl}/files`, 'Files on GitHub', 'out', 'btn sm quiet') : null
+				)
+				: null
+			const revalNotice = st.revalidateError
+				? h('div', { class: 'notice', style: 'margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px' },
+					h('span', {}, st.revalidateError),
+					h('button', { type: 'button', class: 'btn sm', onclick: () => { st.loaded = false; loadState(activeIdx, { forceFresh: true }) } }, 'Retry')
 				)
 				: null
 
@@ -11301,12 +11551,13 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 						)
 						return det
 					}))
-					: h('p', { class: 'muted' }, 'No changed files loaded. ', out(`${st.entry.r.prUrl}/files`, 'View files on GitHub', 'out', 'alink')),
+					: h('p', { class: 'muted' }, 'No changed files loaded. ', prUrl ? out(`${prUrl}/files`, 'View files on GitHub', 'out', 'alink') : null),
 				d.moreFiles > 0 ? h('p', { class: 'muted' }, `Showing first ${files.length} files (${count(d.moreFiles, 'more file')} on GitHub).`) : null
 			)
 
 			bodyNodes = [
 				banner,
+				revalNotice,
 				...[...blockers, moved].filter(Boolean).map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
 				summarySection,
 				commentsSection,
@@ -11648,7 +11899,7 @@ function openViewer(items, at) {
 	}
 	viewer.items = items; viewer.at = at
 	viewer.sideBySide = !!(pairFor(items[at]) && window.innerWidth >= 900)
-	showViewer(); viewer.el.showModal()
+	showViewer(); if (!viewer.el.open) viewer.el.showModal()
 }
 
 function galleryCard(shots, why) {
@@ -11826,8 +12077,11 @@ function storeIssueCache(id, data) {
 	}
 }
 
+const issueFetchSeq = new Map()
 function fetchIssueData(id, { force = false } = {}) {
 	if (!force && issueInflight.has(id)) return issueInflight.get(id)
+	const seq = (issueFetchSeq.get(id) || 0) + 1
+	issueFetchSeq.set(id, seq)
 	let rawReq
 	if (!force && window.__boot?.issue && window.__boot.issue.id === id) {
 		const p = window.__boot.issue.p
@@ -11837,8 +12091,8 @@ function fetchIssueData(id, { force = false } = {}) {
 		rawReq = api('GET', `/api/issues/${encodeURIComponent(id)}`)
 	}
 	const req = rawReq.then((data) => {
-		storeIssueCache(id, data)
-		return data
+		if (issueFetchSeq.get(id) === seq) storeIssueCache(id, data)
+		return issueCache.get(id)?.data || data
 	})
 	issueInflight.set(id, req)
 	req.then(
@@ -12232,7 +12486,7 @@ function persistIntakeSess() {
 	for (const [id, st] of intake.lists.entries()) {
 		if (!st.loading && !st.error && st.items) lists[id] = { items: st.items, readAt: st.readAt }
 	}
-	writeSess('factory-cache-intake', { view: intake.view, fetchedAt: intake.fetchedAt, lists })
+	scheduleSessionWrite('factory-cache-intake', { view: intake.view, fetchedAt: intake.fetchedAt, lists })
 }
 
 async function loadIntake(force = false) {
@@ -12461,9 +12715,11 @@ function drawSourceSheet() {
 	if (!d || !v || !sourceSheet.el) return
 	const linearOn = !!(v.linear && v.linear.connected)
 	const error = h('span', { class: 'error' })
-	if (d.kind === 'linear' && linearOn && !intake.teams) {
-		intake.teams = []
-		api('GET', '/api/intake/linear/teams').then((r) => { intake.teams = r.teams; if (sourceSheet.el?.open && intake.form) drawSourceSheet() }).catch((e) => { intake.teams = []; error.textContent = e.message })
+	if (d.kind === 'linear' && linearOn && !intake.teams && !intake.teamsLoading) {
+		intake.teamsLoading = true
+		api('GET', '/api/intake/linear/teams')
+			.then((r) => { intake.teams = r.teams; intake.teamsLoading = false; if (sourceSheet.el?.open && intake.form) drawSourceSheet() })
+			.catch((e) => { intake.teams = null; intake.teamsLoading = false; error.textContent = e.message })
 	}
 	const set = (k) => (e) => { d[k] = e.target.value }
 	const text = (k, ph) => h('input', { value: d[k], placeholder: ph, oninput: set(k) })
@@ -12681,22 +12937,24 @@ function drawIntake() {
 
 	const showInNew = (item) => !item.factory || intake.starting.has(item.url) || !!item.factory.fresh
 	const countForShow = (items) => f.show === 'new' ? items.filter((i) => !i.factory).length : f.show === 'factory' ? items.filter((i) => !!i.factory).length : items.length
-	const q = f.query.trim().toLowerCase()
-	const list = rows.filter(({ item }) => {
-		if (f.show === 'new' && !showInNew(item)) return false
-		if (f.show === 'factory' && !item.factory) return false
-		if (f.label && !item.labels.includes(f.label)) return false
-		if (f.state && item.state !== f.state) return false
-		if (f.assignee === '-' ? item.assignees.length : f.assignee && !item.assignees.includes(f.assignee)) return false
-		if (q && !`${item.ref} ${item.title} ${item.labels.join(' ')} ${item.project || ''}`.toLowerCase().includes(q)) return false
-		return true
-	}).sort((a, b) => b.item.updatedAt - a.item.updatedAt)
+	const filterIntakeList = () => {
+		const q = f.query.trim().toLowerCase()
+		return rows.filter(({ item }) => {
+			if (f.show === 'new' && !showInNew(item)) return false
+			if (f.show === 'factory' && !item.factory) return false
+			if (f.label && !item.labels.includes(f.label)) return false
+			if (f.state && item.state !== f.state) return false
+			if (f.assignee === '-' ? item.assignees.length : f.assignee && !item.assignees.includes(f.assignee)) return false
+			if (q && !`${item.ref} ${item.title} ${item.labels.join(' ')} ${item.project || ''}`.toLowerCase().includes(q)) return false
+			return true
+		}).sort((a, b) => b.item.updatedAt - a.item.updatedAt)
+	}
+	const list = filterIntakeList()
 
 	const loading = shown.some((s) => intake.lists.get(s.id)?.loading)
 	const errors = shown.map((s) => [s, intake.lists.get(s.id)?.error]).filter(([, e]) => e)
 	const notStartedCount = rows.filter(({ item }) => !item.factory).length
 	const inFactoryCount = rows.filter(({ item }) => item.factory).length
-	const selectedCount = list.filter(({ source, item }) => intake.selected.has(`${source.id}\n${item.key}`) && !item.factory).length
 	const pick = (k, val) => { f[k] = val; drawIntake() }
 	const selectCtrl = (k, all, values, extra) => values.length || extra
 		? h('select', { class: `select-ctrl${f[k] ? ' on' : ''}`, style: 'height:30px', 'aria-label': all, onchange: (e) => pick(k, e.target.value) },
@@ -12706,6 +12964,31 @@ function drawIntake() {
 
 	const gh = v.github || { ok: false, error: 'Not read yet' }
 	const linearOn = !!(v.linear && v.linear.connected)
+	const countPillEl = h('span', { class: 'count-pill', id: 'intake-count-pill' }, list.length)
+	const resultsEl = h('div', { id: 'intake-results' })
+	const renderIntakeResults = (curList) => {
+		countPillEl.textContent = String(curList.length)
+		const selCount = curList.filter(({ source, item }) => intake.selected.has(`${source.id}\n${item.key}`) && !item.factory).length
+		fill(resultsEl,
+			selCount ? h('div', { class: 'in-batch' },
+				h('span', { style: 'font-weight:500' }, `${count(selCount, 'issue')} selected`),
+				h('div', { class: 'row' },
+					h('button', { type: 'button', class: 'btn quiet sm', onclick: () => { intake.selected.clear(); intake.ver++; drawIntake() } }, 'Clear'),
+					h('button', { type: 'button', class: 'btn primary sm', disabled: intake.batchBusy, onclick: () => startSelectedBatch(curList) }, icon('play', 'sm'), intake.batchBusy ? 'Starting...' : `Start selected (${selCount})`)
+				)
+			) : null,
+			curList.length
+				? curList.map(({ source, item }) => intakeRow(source, item, !activeSource && v.sources.length > 1))
+				: h('div', { class: 'empty' }, h('h3', {}, loading && !rows.length ? 'Reading sources...' : rows.length ? 'No matching items' : 'No open items'), rows.length ? h('button', { type: 'button', class: 'btn', onclick: () => { Object.assign(f, { show: 'all', label: '', state: '', assignee: '', query: '' }); drawIntake() } }, 'Reset filters') : null)
+		)
+	}
+	renderIntakeResults(list)
+	const updateIntakeQuery = (val) => {
+		f.query = val
+		renderIntakeResults(filterIntakeList())
+		const hit = viewCache.get('intake')
+		if (hit) hit.sig = `${intake.ver}|${boardVersion}|${f.source}|${f.show}|${f.label}|${f.state}|${f.assignee}|${f.query}|${intake.linearFormOpen ? 1 : 0}`
+	}
 
 	const intakeRoot = h('div', { class: 'in-grid page-enter' },
 		h('aside', { class: 'in-sources' },
@@ -12733,7 +13016,7 @@ function drawIntake() {
 		h('div', { class: 'in-queue' },
 			h('div', { class: 'page-head', style: 'margin-bottom:14px' },
 				h('div', {},
-					h('h1', {}, activeSource ? activeSource.name : 'Intake', h('span', { class: 'count-pill' }, list.length)),
+					h('h1', {}, activeSource ? activeSource.name : 'Intake', countPillEl),
 					h('p', { class: 'sub' }, activeSource ? dotted(activeSource.kind === 'github' ? `GitHub · ${activeSource.github.repo}` : `Linear · team ${activeSource.linear.team}`, `starts in ${activeSource.repo}`) : `${count(v.sources.length, 'connected source')} · pick issues to start in the factory`)
 				),
 				h('div', { class: 'row' },
@@ -12755,19 +13038,10 @@ function drawIntake() {
 					selectCtrl('assignee', 'Assignee', people, h('option', { value: '-', selected: f.assignee === '-' }, 'Unassigned')),
 					h('div', { class: 'search-box', style: 'min-width:160px;max-width:240px;margin-left:auto' },
 						icon('search', 'sm'),
-						h('input', { type: 'search', class: 'search', style: 'height:30px', placeholder: 'Filter...', 'data-draft': 'intake-search', value: f.query, oninput: (e) => pick('query', e.target.value), onkeydown: (e) => { if (e.key === 'Escape' && f.query) { e.preventDefault(); pick('query', '') } } })
+						h('input', { type: 'search', class: 'search', style: 'height:30px', placeholder: 'Filter...', 'data-draft': 'intake-search', value: f.query, oninput: (e) => updateIntakeQuery(e.target.value), onkeydown: (e) => { if (e.key === 'Escape' && f.query) { e.preventDefault(); e.target.value = ''; updateIntakeQuery('') } } })
 					)
 				),
-				selectedCount ? h('div', { class: 'in-batch' },
-					h('span', { style: 'font-weight:500' }, `${count(selectedCount, 'issue')} selected`),
-					h('div', { class: 'row' },
-						h('button', { type: 'button', class: 'btn quiet sm', onclick: () => { intake.selected.clear(); intake.ver++; drawIntake() } }, 'Clear'),
-						h('button', { type: 'button', class: 'btn primary sm', disabled: intake.batchBusy, onclick: () => startSelectedBatch(list) }, icon('play', 'sm'), intake.batchBusy ? 'Starting...' : `Start selected (${selectedCount})`)
-					)
-				) : null,
-				list.length
-					? list.map(({ source, item }) => intakeRow(source, item, !activeSource && v.sources.length > 1))
-					: h('div', { class: 'empty' }, h('h3', {}, loading && !rows.length ? 'Reading sources...' : rows.length ? 'No matching items' : 'No open items'), rows.length ? h('button', { type: 'button', class: 'btn', onclick: () => { Object.assign(f, { show: 'all', label: '', state: '', assignee: '', query: '' }); drawIntake() } }, 'Reset filters') : null)
+				resultsEl
 			)
 		),
 		h('div', { class: 'in-conns' },
@@ -12985,7 +13259,7 @@ function reviewIntakeEditor(scope, repo) {
 		const { reviewPipeline: _before, ...rest } = repo.page
 		try {
 			await api('PUT', `/api/settings/${encodeURIComponent(scope)}`, { ...rest, ...(Object.keys(reviewPipeline).length && { reviewPipeline }) })
-			settingsCache.dirty = true; intake.fetchedAt = 0; toast(value ? 'Review requests saved' : 'Stopped reading review requests'); drawSettings({ force: true })
+			settingsCache.dirty = true; intake.fetchedAt = 0; invalidateCockpitAndDash(); toast(value ? 'Review requests saved' : 'Stopped reading review requests'); drawSettings({ force: true })
 		} catch (e) { error.textContent = e.message }
 	}
 	const save = () => {
@@ -13052,6 +13326,13 @@ function projectSettings(scope, name, repo) {
 	]
 }
 
+function invalidateCockpitAndDash() {
+	cockpitState.etag = ''
+	cockpitState.fetchedAt = 0
+	cockpitStandup.etag = ''
+	dashState.etag = ''
+}
+
 function fetchSettingsData({ force = false } = {}) {
 	if (!force && settingsInflight) return settingsInflight
 	let rawReqs
@@ -13072,7 +13353,7 @@ function fetchSettingsData({ force = false } = {}) {
 		}
 		settingsCache.dirty = false
 		settingsCache.at = Date.now()
-		writeSess('factory-cache-settings', { data, mcpInfo, webhookInfo })
+		scheduleSessionWrite('factory-cache-settings', { data, mcpInfo, webhookInfo, workspacesMeta })
 		drawSidebar()
 		return settingsCache
 	})
@@ -13164,6 +13445,7 @@ function renderWorkspacesSettings() {
 			const fresh = await api('GET', '/api/workspaces')
 			workspacesMeta = fresh
 			board.workspaces = fresh.workspaces || []
+			invalidateCockpitAndDash()
 			toast('Workspace saved')
 			drawSidebar()
 			renderSettingsView()
@@ -13181,6 +13463,7 @@ function renderWorkspacesSettings() {
 			const fresh = await api('GET', '/api/workspaces')
 			workspacesMeta = fresh
 			board.workspaces = fresh.workspaces || []
+			invalidateCockpitAndDash()
 			toast('Workspace deleted')
 			drawSidebar()
 			renderSettingsView()
@@ -13254,6 +13537,7 @@ function renderWorkspacesSettings() {
 				following: { push: cfgDraft.followingPush }
 			})
 			workspacesMeta.config = updated
+			invalidateCockpitAndDash()
 			toast('Cockpit settings saved')
 		} catch (e) {
 			cfgErr.textContent = e.message
@@ -13580,20 +13864,27 @@ async function buildNewIssueForm(onDone) {
 	return wrap
 }
 
+let newSheetOpening = false
 async function openNewSheet() {
-	if (!newSheet.el) {
-		newSheet.el = h('dialog', { class: 'sheet no-foot', 'aria-label': 'New issue', onclick: (e) => { if (e.target === newSheet.el) newSheet.el.close() }, tabindex: '-1', onclose: () => emptyAfterClose(newSheet.el) })
-		document.body.append(newSheet.el)
+	if (newSheetOpening || newSheet.el?.open) return
+	newSheetOpening = true
+	try {
+		if (!newSheet.el) {
+			newSheet.el = h('dialog', { class: 'sheet no-foot', 'aria-label': 'New issue', onclick: (e) => { if (e.target === newSheet.el) newSheet.el.close() }, tabindex: '-1', onclose: () => emptyAfterClose(newSheet.el) })
+			document.body.append(newSheet.el)
+		}
+		const form = await buildNewIssueForm(() => newSheet.el.close())
+		fill(newSheet.el,
+			h('div', { class: 'view-bar' },
+				h('strong', {}, 'New issue'),
+				h('button', { type: 'button', class: 'btn sm', onclick: () => newSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
+			),
+			h('div', { class: 'sheet-body' }, form)
+		)
+		showSheet(newSheet.el)
+	} finally {
+		newSheetOpening = false
 	}
-	const form = await buildNewIssueForm(() => newSheet.el.close())
-	fill(newSheet.el,
-		h('div', { class: 'view-bar' },
-			h('strong', {}, 'New issue'),
-			h('button', { type: 'button', class: 'btn sm', onclick: () => newSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
-		),
-		h('div', { class: 'sheet-body' }, form)
-	)
-	showSheet(newSheet.el)
 }
 
 async function drawNew() {
@@ -13638,6 +13929,25 @@ function openCmdPalette(initialQuery = '') {
 	cmdModal.loading = false
 	cmdModal.lastRemoteQuery = ''
 
+	const listEl = h('div', { class: 'cmd-list' })
+	const moveCmdSelection = (delta) => {
+		const items = [...listEl.querySelectorAll('.cmd-item')]
+		if (!items.length) return
+		const nextIdx = Math.max(0, Math.min(items.length - 1, cmdModal.idx + delta))
+		if (nextIdx === cmdModal.idx && items[nextIdx]?.classList.contains('sel')) return
+		const prev = items[cmdModal.idx]
+		if (prev) {
+			prev.classList.remove('sel')
+			prev.closest('.cmd-row')?.classList.remove('sel')
+		}
+		cmdModal.idx = nextIdx
+		const cur = items[nextIdx]
+		if (cur) {
+			cur.classList.add('sel')
+			cur.closest('.cmd-row')?.classList.add('sel')
+			cur.scrollIntoView({ block: 'nearest' })
+		}
+	}
 	const input = h('input', {
 		type: 'text',
 		value: seed,
@@ -13650,12 +13960,11 @@ function openCmdPalette(initialQuery = '') {
 			renderList()
 		},
 		onkeydown: (e) => {
-			if (e.key === 'ArrowDown') { e.preventDefault(); cmdModal.idx++; renderList() }
-			else if (e.key === 'ArrowUp') { e.preventDefault(); cmdModal.idx = Math.max(0, cmdModal.idx - 1); renderList() }
+			if (e.key === 'ArrowDown') { e.preventDefault(); moveCmdSelection(1) }
+			else if (e.key === 'ArrowUp') { e.preventDefault(); moveCmdSelection(-1) }
 			else if (e.key === 'Enter') { e.preventDefault(); const btn = listEl.querySelector('.cmd-item.sel'); if (btn) btn.click() }
 		}
 	})
-	const listEl = h('div', { class: 'cmd-list' })
 	const runAndClose = (fn) => () => { cmdModal.el.close(); fn() }
 
 	const runRemoteSearch = async (term) => {
@@ -13903,7 +14212,7 @@ function openCmdPalette(initialQuery = '') {
 			for (const it of items) {
 				const cur = cursor++
 				const isSel = cur === cmdModal.idx
-				const hasExt = !!(it.linearUrl || it.githubUrl || it.threadUrl || it.onStartT3)
+				const hasExt = !!(isUrl(it.linearUrl) || isUrl(it.githubUrl) || isThreadUrl(it.threadUrl) || it.onStartT3)
 				const mainBtn = h('button', { type: 'button', class: `cmd-item${hasExt ? ' cmd-in-row' : ''}${isSel ? ' sel' : ''}`, onclick: it.run },
 					icon(it.ic, 'sm'),
 					h('span', { class: 'cmd-lbl-txt' }, it.label),
@@ -13913,35 +14222,26 @@ function openCmdPalette(initialQuery = '') {
 					nodes.push(h('div', { class: `cmd-row${isSel ? ' sel' : ''}` },
 						mainBtn,
 						h('div', { class: 'cmd-acts' },
-							it.linearUrl ? h('a', {
+							extLink(it.linearUrl, {
 								class: 'cmd-ext-btn',
-								href: it.linearUrl,
-								target: '_blank',
-								rel: 'noopener noreferrer',
 								title: 'Open in Linear',
 								onclick: () => cmdModal.el.close()
-							}, icon('linear', 'sm'), it.linearLabel || 'Linear') : null,
-							it.githubUrl ? h('a', {
+							}, icon('linear', 'sm'), it.linearLabel || 'Linear'),
+							extLink(it.githubUrl, {
 								class: 'cmd-ext-btn',
-								href: it.githubUrl,
-								target: '_blank',
-								rel: 'noopener noreferrer',
 								title: 'Open on GitHub',
 								onclick: () => cmdModal.el.close()
-							}, icon('github', 'sm'), it.githubLabel || 'GitHub') : null,
-							it.threadUrl ? h('a', {
+							}, icon('github', 'sm'), it.githubLabel || 'GitHub'),
+							threadLink(it.threadUrl, {
 								class: 'cmd-ext-btn has-thread',
-								href: it.threadUrl,
-								target: '_blank',
-								rel: 'noopener noreferrer',
 								title: 'Open T3 thread',
 								onclick: () => cmdModal.el.close()
-							}, icon('thread', 'sm'), it.threadLabel || 'T3') : it.onStartT3 ? h('button', {
+							}, icon('thread', 'sm'), it.threadLabel || 'T3') || (it.onStartT3 ? h('button', {
 								type: 'button',
 								class: 'cmd-ext-btn',
 								title: 'Start T3 thread on existing branch or main',
 								onclick: (e) => { e.stopPropagation(); cmdModal.el.close(); it.onStartT3() }
-							}, icon('thread', 'sm'), '+ T3') : null
+							}, icon('thread', 'sm'), '+ T3') : null)
 						)
 					))
 				} else {
@@ -13962,7 +14262,7 @@ function openCmdPalette(initialQuery = '') {
 		listEl,
 		h('div', { class: 'cmd-foot' }, h('span', {}, '↑↓ navigate · ↵ open · live Linear & GitHub search'), h('span', {}, '⌘K'))
 	)
-	cmdModal.el.showModal()
+	if (!cmdModal.el.open) cmdModal.el.showModal()
 	input.focus()
 	if (seed.length >= 2) {
 		input.setSelectionRange(seed.length, seed.length)
@@ -14010,7 +14310,7 @@ function openShortcuts() {
 			])
 		)
 	)
-	shortcutsModal.el.showModal()
+	if (!shortcutsModal.el.open) shortcutsModal.el.showModal()
 }
 
 // ---- Routing, live SSE, keyboard shortcuts ----
@@ -14037,24 +14337,36 @@ function notifyHostState() {
 }
 
 let lastBoardJson = ''
+let boardEtag = ''
+let boardFetchSeq = 0
 async function refreshBoard() {
+	const seq = ++boardFetchSeq
 	let next
+	let resEtag = ''
 	try {
 		if (window.__boot?.board) {
 			const p = window.__boot.board
 			window.__boot.board = null
-			next = await p.then(readJsonResponse)
+			const res = await p
+			resEtag = res.headers?.get?.('etag') || ''
+			next = await readJsonResponse(res)
 		} else {
-			next = await api('GET', '/api/board')
+			const headers = boardEtag ? { 'if-none-match': boardEtag } : {}
+			const res = await fetch('/api/board', { headers })
+			if (res.status === 304) return false
+			resEtag = res.headers.get('etag') || ''
+			next = await readJsonResponse(res)
 		}
 	} catch { return false }
+	if (seq < boardFetchSeq) return false
+	if (resEtag) boardEtag = resEtag
 	const nextJson = JSON.stringify(next)
 	const changed = !loaded || nextJson !== lastBoardJson
 	board = next
 	lastBoardJson = nextJson
 	loaded = true
-	writeSess('factory-cache-board', board)
 	if (changed) {
+		scheduleSessionWrite('factory-cache-board', board)
 		boardVersion++
 		drawSidebar()
 		syncCockpitLensCounts()
@@ -14126,7 +14438,13 @@ function syncIntakeFromBoard() {
 		if (!st) continue
 		for (const item of st.items) {
 			const match = byKey.get(`${s.repo}\n${item.url}`)
-			if (match) { item.factory = match; changed = true }
+			if (match) {
+				const prev = item.factory
+				if (!prev || prev.id !== match.id || prev.state !== match.state || prev.outcome !== match.outcome || prev.closedAt !== match.closedAt || prev.threadLink !== match.threadLink) {
+					item.factory = match
+					changed = true
+				}
+			}
 		}
 	}
 	if (changed) intake.ver++
@@ -14162,14 +14480,43 @@ async function flushLiveUpdate(forceAll = false) {
 }
 
 function connectLongPoll() {
+	if (typeof window !== 'undefined' && typeof window.__factoryLiveStop === 'function') window.__factoryLiveStop()
 	let seq = 0
 	let cockpitSeq = null
 	let initialized = false
-	const set = (up) => { sseConnected = up; drawSidebar(); notifyHostState() }
+	let stopped = false
+	let pollTimer = null
+	const set = (up) => {
+		if (sseConnected === up) return
+		sseConnected = up
+		drawSidebar()
+		notifyHostState()
+	}
+	const stop = () => {
+		stopped = true
+		clearTimeout(pollTimer)
+		pollTimer = null
+	}
+	if (typeof window !== 'undefined') window.__factoryLiveStop = stop
+	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__factoryLiveLifecycleWired) {
+		window.__factoryLiveLifecycleWired = true
+		window.addEventListener('pagehide', () => {
+			window.__factoryLiveStop?.()
+			sseConnected = false
+			sseDisconnected = true
+		})
+		window.addEventListener('pageshow', (e) => {
+			if (!e.persisted) return
+			connect()
+			if (typeof flushLiveUpdate === 'function') flushLiveUpdate(true)
+		})
+	}
 	const step = async () => {
+		if (stopped) return
 		try {
 			const ckParam = initialized && cockpitSeq !== null ? `&cockpitAfter=${cockpitSeq}` : ''
 			const res = await api('GET', `/api/changes?after=${seq}${ckParam}&wait=${initialized ? 25 : 0}`)
+			if (stopped) return
 			const wasDown = sseDisconnected
 			sseDisconnected = false
 			set(true)
@@ -14188,13 +14535,15 @@ function connectLongPoll() {
 				if (prevCockpitSeq !== null && cockpitSeq !== null && cockpitSeq > prevCockpitSeq) {
 					if (route().page === 'cockpit' && typeof scheduleCockpitRefetch === 'function') scheduleCockpitRefetch(120)
 					else if (route().page === 'dashboard' && typeof scheduleDashboardRefetch === 'function') scheduleDashboardRefetch(150)
+					else if (typeof invalidateCockpitAndDash === 'function') invalidateCockpitAndDash()
 				}
 			}
-			setTimeout(step, 50)
+			if (!stopped) pollTimer = setTimeout(step, 50)
 		} catch {
+			if (stopped) return
 			sseDisconnected = true
 			set(false)
-			setTimeout(step, 2500)
+			pollTimer = setTimeout(step, 2500)
 		}
 	}
 	step()
@@ -14206,8 +14555,32 @@ function useLongPoll() {
 
 function connect() {
 	if (useLongPoll()) return connectLongPoll()
-	const set = (up) => { sseConnected = up; drawSidebar(); notifyHostState() }
+	if (typeof window !== 'undefined' && typeof window.__factoryLiveStop === 'function') window.__factoryLiveStop()
+	const set = (up) => {
+		if (sseConnected === up) return
+		sseConnected = up
+		drawSidebar()
+		notifyHostState()
+	}
 	const source = new EventSource('/api/stream')
+	const stop = () => {
+		clearTimeout(sseTimer)
+		if (typeof source.close === 'function') source.close()
+	}
+	if (typeof window !== 'undefined') window.__factoryLiveStop = stop
+	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__factoryLiveLifecycleWired) {
+		window.__factoryLiveLifecycleWired = true
+		window.addEventListener('pagehide', () => {
+			window.__factoryLiveStop?.()
+			sseConnected = false
+			sseDisconnected = true
+		})
+		window.addEventListener('pageshow', (e) => {
+			if (!e.persisted) return
+			connect()
+			if (typeof flushLiveUpdate === 'function') flushLiveUpdate(true)
+		})
+	}
 	source.onopen = () => {
 		set(true)
 		if (sseOpenedOnce && sseDisconnected) {
@@ -14230,6 +14603,7 @@ function connect() {
 	source.addEventListener('cockpit', () => {
 		if (route().page === 'cockpit') scheduleCockpitRefetch(120)
 		else if (route().page === 'dashboard') scheduleDashboardRefetch(150)
+		else if (typeof invalidateCockpitAndDash === 'function') invalidateCockpitAndDash()
 	})
 }
 
@@ -14282,13 +14656,14 @@ function openOverviewSheet(url) {
 			h('strong', {}, 'PR Overview'),
 			h('button', { type: 'button', class: 'btn sm', onclick: () => overviewSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
 		),
-		h('iframe', { src: url, style: 'width:100%;flex:1;border:0;min-height:70vh;background:#fff' })
+		h('iframe', { src: url, sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox', style: 'width:100%;flex:1;border:0;min-height:70vh;background:#fff' })
 	)
 	showSheet(overviewSheet.el)
 }
 
 if (EMBED) {
 	window.addEventListener('message', (e) => {
+		if (e.source !== window.parent) return
 		const msg = e.data
 		if (!msg || typeof msg !== 'object') return
 		if (msg.type === 'factory:navigate' && typeof msg.hash === 'string') {
@@ -14319,12 +14694,12 @@ if (EMBED) {
 		}
 		if (a.target === '_blank' || /^(https?|t3|t3-thread):/i.test(raw)) {
 			e.preventDefault()
-			postParent({ type: 'factory:open', url: a.href })
+			if (isThreadUrl(a.href)) postParent({ type: 'factory:open', url: a.href })
 		}
 	})
 }
 
-setInterval(() => refreshTimeNodes(document), 20000)
+setInterval(() => { if (document.visibilityState === 'visible') refreshTimeNodes(document) }, 20000)
 
 // Close repo scope, inbox, agentgate, and row menus when clicking outside
 window.addEventListener('click', (e) => {
@@ -14463,17 +14838,38 @@ function prefetchHref(href) {
 		void loadCockpitStandup()
 	}
 }
+let prefetchHoverTimer = 0
+let prefetchHoverEl = null
 const onPrefetchTarget = (e) => {
 	const a = e.target?.closest?.('a[href^="#/"]')
 	if (a) prefetchHref(a.getAttribute('href'))
 }
-document.addEventListener('mouseover', onPrefetchTarget, { passive: true })
+document.addEventListener('mouseover', (e) => {
+	const a = e.target?.closest?.('a[href^="#/"]')
+	if (a === prefetchHoverEl) return
+	clearTimeout(prefetchHoverTimer)
+	prefetchHoverEl = a || null
+	if (!a) return
+	const href = a.getAttribute('href')
+	prefetchHoverTimer = setTimeout(() => {
+		if (prefetchHoverEl === a && a.isConnected) prefetchHref(href)
+	}, 100)
+}, { passive: true })
+document.addEventListener('mouseout', (e) => {
+	if (prefetchHoverEl && !prefetchHoverEl.contains(e.relatedTarget)) {
+		clearTimeout(prefetchHoverTimer)
+		prefetchHoverEl = null
+	}
+}, { passive: true })
 document.addEventListener('pointerdown', onPrefetchTarget, { passive: true })
 document.addEventListener('focusin', onPrefetchTarget, { passive: true })
 
 const onTimeTip = (e) => {
 	const t = e.target?.closest?.('time[data-at]')
-	if (t && !t.title) t.title = clock(Number(t.dataset.at))
+	if (t && t.dataset.tipAt !== t.dataset.at) {
+		t.dataset.tipAt = t.dataset.at
+		t.title = clock(Number(t.dataset.at))
+	}
 }
 document.addEventListener('mouseover', onTimeTip, { passive: true })
 document.addEventListener('focusin', onTimeTip, { passive: true })
@@ -14533,6 +14929,7 @@ function hideHoverTip() {
 	if (hoverTipEl.hidePopover && hoverTipEl.matches(':popover-open')) hoverTipEl.hidePopover()
 }
 function onHoverTipEnter(e) {
+	if (hoverTipFor && !hoverTipFor.isConnected) hideHoverTip()
 	const target = e.target?.closest?.(HOVER_TIP_SELECTOR)
 	if (target === hoverTipFor) return
 	const warm = !!hoverTipFor || Date.now() - hoverTipClosedAt < 400
@@ -14563,6 +14960,10 @@ function hydrateSessionCaches() {
 		settingsCache.data = sc.value.data
 		settingsCache.mcpInfo = sc.value.mcpInfo ?? null
 		settingsCache.webhookInfo = sc.value.webhookInfo ?? null
+		if (sc.value.workspacesMeta) {
+			workspacesMeta = sc.value.workspacesMeta
+			if (!board.workspaces?.length && workspacesMeta.workspaces?.length) board.workspaces = workspacesMeta.workspaces
+		}
 		settingsCache.at = sc.at
 		settingsCache.dirty = Date.now() - sc.at > 30_000
 	}
@@ -14602,6 +15003,7 @@ function warmApp() {
 		...board.issues.filter((i) => !i.needsYou)
 	].slice(0, 16).map((i) => i.id)
 	const runPhase1 = () => {
+		pruneExpiredSessionCaches()
 		prefetchSettings()
 		prefetchIntake()
 		prefetchIssuesBatch(openIds.slice(0, 4))
@@ -14617,10 +15019,9 @@ function warmApp() {
 }
 
 // Apply start page preference on initial bare load (preserving stored 'board' preference)
-if (!location.hash && startPagePref === 'dashboard') {
-	location.replace('#/dashboard')
-} else if (!location.hash && startPagePref === 'board') {
-	location.replace('#/board')
+if (!location.hash && (startPagePref === 'dashboard' || startPagePref === 'board')) {
+	const startHash = startPagePref === 'dashboard' ? '#/dashboard' : '#/board'
+	try { history.replaceState(null, '', location.pathname + location.search + startHash) } catch { location.replace(startHash) }
 }
 if (loaded) {
 	syncIntakeFromBoard()

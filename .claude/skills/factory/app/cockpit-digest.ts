@@ -200,7 +200,9 @@ export function parseDigestOutput(rawStdout: string): ParsedDigestPayload | null
 				if (!a || typeof a !== 'object') continue
 				const ask = a as Record<string, unknown>
 				if (typeof ask.who === 'string' && typeof ask.question === 'string') {
-					asks.push({ who: ask.who.trim().slice(0, 80), question: ask.question.trim().slice(0, 240) })
+					const who = ask.who.trim().slice(0, 80)
+					const question = ask.question.trim().slice(0, 240)
+					if (who && question) asks.push({ who, question })
 				}
 			}
 		}

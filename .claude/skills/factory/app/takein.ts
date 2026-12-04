@@ -2,8 +2,8 @@
 // The CLI puts the thread's worktree branch on the PR's head and points the branch's upstream at the PR's
 // branch, so `factory pr push` lands commits on the PR whatever the local branch is called.
 import { sh } from './env.ts'
-import { gh, parsePrUrl } from './gh.ts'
-import { defaultRef, repoInfo } from './git.ts'
+import { gh, login as ghLogin, parsePrUrl } from './gh.ts'
+import { defaultRef, isSafeBranchName, repoInfo } from './git.ts'
 
 export type TakenPr = {
 	url: string
@@ -22,7 +22,11 @@ export type TakenPr = {
 
 const FIELDS = 'number,url,title,state,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify'
 
-const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd })
+const gitEnv = () => ({
+	GIT_TERMINAL_PROMPT: '0',
+	GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes'
+})
+const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd, env: gitEnv() })
 
 function must(cwd: string, args: string[]) {
 	const result = git(cwd, args)
@@ -32,6 +36,7 @@ function must(cwd: string, args: string[]) {
 
 /** The URL of the fork a cross-repository PR comes from, written the way origin is (https or ssh). */
 export function forkUrl(originUrl: string, owner: string, name: string) {
+	if (!owner.trim() || !name.trim()) throw new Error('the fork repository is no longer available')
 	const replaced = originUrl.replace(/([:/])[^/:]+\/[^/]+?(\.git)?\/?$/, `$1${owner}/${name}$2`)
 	if (replaced === originUrl) throw new Error(`cannot tell the fork's URL from origin ${originUrl}`)
 	return replaced
@@ -40,13 +45,16 @@ export function forkUrl(originUrl: string, owner: string, name: string) {
 /** Reads the PR as this thread's login. Throws when it is not open. */
 export async function readTaken(url: string): Promise<Omit<TakenPr, 'head'> & { head: string; headOwner: string; headName: string }> {
 	parsePrUrl(url)
-	const [view, login] = await Promise.all([gh(['pr', 'view', url, '--json', FIELDS]), gh(['api', 'user', '--jq', '.login'])])
+	const host = new URL(url).hostname
+	const [view, me] = await Promise.all([gh(['pr', 'view', url, '--json', FIELDS]), ghLogin(host).catch(() => '')])
 	if (!view.ok) throw new Error(`gh pr view ${url}: ${view.err || view.out}`)
 	const pr = JSON.parse(view.out) as Record<string, any>
 	if (pr.state !== 'OPEN') throw new Error(`${url} is ${String(pr.state).toLowerCase()}; the factory takes in open PRs only`)
 	const author = String(pr.author?.login ?? '')
-	const me = login.ok ? login.out : ''
 	const cross = !!pr.isCrossRepository
+	const headOwner = String(pr.headRepositoryOwner?.login ?? '')
+	const headName = String(pr.headRepository?.name ?? '')
+	const hasFork = !cross || (!!headOwner && !!headName)
 	return {
 		url: String(pr.url ?? url),
 		number: Number(pr.number),
@@ -55,10 +63,10 @@ export async function readTaken(url: string): Promise<Omit<TakenPr, 'head'> & { 
 		headRef: String(pr.headRefName),
 		...(pr.baseRefName && { baseRef: String(pr.baseRefName) }),
 		head: String(pr.headRefOid),
-		headOwner: String(pr.headRepositoryOwner?.login ?? ''),
-		headName: String(pr.headRepository?.name ?? ''),
+		headOwner,
+		headName,
 		crossRepository: cross,
-		canPush: !cross || !!pr.maintainerCanModify || (!!me && me.toLowerCase() === pr.headRepositoryOwner?.login?.toLowerCase()),
+		canPush: hasFork && (!cross || !!pr.maintainerCanModify || (!!me && me.toLowerCase() === headOwner.toLowerCase())),
 		mine: !!me && me.toLowerCase() === author.toLowerCase()
 	}
 }
@@ -85,17 +93,20 @@ export async function takeIn(url: string, cwd: string): Promise<TakenPr> {
 	const isAncestor = (a: string, b: string) => git(cwd, ['merge-base', '--is-ancestor', a, b]).ok
 	if (!isAncestor(fetched, head)) {
 		// Only a branch with nothing of its own moves: a fresh worktree on the default branch, or one already behind the PR.
-		const own = git(cwd, ['rev-list', '--count', `${base}..HEAD`]).out
-		if (own !== '0' && !isAncestor(head, fetched)) {
+		const revList = git(cwd, ['rev-list', '--count', `${base}..HEAD`])
+		if ((!revList.ok || revList.out !== '0') && !isAncestor(head, fetched)) {
 			throw new Error(`${branch} has commits the PR does not have; push them with factory pr push, or start from a fresh worktree`)
 		}
 		must(cwd, ['reset', '--quiet', '--hard', fetched])
 	}
-	const remote = pr.crossRepository ? forkUrl(must(cwd, ['remote', 'get-url', 'origin']), pr.headOwner, pr.headName) : 'origin'
-	must(cwd, ['config', `branch.${branch}.remote`, remote])
-	must(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${pr.headRef}`])
-	// The mark `pushTaken` looks for: a worktree branch made from origin's default branch tracks it already.
-	must(cwd, ['config', `branch.${branch}.factoryPr`, pr.url])
+	if (!pr.crossRepository || (pr.headOwner && pr.headName)) {
+		if (!isSafeBranchName(pr.headRef)) throw new Error(`PR branch name "${pr.headRef}" is not a safe git ref`)
+		const remote = pr.crossRepository ? forkUrl(must(cwd, ['remote', 'get-url', 'origin']), pr.headOwner, pr.headName) : 'origin'
+		must(cwd, ['config', `branch.${branch}.remote`, remote])
+		must(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${pr.headRef}`])
+		// The mark `pushTaken` looks for: a worktree branch made from origin's default branch tracks it already.
+		must(cwd, ['config', `branch.${branch}.factoryPr`, pr.url])
+	}
 	const { headOwner: _o, headName: _n, ...taken } = pr
 	return { ...taken, head: fetched }
 }
@@ -109,6 +120,6 @@ export function pushTaken(cwd: string) {
 	if (!git(cwd, ['config', `branch.${branch}.factoryPr`]).out || !remote || !merge.startsWith('refs/heads/')) {
 		throw new Error(`${branch} is not the branch of a PR the issue took in (factory start --pr); push it with git push`)
 	}
-	must(cwd, ['push', '--quiet', remote, `HEAD:${merge}`])
+	must(cwd, ['push', '--quiet', '--', remote, `HEAD:${merge}`])
 	return { pushed: must(cwd, ['rev-parse', 'HEAD']), to: `${remote} ${merge.slice('refs/heads/'.length)}` }
 }

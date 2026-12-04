@@ -122,8 +122,14 @@ function checkTarget(value: Record<string, unknown>, path: string, extra: string
 	const hasModel = value.model !== undefined
 	if (hasProvider !== hasModel) throw new Error(`${path}: provider and model must be given together`)
 	if (value.options !== undefined && !hasModel) throw new Error(`${path}.options: needs provider and model`)
-	if (hasProvider) checkString(value.provider, `${path}.provider`)
-	if (hasModel) checkString(value.model, `${path}.model`)
+	if (hasProvider) {
+		checkString(value.provider, `${path}.provider`)
+		if (!(value.provider as string).trim()) throw new Error(`${path}.provider: cannot be empty`)
+	}
+	if (hasModel) {
+		checkString(value.model, `${path}.model`)
+		if (!(value.model as string).trim()) throw new Error(`${path}.model: cannot be empty`)
+	}
 	if (value.options !== undefined) {
 		if (!isObject(value.options)) throw new Error(`${path}.options: must be a mapping`)
 		for (const [key, option] of Object.entries(value.options)) {
@@ -247,8 +253,8 @@ function checkWhole(value: unknown, key: string, min: number, max: number) {
 }
 
 /** Compares logins as GitHub does: case-insensitively, with a bot's `[bot]` suffix optional. */
-export const sameLogin = (a: string, b: string) =>
-	a.toLowerCase().replace(/\[bot\]$/, '') === b.toLowerCase().replace(/\[bot\]$/, '')
+export const sameLogin = (a: string | null | undefined, b: string | null | undefined) =>
+	!!a && !!b && a.toLowerCase().replace(/\[bot\]$/, '') === b.toLowerCase().replace(/\[bot\]$/, '')
 
 const targetOf = (value: Target): Target => {
 	const target: Target = { provider: value.provider, model: value.model }

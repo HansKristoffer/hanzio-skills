@@ -1,6 +1,7 @@
 // What a reviewer looks at instead of the diff: screenshots and videos of the change (evidence), and the
 // dev environment to try it in (the preview). The service keeps the files and shows them on the page;
 // the thread pushes copies to a ref on GitHub, so the PR and the issue can show them too.
+import { extname } from 'node:path'
 import type { EvidenceRow } from './db.ts'
 
 const IMAGES = ['png', 'jpg', 'jpeg', 'webp', 'gif']
@@ -19,7 +20,7 @@ export const MIME: Record<string, string> = {
 /** A file larger than this stays on the page and is left out of the push to GitHub. */
 export const MAX_PUSH_BYTES = 25 * 1024 * 1024
 
-export const extOf = (path: string) => path.split('.').pop()?.toLowerCase() ?? ''
+export const extOf = (path: string) => extname(path).slice(1).toLowerCase()
 
 export function kindOf(path: string): 'image' | 'video' | null {
 	const ext = extOf(path)
@@ -44,9 +45,10 @@ export type Preview = {
 /** `https://host/owner/name` from a pull request URL or a git remote, or null for a remote that is not a host. */
 export function repoWebBase(url: string | null | undefined) {
 	if (!url) return null
-	const web = url.match(/^https?:\/\/([^/@]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/.*)?$/)
+	const clean = url.replace(/[?#].*$/, '')
+	const web = clean.match(/^https?:\/\/([^/@]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/.*)?$/)
 	if (web) return `https://${web[2]}/${web[3]}/${web[4]}`
-	const ssh = url.match(/^(?:ssh:\/\/)?[^@/]+@([^:/]+)[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/)
+	const ssh = clean.match(/^(?:ssh:\/\/)?[^@/]+@([^:/]+)(?::\d+)?[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/)
 	return ssh ? `https://${ssh[1]}/${ssh[2]}/${ssh[3]}` : null
 }
 
@@ -83,7 +85,7 @@ export function grouped<T extends { title: string }>(items: T[]) {
 }
 
 /** Text that stays one line and cannot open a table cell, a link or a tag in GitHub's Markdown. */
-const inline = (text: string) => text.replace(/\s+/g, ' ').replace(/[|[\]<>`]/g, (c) => `\\${c}`).trim()
+const inline = (text: string) => text.replace(/\s+/g, ' ').replace(/[\\|[\]<>`]/g, (c) => `\\${c}`).trim()
 
 /** A commit as a reader can follow it: a link when the repository's address is known, its short name otherwise. */
 export function commitRef(sha: string, repo: string | null = null) {
@@ -141,7 +143,7 @@ export type Measured = {
 
 /** The measurements as a table with each side's commit. Empty when there are no rows. */
 export function measuredMarkdown(measured: Measured | null | undefined, repo: string | null = null) {
-	if (!measured?.rows.length) return ''
+	if (!measured?.rows?.length) return ''
 	const table = [
 		`| | Before, at ${commitRef(measured.base, repo)} | After, at ${commitRef(measured.head, repo)} |`,
 		'| --- | ---: | ---: |',
@@ -165,7 +167,16 @@ export function parseUrlFlags(flags: string[]): PreviewUrl[] {
 		const at = flag.indexOf('=')
 		const name = flag.slice(0, at).trim()
 		const url = flag.slice(at + 1).trim()
-		if (at < 1 || !/^https?:\/\/\S+$/.test(url)) throw new Error(`--url: write it as <name>=<http url>, not "${flag}"`)
+		let validUrl = false
+		if (/^https?:\/\/\S+$/.test(url)) {
+			try {
+				const parsed = new URL(url)
+				validUrl = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname)
+			} catch {
+				validUrl = false
+			}
+		}
+		if (at < 1 || !name || !validUrl) throw new Error(`--url: write it as <name>=<http url>, not "${flag}"`)
 		return { name, url }
 	})
 }
@@ -188,7 +199,7 @@ export function parseRun(out: string): { primary?: string; idleMs?: number } {
 export const primaryFirst = (urls: PreviewUrl[], primary?: string) =>
 	primary ? [...urls.filter((u) => u.name === primary), ...urls.filter((u) => u.name !== primary)] : urls
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]'])
+export const LOOPBACK = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]'])
 
 /** A loopback address as another machine opens it: the same URL on `host`. Null for any other address. */
 export function onHost(url: string, host: string | null | undefined) {

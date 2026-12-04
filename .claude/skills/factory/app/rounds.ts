@@ -43,8 +43,15 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 	if (pr.state !== 'OPEN') return { action: 'close', as: pr.state === 'MERGED' ? 'merged' : 'closed', patch: {} }
 
 	const moved = pr.head !== last.head
-	// A further push moves `head_seen` again, which restarts the settle time.
-	const patch: RoundPatch = moved && last.head_seen !== pr.head ? { head_seen: pr.head, head_seen_at: now } : {}
+	// A further push moves `head_seen` again, which restarts the settle time. Reverting to `last.head` clears it so
+	// pushing the same commit again still waits the full settle period.
+	const patch: RoundPatch = moved
+		? last.head_seen !== pr.head
+			? { head_seen: pr.head, head_seen_at: now }
+			: {}
+		: last.head_seen !== null
+			? { head_seen: null, head_seen_at: null }
+			: {}
 
 	if (last.state === 'pending') {
 		if (moved && last.told_head !== pr.head) return { action: 'tell-pending', head: pr.head, patch: { ...patch, told_head: pr.head } }
@@ -58,12 +65,14 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 		Date.parse(at) > since && ours.some((r) => sameReviewer(r, reviewer)) && pr.requested.some((r) => sameReviewer(r, reviewer))
 	// `requests` is oldest first, so the last match is the newest.
 	const request = pr.requests.findLast(counts)
-	if (request && last.woke_for !== `request:${request.at}`) {
-		return { action: 'wake-request', at: request.at, reviewer: request.reviewer, patch: { ...patch, woke_for: `request:${request.at}` } }
+	const wokeParts = new Set((last.woke_for ?? '').split('|').filter(Boolean))
+	if (request && !wokeParts.has(`request:${request.at}`)) {
+		wokeParts.add(`request:${request.at}`)
+		return { action: 'wake-request', at: request.at, reviewer: request.reviewer, patch: { ...patch, woke_for: [...wokeParts].join('|') } }
 	}
 
 	const seenAt = patch.head_seen_at ?? last.head_seen_at
-	if (pushCounts(last) && moved && seenAt !== null && now - seenAt >= SETTLE_MS && last.woke_for !== `head:${pr.head}`) {
+	if (pushCounts(last) && moved && seenAt !== null && now - seenAt >= SETTLE_MS && !wokeParts.has(`head:${pr.head}`) && !(request && wokeParts.has(`request:${request.at}`))) {
 		return { action: 'check-push', since: last.head, head: pr.head, patch }
 	}
 	return { action: 'none', patch }

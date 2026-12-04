@@ -3,6 +3,8 @@
 // service, loses nothing; a post is given up after MAX_ATTEMPTS.
 import type { Database } from 'bun:sqlite'
 import { createHmac, randomBytes } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
+import { readJsonSetting, writeJsonSetting } from './db.ts'
 
 /** What the webhook can be told. `decision` and `stuck` are the ones a person has to act on. `follow` is news on a
  * thread he takes part in but does not own (a Cockpit follow), and has no issue. */
@@ -12,7 +14,15 @@ export const DEFAULT_EVENTS: WebhookEvent[] = ['decision', 'stuck']
 
 /** `events` is `['*']` for every event, including any added later. `headers` are sent with every post, such as
  * the `Authorization` a receiver asks for. Their values are secrets, kept like `secret` and never shown. */
-export type WebhookConfig = { url: string; events: (WebhookEvent | '*')[]; secret: string; headers?: Record<string, string>; createdAt: number }
+export type WebhookConfig = {
+	url: string
+	events: (WebhookEvent | '*')[]
+	secret: string
+	headers?: Record<string, string>
+	createdAt: number
+	/** False when registered by a non-loopback caller, so DNS resolution to loopback is also refused at delivery. */
+	allowLoopback?: boolean
+}
 
 export type DeliveryRow = {
 	id: string
@@ -46,8 +56,79 @@ const MAX_HEADER_VALUE = 8000
 export const sign = (secret: string, body: string) => `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
 export const newSecret = () => randomBytes(32).toString('hex')
 
+export type ParseWebhookOptions = {
+	now?: number
+	/** Whether the caller is on loopback; remote callers cannot register loopback webhook targets. */
+	loopback?: boolean
+	/** Host[:port] values served by this factory instance; webhooks may never target the service itself. */
+	selfHosts?: ReadonlySet<string>
+}
+
+/** Normalizes a URL hostname or IP literal (unwrapping IPv6 brackets, trailing dots, and IPv4-mapped IPv6 forms). */
+function normalizeHost(hostname: string): string {
+	const raw = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+	const dottedMapped = raw.match(/^(?:::ffff:|0:0:0:0:0:ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/)
+	if (dottedMapped) return dottedMapped[1]!
+	const hexMapped = raw.match(/^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+	if (hexMapped) {
+		const hi = parseInt(hexMapped[1]!, 16)
+		const lo = parseInt(hexMapped[2]!, 16)
+		return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+	}
+	return raw
+}
+
+function isLoopbackHost(hostname: string) {
+	const h = normalizeHost(hostname)
+	return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0:0:0:0:0:0:0:1' || h.startsWith('127.')
+}
+
+function isBlockedMetadataOrZeroHost(hostname: string) {
+	const h = normalizeHost(hostname)
+	return (
+		h === '0.0.0.0' ||
+		h.startsWith('0.') ||
+		h === '::' ||
+		h === '0:0:0:0:0:0:0:0' ||
+		h.startsWith('169.254.') ||
+		h === 'fd00:ec2::254' ||
+		/^fe[89ab][0-9a-f]:/.test(h)
+	)
+}
+
+function normalizedHostPort(parsed: URL): string {
+	const host = normalizeHost(parsed.hostname)
+	const formatted = host.includes(':') ? `[${host}]` : host
+	return parsed.port ? `${formatted}:${parsed.port}` : formatted
+}
+
+async function assertDeliveryTargetSafe(url: string, allowLoopback: boolean) {
+	const parsed = new URL(url)
+	if (isBlockedMetadataOrZeroHost(parsed.hostname)) throw new Error('webhook target resolves to a disallowed address')
+	if (!allowLoopback && isLoopbackHost(parsed.hostname)) throw new Error('webhook target resolves to a loopback address')
+	const host = normalizeHost(parsed.hostname)
+	// Skip DNS lookup for literal IPs (already validated above).
+	if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) return
+	let addrs: { address: string }[]
+	try {
+		addrs = await lookup(host, { all: true })
+	} catch {
+		return
+	}
+	for (const { address } of addrs) {
+		if (isBlockedMetadataOrZeroHost(address)) throw new Error('webhook target resolves to a disallowed address')
+		if (!allowLoopback && isLoopbackHost(address)) throw new Error('webhook target resolves to a loopback address')
+	}
+}
+
 /** Checks what the MCP or the API gives as the webhook. Throws with every field that is wrong. */
-export function parseWebhook(input: Record<string, unknown>, before: WebhookConfig | null, now = Date.now()): WebhookConfig {
+export function parseWebhook(
+	input: Record<string, unknown>,
+	before: WebhookConfig | null,
+	nowOrOpts: number | ParseWebhookOptions = Date.now()
+): WebhookConfig {
+	const opts: ParseWebhookOptions = typeof nowOrOpts === 'number' ? { now: nowOrOpts } : nowOrOpts
+	const now = opts.now ?? Date.now()
 	const problems: string[] = []
 	const url = input.url ?? before?.url
 	if (typeof url !== 'string' || !url) problems.push('url is required')
@@ -59,13 +140,22 @@ export function parseWebhook(input: Record<string, unknown>, before: WebhookConf
 			problems.push(`url: ${url} is not a URL`)
 		}
 		if (parsed && parsed.protocol !== 'https:' && parsed.protocol !== 'http:') problems.push(`url: ${url} is not http or https`)
+		if (parsed && isBlockedMetadataOrZeroHost(parsed.hostname)) {
+			problems.push(`url: ${url} targets a disallowed address`)
+		}
+		if (parsed && (opts.selfHosts?.has(parsed.host.toLowerCase()) || opts.selfHosts?.has(normalizedHostPort(parsed)))) {
+			problems.push(`url: ${url} cannot target the factory server itself`)
+		}
+		if (parsed && opts.loopback === false && isLoopbackHost(parsed.hostname)) {
+			problems.push(`url: loopback webhook targets can only be configured from the factory's own machine`)
+		}
 		if (url.length > 2000) problems.push('url is longer than 2000 characters')
 	}
 	let events: WebhookConfig['events'] = before?.events ?? DEFAULT_EVENTS
 	if (input.events !== undefined) {
 		if (!Array.isArray(input.events) || !input.events.length) problems.push('events: give a list of at least one event')
 		else {
-			const unknown = input.events.filter((e) => e !== '*' && !WEBHOOK_EVENTS.includes(e as WebhookEvent))
+			const unknown = input.events.filter((e) => e !== '*' && (e === 'test' || !WEBHOOK_EVENTS.includes(e as WebhookEvent)))
 			if (unknown.length) problems.push(`events: ${unknown.map(String).join(', ')} is not one of ${WEBHOOK_EVENTS.filter((e) => e !== 'test').join(', ')} or *`)
 			events = input.events.includes('*') ? ['*'] : [...new Set(input.events as WebhookEvent[])].filter((e) => e !== 'test')
 		}
@@ -80,7 +170,15 @@ export function parseWebhook(input: Record<string, unknown>, before: WebhookConf
 		secret = newSecret()
 	}
 	if (problems.length) throw new Error(problems.join('; '))
-	return { url: url as string, events, secret: secret!, headers, createdAt: before?.createdAt ?? now }
+	const allowLoopback = opts.loopback === false ? false : before?.allowLoopback
+	return {
+		url: url as string,
+		events,
+		secret: secret!,
+		headers,
+		createdAt: before?.createdAt ?? now,
+		...(allowLoopback === false ? { allowLoopback: false } : {})
+	}
 }
 
 /** Checks the extra headers. `{}` clears them. Problems name the header, never its value. */
@@ -114,32 +212,64 @@ export const maskHeader = (value: string) => {
 	return scheme ? `${scheme[1]} ***` : '***'
 }
 
-/** A receiver's answer may echo what it was sent. Header values are cut out before it is kept. */
+/** A receiver's answer may echo what it was sent. Header values and their credential tokens are cut out before it is kept. */
 function redact(text: string, hook: WebhookConfig) {
 	let out = text
-	for (const value of Object.values(hook.headers ?? {})) if (value.length >= 4) out = out.replaceAll(value, '***')
+	const secrets = new Set<string>()
+	for (const value of Object.values(hook.headers ?? {})) {
+		if (value.length >= 4) secrets.add(value)
+		for (const part of value.split(/\s+/)) {
+			if (part.length >= 6) secrets.add(part)
+		}
+	}
+	// Replace longest matches first so a shorter token never leaves partial remnants of a longer value.
+	for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
+		out = out.replaceAll(secret, '***')
+	}
 	return out
+}
+
+const MAX_ERROR_BODY_BYTES = 4096
+
+async function readBoundedText(res: Response, maxBytes = MAX_ERROR_BODY_BYTES) {
+	if (!res.body) return ''
+	const reader = res.body.getReader()
+	const chunks: Uint8Array[] = []
+	let total = 0
+	try {
+		while (total < maxBytes) {
+			const { done, value } = await reader.read()
+			if (done) break
+			if (!value?.byteLength) continue
+			const take = Math.min(value.byteLength, maxBytes - total)
+			chunks.push(take === value.byteLength ? value : value.subarray(0, take))
+			total += take
+		}
+	} catch {
+		// Return whatever was read before the stream errored.
+	} finally {
+		await reader.cancel().catch(() => {})
+	}
+	const buf = new Uint8Array(total)
+	let offset = 0
+	for (const chunk of chunks) {
+		buf.set(chunk, offset)
+		offset += chunk.byteLength
+	}
+	return new TextDecoder().decode(buf)
 }
 
 export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.fetch) {
 	let flushing: Promise<void> | null = null
 
-	const config = () => {
-		const row = db.query('select value from settings where scope = $scope').get({ scope: SCOPE }) as { value: string } | null
-		return row ? (JSON.parse(row.value) as WebhookConfig) : null
-	}
+	const config = () => readJsonSetting<WebhookConfig>(db, SCOPE)
 
 	function set(next: WebhookConfig | null) {
+		writeJsonSetting(db, SCOPE, next)
 		if (!next) {
-			db.query('delete from settings where scope = $scope').run({ scope: SCOPE })
 			// Nothing is left to send them to.
 			db.run(`update webhook_deliveries set state = 'failed', last_error = 'the webhook was removed' where state = 'pending'`)
-			return
 		}
-		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
-			scope: SCOPE,
-			value: JSON.stringify(next)
-		})
 	}
 
 	/** Queues a post when the webhook takes this event, and starts sending. */
@@ -160,6 +290,10 @@ export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.f
 		let status: number | null = null
 		let error: string | null = null
 		try {
+			// Verify resolved IP at delivery time when using real fetch so DNS rebinding cannot hit metadata or loopback.
+			if (fetcher === globalThis.fetch) {
+				await assertDeliveryTargetSafe(hook.url, hook.allowLoopback !== false)
+			}
 			// The extra headers go first, so they can replace the user agent but none of the headers the post
 			// and its signature need. Headers.set matches names without regard to case.
 			const headers = new Headers({ 'user-agent': 'factory-webhook' })
@@ -176,7 +310,8 @@ export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.f
 				signal: AbortSignal.timeout(TIMEOUT_MS)
 			})
 			status = res.status
-			if (!res.ok) error = `answered ${res.status}: ${redact(await res.text().catch(() => ''), hook).slice(0, 300)}`
+			if (res.ok) await res.body?.cancel().catch(() => {})
+			else error = `answered ${res.status}: ${redact(await readBoundedText(res), hook).slice(0, 300)}`
 		} catch (e) {
 			error = redact((e as Error).message, hook).slice(0, 300)
 		}
@@ -192,7 +327,7 @@ export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.f
 		}
 		const done = attempts >= MAX_ATTEMPTS
 		db.query(
-			`update webhook_deliveries set state = $state, attempts = $attempts, last_status = $status, last_error = $error, next_at = $next where id = $id`
+			`update webhook_deliveries set state = $state, attempts = $attempts, last_status = $status, last_error = $error, next_at = $next where id = $id and state = 'pending'`
 		).run({
 			state: done ? 'failed' : 'pending',
 			attempts,

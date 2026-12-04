@@ -1,10 +1,11 @@
 // The dev environment a reviewer tries the change in. It runs in the thread's checkout and has to outlive
 // the thread's session. buncargo's detached run does that by itself. Any other project's start command
 // runs here as a unit of its own, so it lasts as long, and `preview down` can stop it.
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { factoryHome, factoryPort, hasSystemd, sh } from './env.ts'
-import { onHost, parseRun, parseUrlLines, primaryFirst, type PreviewUrl } from './evidence.ts'
+import { LOOPBACK, onHost, parseRun, parseUrlLines, primaryFirst, type PreviewUrl } from './evidence.ts'
 
 /** buncargo puts the cause and the next command at the end of its output, in a block of up to 40 lines. */
 const tail = (text: string, lines = 40) => text.trim().split('\n').slice(-lines).join('\n')
@@ -58,8 +59,6 @@ export function buncargoDown(top: string) {
 
 // ---- where the reader opens it ----
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]'])
-
 const hostOf = (url: string) => {
 	try {
 		return new URL(url).hostname
@@ -81,33 +80,39 @@ const portOf = (url: string) => {
  */
 export async function reach(given: PreviewUrl[], pageHost: string) {
 	if (LOOPBACK.has(pageHost.toLowerCase())) return { urls: given, notes: [] as string[] }
-	const urls: PreviewUrl[] = []
-	const notes: string[] = []
-	const forwards: string[] = []
-	const local = (entry: PreviewUrl, url: string) => {
-		urls.push({ name: entry.name, url })
-		notes.push(`${entry.name} answers at ${url} on this machine only, so a reviewer on another machine cannot open it as it is.`)
-		forwards.push(portOf(url))
-	}
-	for (const entry of given) {
-		const host = hostOf(entry.url)?.toLowerCase()
-		const there = onHost(entry.url, pageHost)
-		if (there) {
-			if (await answers(there)) urls.push({ name: entry.name, url: there })
-			else if (await answers(entry.url)) local(entry, entry.url)
-			else {
-				urls.push(entry)
-				notes.push(`${entry.name} does not answer at ${entry.url}.`)
+	const pageHostLower = pageHost.toLowerCase()
+	const resolved = await Promise.all(
+		given.map(async (entry): Promise<{ url: PreviewUrl; note?: string; forward?: string }> => {
+			const host = hostOf(entry.url)?.toLowerCase()
+			const there = onHost(entry.url, pageHost)
+			if (there) {
+				if (await answers(there)) return { url: { name: entry.name, url: there } }
+				if (await answers(entry.url)) {
+					return {
+						url: { name: entry.name, url: entry.url },
+						note: `${entry.name} answers at ${entry.url} on this machine only, so a reviewer on another machine cannot open it as it is.`,
+						forward: portOf(entry.url)
+					}
+				}
+				return { url: entry, note: `${entry.name} does not answer at ${entry.url}.` }
 			}
-		} else if (host === pageHost.toLowerCase() && !(await answers(entry.url))) {
-			const loopback = entry.url.replace(/^(https?:\/\/)[^/:?#]+/, (_, scheme: string) => `${scheme}127.0.0.1`)
-			if (await answers(loopback)) local(entry, loopback)
-			else {
-				urls.push(entry)
-				notes.push(`${entry.name} does not answer at ${entry.url}.`)
+			if (host === pageHostLower && !(await answers(entry.url))) {
+				const loopback = entry.url.replace(/^(https?:\/\/)(?:\[[^\]]+\]|[^/:?#]+)/, (_, scheme: string) => `${scheme}127.0.0.1`)
+				if (await answers(loopback)) {
+					return {
+						url: { name: entry.name, url: loopback },
+						note: `${entry.name} answers at ${loopback} on this machine only, so a reviewer on another machine cannot open it as it is.`,
+						forward: portOf(loopback)
+					}
+				}
+				return { url: entry, note: `${entry.name} does not answer at ${entry.url}.` }
 			}
-		} else urls.push(entry)
-	}
+			return { url: entry }
+		})
+	)
+	const urls = resolved.map((r) => r.url)
+	const notes = resolved.map((r) => r.note).filter((n): n is string => !!n)
+	const forwards = resolved.map((r) => r.forward).filter((f): f is string => !!f)
 	if (forwards.length) {
 		const flags = [...new Set(forwards)].map((port) => `-L ${port}:127.0.0.1:${port}`).join(' ')
 		notes.push(`From another machine, forward first and open the address above: ssh -N ${flags} ${pageHost}`)
@@ -124,7 +129,12 @@ export type Own = { unit?: string; pid?: number; log: string; command: string[] 
 /** Variables a shell keeps read-only: assigning one would end the shell that starts the command. */
 const SHELL_OWNED = new Set(['UID', 'EUID', 'PPID', 'BASHOPTS', 'SHELLOPTS'])
 
-const slug = (issue: string) => issue.replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 60)
+const slug = (issue: string) => {
+	const cleaned = issue.replace(/[^a-zA-Z0-9]+/g, '-')
+	if (cleaned.length <= 51) return cleaned
+	const suffix = createHash('sha256').update(issue).digest('hex').slice(0, 8)
+	return `${cleaned.slice(0, 51)}-${suffix}`
+}
 const ownDir = () => join(factoryHome(), 'preview')
 const ownFile = (issue: string) => join(ownDir(), `${slug(issue)}.json`)
 const ownEnvFile = (issue: string) => join(ownDir(), `${slug(issue)}.env`)
@@ -139,11 +149,18 @@ export function ownRead(issue: string): Own | null {
 
 export function ownAlive(own: Own) {
 	if (own.unit) return sh(['systemctl', '--user', 'is-active', '--quiet', own.unit]).ok
+	if (!own.pid) return false
 	try {
-		process.kill(own.pid!, 0)
+		process.kill(-own.pid, 0)
 		return true
-	} catch {
-		return false
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EPERM') return true
+		try {
+			process.kill(own.pid, 0)
+			return true
+		} catch (inner) {
+			return (inner as NodeJS.ErrnoException).code === 'EPERM'
+		}
 	}
 }
 
@@ -161,6 +178,7 @@ export function ownStart(issue: string, top: string, command: string[]): Own {
 	let own: Own
 	if (hasSystemd()) {
 		const unit = `factory-${factoryPort()}-preview-${slug(issue)}`
+		sh(['systemctl', '--user', 'reset-failed', unit])
 		// The environment goes through a file only this user reads, never the unit's command line, which
 		// every user of the machine can list.
 		const envFile = ownEnvFile(issue)
@@ -181,17 +199,24 @@ export function ownStart(issue: string, top: string, command: string[]): Own {
 			'--',
 			'/bin/sh',
 			'-c',
-			'. "$0"; exec "$@"',
+			'. "$0"; rm -f "$0"; exec "$@"',
 			envFile,
 			...command
 		])
-		if (!started.ok) throw new Error(`systemd-run could not start the command: ${started.err}`)
+		if (!started.ok) {
+			rmSync(envFile, { force: true })
+			throw new Error(`systemd-run could not start the command: ${started.err}`)
+		}
 		own = { unit, log, command }
 	} else {
 		const out = openSync(log, 'a')
-		const child = Bun.spawn(command, { cwd: top, env: { ...process.env }, stdio: ['ignore', out, out], detached: true })
-		child.unref()
-		own = { pid: child.pid, log, command }
+		try {
+			const child = Bun.spawn(command, { cwd: top, env: { ...process.env }, stdio: ['ignore', out, out], detached: true })
+			child.unref()
+			own = { pid: child.pid, log, command }
+		} finally {
+			closeSync(out)
+		}
 	}
 	writeFileSync(ownFile(issue), JSON.stringify(own))
 	return own

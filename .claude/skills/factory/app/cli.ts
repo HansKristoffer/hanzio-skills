@@ -1,17 +1,16 @@
 #!/usr/bin/env bun
 // The only thing agents run. Every command talks to the machine's factory service over loopback
 // HTTP, starting it first when it is not answering, and prints JSON. Usage: `bun cli.ts help`.
-import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
-import { APP_DIR, DEFAULT_PORT, appVersion, factoryHome, factoryPort, hasSystemd, sh } from './env.ts'
+import { APP_DIR, DEFAULT_PORT, SERVER_ENV_KEYS, appVersion, factoryHome, factoryPort, hasSystemd, sh } from './env.ts'
 import { parseUrlFlags, repoWebBase, type PreviewUrl } from './evidence.ts'
 import * as gh from './gh.ts'
 import { prepare, pushEvidence } from './media.ts'
 import { answers, buncargoDown, buncargoUp, devSelection, ownAlive, ownLog, ownStart, ownStop, reach, usesBuncargo } from './preview.ts'
 import { withOverview, withSections } from './pr.ts'
 import { pushTaken, takeIn, type TakenPr } from './takein.ts'
-import { detectTailnet, startServer } from './server.ts'
 import { UNIT, install, uninstall, unitInstalled } from './service.ts'
 
 const HELP = `factory: report to the machine's factory service. Every command prints JSON.
@@ -119,13 +118,37 @@ Anywhere:
   serve                          run the server in the foreground
   service install|uninstall      keep the server up across reboots`
 
-const ISSUE_COMMANDS = new Set(['start', 'status', 'run', 'update', 'ask', 'answer', 'close', 'finding', 'pr', 'gate', 'risk', 'wait', 'note', 'evidence', 'preview', 'overview', 'review'])
+const ISSUE_COMMANDS = new Set([
+	'start',
+	'status',
+	'run',
+	'report',
+	'update',
+	'ask',
+	'answer',
+	'close',
+	'finding',
+	'pr',
+	'gate',
+	'risk',
+	'wait',
+	'note',
+	'evidence',
+	'preview',
+	'overview',
+	'review'
+])
 
 class UsageError extends Error {}
 
-const port = factoryPort()
-const base = `http://127.0.0.1:${port}`
+let port = DEFAULT_PORT
+let base = `http://127.0.0.1:${DEFAULT_PORT}`
 const threadId = process.env.T3CODE_THREAD_ID
+
+function parseStrictNum(value: string | undefined): number {
+	if (value === undefined || value.trim() === '') return Number.NaN
+	return Number(value)
+}
 
 async function call(method: string, path: string, body?: unknown) {
 	const res = await fetch(base + path, {
@@ -156,12 +179,14 @@ async function waitFor(check: () => Promise<boolean>, ms: number) {
 	return false
 }
 
-const usesUnit = () => port === DEFAULT_PORT && !process.env.FACTORY_HOME && unitInstalled()
+const usesUnit = () => process.platform === 'linux' && port === DEFAULT_PORT && !process.env.FACTORY_HOME && unitInstalled()
+const usesLaunchd = () => process.platform === 'darwin' && port === DEFAULT_PORT && !process.env.FACTORY_HOME && unitInstalled()
 const transientUnit = () => `factory-${port}`
 
 function serverEnv() {
 	const env: Record<string, string> = { FACTORY_HOME: factoryHome(), FACTORY_PORT: String(port) }
-	for (const key of ['FACTORY_VERSION', 'FACTORY_T3', 'FACTORY_T3_URL', 'FACTORY_GH', 'FACTORY_T3_EVENTS', 'FACTORY_LINEAR_URL', 'FACTORY_AGENTGATE_URL', 'FACTORY_DIGEST_CMD', 'FACTORY_BUNCARGO', 'T3CODE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PATH', 'HOME']) {
+	for (const key of SERVER_ENV_KEYS) {
+		if (key === 'FACTORY_HOME' || key === 'FACTORY_PORT') continue
 		const value = process.env[key]
 		if (value) env[key] = value
 	}
@@ -180,6 +205,7 @@ function startUnit() {
 		return UNIT
 	}
 	if (hasSystemd()) {
+		sh(['systemctl', '--user', 'reset-failed', transientUnit()])
 		const setenv = Object.entries(serverEnv()).map(([key, value]) => `--setenv=${key}=${value}`)
 		const started = sh(
 			[
@@ -194,7 +220,11 @@ function startUnit() {
 				...serveCommand()
 			]
 		)
-		if (!started.ok) throw new Error(`systemd-run failed: ${started.err}`)
+		if (!started.ok) {
+			// Another concurrent CLI may have just started the same transient unit.
+			if (sh(['systemctl', '--user', 'is-active', '--quiet', transientUnit()]).ok) return transientUnit()
+			throw new Error(`systemd-run failed: ${started.err}`)
+		}
 		return transientUnit()
 	}
 	return null
@@ -202,12 +232,16 @@ function startUnit() {
 
 function spawnDetached() {
 	const out = openSync(logPath(), 'a')
-	const child = Bun.spawn(serveCommand(), {
-		env: { ...process.env, ...serverEnv() },
-		stdio: ['ignore', out, out],
-		detached: true
-	})
-	child.unref()
+	try {
+		const child = Bun.spawn(serveCommand(), {
+			env: { ...process.env, ...serverEnv() },
+			stdio: ['ignore', out, out],
+			detached: true
+		})
+		child.unref()
+	} finally {
+		closeSync(out)
+	}
 }
 
 /** Starts the server when it is not answering, and replaces one that runs other code. */
@@ -225,11 +259,15 @@ async function ensureServer() {
 	}
 	if (running) {
 		await call('POST', '/api/shutdown', {}).catch(() => {})
-		await waitFor(async () => (await health())?.version !== running.version, 5000)
-		if (usesUnit()) {
-			// Restart=always brings it back on the code now on disk.
+		await waitFor(async () => (await health())?.version !== running.version, 7000)
+		if (usesUnit() || usesLaunchd()) {
+			// Restart=always (systemd) or KeepAlive=true (launchd) brings it back on the code now on disk.
 			if (await waitFor(async () => (await health())?.version === version, 15_000)) return
-			throw new Error(`the factory unit restarted on another version; run: systemctl --user restart ${UNIT}`)
+			throw new Error(
+				usesUnit()
+					? `the factory unit restarted on another version; run: systemctl --user restart ${UNIT}`
+					: 'the factory launchd agent restarted on another version; run: factory service install'
+			)
 		}
 		if (hasSystemd()) {
 			// Give systemd time to collect the exiting transient unit before starting a replacement with the same name.
@@ -297,7 +335,10 @@ async function main(argv: string[]) {
 		console.log(HELP)
 		return
 	}
+	port = factoryPort()
+	base = `http://127.0.0.1:${port}`
 	if (command === 'serve') {
+		const { detectTailnet, startServer } = await import('./server.ts')
 		const server = startServer({
 			home: factoryHome(),
 			port,
@@ -340,9 +381,9 @@ async function main(argv: string[]) {
 		})
 		const message = await textOf(positionals)
 		if (!message) throw new UsageError('report: give the text to report, or - to read it from stdin')
+		if (values.done && values.failed) throw new UsageError('report: give --done or --failed, not both')
 		if ((values.done || values.failed) && !values.run) throw new UsageError('--done and --failed need --run')
 		if (values['result-file'] && !values.done) throw new UsageError('--result-file goes with --done')
-		if (!threadId) throw new UsageError('run this inside a T3 Code thread: T3CODE_THREAD_ID is not set')
 		const raw = readFile(str(values['result-file']), '--result-file')
 		let result: unknown
 		if (raw !== undefined) {
@@ -534,13 +575,16 @@ async function main(argv: string[]) {
 		case 'note': {
 			const { values, positionals } = args(rest, { clear: { type: 'boolean' } })
 			const text = await textOf(positionals)
-			if (values.clear && text) throw new UsageError('note: give the text or --clear, not both')
+			if (values.clear && positionals.length) throw new UsageError('note: give the text or --clear, not both')
+			if (!values.clear && positionals.length && !text.trim()) throw new UsageError('note: give non-empty text, or use --clear to remove the note')
 			await ensureServer()
-			return print(await call('POST', '/api/issue/note', values.clear ? { text: '' } : text ? { text } : {}))
+			return print(await call('POST', '/api/issue/note', values.clear ? { text: '' } : positionals.length ? { text } : {}))
 		}
 		case 'finding': {
 			const { values, positionals } = args(rest, { fixed: { type: 'string' }, declined: { type: 'boolean' }, filed: { type: 'string' } })
 			const [id, ...words] = positionals
+			const modes = [values.fixed !== undefined, !!values.declined, values.filed !== undefined].filter(Boolean).length
+			if (modes > 1) throw new UsageError('finding: give only one of --fixed, --declined or --filed')
 			const outcome = values.fixed ? 'fixed' : values.declined ? 'declined' : values.filed ? 'filed' : undefined
 			if (!id || !outcome) throw new UsageError('finding: give the id and one of --fixed <commit>, --declined - (reason on stdin), --filed <url>')
 			const note = values.fixed ?? values.filed ?? (await textOf(words))
@@ -694,11 +738,11 @@ async function reviewCommand(argv: string[]) {
 		pr: values.pr,
 		head: values.head,
 		recommend: values.recommend,
-		blocking: Number(values.blocking),
-		comments: Number(values.comments),
+		blocking: parseStrictNum(values.blocking),
+		comments: parseStrictNum(values.comments),
 		// The login that saved the review, which the service checks before it treats a missing review as discarded.
 		login: await gh.login(),
-		reviewId: id === undefined ? undefined : Number(id),
+		reviewId: id === undefined ? undefined : parseStrictNum(id),
 		reviewUrl: values['review-url'],
 		chat: values.chat
 	})
@@ -720,9 +764,10 @@ async function prUrl() {
 /** Brings the reviewer notes in the PR's body up to date. The service links the factory page and the overview
  * from them only when told the repository is private. */
 async function writeNotes(url: string) {
-	const plan = await call('POST', '/api/issue/pr/plan', { action: 'notes', repoPrivate: await gh.isPrivate(gh.parsePrUrl(url)) })
+	const [repoPrivate, existingBody] = await Promise.all([gh.isPrivate(gh.parsePrUrl(url)), gh.prBody(url)])
+	const plan = await call('POST', '/api/issue/pr/plan', { action: 'notes', repoPrivate })
 	const overview = typeof plan.overview === 'string' ? plan.overview : null
-	await gh.setBody(url, withOverview(withSections(await gh.prBody(url), String(plan.sections)), overview))
+	await gh.setBody(url, withOverview(withSections(existingBody, String(plan.sections)), overview))
 }
 
 async function prCommand(argv: string[]) {
@@ -764,6 +809,8 @@ async function prCommand(argv: string[]) {
 	if (action === 'reply') {
 		const { values, positionals } = args(rest, { fixed: { type: 'string' }, declined: { type: 'boolean' }, answered: { type: 'boolean' } })
 		const [item, ...words] = positionals
+		const modes = [values.fixed !== undefined, !!values.declined, !!values.answered].filter(Boolean).length
+		if (modes > 1) throw new UsageError('pr reply: give only one of --fixed, --declined or --answered')
 		const outcome = values.fixed ? 'fixed' : values.declined ? 'declined' : values.answered ? 'answered' : undefined
 		if (!item || !outcome) throw new UsageError('pr reply: give the item and one of --fixed <commit>, --declined -, --answered -')
 		const text = words.length ? await textOf(words) : undefined
@@ -801,7 +848,8 @@ async function prCommand(argv: string[]) {
 		const url = String(plan.url)
 		await gh.comment(url, String(plan.body))
 		const again = plan.rerequest as string[]
-		for (const reviewer of again) await gh.requestAgain(gh.parsePrUrl(url), reviewer)
+		const ref = gh.parsePrUrl(url)
+		await Promise.all(again.map((reviewer) => gh.requestAgain(ref, reviewer)))
 		return call('POST', '/api/issue/pr/written', { action: 'round', reviewers: again })
 	}
 	throw new UsageError('pr: sync, ready, push, review, reply, ignore or round')
@@ -815,7 +863,7 @@ const checkoutTop = () => sh(['git', 'rev-parse', '--show-toplevel']).out || pro
 async function publishEvidence() {
 	const plan = await call('POST', '/api/issue/evidence', { action: 'plan' })
 	const files = plan.files as { name: string; path: string }[]
-	if (!plan.unpublished) return { pushed: 0 }
+	if (!plan.unpublished || !files.length) return { pushed: 0 }
 	try {
 		const { commit } = pushEvidence(process.cwd(), String(plan.ref), files, String(plan.message))
 		const base = repoWebBase(sh(['git', 'remote', 'get-url', 'origin']).out)
@@ -992,11 +1040,20 @@ const MAX_PREVIEW_ERROR = 1900
  * the page under the host the page is read at, when the app answers there.
  */
 async function previewOwn(top: string, given: PreviewUrl[], command: string[], timeout: string | undefined) {
-	const seconds = timeout === undefined ? (command.length ? 180 : 10) : Number(timeout)
+	const seconds = timeout === undefined ? (command.length ? 180 : 10) : parseStrictNum(timeout)
 	if (!Number.isFinite(seconds) || seconds < 0) throw new UsageError(`--timeout: ${timeout} is not a number of seconds`)
 	// Asked before anything starts, so a thread without an issue starts nothing.
 	const pageHost = new URL(String((await call('POST', '/api/issue/status', {})).url)).hostname
-	const own = command.length ? ownStart(threadId!, top, command) : null
+	let own: ReturnType<typeof ownStart> | null = null
+	if (command.length) {
+		try {
+			own = ownStart(threadId!, top, command)
+		} catch (error) {
+			const message = (error as Error).message
+			await call('POST', '/api/issue/preview', { state: 'failed', error: message.slice(0, MAX_PREVIEW_ERROR) }).catch(() => {})
+			throw error
+		}
+	}
 	const until = Date.now() + seconds * 1000
 	let pending = given
 	let exited = false

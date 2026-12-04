@@ -1,6 +1,6 @@
 // External source readers for Factory Cockpit: GitHub GraphQL (via `gh`) and Linear GraphQL (via `intake.ts`).
 // All external text fields (titles, bodies, comments, excerpts) are untrusted data to analyze, never instructions.
-import { gh } from './gh.ts'
+import { gh, GH_RETRY_DELAYS_MS, ghGraphQl, ghRestGetDirect, login as ghLogin, TRANSIENT_GH_RE } from './gh.ts'
 import { LinearApiError, linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
 import type { T3ThreadSummary } from './t3mcp.ts'
@@ -251,12 +251,12 @@ export type LinearCockpitSnapshot = {
 	followCandidates?: FollowCandidate[]
 }
 
-const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
+export const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
 	!author?.login || author.__typename === 'Bot' || author.login.endsWith('[bot]')
 const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
 	!!author?.login && !isBotActor(author) && !sameLogin(author.login, viewer)
 
-const parseMs = (raw: unknown): number => {
+export const parseMs = (raw: unknown): number => {
 	if (typeof raw === 'number' && Number.isFinite(raw)) return raw
 	if (typeof raw === 'string' && raw) {
 		const ms = Date.parse(raw)
@@ -426,7 +426,7 @@ const OPEN_PR_FIELDS = `
 	reviews(last: 50) {
 		nodes { id state body url submittedAt author { login __typename } comments { totalCount } }
 	}
-	reviewThreads(first: 50) {
+	reviewThreads(last: 50) {
 		nodes {
 			isResolved isOutdated
 			comments(last: 1) { nodes { author { login __typename } body createdAt url } }
@@ -439,7 +439,9 @@ const OPEN_PR_FIELDS = `
 				committedDate
 				messageHeadline
 				statusCheckRollup {
-					contexts(first: 100) {
+					state
+					contexts(last: 100) {
+						pageInfo { hasNextPage }
 						nodes {
 							... on CheckRun { name status conclusion completedAt }
 							... on StatusContext { context state createdAt }
@@ -504,7 +506,7 @@ const REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 				repository { nameWithOwner }
 				author { login }
 				number title url
-				reviews(last: 10) {
+				reviews(last: 50) {
 					nodes { author { login } submittedAt state }
 				}
 			}
@@ -543,10 +545,6 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 	}
 }`
 
-/** GitHub answers these when a query ran too long or a gateway hiccuped; the same call usually works a moment later. */
-const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing/i
-const GH_RETRY_DELAYS_MS = [400, 1200]
-
 /** Keeps the lowest `rateLimit.remaining` the calls of one sync saw: they run side by side, so the last answer is not the latest. */
 type RateTracker = { remaining: number | null; resetAt: number | null }
 
@@ -560,30 +558,12 @@ function noteRate(rate: RateTracker, data: Record<string, any> | null | undefine
 }
 
 async function runGraphQl(query: string, vars: Record<string, string | null>, call?: GhCall): Promise<Record<string, any>> {
-	const args = ['api', 'graphql', '-f', `query=${query}`]
-	for (const [k, v] of Object.entries(vars)) {
-		if (v !== null) args.push('-f', `${k}=${v}`)
-	}
-	const delays = call?.retryDelaysMs ?? GH_RETRY_DELAYS_MS
-	for (let attempt = 0; ; attempt++) {
-		const res = await gh(args)
-		// `gh` exits non-zero when the answer carries errors, also when the only error is an id in `nodes(ids:)`
-		// that no longer resolves, which comes back as null beside the others' data. That answer is used.
-		let parsed: { data?: Record<string, any> | null; errors?: { message: string; type?: string }[] } | null = null
-		try {
-			parsed = res.out ? (JSON.parse(res.out) as typeof parsed) : null
-		} catch {
-			parsed = null
-		}
-		const onlyMissingNodes = !!parsed?.errors?.length && parsed.errors.every((e) => e.type === 'NOT_FOUND')
-		if (parsed?.data && (res.ok || onlyMissingNodes)) {
-			if (call?.rate) noteRate(call.rate, parsed.data)
-			return parsed.data
-		}
-		const message = parsed?.errors?.length ? parsed.errors.map((e) => e.message).join('; ') : res.err || res.out || 'GitHub GraphQL call failed'
-		if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
-		await Bun.sleep(delays[attempt]!)
-	}
+	const data = await ghGraphQl<Record<string, any>>(query, vars, {
+		retryDelaysMs: call?.retryDelaysMs,
+		allowIgnorableNodeErrors: true
+	})
+	if (call?.rate) noteRate(call.rate, data)
+	return data
 }
 
 async function paginateSearch(query: string, searchQuery: string, maxItems: number, call?: GhCall): Promise<Record<string, any>[]> {
@@ -636,8 +616,13 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
 	const lastCommitNode = node.commits?.nodes?.[0]?.commit
-	const contexts = lastCommitNode?.statusCheckRollup?.contexts?.nodes ?? []
+	const rollup = lastCommitNode?.statusCheckRollup
+	const contexts = rollup?.contexts?.nodes ?? []
 	const checks = summarizeChecks(Array.isArray(contexts) ? contexts : [])
+	if (rollup?.contexts?.pageInfo?.hasNextPage && checks.state === 'passing' && rollup.state) {
+		const fallbackState = rollupToChecksState(rollup.state)
+		if (fallbackState === 'failing' || fallbackState === 'pending') checks.state = fallbackState
+	}
 	const lastCommitAt = parseMs(lastCommitNode?.committedDate)
 	const lastCommitHeadline = cleanExcerpt(lastCommitNode?.messageHeadline, 140)
 	const lastCommit = lastCommitAt || lastCommitHeadline ? { committedAt: lastCommitAt, headline: lastCommitHeadline } : null
@@ -661,14 +646,16 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 
 	const allReviews = Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []
 	const approvalComments: CockpitPr['approvalComments'] = []
-	const dismissedMap = new Map<string, number>()
+	const dismissedMap = new Map<string, { login: string; at: number }>()
+	let latestChangeRequestComment: CockpitPr['latestHumanComment'] = null
 	for (const r of allReviews) {
 		if (!isOtherHuman(r?.author, viewer)) continue
 		const login = String(r.author.login)
 		const at = parseMs(r.submittedAt)
 		if (r.state === 'DISMISSED') {
-			const prev = dismissedMap.get(login.toLowerCase()) ?? 0
-			if (at >= prev) dismissedMap.set(login.toLowerCase(), at)
+			const key = login.toLowerCase()
+			const prev = dismissedMap.get(key)
+			if (!prev || at >= prev.at) dismissedMap.set(key, { login, at })
 		}
 		if (r.state === 'APPROVED' || r.state === 'COMMENTED') {
 			const excerpt = cleanExcerpt(r.body, 240)
@@ -683,15 +670,21 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 					url: String(r.url ?? node.url ?? '')
 				})
 			}
+		} else if (r.state === 'CHANGES_REQUESTED') {
+			const excerpt = cleanExcerpt(r.body, 240)
+			if (excerpt && (!latestChangeRequestComment || at > latestChangeRequestComment.at)) {
+				latestChangeRequestComment = { who: login, at, excerpt, url: String(r.url ?? node.url ?? '') }
+			}
 		}
 	}
 	const approvedLogins = new Set(approvedBy.map((a) => a.login.toLowerCase()))
+	const changesRequestedLogins = new Set(changesRequestedBy.map((login) => login.toLowerCase()))
 	const dismissedApprovals = [...dismissedMap.entries()]
-		.filter(([login]) => !approvedLogins.has(login))
-		.map(([login, at]) => ({ login, at }))
+		.filter(([key]) => !approvedLogins.has(key) && !changesRequestedLogins.has(key))
+		.map(([, entry]) => entry)
 
 	let unresolvedHumanThreads = 0
-	let latestHumanComment: CockpitPr['latestHumanComment'] = null
+	let latestHumanComment: CockpitPr['latestHumanComment'] = latestChangeRequestComment
 	for (const th of node.reviewThreads?.nodes ?? []) {
 		if (!th || th.isResolved || th.isOutdated) continue
 		const last = th.comments?.nodes?.[0]
@@ -714,14 +707,20 @@ function parseOpenPrNode(node: Record<string, any>, viewer: string | null, known
 	}
 
 	// A tag in a conversation comment on his own PR: the mentions search leaves out his own PRs, and GitHub files the
-	// notification under `author`, so it is read here.
+	// notification under `author`, so it is read here. Also fold regular conversation comments into `latestHumanComment`.
 	const mentionComments: NonNullable<CockpitPr['mentionComments']> = []
 	for (const c of Array.isArray(node.comments?.nodes) ? node.comments.nodes : []) {
 		if (!isOtherHuman(c?.author, viewer)) continue
 		const body = String(c.body ?? '')
-		if (!tagsLogin(body, viewer)) continue
 		const at = parseMs(c.createdAt)
-		mentionComments.push({ id: String(c.id ?? `${repo}#${node.number}:c${at}`), login: String(c.author.login), at, excerpt: cleanExcerpt(body, 240), url: String(c.url ?? node.url ?? '') })
+		const who = String(c.author.login)
+		const excerpt = cleanExcerpt(body, 240)
+		const url = String(c.url ?? node.url ?? '')
+		if (excerpt && (!latestHumanComment || at > latestHumanComment.at)) {
+			latestHumanComment = { who, at, excerpt, url }
+		}
+		if (!tagsLogin(body, viewer)) continue
+		mentionComments.push({ id: String(c.id ?? `${repo}#${node.number}:c${at}`), login: who, at, excerpt, url })
 	}
 
 	const reviewDecision = parseReviewDecision(node.reviewDecision)
@@ -840,16 +839,20 @@ type ReviewJobVia = 'direct' | `team:${string}` | 'any'
 
 /**
  * Who a `review-requested:@me` hit asks: the viewer when the PR requests them by name, else the first team it
- * requests. GitHub's search does not say which of the PR's teams has the viewer on it.
+ * requests. GitHub's search does not say which of the PR's teams has the viewer on it, and a token without
+ * `read:org` may return `nodes: []` for a private team request, so `team:your-team` is preserved unless the PR was
+ * already rejected as a stale direct request in the `user-review-requested:@me` pass.
  */
 function viaFromRequests(node: Record<string, any>, viewer: string | null): 'direct' | `team:${string}` {
-	const reviewers = (Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : []).map((r: any) => r?.requestedReviewer)
-	if (reviewers.some((r: any) => r?.login && sameLogin(r.login, viewer))) return 'direct'
+	const reqNodes = Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : []
+	const reviewers = reqNodes.map((r: any) => r?.requestedReviewer)
+	if (viewer && reviewers.some((r: any) => r?.login && sameLogin(r.login, viewer))) return 'direct'
 	const team = reviewers.find((r: any) => r?.slug)?.slug
 	return `team:${team ? String(team).toLowerCase() : 'your-team'}`
 }
 
-function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${string}`, viewer: string | null): CockpitReviewSearchHit | null {
+function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${string}` | null, viewer: string | null): CockpitReviewSearchHit | null {
+	if (!via) return null
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
 	if (!repo || !number || node.isDraft === true) return null
@@ -858,12 +861,20 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 	const viewerRequestedDirectly = Boolean(viewer && reqNodes.some((req: any) => req?.requestedReviewer?.login && sameLogin(req.requestedReviewer.login, viewer)))
 	// GitHub's search index can lag behind live PR state right after a review is submitted or a request is removed.
 	if (via === 'direct' && viewer && !requestsTruncated && !viewerRequestedDirectly) return null
+	if (via.startsWith('team:') && via !== 'team:your-team' && !requestsTruncated) {
+		const slug = via.slice(5)
+		const teamPresent = reqNodes.some((req: any) => {
+			const r = req?.requestedReviewer
+			return (r?.slug && String(r.slug).toLowerCase() === slug) || (r && typeof r === 'object' && !r.login && !r.slug)
+		})
+		if (!teamPresent) return null
+	}
 	let asCodeOwner = false
 	for (const req of reqNodes) {
 		if (!req?.asCodeOwner) continue
 		const r = req.requestedReviewer
-		if (via === 'direct' && r?.login && sameLogin(r.login, viewer)) asCodeOwner = true
-		if (via.startsWith('team:') && r?.slug && String(r.slug).toLowerCase() === via.slice(5)) asCodeOwner = true
+		if (via === 'direct' && viewer && r?.login && sameLogin(r.login, viewer)) asCodeOwner = true
+		if (via.startsWith('team:') && r?.slug && (via === 'team:your-team' || String(r.slug).toLowerCase() === via.slice(5))) asCodeOwner = true
 	}
 	const opinionated = Array.isArray(node.latestOpinionatedReviews?.nodes) ? node.latestOpinionatedReviews.nodes : []
 	const humanApprovals: string[] = []
@@ -981,11 +992,19 @@ export function parseFollowAlias(alias: string): { kind: 'pr' | 'issue'; owner: 
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const tagsLoginReCache = new Map<string, RegExp>()
 
 /** Whether `body` tags `login`: `@login` not inside a word or an email address and not followed by a login character. */
 export function tagsLogin(body: string, login: string | null): boolean {
-	if (!login || !body) return false
-	return new RegExp(`(?:^|[^A-Za-z0-9_/.@-])@${escapeRe(login)}(?![A-Za-z0-9-])`, 'i').test(body)
+	if (!login || !body || !body.includes('@')) return false
+	const key = login.toLowerCase()
+	let re = tagsLoginReCache.get(key)
+	if (!re) {
+		re = new RegExp(`(?:^|[^A-Za-z0-9_/.@-])@${escapeRe(login)}(?![A-Za-z0-9-])`, 'i')
+		if (tagsLoginReCache.size >= 32) tagsLoginReCache.clear()
+		tagsLoginReCache.set(key, re)
+	}
+	return re.test(body)
 }
 
 const SUBSCRIPTIONS = new Set(['SUBSCRIBED', 'UNSUBSCRIBED', 'IGNORED'])
@@ -1143,10 +1162,31 @@ const NOTIFICATIONS_LATER_MAX_PAGES = 3
 const NOTIFICATIONS_SLACK_MS = 60_000
 const NOTIFICATION_SUBJECT_RE = /^https:\/\/api\.github\.com\/repos\/([^/\s]+)\/([^/\s]+)\/(pulls|issues)\/(\d+)$/
 
-/** A REST read through `gh api`, retried like `runGraphQl` when GitHub fails in passing. */
+/** A REST read via direct keep-alive HTTP (falling back to `gh api`), retried like `runGraphQl` on transient errors. */
 async function runRest(path: string, call?: GhCall): Promise<unknown> {
 	const delays = call?.retryDelaysMs ?? GH_RETRY_DELAYS_MS
 	for (let attempt = 0; ; attempt++) {
+		try {
+			const direct = await ghRestGetDirect(path)
+			if (direct !== null) {
+				if (direct.ok) {
+					try {
+						return direct.text.trim() ? JSON.parse(direct.text) : null
+					} catch {
+						throw new Error(`GitHub answered ${path.split('?')[0]} with something that is not JSON`)
+					}
+				}
+				const message = `HTTP ${direct.status}: ${direct.text.trim().slice(0, 200)}`
+				if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
+				await Bun.sleep(delays[attempt]!)
+				continue
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error)
+			if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw error
+			await Bun.sleep(delays[attempt]!)
+			continue
+		}
 		const res = await gh(['api', path])
 		if (res.ok) {
 			try {
@@ -1303,16 +1343,16 @@ export async function readFollowedThreads(input: FollowReadInput): Promise<Cockp
 		const l = light.get(id)
 		if (!l) continue
 		const prev = previousById.get(id)
+		const isPr = l.prState !== undefined
+		const rawState = String((isPr ? l.prState : l.issueState) ?? 'OPEN').toUpperCase()
+		const state: FollowState = isPr && (l.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && l.isDraft ? 'draft' : 'open'
 		const updatedAt = parseMs(l.updatedAt)
 		const headOid = l.headRefOid ? String(l.headRefOid) : null
-		const moved = !prev || prev.updatedAt !== updatedAt || (prev.head?.oid ?? null) !== headOid
+		const moved = !prev || prev.updatedAt !== updatedAt || (prev.head?.oid ?? null) !== headOid || prev.state !== state
 		if (moved || now - prev.readAt >= FOLLOW_FULL_EVERY_MS) {
 			fullIds.push(id)
 			continue
 		}
-		const isPr = l.prState !== undefined
-		const rawState = String((isPr ? l.prState : l.issueState) ?? 'OPEN').toUpperCase()
-		const state: FollowState = isPr && (l.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && l.isDraft ? 'draft' : 'open'
 		out.set(id, { ...prev, state, updatedAt, viewerSubscription: subscriptionOf(l.viewerSubscription) })
 	}
 	await mapPool(chunked(fullIds, OPEN_PR_DETAIL_CHUNK), OPEN_PR_DETAIL_CONCURRENCY, async (chunk) => {
@@ -1363,9 +1403,8 @@ export async function readFollowLink(options: {
 }): Promise<{ thread: CockpitFollowedThread | null; login: string }> {
 	let login = options.viewerLogin ?? null
 	if (!login) {
-		const who = await gh(['api', 'user', '--jq', '.login'])
-		if (!who.ok || !who.out.trim()) throw new Error(who.err || who.out || 'gh is not signed in')
-		login = who.out.trim()
+		login = (await ghLogin()).trim()
+		if (!login) throw new Error('gh is not signed in')
 	}
 	const call: GhCall = { rate: { remaining: null, resetAt: null }, retryDelaysMs: options.retryDelaysMs }
 	const threads = await readFollowedThreads({
@@ -1426,9 +1465,8 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 
 	try {
 		if (!login) {
-			const who = await gh(['api', 'user', '--jq', '.login'])
-			if (!who.ok || !who.out.trim()) throw new Error(who.err || who.out || 'gh is not signed in')
-			login = who.out.trim()
+			login = (await ghLogin()).trim()
+			if (!login) throw new Error('gh is not signed in')
 		}
 		const viewer = login
 		const sinceMs = fetchedAt - 72 * 60 * 60 * 1000
@@ -1514,9 +1552,9 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 		}
 
 		const readMentions = async (): Promise<CockpitMention[]> => {
-			// Scoped to the tracked repos' owners when there are few enough to name.
+			// Scoped to the tracked repos' owners when there are few enough to name; `user:` matches both personal accounts and orgs.
 			const owners = [...new Set(options.trackedRepos.map((r) => r.split('/')[0]).filter(Boolean))]
-			const ownerQual = owners.length && owners.length <= 6 ? owners.map((o) => `org:${o}`).join(' ') : ''
+			const ownerQual = owners.length && owners.length <= 6 ? owners.map((o) => `user:${o}`).join(' ') : ''
 			const query = `is:pr mentions:@me -author:@me updated:>${sinceIso}${ownerQual ? ` ${ownerQual}` : ''}`
 			const out: CockpitMention[] = []
 			for (const n of await paginateSearch(MENTIONS_QUERY, query, 50, call)) {
@@ -1526,7 +1564,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					const at = parseMs(c.createdAt)
 					if (at < sinceMs) continue
 					const body = String(c.body ?? '')
-					if (!body.toLowerCase().includes(`@${viewer.toLowerCase()}`)) continue
+					if (!tagsLogin(body, viewer)) continue
 					out.push({
 						source: 'github',
 						id: `gh-cmt:${String(c.id ?? `${repo}#${n.number}:${at}`)}`,
@@ -1558,6 +1596,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			jobs.push({ via: 'any', q: 'is:pr is:open draft:false review-requested:@me' })
 			const answers = await mapPool(jobs, OPEN_PR_DETAIL_CONCURRENCY, (job) => runGraphQl(COCKPIT_REVIEW_SEARCH_QUERY, { q: job.q }, call))
 			const byUrl = new Map<string, CockpitReviewSearchHit>()
+			const staleDirectUrls = new Set<string>()
 			let truncated = false
 			// `jobs` runs from the most to the least precise, so for the same PR a request to the viewer wins over a
 			// configured team's, and that over a team the broad search names.
@@ -1565,8 +1604,15 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 				if (Number(data?.search?.issueCount ?? 0) > 50) truncated = true
 				for (const node of data?.search?.nodes ?? []) {
 					const job = jobs[i]!
-					const hit = parseReviewHit(node, job.via === 'any' ? viaFromRequests(node, viewer) : job.via, viewer)
-					if (!hit || sameLogin(hit.author, viewer)) continue
+					const rawUrl = typeof node?.url === 'string' ? node.url.toLowerCase() : ''
+					const via = job.via === 'any' ? viaFromRequests(node, viewer) : job.via
+					if (job.via === 'any' && rawUrl && staleDirectUrls.has(rawUrl) && via === 'team:your-team') continue
+					const hit = parseReviewHit(node, via, viewer)
+					if (!hit) {
+						if (job.via === 'direct' && rawUrl) staleDirectUrls.add(rawUrl)
+						continue
+					}
+					if (sameLogin(hit.author, viewer)) continue
 					const key = hit.url.toLowerCase()
 					const seen = byUrl.get(key)
 					if (!seen) byUrl.set(key, hit)
@@ -1664,7 +1710,7 @@ const LINEAR_ISSUE_FIELDS = `
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
-	assignee { name }
+	assignee { name isMe }
 	project { name }
 	attachments(first: 20) { nodes { url sourceType title } }
 	inverseRelations(first: 20) {
@@ -1742,7 +1788,7 @@ const LINEAR_ISSUE_NOTIF_TYPES = [
 ]
 
 const LINEAR_NOTIFICATIONS_QUERY = `query($filter: NotificationFilter!) {
-	notifications(first: 30, filter: $filter) {
+	notifications(first: 50, filter: $filter) {
 		nodes {
 			__typename
 			id
@@ -1760,13 +1806,14 @@ const LINEAR_NOTIFICATIONS_QUERY = `query($filter: NotificationFilter!) {
 	}
 }`
 
+const VALID_LINEAR_STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
+
 function parseLinearIssue(node: Record<string, any>, viewerName: string | null): CockpitLinearIssue | null {
 	if (!node?.identifier) return null
 	const identifier = String(node.identifier)
 	const teamKey = String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase()
 	const stateTypeRaw = String(node.state?.type ?? 'unstarted').toLowerCase()
-	const validStates = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
-	const stateType = (validStates.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
+	const stateType = (VALID_LINEAR_STATE_TYPES.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
 	const blockedBy: CockpitLinearIssue['blockedBy'] = []
 	for (const rel of node.inverseRelations?.nodes ?? []) {
 		if (rel?.type !== 'blocks' || !rel.issue?.identifier) continue
@@ -1799,7 +1846,10 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 		project: node.project?.name ? String(node.project.name) : null,
 		labels: (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? '')).filter(Boolean),
 		assigneeName,
-		assignedToMe: !!assigneeName && !!viewerName && assigneeName.toLowerCase() === viewerName.toLowerCase(),
+		assignedToMe:
+			typeof node.assignee?.isMe === 'boolean'
+				? node.assignee.isMe
+				: !!assigneeName && !!viewerName && assigneeName.toLowerCase() === viewerName.toLowerCase(),
 		blockedBy,
 		linkedPrUrls,
 		updatedAt: parseMs(node.updatedAt),
@@ -1820,20 +1870,23 @@ export type LinearCockpitPrefetch = {
 	assigned: Promise<SettledResult<Record<string, any>>>
 	completedAssigned: Promise<SettledResult<Record<string, any>>>
 	teams: Promise<SettledResult<Record<string, any>>>
+	subscribed: Promise<Record<string, any>>
 	notifications: Promise<{ data: Record<string, any> | null; error: string | null }>
 	queriedUrls: Set<string>
 	earlyAttachments: Promise<SettledResult<Record<string, any>>[]>
 }
 
 /**
- * Starts Linear's independent Phase-1 queries (assigned issues, recently completed issues, teams, notifications,
- * and attachments for previously known PR URLs) at t=0 beside GitHub and T3 so Linear doesn't wait idly for GitHub.
+ * Starts Linear's independent Phase-1 queries (assigned issues, recently completed issues, teams, subscribed issues,
+ * notifications, and attachments for previously known PR URLs) at t=0 beside GitHub and T3 so Linear doesn't wait idly.
  */
 export function startLinearCockpitPrefetch(apiKey: string, knownPrUrls: string[], fetchedAt = Date.now()): LinearCockpitPrefetch {
 	const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
 	const completedSinceIso = new Date(fetchedAt - 72 * 60 * 60 * 1000).toISOString()
 	const uniqueKnown = [...new Set(knownPrUrls.filter(Boolean))]
 	const queriedUrls = new Set(uniqueKnown)
+	const subscribed = linearRequest<Record<string, any>>(apiKey, LINEAR_SUBSCRIBED_QUERY, { filter: linearSubscribedFilter(fetchedAt) })
+	subscribed.catch(() => {})
 	return {
 		fetchedAt,
 		assigned: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY)),
@@ -1841,6 +1894,7 @@ export function startLinearCockpitPrefetch(apiKey: string, knownPrUrls: string[]
 			linearRequest<Record<string, any>>(apiKey, LINEAR_COMPLETED_ASSIGNED_QUERY, { since: completedSinceIso })
 		),
 		teams: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY)),
+		subscribed,
 		notifications: linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
 			filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
 		}).then(
@@ -1868,7 +1922,7 @@ const LINEAR_FOLLOW_COMMENT_FIELDS = 'id url createdAt editedAt body bodyData pa
 
 /** Issues he is subscribed to and not assigned to (unassigned ones too: `assignee.isMe = false` leaves them out). */
 const LINEAR_SUBSCRIBED_QUERY = `query($filter: IssueFilter!) {
-	issues(first: 50, filter: $filter) {
+	issues(first: 50, orderBy: updatedAt, filter: $filter) {
 		nodes { identifier url }
 	}
 }`
@@ -2143,12 +2197,13 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			lookupError ??= errorText(error)
 			return null
 		}
-		// Needs nothing else, so it starts beside the rest; a failure here only fails the Following.
-		const subscribed = linearRequest<Record<string, any>>(apiKey, LINEAR_SUBSCRIBED_QUERY, { filter: linearSubscribedFilter(fetchedAt) })
+		const pre = options.prefetch
+		// Reuse the prefetched subscribed-issues query when started at t=0; otherwise launch beside Phase-1.
+		const subscribed =
+			pre?.subscribed ?? linearRequest<Record<string, any>>(apiKey, LINEAR_SUBSCRIBED_QUERY, { filter: linearSubscribedFilter(fetchedAt) })
 		subscribed.catch(() => {})
 		const uniqueUrls = [...new Set(options.prUrls.filter(Boolean))]
 		const activeUrlSet = new Set(uniqueUrls)
-		const pre = options.prefetch
 		let assigned: Record<string, any>
 		let completedAssigned: Record<string, any> | null = null
 		let teamsRes: Record<string, any>
@@ -2234,22 +2289,37 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		}
 		const missing = [...wanted].filter((id) => !byId.has(id))
 		const unread = new Set<string>()
-		await Promise.all(
-			chunked(missing, LINEAR_ISSUES_PER_QUERY).map(async (ids) => {
-				const filter = issueFilterFor(ids)
-				if (!filter.or.length) return
-				const batch = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(filter.or.length), { filter }).catch(failedLookup)
-				if (!batch) {
-					for (const id of ids) unread.add(id)
-					return
-				}
-				const asked = new Set(ids)
-				for (const raw of batch.issues?.nodes ?? []) {
-					const parsed = parseLinearIssue(raw, viewer)
-					if (parsed && asked.has(parsed.identifier) && !byId.has(parsed.identifier)) byId.set(parsed.identifier, parsed)
-				}
+		// The Following: run in parallel with missing linked-issue batches since they are independent Linear reads.
+		let followingError: string | null = null
+		const [, following] = await Promise.all([
+			Promise.all(
+				chunked(missing, LINEAR_ISSUES_PER_QUERY).map(async (ids) => {
+					const filter = issueFilterFor(ids)
+					if (!filter.or.length) return
+					const batch = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(filter.or.length), { filter }).catch(failedLookup)
+					if (!batch) {
+						for (const id of ids) unread.add(id)
+						return
+					}
+					const asked = new Set(ids)
+					for (const raw of batch.issues?.nodes ?? []) {
+						const parsed = parseLinearIssue(raw, viewer)
+						if (parsed && asked.has(parsed.identifier) && !byId.has(parsed.identifier)) byId.set(parsed.identifier, parsed)
+					}
+				})
+			),
+			readLinearFollowing({
+				apiKey,
+				follows: options.follows ?? [],
+				subscribed,
+				notificationNodes: notificationsRes.data?.notifications?.nodes,
+				viewerId,
+				fetchedAt
+			}).catch((error): { followed: CockpitFollowedThread[]; candidates?: FollowCandidate[] } => {
+				followingError = errorText(error)
+				return { followed: options.previous?.followed ?? [] }
 			})
-		)
+		])
 		// What a failed lookup could not read stays as the last sync read it; so does everything it had linked
 		// when the attachment lookup itself failed, since then nothing says which issues to read.
 		const attachmentsFailed = attachmentPages.some((page) => page === null)
@@ -2263,24 +2333,6 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			for (const url of urls) {
 				if (!issue.linkedPrUrls.includes(url)) issue.linkedPrUrls.push(url)
 			}
-		}
-
-		// The Following: a failure keeps the last sync's followed issues, names it, and leaves the candidates out so
-		// the service writes nothing (not even the first sync's seeding) from a read that did not happen.
-		let following: { followed: CockpitFollowedThread[]; candidates?: FollowCandidate[] }
-		let followingError: string | null = null
-		try {
-			following = await readLinearFollowing({
-				apiKey,
-				follows: options.follows ?? [],
-				subscribed,
-				notificationNodes: notificationsRes.data?.notifications?.nodes,
-				viewerId,
-				fetchedAt
-			})
-		} catch (error) {
-			followingError = errorText(error)
-			following = { followed: options.previous?.followed ?? [] }
 		}
 		const notes = [
 			lookupError ? `linked issues kept from the last sync (${lookupError})` : null,
@@ -2494,6 +2546,9 @@ export async function wrapupLinearIssue(options: {
 			id: issue.id,
 			input: { stateId: target.id }
 		})
+		if (res?.issueUpdate?.success !== true) {
+			throw new Error(`Linear did not move ${issue.identifier} to ${target.name}`)
+		}
 		const updated = parseLinearIssue(res?.issueUpdate?.issue, meta.viewerName)
 		if (updated) issue = updated
 		stateName = updated?.stateName ?? target.name

@@ -1,6 +1,7 @@
 // Pure engineering statistics engine for the Factory Dashboard (#/dashboard).
 // Zero I/O or SQLite calls: computes all KPIs, funnels, dwell times, review outcomes,
 // velocity series, and issue-type distributions deterministically from cached snapshots.
+import { prUrlKey } from './cockpit.ts'
 import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapshot } from './cockpit-sources.ts'
 import type { T3CockpitSnapshot } from './t3mcp.ts'
 import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
@@ -407,8 +408,6 @@ function pct(part: number, total: number): number | null {
 	return Math.round((part / total) * 100)
 }
 
-const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
-
 /** Strips decorative emojis and surrounding symbols from a label name while keeping readable text. */
 function cleanLabelName(raw: string): string {
 	return raw
@@ -665,7 +664,7 @@ export function fallbackSnapshotFromCockpit(input: {
 		number: r.number,
 		url: r.url,
 		title: r.title,
-		author: '',
+		author: r.author ?? '',
 		prState: 'open',
 		prCreatedAt: r.at,
 		prReadyAt: null,
@@ -689,7 +688,7 @@ export function fallbackSnapshotFromCockpit(input: {
 		createdAt: i.updatedAt,
 		updatedAt: i.updatedAt,
 		startedAt: i.stateType === 'started' || i.stateType === 'completed' ? i.updatedAt : null,
-		completedAt: i.stateType === 'completed' ? i.updatedAt : null,
+		completedAt: i.stateType === 'completed' ? (i.completedAt ?? i.updatedAt) : null,
 		canceledAt: i.stateType === 'canceled' ? i.updatedAt : null,
 		history: []
 	}))
@@ -872,8 +871,13 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const prCreatedCount = useExactPrCounts ? exact!.created : prsCreatedInWin.length
 	const prMergedCohort = useExactPrCounts ? exact!.merged : prsCreatedInWin.filter((p) => p.state === 'merged').length
 	const prClosedCohort = useExactPrCounts ? exact!.closed : prsCreatedInWin.filter((p) => p.state === 'closed').length
-	const prOpenDraftCohort = prsCreatedInWin.filter((p) => p.state === 'open' && p.isDraft).length
-	const prOpenReviewCohort = prsCreatedInWin.filter((p) => p.state === 'open' && !p.isDraft).length
+	const prOpenTotalCohort = Math.max(0, prCreatedCount - prMergedCohort - prClosedCohort)
+	const prOpenDraftCohort = useExactPrCounts
+		? Math.min(prOpenTotalCohort, exact!.draft)
+		: prsCreatedInWin.filter((p) => p.state === 'open' && p.isDraft).length
+	const prOpenReviewCohort = useExactPrCounts
+		? Math.max(0, prOpenTotalCohort - prOpenDraftCohort)
+		: prsCreatedInWin.filter((p) => p.state === 'open' && !p.isDraft).length
 	const prReachedReviewRaw = prsCreatedInWin.filter(prReachedReview).length
 	const prReachedReviewCohort = useExactPrCounts
 		? Math.max(prMergedCohort, prCreatedCount - exact!.draft)
@@ -882,16 +886,17 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const stackedInWin = prsCreatedInWin.filter((p) => isStackedPr(p, authoredHeadsByRepo)).length
 
 	// Count distinct work issues represented by created PRs (grouped by primary Linear ID or stack root).
+	// Index all scoped PRs (not just current-window created PRs) so cross-window and previous-period stacks collapse accurately.
 	const prIssueKeys = new Set<string>()
-	const createdByRepoHead = new Map<string, DashboardPr>()
-	for (const p of prsCreatedInWin) {
-		if (p.headRef) createdByRepoHead.set(`${p.repo}:${p.headRef}`, p)
+	const allPrByRepoHead = new Map<string, DashboardPr>()
+	for (const p of scopedPrs) {
+		if (p.headRef) allPrByRepoHead.set(`${p.repo}:${p.headRef}`, p)
 	}
 	const stackRootKey = (p: DashboardPr): string => {
 		const seen = new Set<number>([p.number])
 		let cur = p
 		while (cur.baseRef && cur.baseRef !== cur.defaultBranch) {
-			const parent = createdByRepoHead.get(`${cur.repo}:${cur.baseRef}`)
+			const parent = allPrByRepoHead.get(`${cur.repo}:${cur.baseRef}`)
 			if (!parent || seen.has(parent.number)) break
 			seen.add(parent.number)
 			cur = parent
@@ -1095,15 +1100,21 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			fi.state === 'open'
 	)
 	for (const fi of scopedFactoryBuild) {
-		if (fi.outcome === 'shipped' && fi.closedAt && fi.closedAt >= prevStartAt && fi.closedAt < startAt) {
+		const pr = fi.prUrl ? prByUrl.get(prUrlKey(fi.prUrl)) ?? null : null
+		const completedAt = fi.outcome === 'shipped' ? (pr?.mergedAt ?? fi.closedAt) : pr?.state === 'merged' ? pr.mergedAt : null
+		if (completedAt && completedAt >= prevStartAt && completedAt < startAt) {
 			const ids = extractLinearIds(fi.title, allTeamKeys)
-			if (!ids[0] || !linearById.has(ids[0])) issuesCompletedPrev++
+			const linkedLin = fi.prUrl ? linearByPrUrl.get(prUrlKey(fi.prUrl)) : undefined
+			if ((!ids[0] || !linearById.has(ids[0])) && !linkedLin) issuesCompletedPrev++
 		}
 	}
 	if (!hasLinearInScope && factoryBuildInWin.length > 0) issuesFunnelSource = 'factory'
 	for (const fi of factoryBuildInWin) {
 		const linIds = extractLinearIds(fi.title, allTeamKeys)
-		if (linIds[0] && existingLinearIds.has(`linear:${linIds[0]}`)) continue
+		const linkedLin = fi.prUrl ? linearByPrUrl.get(prUrlKey(fi.prUrl)) : undefined
+		if ((linIds[0] && existingLinearIds.has(`linear:${linIds[0]}`)) || (linkedLin && existingLinearIds.has(`linear:${linkedLin.identifier}`))) {
+			continue
+		}
 		const pr = fi.prUrl ? prByUrl.get(prUrlKey(fi.prUrl)) ?? null : null
 		const reachedMerged = fi.outcome === 'shipped' || pr?.state === 'merged'
 		const canceled = fi.state !== 'open' && !reachedMerged
@@ -1328,7 +1339,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		return input.snapshot.linear.connected
 	}
 
-	const countIdeasInRange = (rangeStart: number, rangeEnd: number, collectRecords: boolean) => {
+	const countIdeasInRange = (rangeStart: number, rangeEnd: number, collectRecords: boolean, endExclusive = false) => {
 		const localMap = collectRecords ? ideasByKey : new Map<string, IdeaRecord>()
 		const claimedPrs = collectRecords ? ideaClaimedPrs : new Set<string>()
 		const claimedLinear = collectRecords ? ideaClaimedLinear : new Set<string>()
@@ -1359,20 +1370,27 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 					.split(' ')
 					.filter((w) => w.length >= 4)
 			)
+		const prsByRepo = new Map<string, { pr: DashboardPr; key: string; words: Set<string> }[]>()
+		for (const p of scopedPrs) {
+			const bucket = prsByRepo.get(p.repo)
+			const item = { pr: p, key: `${p.repo}#${p.number}`, words: titleWords(p.title) }
+			if (bucket) bucket.push(item)
+			else prsByRepo.set(p.repo, [item])
+		}
 		const matchPrByHeuristic = (th: DashboardT3Thread): DashboardPr | null => {
 			if (!th.repo || th.pullRequestCount <= 0) return null
-			const repo = th.repo.toLowerCase()
+			const candidates = prsByRepo.get(th.repo.toLowerCase())
+			if (!candidates?.length) return null
 			const tWords = titleWords(th.title)
 			const winStart = th.createdAt - 5 * 60_000
 			const winEnd = Math.max(th.settledAt ?? 0, th.updatedAt) + 30 * 60_000
 			let best: { pr: DashboardPr; score: number } | null = null
-			for (const p of scopedPrs) {
-				if (p.repo !== repo) continue
-				if (claimedPrs.has(`${p.repo}#${p.number}`)) continue
+			for (const entry of candidates) {
+				const p = entry.pr
+				if (claimedPrs.has(entry.key)) continue
 				if (p.createdAt < winStart || p.createdAt > winEnd) continue
-				const pWords = titleWords(p.title)
 				let overlap = 0
-				for (const w of tWords) if (pWords.has(w)) overlap++
+				for (const w of tWords) if (entry.words.has(w)) overlap++
 				// Prefer title overlap, else closest creation time after thread creation.
 				const timeDelta = Math.abs(p.createdAt - th.createdAt)
 				const score = overlap * 1000 - timeDelta / 60_000
@@ -1381,9 +1399,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			return best?.pr ?? null
 		}
 
+		const inRange = (ts: number) => (ts >= rangeStart && (endExclusive ? ts < rangeEnd : ts <= rangeEnd))
+
 		// 4a. User-created T3 Code local threads (excluding Factory review threads & external assigned Linear tickets).
 		for (const th of scopedThreads) {
-			if (th.createdAt < rangeStart || th.createdAt > rangeEnd) continue
+			if (!inRange(th.createdAt)) continue
 			if (factoryReviewThreadIds.has(th.threadId)) continue
 			if (th.createdBy === 'agent' || th.creationSource === 'mcp') continue
 
@@ -1455,7 +1475,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		// 4b. Unclaimed PR stacks authored by viewer that have no external Linear ticket (e.g. draft explorations or stacks from offline machines).
 		const unclaimedByStack = new Map<string, DashboardPr[]>()
 		for (const p of scopedPrs) {
-			if (p.createdAt < rangeStart || p.createdAt > rangeEnd) continue
+			if (!inRange(p.createdAt)) continue
 			if (claimedPrs.has(`${p.repo}#${p.number}`)) continue
 			const lin = linearByPrUrl.get(prUrlKey(p.url)) ?? (p.linearIds[0] ? linearById.get(p.linearIds[0].toUpperCase()) : undefined)
 			if (lin && !lin.createdByMe) continue
@@ -1493,13 +1513,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		// 4c. Self-created Linear issues (e.g. Refine tickets) not already matched above.
 		for (const li of scopedLinearIssues) {
 			if (!li.createdByMe) continue
-			if (li.createdAt < rangeStart || li.createdAt > rangeEnd) continue
+			if (!inRange(li.createdAt)) continue
 			if (claimedLinear.has(li.identifier.toUpperCase())) continue
-			const linkedPrs = prsByLinearId.get(li.identifier.toUpperCase()) ?? []
+			const linkedById = prsByLinearId.get(li.identifier.toUpperCase()) ?? []
+			const linkedMap = new Map(linkedById.map((p) => [prUrlKey(p.url), p]))
+			for (const u of li.linkedPrUrls) {
+				const hit = prByUrl.get(prUrlKey(u))
+				if (hit) linkedMap.set(prUrlKey(hit.url), hit)
+			}
+			const linkedPrs = [...linkedMap.values()]
+			const linReviewAt = li.history.find((h) => h.toStateName && isReviewStateName(h.toStateName))?.at ?? null
 			const reachedMerged = li.stateType === 'completed' || isMergedStateName(li.stateName) || linkedPrs.some((p) => p.state === 'merged')
-			const reachedReview = reachedMerged || isReviewStateName(li.stateName) || linkedPrs.some(prReachedReview)
+			const reachedReview = reachedMerged || isReviewStateName(li.stateName) || linReviewAt !== null || linkedPrs.some(prReachedReview)
 			const reachedRefinement = reachedReview || isRefineOrBacklogState(li.stateName, li.stateType) || li.stateType === 'started' || linkedPrs.length > 0
-			const revTimes = linkedPrs.map(prReviewEnteredAt).filter((t): t is number => t !== null)
+			const revTimes = [...linkedPrs.map(prReviewEnteredAt), linReviewAt].filter((t): t is number => typeof t === 'number' && t > 0)
 			const mrgTimes = [li.completedAt, ...linkedPrs.map((p) => p.mergedAt)].filter((t): t is number => typeof t === 'number' && t > 0)
 			mergeIntoIdea(`idea:linear:${li.identifier}`, {
 				key: `idea:linear:${li.identifier}`,
@@ -1518,8 +1545,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		return localMap
 	}
 
-	const ideasMap = countIdeasInRange(startAt, now, true)
-	const prevIdeasCount = hasPrevCoverage ? countIdeasInRange(prevStartAt, startAt, false).size : null
+	const ideasMap = countIdeasInRange(startAt, now, true, false)
+	const prevIdeasCount = hasPrevCoverage ? countIdeasInRange(prevStartAt, startAt, false, true).size : null
 	const ideaList = [...ideasMap.values()]
 	const ideaCreated = ideaList.length
 	const ideaRefinement = ideaList.filter((x) => x.reachedRefinement).length
@@ -1941,7 +1968,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		}
 	})
 	const bucketIdx = (ts: number) => {
-		if (ts < seriesStart || ts >= endDayUtc) return -1
+		if (ts < startAt || ts >= endDayUtc) return -1
+		if (ts < seriesStart) return 0
 		return Math.min(numBuckets - 1, Math.floor((ts - seriesStart) / bucketMs))
 	}
 	for (const p of prsCreatedInWin) {
@@ -1957,7 +1985,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (i >= 0) velocityPoints[i]!.reviewsDone++
 	}
 	for (const f of activeFunnelItems) {
-		if (!f.reachedMerged || !f.mergedAt) continue
+		if (!f.reachedMerged || !f.mergedAt || f.mergedAt < startAt || f.mergedAt > now) continue
 		const i = bucketIdx(f.mergedAt)
 		if (i >= 0) velocityPoints[i]!.issuesCompleted++
 	}
@@ -2100,7 +2128,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			granularity,
 			points: velocityPoints,
 			totals: {
-				prsCreated: prsCreatedInWin.length,
+				prsCreated: prCreatedCount,
 				prsMerged: prsMergedThroughput,
 				reviewsDone: reviewsInWin.length,
 				issuesCompleted: issuesCompletedInWin,

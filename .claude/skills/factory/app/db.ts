@@ -400,7 +400,20 @@ export const MIGRATIONS = [
 	);`,
 	// The stage a thread the user handed to the factory midway joins at, so the issue reads at that stage until its
 	// first run, and the orchestrator finds it in `factory status` after a summary.
-	`alter table issues add column entry_stage text check (entry_stage in ('research', 'plan', 'implement', 'review'));`
+	`alter table issues add column entry_stage text check (entry_stage in ('research', 'plan', 'implement', 'review'));`,
+	// Indexes on hot query, join, and pruning columns across board, cockpit, dashboard, evidence, and retention sweeps.
+	`create index if not exists idx_issues_state_closed on issues (state, closed_at);
+	create index if not exists idx_issues_repo_created on issues (repo, created_at);
+	create index if not exists idx_runs_thread on runs (thread_id);
+	create index if not exists idx_runs_state_ended on runs (state, ended_at);
+	create index if not exists idx_evidence_file on evidence (file);
+	create index if not exists idx_evidence_poster on evidence (poster);
+	create index if not exists idx_evidence_clip on evidence (clip);
+	create index if not exists idx_events_run on events (run_id);
+	create index if not exists idx_pr_written_issue on pr_written (issue_id);
+	create index if not exists idx_webhook_deliveries_created on webhook_deliveries (created_at);
+	create index if not exists idx_decisions_answered on decisions (answered_at);
+	create index if not exists idx_notices_at on notices (at);`
 ]
 
 export const MAX_EVENT = 2000
@@ -408,22 +421,52 @@ const RETENTION_DAYS = 90
 const NOTICE_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
 
+/** Reads a raw string value from the `settings` key-value table, or null when absent. */
+export function readSetting(db: Database, scope: string): string | null {
+	const row = db.query('select value from settings where scope = $scope').get({ scope }) as { value: string } | null
+	return row ? row.value : null
+}
+
+/** Writes a raw string value into `settings`, or deletes the row when `value` is null. */
+export function writeSetting(db: Database, scope: string, value: string | null) {
+	if (value === null) {
+		db.query('delete from settings where scope = $scope').run({ scope })
+	} else {
+		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
+			scope,
+			value
+		})
+	}
+}
+
+/** Reads and parses a JSON setting, returning null when absent (or invalid JSON when `safe` is true). */
+export function readJsonSetting<T>(db: Database, scope: string, safe = false): T | null {
+	const raw = readSetting(db, scope)
+	if (raw === null) return null
+	if (!safe) return JSON.parse(raw) as T
+	try {
+		return JSON.parse(raw) as T
+	} catch {
+		return null
+	}
+}
+
+/** Serializes and stores a JSON setting, or deletes the row when `value` is null. */
+export function writeJsonSetting(db: Database, scope: string, value: unknown) {
+	writeSetting(db, scope, value === null ? null : JSON.stringify(value))
+}
+
 /** The highest row id pruning deleted from a table, so an event cursor below it knows it may have missed rows. */
 export function prunedThrough(db: Database, table: 'events' | 'notices') {
-	const row = db.query('select value from settings where scope = $scope').get({ scope: `pruned:${table}` }) as { value: string } | null
-	return row ? Number(row.value) : 0
+	const raw = readSetting(db, `pruned:${table}`)
+	return raw !== null ? Number(raw) : 0
 }
 
 function deleteRows(db: Database, table: 'events' | 'notices', where: string, params: Record<string, number>) {
 	const top = db.query(`select max(id) as n from ${table} where ${where}`).get(params) as { n: number | null }
 	if (top.n === null) return
 	db.query(`delete from ${table} where ${where}`).run(params)
-	if (top.n > prunedThrough(db, table)) {
-		db.query('insert into settings (scope, value) values ($scope, $value) on conflict (scope) do update set value = $value').run({
-			scope: `pruned:${table}`,
-			value: String(top.n)
-		})
-	}
+	if (top.n > prunedThrough(db, table)) writeSetting(db, `pruned:${table}`, String(top.n))
 }
 
 export type IssueRow = {
@@ -715,6 +758,9 @@ export function openDatabase(home: string, migrations = MIGRATIONS) {
 	mkdirSync(home, { recursive: true })
 	const db = new Database(join(home, 'factory.db'), { create: true, strict: true })
 	db.run('pragma journal_mode = wal')
+	db.run('pragma synchronous = normal')
+	db.run('pragma temp_store = memory')
+	db.run('pragma cache_size = -16000')
 	db.run('pragma foreign_keys = on')
 	db.run('pragma busy_timeout = 5000')
 	const current = (db.query('pragma user_version').get() as { user_version: number }).user_version
@@ -736,23 +782,28 @@ export function settleDeliveries(db: Database) {
 export function pruneOld(db: Database, now = Date.now()) {
 	const before = now - RETENTION_DAYS * DAY_MS
 	const old = `select id from issues where state != 'open' and closed_at < $before`
-	deleteRows(db, 'events', `issue_id in (${old})`, { before })
-	deleteRows(db, 'notices', 'at < $at', { at: now - NOTICE_DAYS * DAY_MS })
-	db.query(`delete from decisions where issue_id in (${old})`).run({ before })
-	// The issue row stays, so its foreign key cascade never fires: each table is cleared by hand.
-	for (const table of ['pr_items', 'pr_written', 'pr_rounds', 'pr_reviews', 'findings', 'evidence', 'sends']) {
-		db.query(`delete from ${table} where issue_id in (${old})`).run({ before })
-	}
-	db.query(`delete from runs where issue_id in (${old})`).run({ before })
-	// The server deletes the overview files that no issue points to any more.
-	db.query(`update issues set overview_head = null, overview_at = null where id in (${old})`).run({ before })
+	db.transaction(() => {
+		deleteRows(db, 'events', `issue_id in (${old})`, { before })
+		deleteRows(db, 'notices', 'at < $at', { at: now - NOTICE_DAYS * DAY_MS })
+		db.query(`delete from decisions where issue_id in (${old})`).run({ before })
+		// The issue row stays, so its foreign key cascade never fires: each table is cleared by hand.
+		for (const table of ['pr_items', 'pr_written', 'pr_rounds', 'pr_reviews', 'findings', 'evidence', 'sends']) {
+			db.query(`delete from ${table} where issue_id in (${old})`).run({ before })
+		}
+		db.query(`delete from runs where issue_id in (${old})`).run({ before })
+		// The server deletes the overview files that no issue points to any more.
+		db.query(`update issues set overview_head = null, overview_at = null where id in (${old})`).run({ before })
+	})()
 }
 
 /** An issue's settings as stored at start, with the default of every key added since, so a new key never
  * breaks an issue that started before it existed. */
 export function parseResolved(issue: IssueRow): Resolved {
 	const stored = JSON.parse(issue.settings) as Partial<Resolved>
-	const settings = { ...defaults, ...stored.settings } as Settings
-	settings.stages = { ...defaults.stages, ...stored.settings?.stages }
+	const base = structuredClone(defaults)
+	const storedSettings = stored.settings ?? ({} as Partial<Settings>)
+	const settings = { ...base, ...storedSettings } as Settings
+	settings.stages = { ...base.stages, ...storedSettings.stages }
+	settings.reviewPipeline = { ...base.reviewPipeline, ...storedSettings.reviewPipeline }
 	return { settings, sources: stored.sources ?? {} }
 }
