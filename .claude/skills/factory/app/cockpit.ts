@@ -276,6 +276,8 @@ export type WorkItem = {
 	snooze: SnoozeState | null
 	wokeFromSnooze: WokeFromSnooze | null
 	unreadUpdates: CockpitInboxItem[]
+	/** The newest open review comment behind `unresolved-comments`, which only replying or resolving on GitHub clears. */
+	openComment?: { prNumber: number; who: string; at: number; excerpt: string; url: string } | null
 	mergeReadyPr: {
 		repo: string
 		number: number
@@ -1795,6 +1797,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (openPrs.some((p) => p.hasConflict)) reasons.push('merge-conflict')
 		if (openPrs.some((p) => p.dismissedApprovals.length > 0)) reasons.push('approval-dismissed')
 		if (unreadUpdates.some((u) => u.kind === 'approved-with-comment')) reasons.push('approval-with-comment')
+		let openComment: WorkItem['openComment'] = null
+		for (const p of openPrs) {
+			if (p.unresolvedHumanThreads === 0 || p.mergeReadiness === 'ready') continue
+			const t = p.latestOpenThread
+			if (t && (!openComment || t.at > openComment.at)) openComment = { prNumber: p.number, ...t }
+		}
 		if (openPrs.some((p) => p.unresolvedHumanThreads > 0 && p.mergeReadiness !== 'ready')) reasons.push('unresolved-comments')
 		if (c.factory?.openDecisionIds.length) reasons.push('factory-decision')
 		if (c.factory?.pendingReviewRoundIds.length) reasons.push('factory-review-submit')
@@ -1966,6 +1974,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			snooze,
 			wokeFromSnooze,
 			unreadUpdates,
+			openComment,
 			mergeReadyPr,
 			updateBranchPr,
 			linear: c.linear,
