@@ -77,7 +77,7 @@ import {
 	type DashboardStatsResponse
 } from './dashboard-stats.ts'
 import { MAX_EVENT, randomId, type IssueRow } from './db.ts'
-import { gh, login } from './gh.ts'
+import { gh, ghGraphQl, login } from './gh.ts'
 import { isSafeBranchName, resolveWorktreeBranch } from './git.ts'
 import { LinearApiError } from './intake.ts'
 import { ENTRY_STAGES, sameLogin, type EntryStage } from './settings.ts'
@@ -107,6 +107,20 @@ const FOLLOWING_SETTINGS_SCOPE = 'cockpit:following'
 
 const LINEAR_ID_RE = /^[A-Z][A-Z0-9_]*-\d+$/
 const SHA40_RE = /^[0-9a-f]{40}$/i
+
+type LiveMergePr = {
+	state?: string
+	isDraft?: boolean
+	headRefOid?: string
+	baseRefName?: string
+	reviewDecision?: string | null
+	mergeStateStatus?: string
+	mergeable?: string
+	isInMergeQueue?: boolean
+	mergedAt?: string | null
+	autoMergeRequest?: unknown
+	author?: { login?: string } | null
+}
 
 export type CockpitServiceDeps = {
 	db: Database
@@ -1306,6 +1320,18 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { repo, number, headOid, viewerLogin, prUrl, cachedPr }
 	}
 
+	// GraphQL rather than `gh pr view --json`: older gh releases reject `isInMergeQueue` as an unknown JSON field.
+	async function readLivePr(repo: string, number: number, fields: string): Promise<LiveMergePr> {
+		const [owner, name] = repo.split('/') as [string, string]
+		const data = await ghGraphQl<{ repository?: { pullRequest?: LiveMergePr | null } | null }>(
+			`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${number}) { ${fields} } } }`,
+			{ owner, name }
+		)
+		const pr = data.repository?.pullRequest
+		if (!pr) throw new Error('pull request not found')
+		return pr
+	}
+
 	async function prMerge(b: Record<string, unknown>) {
 		const { repo, number, headOid, viewerLogin, prUrl, cachedPr } = await parseTrackedPrTarget(b)
 		const method = oneOf(b.method, ['squash', 'merge', 'rebase'] as const, 'method') as MergeMethod
@@ -1364,28 +1390,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		// Live-verify authorship, headRefOid, and merge readiness right before calling `gh pr merge`.
-		const preView = await gh(
-			['pr', 'view', prUrl, '--json', 'state,isDraft,headRefOid,baseRefName,reviewDecision,mergeStateStatus,mergeable,isInMergeQueue,autoMergeRequest,author'],
-			undefined,
-			{ cwd: tmpdir() }
-		)
-		if (!preView.ok) fail(502, `Could not read ${prUrl}: ${preView.err || preView.out}`)
-		let live: {
-			state?: string
-			isDraft?: boolean
-			headRefOid?: string
-			baseRefName?: string
-			reviewDecision?: string
-			mergeStateStatus?: string
-			mergeable?: string
-			isInMergeQueue?: boolean
-			autoMergeRequest?: unknown
-			author?: { login?: string } | null
-		}
+		let live: LiveMergePr
 		try {
-			live = JSON.parse(preView.out) as typeof live
-		} catch {
-			fail(502, `Unexpected gh pr view output for ${prUrl}`)
+			live = await readLivePr(
+				repo,
+				number,
+				'state isDraft headRefOid baseRefName reviewDecision mergeStateStatus mergeable isInMergeQueue autoMergeRequest { enabledAt } author { login }'
+			)
+		} catch (error) {
+			fail(502, `Could not read ${prUrl}: ${(error as Error).message}`)
 		}
 		const authorLogin = String(live.author?.login ?? '')
 		if (!authorLogin || !sameLogin(authorLogin, viewerLogin)) {
@@ -1477,24 +1490,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		// Re-read PR state to distinguish immediate merge from merge-queue enqueue.
-		const postView = await gh(['pr', 'view', prUrl, '--json', 'state,isInMergeQueue,mergedAt'], undefined, { cwd: tmpdir() })
 		let merged = false
 		let queued = false
 		let mergedAtMs = Date.now()
-		if (postView.ok && postView.out) {
-			try {
-				const post = JSON.parse(postView.out) as { state?: string; isInMergeQueue?: boolean; mergedAt?: string | null }
-				merged = String(post.state ?? '').toUpperCase() === 'MERGED'
-				queued = !merged && post.isInMergeQueue === true
-				if (post.mergedAt) {
-					const parsed = Date.parse(post.mergedAt)
-					if (Number.isFinite(parsed)) mergedAtMs = parsed
-				}
-			} catch {
-				// Non-JSON post-view output: leave merged/queued at defaults and let the next refresh reconcile.
-			}
-		} else {
-			// If gh pr merge succeeded and re-read failed, assume merged unless known queued.
+		try {
+			const post = await readLivePr(repo, number, 'state isInMergeQueue mergedAt')
+			merged = String(post.state ?? '').toUpperCase() === 'MERGED'
+			queued = !merged && post.isInMergeQueue === true
+			const parsed = post.mergedAt ? Date.parse(post.mergedAt) : Number.NaN
+			if (Number.isFinite(parsed)) mergedAtMs = parsed
+		} catch {
+			// gh pr merge succeeded but the re-read failed: assume merged and let the next refresh reconcile.
 			merged = true
 		}
 
