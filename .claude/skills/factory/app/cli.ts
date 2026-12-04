@@ -40,9 +40,10 @@ Issue commands (inside a T3 Code thread; the thread is the issue):
   close --outcome shipped|reviewed|not-a-bug|duplicate|already-fixed|dropped [--deploy verified|unverified|none]
         [--report-file <path>] <summary | ->
   review saved [--pr <url|#n>] --head <sha> --recommend approve|request-changes|comment --blocking <n> --comments <n>
-               (--review-id <n> --review-url <url> | --chat)
+               (--review-id <n> --review-url <url> | --chat) [--notes-file <path>]
       Records the round a review issue saved as a pending review (or gave in the thread with --chat), as this
-      thread's gh login. --review-id on a chat round turns that round pending.
+      thread's gh login. --review-id on a chat round turns that round pending. Optional --notes-file stores
+      private Needs your eyes notes shown in the factory review drawer (never posted to GitHub).
       Prints { round, since } (plus pr on a stack): since is the previous round's head.
   review submit approve|request-changes|comment [--pr <url|#n> | --all]
       Only on the user's word in this thread: submits the latest round's pending review as this gh login.
@@ -731,6 +732,7 @@ async function reviewCommand(argv: string[]) {
 		comments: { type: 'string' },
 		'review-id': { type: 'string' },
 		'review-url': { type: 'string' },
+		'notes-file': { type: 'string' },
 		chat: { type: 'boolean' }
 	})
 	const id = values['review-id']
@@ -744,6 +746,7 @@ async function reviewCommand(argv: string[]) {
 		login: await gh.login(),
 		reviewId: id === undefined ? undefined : parseStrictNum(id),
 		reviewUrl: values['review-url'],
+		reviewerNotes: readFile(values['notes-file'], '--notes-file'),
 		chat: values.chat
 	})
 }

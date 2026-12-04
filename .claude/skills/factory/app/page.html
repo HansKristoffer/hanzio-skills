@@ -1251,6 +1251,8 @@
 	.rv-file-empty { padding: 10px 12px; font-size: var(--text-xs); }
 	.rv-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn-line); border-radius: var(--radius-box); background: var(--warn-soft); font-size: 13px; }
 	.rv-notice .ic { flex: none; margin-top: 2px; color: var(--warn); }
+	.rv-eyes { padding: 11px 13px; border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--border)); border-radius: var(--radius-box); background: color-mix(in oklab, var(--accent-soft) 55%, var(--panel)); gap: 8px; }
+	.rv-eyes-body { font-size: var(--text-sm); }
 	.rv-done-box { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent); border-radius: var(--radius-box); background: var(--ok-soft); color: var(--ok); font-size: var(--text-sm); font-weight: 500; }
 	.rv-foot-note { display: grid; gap: 4px; min-width: 0; flex: 1 1 200px; }
 	.rv-foot-note .error:empty { display: none; }
@@ -11773,10 +11775,22 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 				d.moreFiles > 0 ? h('p', { class: 'muted' }, `Showing first ${files.length} files (${count(d.moreFiles, 'more file')} on GitHub).`) : null
 			)
 
+			const eyesText = (d.reviewerNotes || '').trim()
+			const eyesSection = eyesText
+				? h('section', { class: 'rv-sec rv-eyes' },
+					h('div', { class: 'rv-sec-head' },
+						h('h3', { class: 'rv-h' }, 'Needs your eyes'),
+						chip('Not posted to GitHub', 'accent')
+					),
+					h('div', { class: 'md rv-eyes-body' }, md(eyesText))
+				)
+				: null
+
 			bodyNodes = [
 				banner,
 				revalNotice,
 				...[...blockers, moved].filter(Boolean).map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
+				eyesSection,
 				summarySection,
 				commentsSection,
 				filesSection
@@ -13384,7 +13398,7 @@ function settingsEditor(scope, layer, resolved, locked) {
 	const rpProvider = h('input', { value: rpCur.orchestrator?.provider || '', placeholder: rpShown.orchestrator?.provider || '', 'aria-label': 'review pipeline provider', list: 'seen-provider', disabled: off })
 	const rpModel = h('input', { value: rpCur.orchestrator?.model || '', placeholder: rpShown.orchestrator?.model || '', 'aria-label': 'review pipeline model', list: 'seen-model', disabled: off })
 	const rpOpts = h('input', { value: optionsText(rpCur.orchestrator?.options), placeholder: optionsText(rpShown.orchestrator?.options), 'aria-label': 'review pipeline options', disabled: off })
-	const rpNote = h('textarea', { placeholder: rpShown.note || 'Checks, ADR paths, or conventions for reviewing teammates\' PRs', 'aria-label': 'review pipeline note', disabled: off }, rpCur.note || '')
+	const rpNote = h('textarea', { placeholder: rpShown.note || 'Checks, ADR paths, schema/data truth, or conventions for reviewing teammates\' PRs', 'aria-label': 'review pipeline note', disabled: off }, rpCur.note || '')
 	const rpRow = h('div', { class: 'stage' },
 		h('div', { class: 'who' }, h('strong', {}, 'PR reviews'), h('span', { class: 'fhint' }, 'Model and notes for reviewing teammates\' PRs')),
 		h('div', {}, h('span', { class: 'flabel' }, 'Provider'), rpProvider),

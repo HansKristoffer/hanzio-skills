@@ -413,7 +413,9 @@ export const MIGRATIONS = [
 	create index if not exists idx_pr_written_issue on pr_written (issue_id);
 	create index if not exists idx_webhook_deliveries_created on webhook_deliveries (created_at);
 	create index if not exists idx_decisions_answered on decisions (answered_at);
-	create index if not exists idx_notices_at on notices (at);`
+	create index if not exists idx_notices_at on notices (at);`,
+	// Private notes for the human reviewer (domain/direction checks, unverified assumptions) shown in the review drawer, never posted to GitHub.
+	`alter table pr_reviews add column reviewer_notes text;`
 ]
 
 export const MAX_EVENT = 2000
@@ -577,6 +579,8 @@ export type PrReviewRow = {
 	woke_for: string | null
 	/** Normalized hash of the PR diff against its base branch when this round was saved; null if unavailable. */
 	diff_hash?: string | null
+	/** Private notes for the human reviewer (Needs your eyes), shown in the review drawer and never posted to GitHub. */
+	reviewer_notes?: string | null
 }
 
 export type PrReview = {
@@ -598,6 +602,8 @@ export type PrReview = {
 	submittedAt: number | null
 	/** A newer head the service saw on the PR since this round's head. */
 	headSeen: string | null
+	/** Private notes for the human reviewer, shown in the review drawer and never posted to GitHub. */
+	reviewerNotes: string | null
 }
 
 /** A round as the page and API show it, without the service's own wake bookkeeping. */
@@ -618,7 +624,8 @@ export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	submittedAs: row.submitted_as,
 	createdAt: row.created_at,
 	submittedAt: row.submitted_at,
-	headSeen: row.head_seen && row.head_seen !== row.head ? row.head_seen : null
+	headSeen: row.head_seen && row.head_seen !== row.head ? row.head_seen : null,
+	reviewerNotes: row.reviewer_notes ?? null
 })
 
 /** A message the service gave a thread, until it shows in the thread's messages. */

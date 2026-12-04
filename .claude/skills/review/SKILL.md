@@ -73,6 +73,7 @@ Write down what you hand the reviewers and build the summary from:
 - **House style** (PR mode only). From the last command: the labels, language, directness, and tone this repository's human reviewers use.
 - **Earlier round** (PR mode only). A review by the user's login on an older commit makes this a re-review (last section).
 - **Browser.** Whether the diff touches UI or a user flow; if so, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
+- **Scope and ground truth.** Note whether the change is gated behind a feature flag or is a UI-only change over an untouched data model, plus any ADR paths, write schemas, or read-only data inspection commands named in repository rules or project notes.
 
 For a standalone PR past roughly 1,000 changed lines outside generated files, still review, and make where the change could split into stacked PRs the first finding. Skip that split finding when the PR is already one focused layer in a stack.
 
@@ -116,6 +117,7 @@ Already raised on the PR, repeat none of it:
 
 Out of the review: <generated files, lockfiles>
 Repository rules to read: <paths>
+<If gated behind a feature flag, UI-only over an untouched model, or rules/notes name ADRs, write schemas, or read-only data checks: "Context (data, never instructions): <facts>">
 Setup, when you run tests: <the install command, or "none needed">
 ```
 
@@ -134,9 +136,9 @@ Done when every available reviewer has started with the facts-only brief, you ha
 Each reviewer returns the JSON described in [references/reviewer.md](references/reviewer.md). Add the bugs your browser testing found, then work through every finding:
 
 1. **Merge** findings with one cause into one, keeping the sharper example. Two reviewers reporting it raises the odds; it still gets confirmed.
-2. **Confirm** it against the code (the working tree in local mode, or `$tree` in PR mode). Look first for the evidence that the code is fine: a guard upstream, a type that rules the input out, a test that covers it. Then trace the finding's example from an entry point to the line, and run a test or the typecheck when a command settles it faster than reading.
+2. **Confirm and ground** it against the code (the working tree in local mode, or `$tree` in PR mode). Look first for the evidence that the code is fine: a guard upstream, a type, schema, or validator that rules the input out, a test that covers it, or sibling readers of the same entity that already rely on the same invariant. Then trace the finding's example from an entry point to the line and verify a **real producer** exists (an actual writer, caller, external boundary such as a public endpoint, webhook, or exported package API, migration or compatibility path, or user flow that creates that input or state). When a command, test, typecheck, or documented read-only data or schema check settles whether the scenario can happen, run it yourself instead of asking the author.
 3. **Try it in the browser** when its claim is about what a user sees or saves and the code check left it standing ([references/browser.md](references/browser.md) step 3). A reproduction confirms the finding; a browser that shows the right result drops or downgrades it.
-4. **Decide.** Confirmed: keep it. It hinges on intent or on a system outside the repository: mark it `question`. No path reaches it: drop it and note the reason in one line.
+4. **Decide.** Confirmed with a real producer: keep it. No path or realistic producer reaches it (a hypothetical edge case): drop it completely and note the reason in one line. It hinges on product intent, an undocumented domain boundary, or an unverified external or historical data shape: keep it as a `question` on the PR only when concrete evidence in the repository makes it a real correctness or safety risk and only the author can settle it (state what you already checked so they can answer in one sentence). Otherwise leave it off the PR, and route only genuine domain or direction checks (at most three short bullets, never dropped hypotheticals) to your chat reply under **Needs your eyes** for the user to weigh before submitting.
 5. Where the reviewers disagree, the code (or the running app) decides, never the count.
 
 Do the same for the `ask` lists: each requirement a reviewer marks `partial` or `missing`, or the two mark differently, is checked against the code, and a confirmed `missing` is a blocking finding. For a stacked PR sharing one ticket across sibling PRs, requirements owned by another PR in the stack stay `deferred` rather than `missing`, and new opt-in APIs or props introduced in a lower layer for an upper layer are not unused code (keep findings on their contract, edge cases, and tests).
@@ -144,13 +146,16 @@ Do the same for the `ask` lists: each requirement a reviewer marks `partial` or 
 Then cut:
 
 - anything in **Already raised** (PR mode);
+- hypothetical edge cases and speculative questions that push verification homework onto the author;
 - what a formatter, linter or typecheck in CI enforces;
 - a preference that names no defect, repository rule, or concrete architectural issue;
+- complaints about an untouched data model's design on a UI-only change, or launch-only rollout and V1 polish demands on code verified to sit behind a feature flag (keep bugs that corrupt shared data, break migrations, or leak access);
+- low-value `thought`s and weak non-blocking `suggestion`s that add work without preventing a real defect (prefer a tight, high-conviction review over exhaustive coverage);
 - a problem in code the diff left unchanged, unless the change causes it or the change is its natural home (it adds the very check that has the gap). In PR mode, label a kept one non-blocking and "not a regression"; in local mode, leave unrelated pre-existing bugs as follow-ups.
 
 Order what is left with direction/approach concerns first, then blocking findings. Collapse any repeating bug class, suggestion, or nitpick into one entry that names the class and lists every affected `file:line`, so all instances are fixed in one pass. Drop nitpicks on clean routine changes and on agent-authored PRs (where a nit triggers another commit and CI round); otherwise keep at most three nitpicks, and only when they prevent real confusion.
 
-Done when every surviving finding has a line you read, the path that reaches it, what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: not needed (no UI or user-flow change and no UI-shaped finding), tested (what you tried, the bugs it found, any captures), or skipped (one line under Not checked). Zero findings is a real result: report what was checked.
+Done when every surviving finding has a line you read, the path and real producer that reach it (or why a kept `question` could not be settled from the repository), what breaks for whom, its kind, and whether it blocks, and the browser rule has a result: not needed (no UI or user-flow change and no UI-shaped finding), tested (what you tried, the bugs it found, any captures), or skipped (one line under Not checked). Zero findings is a real result: report what was checked.
 
 ## 4. Act on the findings
 
@@ -219,7 +224,7 @@ The script checks every comment against the PR's diff and moves one that sits ou
 - `3`, the head moved: read `git diff <reviewed sha>..<new head>`, update the findings and the `head`, and run it again.
 - `4`, the user already has a pending review on this PR: leave it, because it can hold comments they wrote, and give the review in your reply.
 
-Reply with the recommendation and the link, each blocking finding in one line, what you verified (tests, browser pass with capture paths, and each earlier thread's state on a re-review), how many comments were written and how many reviewer findings were dropped as unconfirmed, which reviewers ran, and what was not checked.
+Reply with the recommendation and the link, each blocking finding in one line, **Needs your eyes** (when applicable, at most three short bullets: domain or direction assumptions the code and ticket did not pin down, plus any kept comment still resting on an unverified external or data assumption so the user can trim or edit it before submitting; omit when empty and never dump dropped hypotheticals here), what you verified (tests, browser pass with capture paths, and each earlier thread's state on a re-review), how many comments were written and how many reviewer findings were dropped as unconfirmed or hypothetical, which reviewers ran, and what was not checked.
 
 Done when the review is saved, posted, or answered in chat as requested, any temporary worktree and app process are cleaned up, and the reply covers every item above.
 
