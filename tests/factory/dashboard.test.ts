@@ -6,8 +6,11 @@ import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { DASHBOARD_LINEAR_ISSUES_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
 	classifyIssueType,
+	classifyReviewComment,
 	computeDashboardStats,
+	DASHBOARD_SNAPSHOT_VERSION,
 	inferScopeLinearTeams,
+	isSubstantiveReviewSummary,
 	type DashboardFactoryIssue,
 	type DashboardLinearIssue,
 	type DashboardPr,
@@ -105,6 +108,7 @@ function makeSnapshot(over: {
 	exactCounts?: DashboardSnapshot['github']['exactCounts']
 }): DashboardSnapshot {
 	return {
+		schemaVersion: DASHBOARD_SNAPSHOT_VERSION,
 		scopeKey: '',
 		fetchedAt: NOW,
 		lookbackDays: 90,
@@ -632,6 +636,213 @@ describe('dashboard-stats pure engine', () => {
 		expect(cost).toBeGreaterThan(0)
 		expect(cost).toBeLessThan(LINEAR_MAX_COMPLEXITY)
 	})
+
+	test('classifyReviewComment parses Conventional Comments with emojis, HTML comments, decorations, and review verdicts', () => {
+		// Kanpla-style emoji + markdown bold prefixes
+		expect(classifyReviewComment('**🧨issue:** \nThis breaks the invoice transition.', 'COMMENTED')).toMatchObject({
+			type: 'issue',
+			blocking: true
+		})
+		expect(classifyReviewComment('**🎯suggestion (non-blocking):**\nCould we rename this?', 'COMMENTED')).toMatchObject({
+			type: 'suggestion',
+			blocking: false
+		})
+		expect(classifyReviewComment('**🎯suggestion (blocking):**\nMust handle null case.', 'COMMENTED')).toMatchObject({
+			type: 'suggestion',
+			blocking: true
+		})
+		expect(classifyReviewComment('**🎯suggestion:**\nConsider the global confirm dialog.', 'APPROVED')).toMatchObject({
+			type: 'suggestion',
+			blocking: false
+		})
+		expect(classifyReviewComment('**nit**: rename mutation hook', 'CHANGES_REQUESTED')).toMatchObject({
+			type: 'nitpick',
+			blocking: false
+		})
+		expect(classifyReviewComment('**💭thought:** \nConsider stacking these PRs.', 'APPROVED')).toMatchObject({
+			type: 'thought',
+			blocking: false
+		})
+		expect(
+			classifyReviewComment('<!-- Praises highlight something positive -->\n**👏praise:** \u200FLGTM', 'APPROVED')
+		).toMatchObject({
+			type: 'praise',
+			blocking: false
+		})
+		expect(classifyReviewComment('**question (non-blocking):** Was dropping this intentional?', 'COMMENTED')).toMatchObject({
+			type: 'question',
+			blocking: false
+		})
+		expect(classifyReviewComment('**chore:** Add a unit test before merge', 'COMMENTED')).toMatchObject({
+			type: 'chore',
+			blocking: true
+		})
+		// Plain comments inherit blocking from CHANGES_REQUESTED, otherwise non-blocking
+		expect(classifyReviewComment('This leaks tenant data across organizations.', 'CHANGES_REQUESTED')).toMatchObject({
+			type: 'comment',
+			blocking: true
+		})
+		expect(classifyReviewComment('Nice helper, maybe extract later.', 'COMMENTED')).toMatchObject({
+			type: 'comment',
+			blocking: false
+		})
+		// Blockquoted code before header
+		expect(classifyReviewComment('> const x = foo()\n\n**issue (non-blocking):** handle empty array', 'COMMENTED')).toMatchObject({
+			type: 'issue',
+			blocking: false
+		})
+		// Bracketed prefixes & explicit blocker label
+		expect(classifyReviewComment('[nit] trailing space', 'COMMENTED')).toMatchObject({ type: 'nitpick', blocking: false })
+		expect(classifyReviewComment('blocker: missing auth check', 'COMMENTED')).toMatchObject({ type: 'issue', blocking: true })
+
+		// Top-level summary filtering
+		expect(isSubstantiveReviewSummary('LGTM!', 'APPROVED')).toBe(false)
+		expect(isSubstantiveReviewSummary('LGTM!', 'COMMENTED')).toBe(false)
+		expect(isSubstantiveReviewSummary('Missing migration for the new column', 'CHANGES_REQUESTED')).toBe(true)
+		expect(isSubstantiveReviewSummary('**issue:** Missing rollback path', 'COMMENTED')).toBe(true)
+	})
+
+	test('computes prFeedback: first-pass approval, blocking vs non-blocking comments, comment types, buckets, and prev-period deltas', () => {
+		const prs: DashboardPr[] = [
+			// PR 1: Clean first-pass approval (0 comments)
+			makePr({
+				number: 501,
+				title: 'feat: clean PR',
+				state: 'merged',
+				createdAt: NOW - 4 * DAY,
+				mergedAt: NOW - 3 * DAY,
+				humanReviewCount: 1,
+				firstHumanReviewAt: NOW - 3.5 * DAY,
+				humanReviews: [{ at: NOW - 3.5 * DAY, author: 'alice', state: 'APPROVED' }],
+				reviewComments: []
+			}),
+			// PR 2: First-pass approval WITH non-blocking comments + post-approval thread reply (must stay first-pass!)
+			makePr({
+				number: 502,
+				title: 'feat: approved with nits',
+				state: 'merged',
+				createdAt: NOW - 5 * DAY,
+				mergedAt: NOW - 4 * DAY,
+				humanReviewCount: 2,
+				firstHumanReviewAt: NOW - 4.5 * DAY,
+				humanReviews: [
+					{ at: NOW - 4.5 * DAY, author: 'alice', state: 'APPROVED' },
+					{ at: NOW - 4.2 * DAY, author: 'alice', state: 'COMMENTED' } // post-approval thread reply
+				],
+				reviewComments: [
+					{ at: NOW - 4.5 * DAY, type: 'nitpick', blocking: false, reviewState: 'APPROVED', resolved: true },
+					{ at: NOW - 4.5 * DAY, type: 'thought', blocking: false, reviewState: 'APPROVED', resolved: false }
+				]
+			}),
+			// PR 3: Had a blocking issue in round 1, then approved in round 2
+			makePr({
+				number: 503,
+				title: 'fix: needed blocking fix',
+				state: 'merged',
+				createdAt: NOW - 6 * DAY,
+				mergedAt: NOW - 2 * DAY,
+				humanReviewCount: 2,
+				firstHumanReviewAt: NOW - 5 * DAY,
+				humanReviews: [
+					{ at: NOW - 5 * DAY, author: 'bob', state: 'COMMENTED' },
+					{ at: NOW - 2.5 * DAY, author: 'bob', state: 'APPROVED' }
+				],
+				reviewComments: [
+					{ at: NOW - 5 * DAY, type: 'issue', blocking: true, reviewState: 'COMMENTED', resolved: true },
+					{ at: NOW - 5 * DAY, type: 'suggestion', blocking: false, reviewState: 'COMMENTED', resolved: true },
+					{ at: NOW - 2.5 * DAY, type: 'suggestion', blocking: false, reviewState: 'APPROVED', resolved: false }
+				]
+			}),
+			// PR 4: Needed non-blocking revision round (commented before approving, 0 blocking)
+			makePr({
+				number: 504,
+				title: 'refactor: suggestion round first',
+				state: 'open',
+				createdAt: NOW - 3 * DAY,
+				humanReviewCount: 1,
+				firstHumanReviewAt: NOW - 2 * DAY,
+				humanReviews: [{ at: NOW - 2 * DAY, author: 'carol', state: 'COMMENTED' }],
+				reviewComments: [
+					{ at: NOW - 2 * DAY, type: 'suggestion', blocking: false, reviewState: 'COMMENTED', resolved: false }
+				]
+			}),
+			// PR 5: Unreviewed solo PR (must NOT dilute reviewed PR stats)
+			makePr({
+				number: 505,
+				title: 'chore: unreviewed draft',
+				state: 'open',
+				isDraft: true,
+				createdAt: NOW - 1 * DAY,
+				humanReviews: [],
+				reviewComments: []
+			}),
+			// PR 6: Previous window PR (20d ago) with CHANGES_REQUESTED -> feeds prev-period delta for 14d window
+			makePr({
+				number: 506,
+				title: 'feat: previous period PR',
+				state: 'merged',
+				createdAt: NOW - 21 * DAY,
+				mergedAt: NOW - 19 * DAY,
+				humanReviewCount: 2,
+				firstHumanReviewAt: NOW - 20 * DAY,
+				humanReviews: [
+					{ at: NOW - 20 * DAY, author: 'bob', state: 'CHANGES_REQUESTED' },
+					{ at: NOW - 19.5 * DAY, author: 'bob', state: 'APPROVED' }
+				],
+				reviewComments: [
+					{ at: NOW - 20 * DAY, type: 'issue', blocking: true, reviewState: 'CHANGES_REQUESTED', resolved: true },
+					{ at: NOW - 20 * DAY, type: 'question', blocking: true, reviewState: 'CHANGES_REQUESTED', resolved: true },
+					{ at: NOW - 20 * DAY, type: 'suggestion', blocking: true, reviewState: 'CHANGES_REQUESTED', resolved: true },
+					{ at: NOW - 20 * DAY, type: 'nitpick', blocking: false, reviewState: 'CHANGES_REQUESTED', resolved: true }
+				]
+			})
+		]
+
+		const stats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 14,
+			workspaces: [WS_ACME],
+			snapshot: makeSnapshot({ prs }),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+
+		const fb = stats.prFeedback
+		expect(fb.reviewedPrs).toBe(4) // 501, 502, 503, 504 (excludes unreviewed 505 & prev-window 506)
+		expect(fb.totalComments).toBe(6) // 0 + 2 + 3 + 1
+		expect(fb.blockingComments).toBe(1)
+		expect(fb.nonBlockingComments).toBe(5)
+		expect(fb.blockingCommentPct).toBe(17) // 1 / 6
+		expect(fb.resolvedComments).toBe(3)
+		expect(fb.resolvedPct).toBe(50)
+		expect(fb.avgCommentsPerPr).toBe(1.5) // 6 / 4
+		expect(fb.prevAvgCommentsPerPr).toBe(4) // 4 / 1 in prev 14d
+		expect(fb.medianCommentsPerPr).toBe(1.5) // median of [0, 1, 2, 3] = 1.5
+		expect(fb.avgBlockingPerPr).toBe(0.3) // 1 / 4 = 0.25 -> 0.3
+		expect(fb.cleanApproved).toBe(1) // 501
+		expect(fb.approvedWithComments).toBe(1) // 502
+		expect(fb.firstPassApproved).toBe(2) // 501 + 502
+		expect(fb.firstPassApprovedPct).toBe(50)
+		expect(fb.prevFirstPassApprovedPct).toBe(0) // 506 had CHANGES_REQUESTED
+		expect(fb.neededRevision).toBe(1) // 504
+		expect(fb.hadBlocking).toBe(1) // 503
+		expect(fb.hadBlockingPct).toBe(25)
+		expect(fb.commentsPerPrBuckets.map((b) => [b.key, b.count])).toEqual([
+			['0', 1],
+			['1-2', 2],
+			['3-5', 1],
+			['6+', 0]
+		])
+		expect(fb.types.map((t) => [t.type, t.count, t.blockingCount])).toEqual([
+			['suggestion', 3, 0],
+			['issue', 1, 1],
+			['nitpick', 1, 0],
+			['thought', 1, 0]
+		])
+	})
 })
 
 describe('Dashboard server routes, caching, and scope isolation', () => {
@@ -749,7 +960,67 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 									deletions: 25,
 									changedFiles: 3,
 									reviewRequests: { totalCount: 0 },
-									reviews: { nodes: [{ author: { login: 'peer', __typename: 'User' }, state: 'APPROVED', submittedAt: oneDayAgoIso }] },
+									reviews: {
+										nodes: [
+											{
+												author: { login: 'claude', __typename: 'Bot' },
+												state: 'COMMENTED',
+												submittedAt: twoDaysAgoIso,
+												body: '## Claude Code Review',
+												comments: { totalCount: 0 }
+											},
+											{
+												author: { login: 'peer', __typename: 'User' },
+												state: 'APPROVED',
+												submittedAt: oneDayAgoIso,
+												body: 'LGTM!',
+												comments: { totalCount: 2 }
+											}
+										]
+									},
+									reviewThreads: {
+										nodes: [
+											{
+												isResolved: true,
+												comments: {
+													nodes: [
+														{
+															author: { login: 'peer', __typename: 'User' },
+															body: '**🎯suggestion (non-blocking):** Extract helper',
+															createdAt: oneDayAgoIso,
+															pullRequestReview: { state: 'APPROVED' }
+														}
+													]
+												}
+											},
+											{
+												isResolved: false,
+												comments: {
+													nodes: [
+														{
+															author: { login: 'peer', __typename: 'User' },
+															body: '**nit**: rename var',
+															createdAt: oneDayAgoIso,
+															pullRequestReview: { state: 'APPROVED' }
+														}
+													]
+												}
+											},
+											{
+												isResolved: false,
+												comments: {
+													nodes: [
+														{
+															author: { login: 'dev-user', __typename: 'User' },
+															body: 'Self note for reviewers',
+															createdAt: twoDaysAgoIso,
+															pullRequestReview: { state: 'COMMENTED' }
+														}
+													]
+												}
+											}
+										]
+									},
 									timelineItems: { nodes: [{ __typename: 'ReadyForReviewEvent', createdAt: twoDaysAgoIso }] }
 								},
 								{
@@ -832,6 +1103,13 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(stats.prFunnel.mergeRatePct).toBe(100)
 		expect(stats.reviews.prsReviewed).toBe(1)
 		expect(stats.reviews.merged).toBe(1)
+		expect(stats.prFeedback.reviewedPrs).toBe(1)
+		expect(stats.prFeedback.firstPassApproved).toBe(1)
+		expect(stats.prFeedback.firstPassApprovedPct).toBe(100)
+		expect(stats.prFeedback.totalComments).toBe(2) // excludes bot review & self comment
+		expect(stats.prFeedback.blockingComments).toBe(0)
+		expect(stats.prFeedback.avgCommentsPerPr).toBe(2)
+		expect(stats.prFeedback.types.map((t: any) => t.type)).toEqual(['suggestion', 'nitpick'])
 		expect(stats.issuesFunnel.total).toBe(1)
 		expect(stats.ideasFunnel.created).toBe(1)
 		expect(stats.issueTypes.assigned.slices[0]?.label).toBe('Feature')
@@ -843,6 +1121,8 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(warmRes.body.warm).toBe(true)
 		expect(warmRes.body.prFunnel.merged).toBe(1)
 		expect(warmRes.body.reviews.merged).toBe(1)
+		expect(warmRes.body.prFeedback.totalComments).toBe(2)
+		expect(warmRes.body.prFeedback.firstPassApprovedPct).toBe(100)
 	})
 })
 

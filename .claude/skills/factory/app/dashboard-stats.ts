@@ -8,9 +8,35 @@ import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from '.
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
+export const DASHBOARD_SNAPSHOT_VERSION = 2
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const RELEASE_BRANCH_RE = /^(main|master|develop|dev|staging|production|prod|release\/.+|hotfix\/.+)$/i
+
+export type DashboardReviewCommentType =
+	| 'issue'
+	| 'suggestion'
+	| 'question'
+	| 'nitpick'
+	| 'chore'
+	| 'thought'
+	| 'praise'
+	| 'note'
+	| 'comment'
+
+export type DashboardReviewComment = {
+	at: number
+	type: DashboardReviewCommentType
+	blocking: boolean
+	reviewState: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | null
+	resolved: boolean
+}
+
+export type DashboardPrReview = {
+	at: number
+	author: string
+	state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+}
 
 export type DashboardPr = {
 	repo: string
@@ -34,6 +60,8 @@ export type DashboardPr = {
 	firstHumanReviewAt: number | null
 	hasActiveReviewRequest: boolean
 	humanReviewCount: number
+	humanReviews?: DashboardPrReview[]
+	reviewComments?: DashboardReviewComment[]
 	linearIds: string[]
 }
 
@@ -137,6 +165,7 @@ export type DashboardExactCounts = {
 }
 
 export type DashboardSnapshot = {
+	schemaVersion?: number
 	scopeKey: string
 	fetchedAt: number
 	lookbackDays: number
@@ -366,6 +395,37 @@ export type DashboardStatsResponse = {
 		medianResponseMs: number | null
 		factoryAssisted: number
 	}
+	prFeedback: {
+		reviewedPrs: number
+		totalComments: number
+		blockingComments: number
+		nonBlockingComments: number
+		blockingCommentPct: number | null
+		resolvedComments: number
+		resolvedPct: number | null
+		avgCommentsPerPr: number | null
+		prevAvgCommentsPerPr: number | null
+		medianCommentsPerPr: number | null
+		avgBlockingPerPr: number | null
+		firstPassApproved: number
+		firstPassApprovedPct: number | null
+		prevFirstPassApprovedPct: number | null
+		cleanApproved: number
+		approvedWithComments: number
+		neededRevision: number
+		hadBlocking: number
+		hadBlockingPct: number | null
+		commentsPerPrBuckets: { key: '0' | '1-2' | '3-5' | '6+'; label: string; count: number; pct: number }[]
+		types: {
+			type: DashboardReviewCommentType
+			label: string
+			count: number
+			blockingCount: number
+			nonBlockingCount: number
+			pct: number
+			colorToken: string
+		}[]
+	}
 	issueTypes: {
 		assigned: { total: number; slices: IssueTypeSlice[] }
 		workedOn: { total: number; slices: IssueTypeSlice[] }
@@ -507,6 +567,139 @@ export function classifyIssueType(input: {
 	return CANONICAL_TYPES.untyped!
 }
 
+type ReviewCommentTypeMeta = {
+	type: DashboardReviewCommentType
+	label: string
+	colorToken: string
+	order: number
+}
+
+export const REVIEW_COMMENT_TYPE_META: Record<DashboardReviewCommentType, ReviewCommentTypeMeta> = {
+	issue: { type: 'issue', label: 'Issue', colorToken: 'var(--bad)', order: 0 },
+	chore: { type: 'chore', label: 'Chore', colorToken: 'var(--warn-dot)', order: 1 },
+	suggestion: { type: 'suggestion', label: 'Suggestion', colorToken: 'var(--series-1)', order: 2 },
+	question: { type: 'question', label: 'Question', colorToken: 'var(--series-5)', order: 3 },
+	nitpick: { type: 'nitpick', label: 'Nitpick', colorToken: 'var(--series-4)', order: 4 },
+	thought: { type: 'thought', label: 'Thought', colorToken: 'var(--accent)', order: 5 },
+	note: { type: 'note', label: 'Note', colorToken: '#0ea5e9', order: 6 },
+	praise: { type: 'praise', label: 'Praise', colorToken: 'var(--ok)', order: 7 },
+	comment: { type: 'comment', label: 'General comment', colorToken: 'var(--fg-subtle)', order: 8 }
+}
+
+const NON_BLOCKING_DECORATION_RE = /\b(?:non[- ]?blocking|not[- ]?blocking|if[- ]?minor|optional|minor)\b/i
+const BLOCKING_DECORATION_RE = /\b(?:blocking|blocker|must[- ]?fix|required)\b/i
+const NEVER_BLOCKING_TYPES = new Set<DashboardReviewCommentType>(['nitpick', 'thought', 'praise', 'note'])
+const TRIVIAL_REVIEW_SUMMARY_RE = /^(?:lgtm|looks?\s+(?:good|great)(?:\s+to\s+me)?|nice(?:\s+(?:work|job|pr))?|good\s+(?:work|job)|great\s+(?:work|job)|thanks?(?:\s+you)?|ship\s+it|\+1|ok(?:ay)?|done|resolved|ack)$/i
+
+function mapCommentLabel(rawLabel: string): { type: DashboardReviewCommentType; explicitBlocking?: boolean } | null {
+	const key = rawLabel.toLowerCase().replace(/\s+/g, ' ').trim()
+	if (!key) return null
+	if (key === 'blocker' || key === 'blocking') return { type: 'issue', explicitBlocking: true }
+	if (key === 'non-blocking' || key === 'nonblocking' || key === 'non blocking' || key === 'optional') {
+		return { type: 'comment', explicitBlocking: false }
+	}
+	if (/^(?:issue|bug|problem|error|fix|defect|must|required)$/.test(key)) return { type: 'issue' }
+	if (/^(?:suggestion|suggest|proposal|idea)$/.test(key)) return { type: 'suggestion' }
+	if (/^(?:question|q|clarification|ask)$/.test(key)) return { type: 'question' }
+	if (/^(?:nit|nitpick|minor|polish|style|typo|tiny)$/.test(key)) return { type: 'nitpick' }
+	if (/^(?:chore|todo|task|follow-?up)$/.test(key)) return { type: 'chore' }
+	if (/^(?:thought|thinking|fyi|meta)$/.test(key)) return { type: 'thought' }
+	if (/^(?:praise|kudos|lgtm|nice|applause)$/.test(key)) return { type: 'praise' }
+	if (/^(?:note|info|context)$/.test(key)) return { type: 'note' }
+	return null
+}
+
+function extractCommentHeaderLine(body: string): string {
+	const stripped = body.replace(/<!--[\s\S]*?-->/g, '')
+	const lines = stripped.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+	if (!lines.length) return ''
+	// Prefer the first non-blockquote line when reviewers quote code before their Conventional Comment header.
+	const firstNonQuote = lines.find((l) => !l.startsWith('>'))
+	return (firstNonQuote ?? lines[0]!).slice(0, 220)
+}
+
+function cleanHeaderPrefix(line: string): string {
+	return line
+		.replace(/^[\s>#*\-•]+/, '')
+		.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+		.replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, '')
+		.replace(/[*_`]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+}
+
+/**
+ * Classifies a human PR review comment into a Conventional Comments type and whether it blocks approval.
+ * Untrusted text is analyzed with deterministic pattern matching only.
+ */
+export function classifyReviewComment(
+	body: string,
+	reviewState: DashboardReviewComment['reviewState'] = null
+): { type: DashboardReviewCommentType; blocking: boolean; explicitLabel: boolean } {
+	const cleaned = cleanHeaderPrefix(extractCommentHeaderLine(body))
+	let type: DashboardReviewCommentType = 'comment'
+	let explicitBlocking: boolean | undefined
+	let explicitLabel = false
+
+	const colonMatch = cleaned.match(/^([a-z][a-z -]{0,20}?)(?:\s*\(([^)]{1,80})\))?\s*:/i)
+	if (colonMatch) {
+		const mapped = mapCommentLabel(colonMatch[1]!)
+		if (mapped) {
+			type = mapped.type
+			explicitBlocking = mapped.explicitBlocking
+			explicitLabel = true
+			const dec = colonMatch[2] ?? ''
+			if (dec) {
+				if (NON_BLOCKING_DECORATION_RE.test(dec)) explicitBlocking = false
+				else if (BLOCKING_DECORATION_RE.test(dec)) explicitBlocking = true
+			}
+		}
+	} else {
+		const bracketMatch = cleaned.match(/^\[([a-z][a-z -]{0,20}?)\](?:\s*[:\-])?\s+/i)
+		if (bracketMatch) {
+			const mapped = mapCommentLabel(bracketMatch[1]!)
+			if (mapped) {
+				type = mapped.type
+				explicitBlocking = mapped.explicitBlocking
+				explicitLabel = true
+			}
+		}
+	}
+
+	let blocking: boolean
+	if (explicitBlocking !== undefined) {
+		blocking = explicitBlocking
+	} else if (NEVER_BLOCKING_TYPES.has(type)) {
+		blocking = false
+	} else if (reviewState === 'CHANGES_REQUESTED') {
+		blocking = true
+	} else if (reviewState === 'APPROVED') {
+		blocking = false
+	} else if (type === 'issue' || type === 'chore') {
+		blocking = true
+	} else {
+		blocking = false
+	}
+
+	return { type, blocking, explicitLabel }
+}
+
+/** True when a top-level review summary (with 0 inline comments) carries substantive feedback worth counting. */
+export function isSubstantiveReviewSummary(
+	body: string,
+	state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+): boolean {
+	if (state === 'APPROVED' || state === 'DISMISSED') return false
+	const cleaned = cleanHeaderPrefix(extractCommentHeaderLine(body))
+	if (!cleaned) return false
+	if (state === 'CHANGES_REQUESTED') return true
+	const parsed = classifyReviewComment(body, state)
+	if (parsed.explicitLabel) return true
+	const alphaOnly = cleaned.replace(/[^a-z0-9+ ]+/gi, ' ').replace(/\s+/g, ' ').trim()
+	if (!alphaOnly || TRIVIAL_REVIEW_SUMMARY_RE.test(alphaOnly)) return false
+	return true
+}
+
 /**
  * Resolves which Linear team keys belong to the active scope:
  * - `all`: null (all teams included)
@@ -631,6 +824,11 @@ export function fallbackSnapshotFromCockpit(input: {
 			firstHumanReviewAt: p.approvedBy[0]?.at ?? p.approvalComments[0]?.at ?? null,
 			hasActiveReviewRequest: p.requestedReviewers.length > 0,
 			humanReviewCount: p.approvedBy.length + p.changesRequestedBy.length,
+			humanReviews: [
+				...p.approvedBy.map((a) => ({ at: a.at, author: a.login, state: 'APPROVED' as const })),
+				...p.changesRequestedBy.map((login) => ({ at: p.updatedAt, author: login, state: 'CHANGES_REQUESTED' as const }))
+			],
+			reviewComments: [],
 			linearIds: p.linearIds
 		})),
 		...(input.github?.mergedPrs ?? []).map((p) => ({
@@ -2048,6 +2246,154 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		.sort((a, b) => b.prsMerged + b.prsCreated + b.reviewsDone - (a.prsMerged + a.prsCreated + a.reviewsDone))
 		.slice(0, 6)
 
+	// ---- 9b. Review Feedback Received on Authored PRs ----
+	const prFeedbackTimestamp = (p: DashboardPr): number | null => {
+		const revs = p.humanReviews ?? []
+		const comms = p.reviewComments ?? []
+		if (revs.length === 0 && comms.length === 0) return null
+		let latest = 0
+		for (const r of revs) if (r.at > latest) latest = r.at
+		for (const c of comms) if (c.at > latest) latest = c.at
+		return latest > 0 ? latest : (p.firstHumanReviewAt ?? p.mergedAt ?? p.updatedAt)
+	}
+
+	const evaluatePrFeedbackWindow = (prs: DashboardPr[]) => {
+		let totalComments = 0
+		let blockingComments = 0
+		let resolvedComments = 0
+		let cleanApproved = 0
+		let approvedWithComments = 0
+		let neededRevision = 0
+		let hadBlocking = 0
+		const perPrCounts: number[] = []
+		const typeMap = new Map<DashboardReviewCommentType, { count: number; blockingCount: number }>()
+
+		for (const p of prs) {
+			const revs = [...(p.humanReviews ?? [])].sort((a, b) => a.at - b.at)
+			const comms = p.reviewComments ?? []
+			const prBlockingComments = comms.filter((c) => c.blocking).length
+			const hasChangesRequested = revs.some((r) => r.state === 'CHANGES_REQUESTED')
+			const prHadBlocking = hasChangesRequested || prBlockingComments > 0
+
+			const firstApprovedByAuthor = new Map<string, number>()
+			let firstApprovedAt: number | null = null
+			for (const r of revs) {
+				if (r.state !== 'APPROVED') continue
+				if (firstApprovedAt === null || r.at < firstApprovedAt) firstApprovedAt = r.at
+				const authorKey = r.author.toLowerCase()
+				if (authorKey && !firstApprovedByAuthor.has(authorKey)) firstApprovedByAuthor.set(authorKey, r.at)
+			}
+
+			const hadPreApprovalCommentRound =
+				firstApprovedAt !== null &&
+				revs.some((r) => {
+					if (r.state !== 'COMMENTED') return false
+					if (r.at < firstApprovedAt!) return true
+					const authorApprovedAt = firstApprovedByAuthor.get(r.author.toLowerCase())
+					return authorApprovedAt !== undefined && r.at < authorApprovedAt
+				})
+
+			if (prHadBlocking) {
+				hadBlocking++
+			} else if (firstApprovedAt !== null && !hadPreApprovalCommentRound) {
+				if (comms.length === 0) cleanApproved++
+				else approvedWithComments++
+			} else {
+				neededRevision++
+			}
+
+			perPrCounts.push(comms.length)
+			totalComments += comms.length
+			blockingComments += prBlockingComments
+			for (const c of comms) {
+				if (c.resolved) resolvedComments++
+				const prev = typeMap.get(c.type)
+				if (prev) {
+					prev.count++
+					if (c.blocking) prev.blockingCount++
+				} else {
+					typeMap.set(c.type, { count: 1, blockingCount: c.blocking ? 1 : 0 })
+				}
+			}
+		}
+
+		const reviewedPrs = prs.length
+		const firstPassApproved = cleanApproved + approvedWithComments
+		const nonBlockingComments = totalComments - blockingComments
+		const avgCommentsPerPr = reviewedPrs > 0 ? Number((totalComments / reviewedPrs).toFixed(1)) : null
+		const avgBlockingPerPr = reviewedPrs > 0 ? Number((blockingComments / reviewedPrs).toFixed(1)) : null
+		const sortedCounts = [...perPrCounts].sort((a, b) => a - b)
+		const midIdx = Math.floor(sortedCounts.length / 2)
+		const medianCommentsPerPr =
+			sortedCounts.length === 0
+				? null
+				: sortedCounts.length % 2 === 1
+					? sortedCounts[midIdx]!
+					: Number(((sortedCounts[midIdx - 1]! + sortedCounts[midIdx]!) / 2).toFixed(1))
+		const bucketDefs = [
+			{ key: '0' as const, label: '0', min: 0, max: 1 },
+			{ key: '1-2' as const, label: '1-2', min: 1, max: 3 },
+			{ key: '3-5' as const, label: '3-5', min: 3, max: 6 },
+			{ key: '6+' as const, label: '6+', min: 6, max: Infinity }
+		]
+		const commentsPerPrBuckets = bucketDefs.map((b) => {
+			const n = perPrCounts.filter((x) => x >= b.min && x < b.max).length
+			return { key: b.key, label: b.label, count: n, pct: pct(n, reviewedPrs) ?? 0 }
+		})
+		const types = [...typeMap.entries()]
+			.map(([type, stat]) => {
+				const meta = REVIEW_COMMENT_TYPE_META[type]
+				return {
+					type,
+					label: meta.label,
+					count: stat.count,
+					blockingCount: stat.blockingCount,
+					nonBlockingCount: stat.count - stat.blockingCount,
+					pct: pct(stat.count, totalComments) ?? 0,
+					colorToken: meta.colorToken,
+					order: meta.order
+				}
+			})
+			.sort((a, b) => b.count - a.count || b.blockingCount - a.blockingCount || a.order - b.order)
+			.map(({ order: _order, ...rest }) => rest)
+
+		return {
+			reviewedPrs,
+			totalComments,
+			blockingComments,
+			nonBlockingComments,
+			blockingCommentPct: pct(blockingComments, totalComments),
+			resolvedComments,
+			resolvedPct: pct(resolvedComments, totalComments),
+			avgCommentsPerPr,
+			medianCommentsPerPr,
+			avgBlockingPerPr,
+			firstPassApproved,
+			firstPassApprovedPct: pct(firstPassApproved, reviewedPrs),
+			cleanApproved,
+			approvedWithComments,
+			neededRevision,
+			hadBlocking,
+			hadBlockingPct: pct(hadBlocking, reviewedPrs),
+			commentsPerPrBuckets,
+			types
+		}
+	}
+
+	const feedbackPrsInWin: DashboardPr[] = []
+	const feedbackPrsPrev: DashboardPr[] = []
+	for (const p of scopedPrs) {
+		const ts = prFeedbackTimestamp(p)
+		if (ts === null) continue
+		if (ts >= startAt && ts <= now) feedbackPrsInWin.push(p)
+		else if (ts >= prevStartAt && ts < startAt) feedbackPrsPrev.push(p)
+	}
+	const prFeedbackNow = evaluatePrFeedbackWindow(feedbackPrsInWin)
+	const prFeedbackPrev =
+		hasPrevCoverage && !input.snapshot.github.authoredTruncated && feedbackPrsPrev.length > 0
+			? evaluatePrFeedbackWindow(feedbackPrsPrev)
+			: null
+
 	// ---- 10. Assemble KPIs with previous-period deltas ----
 	const prevPrsMerged = hasPrevCoverage && !useExactPrCounts ? prsMergedPrev.length : null
 	const prevIssuesCompleted = hasPrevCoverage ? issuesCompletedPrev : null
@@ -2203,6 +2549,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			},
 			medianResponseMs: median(reviewResponseTimes),
 			factoryAssisted: reviewFactoryAssisted
+		},
+		prFeedback: {
+			...prFeedbackNow,
+			prevAvgCommentsPerPr: prFeedbackPrev?.avgCommentsPerPr ?? null,
+			prevFirstPassApprovedPct: prFeedbackPrev?.firstPassApprovedPct ?? null
 		},
 		issueTypes: {
 			assigned: buildTypeSlices(assignedTypes),

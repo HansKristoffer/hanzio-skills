@@ -69,6 +69,7 @@ import {
 import { fetchDashboardSnapshot } from './dashboard-sources.ts'
 import {
 	computeDashboardStats,
+	DASHBOARD_SNAPSHOT_VERSION,
 	fallbackSnapshotFromCockpit,
 	normalizeDashboardDays,
 	type DashboardFactoryIssue,
@@ -2245,6 +2246,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const factoryData = deps.collectDashboardFactoryData
 			? deps.collectDashboardFactoryData()
 			: { issues: [], reviewedPrUrls: new Set<string>() }
+		const hasFreshSchema = stored !== null && stored.schemaVersion === DASHBOARD_SNAPSHOT_VERSION
 		const data = computeDashboardStats({
 			scope,
 			days,
@@ -2253,7 +2255,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			snapshot,
 			factoryIssues: factoryData.issues,
 			factoryReviewedPrUrls: factoryData.reviewedPrUrls,
-			warm: stored !== null,
+			warm: hasFreshSchema,
 			refreshing: dashboardInflight.has(scopeKey),
 			now
 		})
@@ -2274,7 +2276,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const existing = dashboardSnapshots.get(scopeKey) ?? null
 		const autoCooldown = deps.options.autoCooldownMs ?? 5 * 60_000
 		const manualCooldown = deps.options.manualCooldownMs ?? 15_000
-		const cooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
+		const schemaStale = existing !== null && existing.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION
+		const cooldown = opts.force || schemaStale ? 0 : opts.auto ? autoCooldown : manualCooldown
 		const lastAt = Math.max(lastDashboardRefreshAt.get(scopeKey) ?? 0, existing?.fetchedAt ?? 0)
 		if (!dashboardInflight.has(scopeKey) && cooldown > 0 && lastAt > 0 && now - lastAt < cooldown) {
 			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, fetchedAt: existing?.fetchedAt ?? null }
