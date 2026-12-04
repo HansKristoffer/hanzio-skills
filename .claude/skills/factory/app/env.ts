@@ -63,7 +63,7 @@ export function sh(args: string[], options: { cwd?: string; env?: Record<string,
 }
 
 /** Async version of `sh` for HTTP handlers so subprocesses never block the event loop. */
-export async function shAsync(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}) {
+export async function shAsync(args: string[], options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {}) {
 	try {
 		const proc = Bun.spawn(args, {
 			cwd: options.cwd,
@@ -72,12 +72,26 @@ export async function shAsync(args: string[], options: { cwd?: string; env?: Rec
 			stdout: 'pipe',
 			stderr: 'pipe'
 		})
-		const [out, err, code] = await Promise.all([
-			new Response(proc.stdout as ReadableStream).text(),
-			new Response(proc.stderr as ReadableStream).text(),
-			proc.exited
-		])
-		return { ok: code === 0, out: out.trim(), err: err.trim() }
+		let timedOut = false
+		const timer = options.timeoutMs
+			? setTimeout(() => {
+					timedOut = true
+					try {
+						proc.kill()
+					} catch {}
+				}, options.timeoutMs)
+			: null
+		try {
+			const [out, err, code] = await Promise.all([
+				new Response(proc.stdout as ReadableStream).text(),
+				new Response(proc.stderr as ReadableStream).text(),
+				proc.exited
+			])
+			if (timedOut) return { ok: false, out: out.trim(), err: `command timed out after ${options.timeoutMs}ms` }
+			return { ok: code === 0, out: out.trim(), err: err.trim() }
+		} finally {
+			if (timer) clearTimeout(timer)
+		}
 	} catch (error) {
 		return { ok: false, out: '', err: `${args[0]} is not installed: ${(error as Error).message}` }
 	}

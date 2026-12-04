@@ -342,9 +342,11 @@ describe('cockpit stacked PR joins and thread/start branch strategies', () => {
 		expect(p202.threadLink).toBe('https://app.t3.codes/threads/env-local/th-202')
 		expect(p202.threadRunning).toBe(true)
 		expect(p202.failingChecks).toEqual(['typecheck'])
-		// The running thread owns the failing CI, so the item waits under Running instead of React now.
+		// Its base merged, so the next step is the rebase, not the CI it may fail only for its stale base. The running
+		// thread can do either, so the item waits under Running instead of React now.
 		expect(item!.bucket).toBe('motion')
-		expect(item!.nextStep).toBe('T3 thread running · Fix CI on #202')
+		expect(item!.nextStep).toBe('T3 thread running · Rebase #202 onto main')
+		expect(item!.rebasePr).toMatchObject({ number: 202, parentNumber: 201, onto: 'main' })
 	})
 
 	test('POST /api/cockpit/thread/start reuses existing thread, starts on PR branch, falls back to main, and stacks on parent PR', async () => {

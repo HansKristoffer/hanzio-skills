@@ -8,7 +8,7 @@ import { REPO_SLUG_RE } from './workspaces.ts'
 
 export type MergeMethod = 'squash' | 'merge' | 'rebase'
 
-export type MergeReadiness = 'ready' | 'needs-update' | 'waiting-on-base' | 'partial-approval' | 'blocked'
+export type MergeReadiness = 'ready' | 'needs-update' | 'needs-rebase' | 'waiting-on-base' | 'partial-approval' | 'blocked'
 
 export type CockpitPr = {
 	repo: string
@@ -20,6 +20,8 @@ export type CockpitPr = {
 	state: 'open' | 'merged' | 'closed'
 	isDraft: boolean
 	baseRef: string
+	/** Commit SHA of the base branch tip GitHub compares against. Absent on merged PRs and snapshots saved before 2026-12-04. */
+	baseOid?: string
 	headRef: string
 	headOid: string
 	createdAt: number
@@ -409,7 +411,7 @@ const OPEN_PR_FIELDS = `
 		deleteBranchOnMerge
 		viewerDefaultMergeMethod
 	}
-	number title url body state isDraft createdAt updatedAt baseRefName headRefName headRefOid
+	number title url body state isDraft createdAt updatedAt baseRefName baseRefOid headRefName headRefOid
 	additions deletions changedFiles
 	reviewDecision mergeable mergeStateStatus isInMergeQueue viewerCanUpdateBranch
 	autoMergeRequest { enabledAt }
@@ -747,6 +749,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		state: 'open',
 		isDraft: node.isDraft === true,
 		baseRef: String(node.baseRefName ?? defaultBranch),
+		...(typeof node.baseRefOid === 'string' && node.baseRefOid ? { baseOid: node.baseRefOid } : {}),
 		headRef,
 		headOid: String(node.headRefOid ?? ''),
 		createdAt: parseMs(node.createdAt),

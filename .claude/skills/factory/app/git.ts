@@ -1,7 +1,8 @@
 // What the service needs to know about a repository: its name, its main checkout, its default
 // branch, and the factory.config.yaml on that branch. The file is read from the default branch on
 // origin, never from a thread's worktree, so an issue's own branch cannot change its rules.
-import { readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { sh, shAsync } from './env.ts'
 import { validate, type PartialSettings } from './settings.ts'
@@ -17,7 +18,7 @@ const gitEnv = () => ({
 	GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes'
 })
 const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd, env: gitEnv() })
-const gitAsync = (cwd: string, args: string[]) => shAsync(['git', ...args], { cwd, env: gitEnv() })
+const gitAsync = (cwd: string, args: string[], timeoutMs?: number) => shAsync(['git', ...args], { cwd, env: gitEnv(), timeoutMs })
 
 const CONFIG_CACHE_MS = 30_000
 const configCache = new Map<string, { fp: string; at: number; branch: string | null; config: ConfigRead }>()
@@ -433,4 +434,128 @@ export function isCleanBaseMerge(root: string, fromCommit: string | null | undef
 		cur = p1
 	}
 	return remember(cur === target.out)
+}
+
+/** One open PR of a stack: its branch, the head GitHub reports for it, and the branch of the layer it sits on (none for the bottom). */
+export type StackLayer = { branch: string; headOid: string; base?: string }
+export type StackRebase =
+	| { ok: true; moved: { branch: string; from: string; to: string }[] }
+	| { ok: false; error: string; conflict: { branch: string; files: string[] } | null }
+
+const SHA40_RE = /^[0-9a-f]{40}$/i
+const REBASE_GIT_TIMEOUT_MS = 60_000
+
+/**
+ * Moves a stack whose bottom PR sat on a PR that has since merged onto `onto`. The bottom layer drops the merged PR's
+ * commits (everything up to its merge base with `mergedHead`, so a squash merge does not replay them), and each layer
+ * above drops the old head of the layer it names as `base`, which comes before it in `layers`. The rebases run in a
+ * throwaway detached worktree with hooks off, so the checkout and its local branches stay as they are. Every moved
+ * branch goes up in one atomic push with a lease on the head it had, or none does; a conflict pushes nothing and names
+ * the files.
+ */
+export async function rebaseStackOnto(
+	root: string,
+	opts: { onto: string; mergedHead: string; parentNumber?: number; mergeCommitOid?: string | null; layers: StackLayer[] }
+): Promise<StackRebase> {
+	const { onto, mergedHead, parentNumber, mergeCommitOid, layers } = opts
+	const fail = (error: string, conflict: { branch: string; files: string[] } | null = null): StackRebase => ({ ok: false, error, conflict })
+	if (!layers.length) return fail('no branches to rebase')
+	if (!SHA40_RE.test(mergedHead)) return fail('merged PR head commit is not a valid commit SHA')
+	if (mergeCommitOid && !SHA40_RE.test(mergeCommitOid)) return fail('merged PR merge commit is not a valid commit SHA')
+	for (const name of [onto, ...layers.map((l) => l.branch)]) if (!isSafeBranchName(name)) return fail(`${name} is not a valid branch name`)
+	for (const l of layers) if (!SHA40_RE.test(l.headOid)) return fail(`${l.branch} head commit is not a valid commit SHA`)
+	const quiet = ['-c', 'core.hooksPath=/dev/null']
+	const run = (cwd: string, args: string[]) => gitAsync(cwd, [...quiet, ...args], REBASE_GIT_TIMEOUT_MS)
+	const hasCommit = async (cwd: string, sha: string) => (await run(cwd, ['cat-file', '-e', `${sha}^{commit}`])).ok
+	const isAncestor = async (cwd: string, ancestor: string, descendant: string) =>
+		(await run(cwd, ['merge-base', '--is-ancestor', ancestor, descendant])).ok
+
+	const fetchBranches = [...new Set([onto, ...layers.map((l) => l.branch)])]
+	const refspecs = fetchBranches.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)
+	const fetched = await run(root, ['fetch', '--quiet', 'origin', ...refspecs])
+	invalidateConfigCache(root)
+	if (!fetched.ok) return fail(`could not fetch from origin: ${fetched.err || fetched.out}`)
+	for (const l of layers) {
+		const tip = await run(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${l.branch}^{commit}`])
+		if (!tip.ok || tip.out.toLowerCase() !== l.headOid.toLowerCase()) {
+			return fail(`${l.branch} moved to ${tip.out.slice(0, 7) || 'nothing'} since Cockpit read it; refresh and try again`)
+		}
+	}
+	if (!(await hasCommit(root, mergedHead))) {
+		// The merged PR's last head is usually in the branch's history; fetch it by id, else by its GitHub pull ref.
+		await run(root, ['fetch', '--quiet', 'origin', mergedHead])
+		if (!(await hasCommit(root, mergedHead)) && parentNumber && Number.isInteger(parentNumber) && parentNumber > 0) {
+			await run(root, ['fetch', '--quiet', 'origin', `refs/pull/${parentNumber}/head`])
+		}
+		if (!(await hasCommit(root, mergedHead))) return fail(`commit ${mergedHead.slice(0, 7)} of the merged PR is not on origin`)
+	}
+	let ontoTip = await run(root, ['rev-parse', '--verify', `refs/remotes/origin/${onto}^{commit}`])
+	if (!ontoTip.ok) return fail(`origin has no ${onto} branch`)
+	if (mergeCommitOid && !(await isAncestor(root, mergeCommitOid, ontoTip.out))) {
+		// Right after a merge, origin may briefly lag behind the REST response: wait once and re-fetch before failing.
+		await Bun.sleep(500)
+		await run(root, ['fetch', '--quiet', 'origin', `+refs/heads/${onto}:refs/remotes/origin/${onto}`])
+		invalidateConfigCache(root)
+		ontoTip = await run(root, ['rev-parse', '--verify', `refs/remotes/origin/${onto}^{commit}`])
+		if (!ontoTip.ok || !(await isAncestor(root, mergeCommitOid, ontoTip.out))) {
+			return fail(`origin/${onto} does not contain merge commit ${mergeCommitOid.slice(0, 7)} yet; refresh and try again`)
+		}
+	}
+
+	const dir = mkdtempSync(join(tmpdir(), 'factory-rebase-'))
+	try {
+		const added = await run(root, ['worktree', 'add', '--quiet', '--detach', dir, layers[0]!.headOid])
+		if (!added.ok) return fail(`could not create a worktree: ${added.err || added.out}`)
+		const heads: string[] = []
+		for (const [i, l] of layers.entries()) {
+			const under = i === 0 ? -1 : layers.findIndex((b, j) => j < i && b.branch === l.base)
+			if (i > 0 && under < 0) return fail(`${l.branch} is not stacked on a branch rebased before it`)
+			const target = under < 0 ? ontoTip.out : heads[under]!
+			const below = under < 0 ? mergedHead : layers[under]!.headOid
+			const against = under < 0 ? onto : l.base!
+			const mbBelow = await run(dir, ['merge-base', l.headOid, below])
+			if (!mbBelow.ok || !mbBelow.out) return fail(`${l.branch} shares no history with ${under < 0 ? 'the merged PR' : l.base}`)
+			// Already on top of its new base, as after a rebase someone else pushed: nothing to move.
+			if (await isAncestor(dir, target, l.headOid)) {
+				heads.push(l.headOid)
+				continue
+			}
+			// If the branch already moved past `below` (e.g. already rebased onto `onto` before newer commits landed),
+			// cut at its merge-base with `target` so we never replay already-merged commits from `onto`.
+			let cut = mbBelow.out
+			const mbTarget = await run(dir, ['merge-base', l.headOid, target])
+			if (mbTarget.ok && mbTarget.out && mbTarget.out !== mbBelow.out && (await isAncestor(dir, mbBelow.out, mbTarget.out))) {
+				cut = mbTarget.out
+			}
+			const count = await run(dir, ['rev-list', '--count', `${cut}..${l.headOid}`])
+			if (count.ok && count.out === '0') {
+				return fail(`${l.branch} has no commits above ${under < 0 ? 'the merged PR' : l.base}; close it instead of rebasing`)
+			}
+			if (!(await run(dir, ['checkout', '--quiet', '--detach', l.headOid])).ok) return fail(`could not check out ${l.branch}`)
+			const rebased = await run(dir, ['rebase', '--quiet', '--no-autosquash', '--no-update-refs', '--onto', target, cut])
+			if (!rebased.ok) {
+				const unmerged = await run(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U'])
+				await run(dir, ['rebase', '--abort'])
+				const files = unmerged.out.split('\n').filter(Boolean)
+				return fail(files.length ? `${l.branch} conflicts with ${against}` : `rebasing ${l.branch} failed: ${rebased.err || rebased.out}`, files.length ? { branch: l.branch, files } : null)
+			}
+			const head = await run(dir, ['rev-parse', 'HEAD'])
+			if (!head.ok) return fail(`could not read the rebased head of ${l.branch}`)
+			heads.push(head.out)
+		}
+		const moved = layers.map((l, i) => ({ branch: l.branch, from: l.headOid, to: heads[i]! })).filter((m) => m.from !== m.to)
+		if (!moved.length) return { ok: true, moved }
+		const pushed = await run(dir, [
+			'push', '--quiet', '--atomic',
+			...moved.map((m) => `--force-with-lease=refs/heads/${m.branch}:${m.from}`),
+			'origin',
+			...moved.map((m) => `${m.to}:refs/heads/${m.branch}`)
+		])
+		if (!pushed.ok) return fail(`push was refused: ${pushed.err || pushed.out}`)
+		return { ok: true, moved }
+	} finally {
+		await run(root, ['worktree', 'remove', '--force', dir])
+		rmSync(dir, { recursive: true, force: true })
+		await run(root, ['worktree', 'prune'])
+	}
 }
