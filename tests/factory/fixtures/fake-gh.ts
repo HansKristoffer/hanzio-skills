@@ -7,6 +7,9 @@
 // The Cockpit lists its open pull requests (`cockpit-open`) and reads their details by id (`cockpit-pr-details`).
 // A test gives the full nodes once, under `cockpit-open`: each gets an id made from its url when it has none, and
 // the details are answered from the same nodes unless a `cockpit-pr-details` reply says otherwise.
+// A GitHub intake source lists its open issues over GraphQL (`intake-issues`), one page per call.
+// A Cockpit merge reads the pull request right before merging (`cockpit-merge-check`, as
+// `{ data: { repository: { pullRequest } } }`) and right after (`cockpit-merge-result`).
 // The Following reads the viewer's comments (`cockpit-my-comments`), then each thread lightly (`cockpit-follow-light`)
 // and, when it moved, in full (`cockpit-follow-details`). A test gives the full thread nodes once, under
 // `cockpit-follow-details` as `{ data: { nodes } }`: both reads answer the ids they ask for from them, and a lookup of
@@ -37,6 +40,9 @@ const keys: [string, boolean][] = [
 	['cockpit-my-comments', query.includes('issueComments(')],
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
 	['cockpit-pr-details', !!detailIds],
+	['intake-issues', query.includes('issues(states: OPEN')],
+	['cockpit-merge-check', query.includes('pullRequest(number:') && query.includes('isInMergeQueue') && query.includes('headRefOid')],
+	['cockpit-merge-result', query.includes('pullRequest(number:') && query.includes('isInMergeQueue')],
 	[args[1]!, args[0] === 'pr'],
 	[`issue-${args[1]}`, args[0] === 'issue'],
 	['dashboard-exact-counts', query.includes('c7: search(')],

@@ -14,6 +14,20 @@ beforeEach(async () => {
 afterEach(() => h.close())
 
 const starts = () => h.calls().filter((c) => c.args[1] === 'start')
+/** Issues as `gh issue list --json` gives them, answered as the GraphQL page the intake reads. */
+const issuesPage = (issues: Record<string, any>[]) => ({
+	out: {
+		data: {
+			repository: {
+				issues: {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes: issues.map((i) => ({ ...i, labels: { nodes: i.labels ?? [] }, assignees: { nodes: i.assignees ?? [] } }))
+				}
+			}
+		}
+	}
+})
+const issueLists = () => h.gh.calls().filter((c) => c.args[0] === 'api' && c.args.some((a) => a.includes('issues(states: OPEN')))
 
 describe('GitHub sources', () => {
 	const issue = {
@@ -35,24 +49,22 @@ describe('GitHub sources', () => {
 		expect(saved.body.source.github).toEqual({ repo: 'acme/api', label: 'factory' })
 
 		h.gh.replies({
-			'issue-list': {
-				out: [
-					issue,
-					{
-						...issue,
-						number: 43,
-						title: 'Typo',
-						url: 'https://github.com/acme/api/issues/43',
-						blockedBy: {
-							nodes: [
-								{ number: 42, state: 'OPEN', url: 'https://github.com/acme/api/issues/42' },
-								{ number: 7, state: 'CLOSED', url: 'https://github.com/acme/api/issues/7' },
-								{ number: 3, state: 'OPEN', url: 'https://github.com/acme/web/issues/3' }
-							]
-						}
+			'intake-issues': issuesPage([
+				issue,
+				{
+					...issue,
+					number: 43,
+					title: 'Typo',
+					url: 'https://github.com/acme/api/issues/43',
+					blockedBy: {
+						nodes: [
+							{ number: 42, state: 'OPEN', url: 'https://github.com/acme/api/issues/42' },
+							{ number: 7, state: 'CLOSED', url: 'https://github.com/acme/api/issues/7' },
+							{ number: 3, state: 'OPEN', url: 'https://github.com/acme/web/issues/3' }
+						]
 					}
-				]
-			},
+				}
+			]),
 			'issue-view': {
 				out: { ...issue, body: 'Large accounts time out after 30s.', comments: [{ author: { login: 'lee' }, body: 'Seen on acct 9 too.', createdAt: '2026-11-21T09:00:00Z' }] }
 			}
@@ -64,9 +76,10 @@ describe('GitHub sources', () => {
 			['#42', ['bug'], null, []],
 			['#43', ['bug'], null, ['#42', 'acme/web#3']]
 		])
-		const list = h.gh.calls().find((c) => c.args[0] === 'issue' && c.args[1] === 'list')!
-		expect(list.args).toContain('--label')
-		expect(list.args.slice(2, 4)).toEqual(['-R', 'acme/api'])
+		const [list] = issueLists()
+		expect(list!.args.find((a) => a.startsWith('query='))).toContain('labels: ["factory"]')
+		expect(list!.args).toContain('owner=acme')
+		expect(list!.args).toContain('name=api')
 
 		const started = await h.call('POST', `/api/intake/sources/${id}/start`, { item: '42' })
 		expect(started.status).toBe(200)
@@ -115,7 +128,7 @@ describe('GitHub sources', () => {
 
 	test('caches upstream intake reads briefly while refreshing on ?refresh=1 and always reading fresh factory state', async () => {
 		const { id } = (await h.call('POST', '/api/intake/sources', { kind: 'github', repo: 'acme/api' })).body.source
-		h.gh.replies({ 'issue-list': { out: [issue] } })
+		h.gh.replies({ 'intake-issues': issuesPage([issue]) })
 
 		await h.call('GET', '/api/intake')
 		await h.call('GET', '/api/intake')
@@ -126,10 +139,10 @@ describe('GitHub sources', () => {
 
 		await h.call('GET', `/api/intake/sources/${id}/items`)
 		await h.call('GET', `/api/intake/sources/${id}/items`)
-		expect(h.gh.calls().filter((c) => c.args[0] === 'issue' && c.args[1] === 'list')).toHaveLength(1)
+		expect(issueLists()).toHaveLength(1)
 
 		await h.call('GET', `/api/intake/sources/${id}/items?refresh=1`)
-		expect(h.gh.calls().filter((c) => c.args[0] === 'issue' && c.args[1] === 'list')).toHaveLength(2)
+		expect(issueLists()).toHaveLength(2)
 	})
 })
 

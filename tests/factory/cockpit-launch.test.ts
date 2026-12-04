@@ -211,8 +211,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		setupBaseFixtures({ workDir: repo.work })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 
-		const preViewJson = 'state,isDraft,headRefOid,baseRefName,reviewDecision,mergeStateStatus,mergeable,isInMergeQueue,autoMergeRequest,author'
-		const postViewJson = 'state,isInMergeQueue,mergedAt'
+		const livePr = (pullRequest: Record<string, unknown>) => ({ out: { data: { repository: { pullRequest } } } })
 
 		h.gh.replies(baseGhReplies())
 		await h.call('POST', '/api/cockpit/refresh', { force: true })
@@ -229,8 +228,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// 2. Non-viewer PR -> 403.
 		h.gh.replies(
 			baseGhReplies({
-				[`view ${preViewJson}`]: {
-					out: {
+				'cockpit-merge-check': livePr({
 						state: 'OPEN',
 						isDraft: false,
 						headRefOid: HEAD_SHA,
@@ -241,8 +239,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						isInMergeQueue: false,
 						autoMergeRequest: null,
 						author: { login: 'someone-else' }
-					}
-				}
+					})
 			})
 		)
 		const notMine = await h.call('POST', '/api/cockpit/pr/merge', {
@@ -256,8 +253,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// 3. Stale headOid -> 409.
 		h.gh.replies(
 			baseGhReplies({
-				[`view ${preViewJson}`]: {
-					out: {
+				'cockpit-merge-check': livePr({
 						state: 'OPEN',
 						isDraft: false,
 						headRefOid: OTHER_SHA,
@@ -268,8 +264,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						isInMergeQueue: false,
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
-					}
-				}
+					})
 			})
 		)
 		const stale = await h.call('POST', '/api/cockpit/pr/merge', {
@@ -283,8 +278,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// 4. Partial approval -> 409.
 		h.gh.replies(
 			baseGhReplies({
-				[`view ${preViewJson}`]: {
-					out: {
+				'cockpit-merge-check': livePr({
 						state: 'OPEN',
 						isDraft: false,
 						headRefOid: HEAD_SHA,
@@ -295,8 +289,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						isInMergeQueue: false,
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
-					}
-				}
+					})
 			})
 		)
 		const partial = await h.call('POST', '/api/cockpit/pr/merge', {
@@ -310,8 +303,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// 5. Merge-queue enqueue (queued: true, merged: false) skips auto-ack and skips rebase thread steer!
 		h.gh.replies(
 			baseGhReplies({
-				[`view ${preViewJson}`]: {
-					out: {
+				'cockpit-merge-check': livePr({
 						state: 'OPEN',
 						isDraft: false,
 						headRefOid: HEAD_SHA,
@@ -322,10 +314,9 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						isInMergeQueue: false,
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
-					}
-				},
+					}),
 				merge: { out: 'Added to merge queue' },
-				[`view ${postViewJson}`]: { out: { state: 'OPEN', isInMergeQueue: true, mergedAt: null } }
+				'cockpit-merge-result': livePr({ state: 'OPEN', isInMergeQueue: true, mergedAt: null })
 			})
 		)
 		const queuedRes = await h.call('POST', '/api/cockpit/pr/merge', {
@@ -342,8 +333,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// 6. Immediate merge (merged: true) passes --squash --match-head-commit, NEVER --admin, auto-acks approval comment, and steers rebaseThreadId.
 		h.gh.replies(
 			baseGhReplies({
-				[`view ${preViewJson}`]: {
-					out: {
+				'cockpit-merge-check': livePr({
 						state: 'OPEN',
 						isDraft: false,
 						headRefOid: HEAD_SHA,
@@ -354,10 +344,9 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 						isInMergeQueue: false,
 						autoMergeRequest: null,
 						author: { login: 'person-0' }
-					}
-				},
+					}),
 				merge: { out: 'Merged' },
-				[`view ${postViewJson}`]: { out: { state: 'MERGED', isInMergeQueue: false, mergedAt: '2026-12-02T11:00:00Z' } }
+				'cockpit-merge-result': livePr({ state: 'MERGED', isInMergeQueue: false, mergedAt: '2026-12-02T11:00:00Z' })
 			})
 		)
 		const mergedRes = await h.call('POST', '/api/cockpit/pr/merge', {
@@ -369,6 +358,9 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		})
 		expect(mergedRes.status).toBe(200)
 		expect(mergedRes.body).toEqual({ ok: true, merged: true, queued: false, rebasedNotified: true })
+
+		// Older gh releases reject `isInMergeQueue` in `gh pr view --json`, so the merge reads it over GraphQL.
+		expect(h.gh.calls().some((c) => c.args[0] === 'pr' && c.args[1] === 'view')).toBe(false)
 
 		const mergeCalls = h.gh.calls().filter((c) => c.args[0] === 'pr' && c.args[1] === 'merge')
 		expect(mergeCalls.length).toBeGreaterThan(0)

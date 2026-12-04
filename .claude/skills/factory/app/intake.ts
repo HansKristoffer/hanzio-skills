@@ -2,7 +2,7 @@
 // API key kept on this machine. A source lists open items, and starting one reads it again in full (its text
 // and comments), so the thread gets what the tracker holds now rather than what the page showed.
 import { randomBytes } from 'node:crypto'
-import { gh } from './gh.ts'
+import { gh, ghGraphQl } from './gh.ts'
 
 export const SOURCE_KINDS = ['github', 'linear'] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
@@ -141,13 +141,37 @@ async function ghJson<T>(args: string[], what: string): Promise<T> {
 	}
 }
 
+type GqlIssue = Omit<GhIssue, 'labels' | 'assignees'> & { labels?: { nodes: { name: string }[] }; assignees?: { nodes: { login: string }[] } }
+
+// GraphQL rather than `gh issue list --json`: older gh releases reject `blockedBy` as an unknown JSON field.
 async function githubList(source: IntakeSource): Promise<IntakeItem[]> {
 	const { repo, label } = source.github!
-	const args = ['issue', 'list', '-R', repo, '--state', 'open', '--limit', String(LIST_LIMIT)]
-	if (label) args.push('--label', label)
-	args.push('--json', 'number,title,url,state,labels,assignees,author,createdAt,updatedAt,blockedBy')
-	const issues = await ghJson<GhIssue[]>(args, `the issues of ${repo}`)
-	return issues.map((i) => ({
+	const [owner, name] = repo.split('/') as [string, string]
+	const labels = label ? `, labels: [${JSON.stringify(label)}]` : ''
+	const query = `query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
+  issues(states: OPEN, first: 100, after: $after${labels}, orderBy: { field: CREATED_AT, direction: DESC }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number title url state createdAt updatedAt author { login } labels(first: 50) { nodes { name } }
+      assignees(first: 20) { nodes { login } } blockedBy(first: 50) { nodes { number state url } } }
+  }
+} }`
+	type Page = { repository?: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: GqlIssue[] } } | null }
+	const issues: GhIssue[] = []
+	let after: string | null = null
+	while (issues.length < LIST_LIMIT) {
+		let page: Page
+		try {
+			page = await ghGraphQl<Page>(query, { owner, name, after })
+		} catch (error) {
+			return fail(502, `gh could not read the issues of ${repo}: ${(error as Error).message}`)
+		}
+		const conn = page.repository?.issues
+		if (!conn) return fail(502, `gh could not read the issues of ${repo}: repository not found`)
+		for (const i of conn.nodes) issues.push({ ...i, labels: i.labels?.nodes ?? [], assignees: i.assignees?.nodes ?? [] })
+		if (!conn.pageInfo.hasNextPage || !conn.pageInfo.endCursor) break
+		after = conn.pageInfo.endCursor
+	}
+	return issues.slice(0, LIST_LIMIT).map((i) => ({
 		key: String(i.number),
 		ref: `#${i.number}`,
 		url: i.url,
