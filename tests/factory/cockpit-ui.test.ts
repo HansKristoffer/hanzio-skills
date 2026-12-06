@@ -168,7 +168,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		)
 	})
 
-	test('cockpitOldestSourceAt and cockpitContentSignature track real source staleness and ignore generatedAt ticks', () => {
+	test('cockpitOldestSourceAt is the sync time of the oldest connected source', () => {
 		const { ctx } = loadCockpitUi()
 		expect(ctx.cockpitOldestSourceAt({
 			github: { fetchedAt: 2000 },
@@ -181,50 +181,6 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			t3: { fetchedAt: 3000 }
 		})).toBe(1200)
 		expect(ctx.cockpitOldestSourceAt(null)).toBe(0)
-
-		const base = {
-			scope: '',
-			cold: false,
-			refreshing: false,
-			generatedAt: 1000,
-			counts: { react: 1, wrapup: 0, motion: 0, waiting: 0, pickup: 0, snoozed: 0, teamReviews: 0, directReviews: 0, ownTeamReviews: 0, crossTeamReviews: 0, untaggedReviews: 0, missingLinear: 0 },
-			sources: { github: { ok: true, fetchedAt: 900, error: null }, linear: { connected: false, ok: true, fetchedAt: null, error: null }, t3: { ok: true, fetchedAt: 950, error: null, environments: [] } },
-			buckets: {
-				react: [{ key: 'pr:acme/app#1', bucket: 'react', tone: 'ok', title: 'Ship it', nextStep: 'Merge', updatedAt: 800, reasons: ['ready-to-merge'], prs: [{ number: 1, state: 'approved', mergeReadiness: 'ready' }], threads: [] }],
-				wrapup: [],
-				motion: [],
-				waiting: [],
-				pickup: []
-			},
-			snoozed: [],
-			reviewQueue: [],
-			inbox: []
-		}
-		const sameContentLaterTick = { ...base, generatedAt: 99999 }
-		expect(ctx.cockpitContentSignature(base)).toBe(ctx.cockpitContentSignature(sameContentLaterTick))
-
-		const withUpdatedThread = {
-			...base,
-			buckets: {
-				...base.buckets,
-				react: [{ ...base.buckets.react[0], threads: [{ threadId: 't1', running: true, link: 'https://app.t3.codes/threads/e/t1' }] }]
-			}
-		}
-		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature(withUpdatedThread))
-
-		const revBase = {
-			key: 'rev:acme/app#7',
-			origin: 'direct',
-			title: 'Review me',
-			author: 'alice',
-			checksState: 'passing',
-			humanApprovals: [],
-			prs: [{ number: 7, state: 'review' }],
-			note: null
-		}
-		const withReview = { ...base, reviewQueue: [revBase] }
-		const withReviewNote = { ...base, reviewQueue: [{ ...revBase, note: { body: 'Check migration', updatedAt: 5000, updatedBy: 'you' } }] }
-		expect(ctx.cockpitContentSignature(withReview)).not.toBe(ctx.cockpitContentSignature(withReviewNote))
 	})
 
 	test('cockpitReactivationPlan refreshes GitHub right away after returning from an outbound GitHub click', () => {
@@ -364,10 +320,6 @@ describe('page.html Cockpit row actions', () => {
 		expect(m.title).toBe('Decision record: <script>alert(1)</script>')
 		expect(m.openUrl).toBe('https://github.com/acme/decisions/pull/7')
 		expect(ctx.followingRowModel({ ...f, state: 'open', unseen: [], unseenCount: 0 })).toMatchObject({ stateLabel: '', excerpt: '', openUrl: f.url, count: 0 })
-		expect(ctx.followingSig(f)).not.toBe(ctx.followingSig({ ...f, unseenCount: 0 }))
-		// A redraw follows the Following list.
-		const base = { counts: {}, sources: {}, buckets: {}, reviewQueue: [], following: [f] }
-		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature({ ...base, following: [] }))
 	})
 
 	test('the icon tray holds only snooze and more: the thread and note moved to the row tags', () => {

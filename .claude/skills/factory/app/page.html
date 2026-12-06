@@ -3105,66 +3105,8 @@ function cockpitOldestSourceAt(sources) {
 	return times.length ? Math.min(...times) : 0
 }
 
-function cockpitItemSig(it) {
-	if (!it) return ''
-	const prs = (it.prs || []).map((p) => `${p.number}:${p.state}:${p.mergeReadiness || ''}:${p.checksState || ''}:${p.baseMerged ? 1 : 0}:${p.hasConflict ? 1 : 0}:${p.changesRequestedCount || 0}:${(p.failingChecks || []).join('+')}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
-	const ths = (it.threads || []).map((t) => `${t.threadId}:${t.running ? 1 : 0}:${t.link || ''}`).join(',')
-	const unread = (it.unreadUpdates || []).map((u) => u.id).join(',')
-	const note = it.note ? `${it.note.updatedAt || 0}:${it.note.updatedBy || ''}:${it.note.body || ''}` : ''
-	const snz = it.snooze ? `${it.snooze.groupId}:${it.snooze.presetLabel}:${it.snooze.untilAt || 0}:${it.snooze.note || ''}` : ''
-	const wk = it.wokeFromSnooze ? `${it.wokeFromSnooze.groupId}:${it.wokeFromSnooze.reason}` : ''
-	const mr = it.mergeReadyPr ? `${it.mergeReadyPr.number}:${it.mergeReadyPr.factoryMergeHeld ? 1 : 0}:${it.mergeReadyPr.isInMergeQueue ? 1 : 0}:${it.mergeReadyPr.warning || ''}:${it.mergeReadyPr.unresolvedThreads || 0}` : ''
-	const ub = it.updateBranchPr ? `${it.updateBranchPr.number}:${it.updateBranchPr.canUpdate ? 1 : 0}` : ''
-	const rb = it.rebasePr ? `${it.rebasePr.number}:${it.rebasePr.headOid}:${it.rebasePr.parentNumber}` : ''
-	const on = it.stackedOn ? `${it.stackedOn.number}:${it.stackedOn.state}:${it.stackedOn.rowKey || ''}` : ''
-	const split = (it.splitRows || []).map((r) => `${r.rowKey}=${r.prs.map((p) => `${p.number}:${p.state}`).join('+')}`).join(',')
-	return [
-		it.key, it.bucket, it.tone, it.title, it.nextStep, it.updatedAt,
-		it.linear?.identifier || '', it.factoryIssueId || '', it.factoryStage || '', it.factoryActionLabel || '', it.factoryRunning ? 1 : 0,
-		it.digest?.summary || '', it.missingLinear || '', it.needsWrapUp ? 1 : 0, it.waitingOn?.reason || '', (it.waitingOn?.who || []).join(','),
-		(it.reasons || []).join(','), prs, ths, unread, note, snz, wk, mr, ub, rb, on, split
-	].join('|')
-}
-
-function cockpitReviewSig(r) {
-	if (!r) return ''
-	const prs = (r.prs || []).map((p) => `${p.number}:${p.state}:${p.threadLink ? 1 : 0}:${p.threadRunning ? 1 : 0}:${p.size ? `${p.size.additions}/${p.size.deletions}` : ''}`).join(',')
-	return [
-		r.key, r.origin, r.via || '', r.title, r.author, r.checksState, (r.humanApprovals || []).length,
-		r.oldestCreatedAt || 0, r.factoryIssueId || '', r.factoryReviewState || '', r.skipped ? 1 : 0,
-		r.snooze ? `${r.snooze.groupId}:${r.snooze.presetLabel}:${r.snooze.untilAt || 0}` : '',
-		r.wokeFromSnooze ? `${r.wokeFromSnooze.groupId}:${r.wokeFromSnooze.reason}` : '',
-		r.linearId || '', r.additions, r.deletions, r.asCodeOwner ? 1 : 0, prs,
-		r.note ? `${r.note.updatedAt || 0}:${r.note.updatedBy || ''}:${r.note.body || ''}` : ''
-	].join('|')
-}
-
-function cockpitContentSignature(data) {
-	if (!data) return ''
-	const s = data.sources || {}
-	const c = data.counts || {}
-	const parts = [
-		data.scope || '',
-		data.cold ? 1 : 0,
-		data.refreshing ? 1 : 0,
-		c.react, c.wrapup, c.motion, c.waiting, c.pickup, c.snoozed,
-		c.teamReviews, c.directReviews, c.ownTeamReviews, c.crossTeamReviews, c.untaggedReviews, c.missingLinear,
-		s.github?.ok ? 1 : 0, s.github?.fetchedAt || 0, s.github?.error || '', s.github?.reviewsTruncated ? 1 : 0,
-		s.linear?.connected ? 1 : 0, s.linear?.ok ? 1 : 0, s.linear?.fetchedAt || 0, s.linear?.error || '', s.linear?.notificationsError || '',
-		s.t3?.ok ? 1 : 0, s.t3?.fetchedAt || 0, s.t3?.error || '',
-		(s.t3?.environments || []).map((e) => `${e.id}:${e.reachable ? 1 : 0}`).join(','),
-		s.agentgate ? `${s.agentgate.checkedAt}:${(s.agentgate.alerts || []).length}:${s.agentgate.version || ''}` : '',
-		(data.unconfiguredReviewRepos || []).join(','),
-		(data.inbox || []).map((i) => `${i.id}:${i.at}`).join(',')
-	]
-	const b = data.buckets || {}
-	for (const list of [b.react, b.wrapup, b.motion, b.waiting, b.pickup, data.snoozed]) {
-		parts.push((list || []).map(cockpitItemSig).join(';'))
-	}
-	parts.push((data.reviewQueue || []).map(cockpitReviewSig).join(';'))
-	parts.push((data.following || []).map(followingSig).join(';'))
-	return parts.join('\n')
-}
+/** A keyed row's signature: the row is rebuilt when any part, the row's data included, changes. */
+const rowSig = (...parts) => JSON.stringify(parts)
 
 /** What a Following row shows. Titles and excerpts were written by other people: rendered as text, never markup. */
 /** Whether a followed thread matches the Now filter: title, repository and number, alias (a Linear identifier), author. */
@@ -3186,10 +3128,6 @@ function followingRowModel(f) {
 		direct: !!f.direct,
 		count: f.unseenCount || 0
 	}
-}
-
-function followingSig(f) {
-	return `${f.alias}|${f.state}|${f.unseenCount}|${f.direct ? 1 : 0}|${f.headline}|${f.lastActivityAt}|${f.title}`
 }
 
 function isGithubExternalUrl(url) {
@@ -8542,11 +8480,11 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 			.filter((r) => (r.factoryReviewState === 'running') === running)
 			// Reviews ready to submit go above the ones still to start.
 			.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending'))
-			.map((rev) => ({ key: `rev:${rev.key}`, sig: `drev|${showRepo ? 1 : 0}|${cockpitReviewSig(rev)}`, item: rev, render: () => renderDirectReviewRow(rev, { showRepo }) }))
+			.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderDirectReviewRow(rev, { showRepo }) }))
 		: []
 	const workSpec = (it, calm = false) => ({
 		key: `work:${it.key}`,
-		sig: `work|${calm ? 1 : 0}|${showRepo ? 1 : 0}|${cockpitItemSig(it)}`,
+		sig: rowSig('work', calm, showRepo, it),
 		item: it,
 		render: () => renderWorkItemRow(it, { calm, showRepo })
 	})
@@ -8603,7 +8541,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		? (data.following || [])
 			.filter((f) => f.unseenCount > 0)
 			.filter((f) => followingMatchesFilter(f, q))
-			.map((f) => ({ key: `follow:${f.alias}`, sig: `follow|${followingSig(f)}`, item: f, render: () => renderFollowingRow(f) }))
+			.map((f) => ({ key: `follow:${f.alias}`, sig: rowSig('follow', f), item: f, render: () => renderFollowingRow(f) }))
 		: []
 
 	// Show first 5 wrap-ups by default so Running & Waiting stay above the fold; auto-expand on filters or user click.
@@ -8708,7 +8646,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				shell.teamCardEl._emptyShown = false
 				reconcileKeyedRows(shell.teamCardEl, topTeamPicks.map((rev) => ({
 					key: `team:${rev.key}`,
-					sig: `team|${showRepo ? 1 : 0}|${cockpitReviewSig(rev)}`,
+					sig: rowSig('team', showRepo, rev),
 					item: rev,
 					render: () => renderTopTeamPickRow(rev, { showRepo })
 				})), { live, footerEl: shell.teamFootEl })
@@ -8725,7 +8663,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				shell.pickupCardEl._emptyShown = false
 				reconcileKeyedRows(shell.pickupCardEl, pickupItems.map((it) => ({
 					key: `compact:${it.key}`,
-					sig: `compact|${showRepo ? 1 : 0}|${cockpitItemSig(it)}`,
+					sig: rowSig('compact', showRepo, it),
 					item: it,
 					render: () => renderCompactWorkItemRow(it, { showRepo })
 				})), { live })
@@ -9015,7 +8953,7 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 	const showRepo = new Set(queue.map((r) => r.repo).filter(Boolean)).size > 1
 	const revSpec = (rev, showOrigin = false) => ({
 		key: `revq:${rev.key}`,
-		sig: `revq|${showRepo ? 1 : 0}|${showOrigin ? 1 : 0}|${cockpitReviewSig(rev)}`,
+		sig: rowSig('revq', showRepo, showOrigin, rev),
 		item: rev,
 		render: () => renderReviewQueueRow(rev, { showRepo, showOrigin })
 	})
