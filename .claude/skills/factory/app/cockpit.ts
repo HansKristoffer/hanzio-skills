@@ -1687,9 +1687,16 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 	}
 
-	// Step 2: Build canonical Inbox (GitHub for PR review updates, Linear for IssueNotification updates).
+	// Step 2: Build canonical Inbox (GitHub for PR review updates, Linear for IssueNotification updates). An acked item
+	// is left out, so every item listed is unread.
 	const inbox: CockpitInboxItem[] = []
 	const inboxByClusterKey = new Map<string, CockpitInboxItem[]>()
+	const addInbox = (item: Omit<CockpitInboxItem, 'read'>) => {
+		if (input.ackedIds.has(item.id)) return
+		const unread = { ...item, read: false }
+		inbox.push(unread)
+		if (item.workItemKey) inboxByClusterKey.set(item.workItemKey, [...(inboxByClusterKey.get(item.workItemKey) ?? []), unread])
+	}
 
 	for (const c of clusters.values()) {
 		for (const p of c.prs) {
@@ -1697,10 +1704,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const pAlias = prAliasOf(p.repo, p.number)
 			// A tag in a conversation comment on his own PR, acked through cockpit_acks like a review comment.
 			for (const m of p.mentionComments ?? []) {
-				const id = `gh-cmt:${m.id}`
-				if (input.ackedIds.has(id)) continue
-				const item: CockpitInboxItem = {
-					id,
+				addInbox({
+					id: `gh-cmt:${m.id}`,
 					source: 'github',
 					kind: 'pr-mention',
 					workItemKey: c.key,
@@ -1710,19 +1715,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					excerpt: m.excerpt,
 					url: m.url || p.url,
 					at: m.at,
-					read: false,
 					linearNotificationId: null
-				}
-				inbox.push(item)
-				const list = inboxByClusterKey.get(c.key) ?? []
-				list.push(item)
-				inboxByClusterKey.set(c.key, list)
+				})
 			}
 			for (const ac of p.approvalComments) {
-				const id = `gh-rev:${ac.id}`
 				const isApproved = p.approvedBy.some((a) => a.login.toLowerCase() === ac.login.toLowerCase())
-				const item: CockpitInboxItem = {
-					id,
+				addInbox({
+					id: `gh-rev:${ac.id}`,
 					source: 'github',
 					kind: isApproved ? 'approved-with-comment' : 'pr-comment',
 					workItemKey: c.key,
@@ -1732,43 +1731,26 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					excerpt: ac.excerpt,
 					url: ac.url || p.url,
 					at: ac.at,
-					read: input.ackedIds.has(id),
 					linearNotificationId: null
-				}
-				if (!item.read) {
-					inbox.push(item)
-					const list = inboxByClusterKey.get(c.key) ?? []
-					list.push(item)
-					inboxByClusterKey.set(c.key, list)
-				}
+				})
 			}
 		}
 	}
 
 	for (const n of input.linear?.notifications ?? []) {
-		const id = `lin-notif:${n.id}`
-		if (input.ackedIds.has(id)) continue
-		const workKey = n.issueIdentifier && clusters.has(`linear:${n.issueIdentifier}`) ? `linear:${n.issueIdentifier}` : null
-		const item: CockpitInboxItem = {
-			id,
+		addInbox({
+			id: `lin-notif:${n.id}`,
 			source: 'linear',
 			kind: linearNotifKind(n.type),
-			workItemKey: workKey,
+			workItemKey: n.issueIdentifier && clusters.has(`linear:${n.issueIdentifier}`) ? `linear:${n.issueIdentifier}` : null,
 			prAlias: null,
 			who: n.who,
 			title: n.issueIdentifier ? `${n.who} on ${n.issueIdentifier}` : `${n.who} in Linear`,
 			excerpt: n.excerpt,
 			url: n.url,
 			at: n.createdAt,
-			read: false,
 			linearNotificationId: n.id
-		}
-		inbox.push(item)
-		if (workKey) {
-			const list = inboxByClusterKey.get(workKey) ?? []
-			list.push(item)
-			inboxByClusterKey.set(workKey, list)
-		}
+		})
 	}
 	inbox.sort((a, b) => b.at - a.at)
 
