@@ -1459,8 +1459,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 		}
 
 		// One search for requests to the viewer, one per configured repository and team, and last one for requests to
-		// any team the viewer is on. The last needs no configuration: without it a team request shows only for a repo
-		// whose reviewPipeline.intake names the team, and the Cockpit said "No unstarted team reviews" while there were.
+		// any team the viewer is on, so a team request shows even for a repo whose reviewPipeline.intake names no team.
 		const readReviewRequests = async (): Promise<{ hits: CockpitReviewSearchHit[]; truncated: boolean }> => {
 			const jobs: { via: ReviewJobVia; q: string }[] = [{ via: 'direct', q: 'is:pr is:open draft:false user-review-requested:@me' }]
 			for (const cfg of options.reviewTeamConfigs) {
