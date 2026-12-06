@@ -463,49 +463,26 @@ describe('server integration', () => {
 	}, 25_000)
 })
 
-describe('page.html embedded SSE transport', () => {
+describe('page.html live updates', () => {
 	const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
 
-	function loadConnectHarness({ embed, protocol }: { embed: boolean; protocol: string }) {
+	/** Runs the page's real connection code with `api` answering from `answers` in turn: a value, or an Error to throw.
+	 * Once they run out, the poll waits forever. */
+	function loadConnectHarness({ embed, protocol, answers }: { embed: boolean; protocol: string; answers: (Record<string, unknown> | Error)[] }) {
 		const start = html.indexOf('function notifyHostState()')
 		const end = html.indexOf('const overviewSheet =')
 		expect(start).toBeGreaterThan(-1)
 		expect(end).toBeGreaterThan(start)
 
-		// Extract only the connection/state section from page.html so tests execute the real code.
 		const section = html.slice(start, end)
 		const notifySlice = section.slice(0, section.indexOf('let lastBoardJson ='))
-		const varsSlice = section.slice(section.indexOf('let sseTimer'), section.indexOf('async function flushLiveUpdate'))
-		const connectSlice = section.slice(section.indexOf('function connectLongPoll()'))
+		const varsSlice = section.slice(section.indexOf('let sseDisconnected'), section.indexOf('async function flushLiveUpdate'))
+		const connectSlice = section.slice(section.indexOf('function connect()'))
 
 		const posted: Record<string, unknown>[] = []
-		const sources: {
-			url: string
-			onopen: (() => void) | null
-			onerror: (() => void) | null
-			listeners: Map<string, ((e: { data: string }) => void)[]>
-			addEventListener: (name: string, fn: (e: { data: string }) => void) => void
-		}[] = []
-		const apiCalls: { method: string; path: string }[] = []
+		const apiCalls: string[] = []
 		const flushCalls: boolean[] = []
 		const timers: Timer[] = []
-
-		class FakeEventSource {
-			url: string
-			onopen: (() => void) | null = null
-			onerror: (() => void) | null = null
-			listeners = new Map<string, ((e: { data: string }) => void)[]>()
-			constructor(url: string) {
-				this.url = url
-				sources.push(this)
-			}
-			addEventListener(name: string, fn: (e: { data: string }) => void) {
-				const list = this.listeners.get(name) ?? []
-				list.push(fn)
-				this.listeners.set(name, list)
-			}
-		}
-
 		const parentWindow = {
 			postMessage(msg: Record<string, unknown>) {
 				posted.push(msg)
@@ -529,13 +506,15 @@ describe('page.html embedded SSE transport', () => {
 			flushLiveUpdate: async (forceAll = false) => {
 				flushCalls.push(forceAll)
 			},
-			api: async (method: string, path: string) => {
-				apiCalls.push({ method, path })
-				return { seq: 1, events: [] }
+			api: async (_method: string, path: string) => {
+				apiCalls.push(path)
+				const next = answers.shift()
+				if (!next) return new Promise(() => {})
+				if (next instanceof Error) throw next
+				return next
 			},
-			EventSource: FakeEventSource,
 			setTimeout: (fn: () => void, ms: number) => {
-				const t = setTimeout(fn, ms)
+				const t = setTimeout(fn, Math.min(ms, 5))
 				timers.push(t)
 				return t
 			},
@@ -546,7 +525,6 @@ describe('page.html embedded SSE transport', () => {
 		return {
 			connect: sandbox.connect as () => void,
 			posted,
-			sources,
 			apiCalls,
 			flushCalls,
 			cleanup: () => {
@@ -555,27 +533,17 @@ describe('page.html embedded SSE transport', () => {
 		}
 	}
 
-	for (const protocol of ['http:', 'https:']) {
-		test(`uses EventSource('/api/stream') in embedded mode over ${protocol} and notifies host on open/error`, () => {
-			const h = loadConnectHarness({ embed: true, protocol })
+	for (const protocol of ['http:', 'https:', 'factory:']) {
+		test(`embedded over ${protocol}: polls /api/changes and tells the host when it drops and comes back`, async () => {
+			const h = loadConnectHarness({ embed: true, protocol, answers: [{ seq: 1, events: [] }, new Error('down'), { seq: 1, events: [] }] })
 			try {
 				h.connect()
-				expect(h.sources).toHaveLength(1)
-				expect(h.sources[0]!.url).toBe('/api/stream')
-				expect(h.apiCalls).toHaveLength(0)
-
-				// Initial open reports connected: true.
-				h.sources[0]!.onopen!()
-				expect(h.posted.at(-1)).toMatchObject({ type: 'factory:state', connected: true, open: 2, needsYou: 1 })
-				expect(h.flushCalls).toEqual([])
-
-				// Disconnect / server restart reports connected: false so host shows Reconnecting badge.
-				h.sources[0]!.onerror!()
-				expect(h.posted.at(-1)).toMatchObject({ type: 'factory:state', connected: false })
-
-				// Reconnect reports connected: true again and forces a full refresh.
-				h.sources[0]!.onopen!()
-				expect(h.posted.at(-1)).toMatchObject({ type: 'factory:state', connected: true })
+				await Bun.sleep(60)
+				expect(h.apiCalls[0]).toBe('/api/changes?after=0&wait=0')
+				expect(h.apiCalls[1]).toBe('/api/changes?after=1&wait=25')
+				expect(h.posted.map((m) => m.connected)).toEqual([true, false, true])
+				expect(h.posted[0]).toMatchObject({ type: 'factory:state', open: 2, needsYou: 1 })
+				// Back after a drop, it reloads everything it may have missed.
 				expect(h.flushCalls).toEqual([true])
 			} finally {
 				h.cleanup()
@@ -583,27 +551,12 @@ describe('page.html embedded SSE transport', () => {
 		})
 	}
 
-	test('keeps connectLongPoll() for non-HTTP embedded schemes such as factory:', async () => {
-		const h = loadConnectHarness({ embed: true, protocol: 'factory:' })
+	test('not embedded: polls without posting to a parent', async () => {
+		const h = loadConnectHarness({ embed: false, protocol: 'http:', answers: [{ seq: 1, events: [] }, new Error('down')] })
 		try {
 			h.connect()
-			await Bun.sleep(10)
-			expect(h.sources).toHaveLength(0)
-			expect(h.apiCalls[0]).toEqual({ method: 'GET', path: '/api/changes?after=0&wait=0' })
-			expect(h.posted.at(-1)).toMatchObject({ type: 'factory:state', connected: true })
-		} finally {
-			h.cleanup()
-		}
-	})
-
-	test('non-embedded http: uses EventSource without posting to parent', () => {
-		const h = loadConnectHarness({ embed: false, protocol: 'http:' })
-		try {
-			h.connect()
-			expect(h.sources).toHaveLength(1)
-			expect(h.sources[0]!.url).toBe('/api/stream')
-			h.sources[0]!.onopen!()
-			h.sources[0]!.onerror!()
+			await Bun.sleep(30)
+			expect(h.apiCalls[0]).toBe('/api/changes?after=0&wait=0')
 			expect(h.posted).toHaveLength(0)
 		} finally {
 			h.cleanup()

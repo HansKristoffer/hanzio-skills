@@ -343,7 +343,7 @@ async function main(argv: string[]) {
 		const server = startServer({
 			home: factoryHome(),
 			port,
-			tailnet: detectTailnet(),
+			tailnet: await detectTailnet(),
 			retryTailnet: true,
 			onShutdown: () => process.exit(0)
 		})

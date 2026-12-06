@@ -923,9 +923,6 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		process.env.FACTORY_T3_URL = t3.url
 		h = setup({
 			t3Events: false,
-			webhookEveryMs: 0,
-			cockpitSnoozeTickMs: 0,
-			cockpitMorningTickMs: 0,
 			selfUpdate: false,
 			cockpitAutoCooldownMs: 0,
 			cockpitManualCooldownMs: 0

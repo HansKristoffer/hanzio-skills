@@ -14729,8 +14729,6 @@ function syncIntakeFromBoard() {
 	if (changed) intake.ver++
 }
 
-let sseTimer
-let sseOpenedOnce = false
 let sseDisconnected = false
 const ssePendingIssues = new Set()
 let ssePendingGlobal = false
@@ -14758,7 +14756,8 @@ async function flushLiveUpdate(forceAll = false) {
 	if (page === 'settings' && hadGlobal && !settingsDirty) return drawSettings({ force: true })
 }
 
-function connectLongPoll() {
+/** Live updates by long-poll on /api/changes: works over http and under the non-http scheme older agentgate builds embed the page with. */
+function connect() {
 	if (typeof window !== 'undefined' && typeof window.__factoryLiveStop === 'function') window.__factoryLiveStop()
 	let seq = 0
 	let cockpitSeq = null
@@ -14826,64 +14825,6 @@ function connectLongPoll() {
 		}
 	}
 	step()
-}
-
-function useLongPoll() {
-	return EMBED && location.protocol !== 'http:' && location.protocol !== 'https:'
-}
-
-function connect() {
-	if (useLongPoll()) return connectLongPoll()
-	if (typeof window !== 'undefined' && typeof window.__factoryLiveStop === 'function') window.__factoryLiveStop()
-	const set = (up) => {
-		if (sseConnected === up) return
-		sseConnected = up
-		drawSidebar()
-		notifyHostState()
-	}
-	const source = new EventSource('/api/stream')
-	const stop = () => {
-		clearTimeout(sseTimer)
-		if (typeof source.close === 'function') source.close()
-	}
-	if (typeof window !== 'undefined') window.__factoryLiveStop = stop
-	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__factoryLiveLifecycleWired) {
-		window.__factoryLiveLifecycleWired = true
-		window.addEventListener('pagehide', () => {
-			window.__factoryLiveStop?.()
-			sseConnected = false
-			sseDisconnected = true
-		})
-		window.addEventListener('pageshow', (e) => {
-			if (!e.persisted) return
-			connect()
-			if (typeof flushLiveUpdate === 'function') flushLiveUpdate(true)
-		})
-	}
-	source.onopen = () => {
-		set(true)
-		if (sseOpenedOnce && sseDisconnected) {
-			flushLiveUpdate(true)
-		}
-		sseOpenedOnce = true
-		sseDisconnected = false
-	}
-	source.onerror = () => {
-		sseDisconnected = true
-		set(false)
-	}
-	source.addEventListener('change', (e) => {
-		let data = {}
-		try { data = JSON.parse(e.data) } catch {}
-		invalidateForEvent(data)
-		clearTimeout(sseTimer)
-		sseTimer = setTimeout(() => flushLiveUpdate(false), 150)
-	})
-	source.addEventListener('cockpit', () => {
-		if (route().page === 'cockpit') scheduleCockpitRefetch(120)
-		else if (route().page === 'dashboard') scheduleDashboardRefetch(150)
-		else if (typeof invalidateCockpitAndDash === 'function') invalidateCockpitAndDash()
-	})
 }
 
 function startVisibleCockpitPolling() {

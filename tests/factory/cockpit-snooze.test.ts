@@ -604,7 +604,7 @@ describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake lat
 		process.env.FACTORY_LINEAR_URL = lin.url
 		process.env.FACTORY_T3_URL = t3.url
 
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 		replyPr(h, false)
 		await h.call('POST', '/api/cockpit/refresh', { force: true })
@@ -745,7 +745,7 @@ describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake lat
 			reviewThreads: { nodes: [] }
 		})
 
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 
 		// Step 1: #12 starts without a Linear ID, stacked on #11 (TEAM-11), so both share TEAM-11's row.

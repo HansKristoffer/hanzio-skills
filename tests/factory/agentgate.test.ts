@@ -87,7 +87,6 @@ describe('agentgate: optional health reader and pill', () => {
 		h = setup({
 			t3Events: false,
 			cockpitManualCooldownMs: 0,
-			cockpitSnoozeTickMs: 0,
 			agentgateFetcher: async () => {
 				throw new Error('not installed')
 			}

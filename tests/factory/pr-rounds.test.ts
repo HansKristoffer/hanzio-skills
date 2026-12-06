@@ -25,7 +25,7 @@ let h: Harness
 let work: string
 
 beforeEach(() => {
-	h = setup({ webhookEveryMs: 0 })
+	h = setup()
 	work = scratchRepo(h.dir).work
 })
 afterEach(() => h.close())

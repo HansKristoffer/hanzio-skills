@@ -933,29 +933,13 @@ describe('cockpit server routes, cockpit_cache warm restart, SSE isolation, and 
 		expect(h.gh.calls()).toHaveLength(0)
 		expect(lin.mutations()).toHaveLength(0)
 
-		// Connect SSE stream and verify `event: cockpit` fires while `/api/changes` seq does NOT advance.
-		const ac = new AbortController()
-		const streamRes = await fetch(`http://127.0.0.1:${h.port}/api/stream`, { signal: ac.signal })
-		const reader = streamRes.body!.getReader()
-		const dec = new TextDecoder()
-		let sseBuf = ''
-		const readChunk = (async () => {
-			while (true) {
-				const { value, done } = await reader.read()
-				if (done) break
-				sseBuf += dec.decode(value, { stream: true })
-				if (sseBuf.includes('event: cockpit')) break
-			}
-		})()
-
-		const seqBefore = (await h.call('GET', '/api/changes?after=0&wait=0')).body.seq
+		// A refresh moves the Cockpit's sequence on the long-poll, and not the factory's.
+		const before = (await h.call('GET', '/api/changes?after=0&wait=0')).body
 		const refRes = await h.call('POST', '/api/cockpit/refresh', {})
 		expect(refRes.status).toBe(200)
-		await Promise.race([readChunk, Bun.sleep(2000)])
-		ac.abort()
-
-		expect(sseBuf).toContain('event: cockpit')
-		expect((await h.call('GET', '/api/changes?after=0&wait=0')).body.seq).toBe(seqBefore)
+		const after = (await h.call('GET', `/api/changes?after=${before.seq}&cockpitAfter=${before.cockpitSeq}&wait=2`)).body
+		expect(after.cockpitSeq).toBeGreaterThan(before.cockpitSeq)
+		expect(after.seq).toBe(before.seq)
 
 		// Auto refresh within 60s cooldown is throttled.
 		const throttled = await h.call('POST', '/api/cockpit/refresh', { auto: true })

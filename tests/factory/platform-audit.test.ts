@@ -334,10 +334,8 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 			port: 0,
 			tailnet: null,
 			retryTailnet: false,
-			webhookEveryMs: 0,
-			nudgeEveryMs: 0,
-			reconcileEveryMs: 0,
-			t3Events: false,
+			timers: false,
+		t3Events: false,
 			selfUpdate: false
 		})
 		try {
