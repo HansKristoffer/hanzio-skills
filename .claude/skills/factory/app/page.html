@@ -4976,12 +4976,12 @@ function cockpitReadKey(scope = repoScope || '') {
 	return `cockpit:${scope}`
 }
 
-/** Shows the page's own change to the Cockpit at once (see setLocal). */
-function setCockpitData(next) {
+/** Shows the page's own change to the Cockpit at once (see setLocal). `live` marks the rows it changed. */
+function setCockpitData(next, { live = false } = {}) {
 	cockpitState.data = next
 	setLocal(cockpitReadKey(cockpitState.scope), next)
 	cockpitState.rev++
-	if (route().page === 'cockpit') drawCockpit({ live: true })
+	if (route().page === 'cockpit') drawCockpit({ live })
 	drawSidebar()
 }
 
@@ -5259,7 +5259,7 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 	if (reviewQueue.length === data.reviewQueue.length && reviewQueue.every((r, i) => r === data.reviewQueue[i])) return
 	const next = { ...data, counts: { ...data.counts }, reviewQueue }
 	recomputeReviewCounts(next)
-	setCockpitData(next)
+	setCockpitData(next, { live: true })
 }
 
 const cockpitDialog = { el: null, gen: 0 }
