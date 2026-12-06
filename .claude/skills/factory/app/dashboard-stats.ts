@@ -1638,6 +1638,28 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const k = `${from}->${to}`
 		map.set(k, (map.get(k) ?? 0) + n)
 	}
+	/**
+	 * Walks each item from its entry node through the stages it reached, in order, and ends it in merged (only after
+	 * the last stage), closed or open. Counts every node and link, so the graph conserves items.
+	 */
+	const walkFlow = (items: { entry: string; reached: boolean[]; merged: boolean; closed: boolean }[], stages: string[]) => {
+		const counts = new Map<string, number>()
+		const links = new Map<string, number>()
+		const visit = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1)
+		for (const item of items) {
+			let at = item.entry
+			visit(at)
+			const depth = stages.findIndex((_, i) => !item.reached[i])
+			for (const stage of stages.slice(0, depth === -1 ? stages.length : depth)) {
+				bumpLink(links, at, stage)
+				visit((at = stage))
+			}
+			const end = depth === -1 && item.merged ? 'merged' : item.closed ? 'closed' : 'open'
+			bumpLink(links, at, end)
+			visit(end)
+		}
+		return { count: (id: string) => counts.get(id) ?? 0, links }
+	}
 
 	// Unified Issues + Ideas Sankey: Column 0 splits into Assigned (external/assigned issues) and Ideas (self-started).
 	const funnelItemByUpperId = new Map<string, FunnelItem>()
@@ -1697,8 +1719,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		mode: 'all' | 'assigned' | 'ideas',
 		overrides?: { assignedWait?: { ms: number | null; ongoing: boolean }; ideasWait?: { ms: number | null; ongoing: boolean } }
 	): WorkFlowCohortStats => {
-		const counts = { assigned: 0, ideas: 0, started: 0, review: 0, open: 0, merged: 0, closed: 0 }
-		const links = new Map<string, number>()
+		const flow = walkFlow(
+			items.map((w) => ({ entry: w.origin, reached: [w.reachedStarted, w.reachedReview], merged: w.reachedMerged, closed: w.closed })),
+			['started', 'review']
+		)
 		const entryTrans: number[] = []
 		const entryOngoing: number[] = []
 		const workTrans: number[] = []
@@ -1707,33 +1731,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const revOngoing: number[] = []
 		const cycleSamples: number[] = []
 
+		// Dwell times: a step's completed transitions, or how long the items still in it have waited.
 		for (const w of items) {
-			counts[w.origin]++
 			if (!w.reachedStarted) {
-				const dst = w.closed ? 'closed' : 'open'
-				bumpLink(links, w.origin, dst)
-				counts[dst]++
 				if (!w.closed && w.trackEntryDwell && now >= w.entryAt) entryOngoing.push(now - w.entryAt)
 			} else {
-				bumpLink(links, w.origin, 'started')
-				counts.started++
 				if (w.trackEntryDwell && w.startedAt !== null && w.startedAt >= w.entryAt) {
 					entryTrans.push(w.startedAt - w.entryAt)
 				}
 				if (!w.reachedReview) {
-					const dst = w.closed ? 'closed' : 'open'
-					bumpLink(links, 'started', dst)
-					counts[dst]++
 					if (!w.closed && w.startedAt !== null && now >= w.startedAt) workOngoing.push(now - w.startedAt)
 				} else {
-					bumpLink(links, 'started', 'review')
-					counts.review++
 					if (w.startedAt !== null && w.reviewAt !== null && w.reviewAt >= w.startedAt) {
 						workTrans.push(w.reviewAt - w.startedAt)
 					}
-					const dst = w.reachedMerged ? 'merged' : w.closed ? 'closed' : 'open'
-					bumpLink(links, 'review', dst)
-					counts[dst]++
 					if (w.reachedMerged) {
 						if (w.reviewAt !== null && w.mergedAt !== null && w.mergedAt >= w.reviewAt) {
 							revTrans.push(w.mergedAt - w.reviewAt)
@@ -1760,15 +1771,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const sankey = buildSankey(
 			items.length,
 			[
-				{ id: 'assigned', label: 'Assigned', column: 0, value: counts.assigned, tone: 'assigned', timeMs: assignedWait.ms, timeLabel: 'wait', timeIncludesOngoing: assignedWait.ongoing },
-				{ id: 'ideas', label: 'Ideas', column: 0, value: counts.ideas, tone: 'ideas', timeMs: ideasWait.ms, timeLabel: 'to start', timeIncludesOngoing: ideasWait.ongoing },
-				{ id: 'started', label: 'Started work', column: 1, value: counts.started, tone: 'work', timeMs: workStep.ms, timeLabel: 'active', timeIncludesOngoing: workStep.ongoing },
-				{ id: 'review', label: 'In review', column: 2, value: counts.review, tone: 'review', timeMs: revStep.ms, timeLabel: 'in review', timeIncludesOngoing: revStep.ongoing },
-				{ id: 'open', label: 'Open', column: 3, value: counts.open, tone: 'open' },
-				{ id: 'merged', label: 'Merged', column: 3, value: counts.merged, tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
-				{ id: 'closed', label: 'Closed', column: 3, value: counts.closed, tone: 'closed' }
+				{ id: 'assigned', label: 'Assigned', column: 0, value: flow.count('assigned'), tone: 'assigned', timeMs: assignedWait.ms, timeLabel: 'wait', timeIncludesOngoing: assignedWait.ongoing },
+				{ id: 'ideas', label: 'Ideas', column: 0, value: flow.count('ideas'), tone: 'ideas', timeMs: ideasWait.ms, timeLabel: 'to start', timeIncludesOngoing: ideasWait.ongoing },
+				{ id: 'started', label: 'Started work', column: 1, value: flow.count('started'), tone: 'work', timeMs: workStep.ms, timeLabel: 'active', timeIncludesOngoing: workStep.ongoing },
+				{ id: 'review', label: 'In review', column: 2, value: flow.count('review'), tone: 'review', timeMs: revStep.ms, timeLabel: 'in review', timeIncludesOngoing: revStep.ongoing },
+				{ id: 'open', label: 'Open', column: 3, value: flow.count('open'), tone: 'open' },
+				{ id: 'merged', label: 'Merged', column: 3, value: flow.count('merged'), tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
+				{ id: 'closed', label: 'Closed', column: 3, value: flow.count('closed'), tone: 'closed' }
 			],
-			links
+			flow.links
 		)
 
 		const stepTimes: WorkFlowStepTime[] = [
@@ -1800,8 +1811,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 
 		return {
 			total: items.length,
-			assignedCount: counts.assigned,
-			ideasCount: counts.ideas,
+			assignedCount: flow.count('assigned'),
+			ideasCount: flow.count('ideas'),
 			endToEndMedianMs: cycleMs,
 			sankey,
 			stepTimes
@@ -1825,24 +1836,17 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	// PR Funnel Sankey: PRs created -> Reached review -> Open / Merged / Closed unmerged.
 	const prDraftMedian = median(draftToReviewDurations)
 	const prReviewMedian = median(reviewToMergeDurations)
-	const prLinks = new Map<string, number>()
+	let prLinks = new Map<string, number>()
 	const prSankeyCounts = { created: 0, review: 0, open: 0, merged: 0, closed: 0 }
 	if (!useExactPrCounts) {
-		for (const p of prsCreatedInWin) {
-			prSankeyCounts.created++
-			if (!prReachedReview(p)) {
-				const dst = p.state === 'closed' ? 'closed' : 'open'
-				bumpLink(prLinks, 'created', dst)
-				prSankeyCounts[dst]++
-			} else {
-				bumpLink(prLinks, 'created', 'review')
-				prSankeyCounts.review++
-				const dst = p.state === 'merged' ? 'merged' : p.state === 'closed' ? 'closed' : 'open'
-				bumpLink(prLinks, 'review', dst)
-				prSankeyCounts[dst]++
-			}
-		}
+		const flow = walkFlow(
+			prsCreatedInWin.map((p) => ({ entry: 'created', reached: [prReachedReview(p)], merged: p.state === 'merged', closed: p.state === 'closed' })),
+			['review']
+		)
+		for (const id of ['created', 'review', 'open', 'merged', 'closed'] as const) prSankeyCounts[id] = flow.count(id)
+		prLinks = flow.links
 	} else {
+		// The searches were cut short: lay the exact counts out as a flow.
 		const openTotal = Math.max(0, prCreatedCount - prMergedCohort - prClosedCohort)
 		const notReviewed = Math.max(0, prCreatedCount - prReachedReviewCohort)
 		const createdToOpen = Math.min(notReviewed, openTotal)
@@ -1875,41 +1879,21 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	)
 
 	// Ideas Funnel Sankey: Local thread -> Refinement -> Review PR -> Active / Merged / Settled.
-	const idLinks = new Map<string, number>()
-	const idCounts = { local_thread: 0, refinement: 0, review_pr: 0, open: 0, merged: 0, closed: 0 }
-	for (const x of ideaList) {
-		idCounts.local_thread++
-		if (!x.reachedRefinement) {
-			const dst = x.dropped ? 'closed' : 'open'
-			bumpLink(idLinks, 'local_thread', dst)
-			idCounts[dst]++
-		} else {
-			bumpLink(idLinks, 'local_thread', 'refinement')
-			idCounts.refinement++
-			if (!x.reachedReview) {
-				const dst = x.dropped ? 'closed' : 'open'
-				bumpLink(idLinks, 'refinement', dst)
-				idCounts[dst]++
-			} else {
-				bumpLink(idLinks, 'refinement', 'review_pr')
-				idCounts.review_pr++
-				const dst = x.reachedMerged ? 'merged' : x.dropped ? 'closed' : 'open'
-				bumpLink(idLinks, 'review_pr', dst)
-				idCounts[dst]++
-			}
-		}
-	}
+	const ideaFlow = walkFlow(
+		ideaList.map((x) => ({ entry: 'local_thread', reached: [x.reachedRefinement, x.reachedReview], merged: x.reachedMerged, closed: x.dropped })),
+		['refinement', 'review_pr']
+	)
 	const ideasSankey = buildSankey(
-		idCounts.local_thread,
+		ideaList.length,
 		[
-			{ id: 'local_thread', label: 'Local thread', column: 0, value: idCounts.local_thread, tone: 'ideas', timeMs: ideaStep1, timeLabel: 'to refine' },
-			{ id: 'refinement', label: 'Refinement', column: 1, value: idCounts.refinement, tone: 'work', timeMs: ideaStep2, timeLabel: 'to review' },
-			{ id: 'review_pr', label: 'Review PR', column: 2, value: idCounts.review_pr, tone: 'review', timeMs: ideaStep3, timeLabel: 'to merge' },
-			{ id: 'open', label: 'Active', column: 3, value: idCounts.open, tone: 'open' },
-			{ id: 'merged', label: 'Merged', column: 3, value: idCounts.merged, tone: 'merged' },
-			{ id: 'closed', label: 'Settled', column: 3, value: idCounts.closed, tone: 'closed' }
+			{ id: 'local_thread', label: 'Local thread', column: 0, value: ideaFlow.count('local_thread'), tone: 'ideas', timeMs: ideaStep1, timeLabel: 'to refine' },
+			{ id: 'refinement', label: 'Refinement', column: 1, value: ideaFlow.count('refinement'), tone: 'work', timeMs: ideaStep2, timeLabel: 'to review' },
+			{ id: 'review_pr', label: 'Review PR', column: 2, value: ideaFlow.count('review_pr'), tone: 'review', timeMs: ideaStep3, timeLabel: 'to merge' },
+			{ id: 'open', label: 'Active', column: 3, value: ideaFlow.count('open'), tone: 'open' },
+			{ id: 'merged', label: 'Merged', column: 3, value: ideaFlow.count('merged'), tone: 'merged' },
+			{ id: 'closed', label: 'Settled', column: 3, value: ideaFlow.count('closed'), tone: 'closed' }
 		],
-		idLinks
+		ideaFlow.links
 	)
 
 	// ---- 5. Issue Types Pie Chart (Assigned vs Worked On) ----
