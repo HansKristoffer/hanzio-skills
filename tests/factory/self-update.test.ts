@@ -469,7 +469,7 @@ describe('page.html live updates', () => {
 		expect(end).toBeGreaterThan(start)
 
 		const section = html.slice(start, end)
-		const notifySlice = section.slice(0, section.indexOf('let lastBoardJson ='))
+		const notifySlice = section.slice(0, section.indexOf('/** Reads the board and says whether it changed.'))
 		const varsSlice = section.slice(section.indexOf('let sseDisconnected'), section.indexOf('async function flushLiveUpdate'))
 		const connectSlice = section.slice(section.indexOf('function connect()'))
 

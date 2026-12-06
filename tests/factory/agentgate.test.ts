@@ -1,31 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { readAgentgateHealth } from '../../.claude/skills/factory/app/agentgate.ts'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
+import { loadPage } from './fixtures/page.ts'
 
-function sliceFn(source: string, name: string): string {
-	const needle = `function ${name}(`
-	const start = source.indexOf(needle)
-	if (start < 0) throw new Error(`function ${name} not found`)
-	let depth = 0
-	let opened = false
-	for (let i = start; i < source.length; i++) {
-		const ch = source[i]
-		if (ch === '{') {
-			depth++
-			opened = true
-		} else if (ch === '}') {
-			depth--
-			if (opened && depth === 0) return source.slice(start, i + 1)
-		}
-	}
-	throw new Error(`unclosed function ${name}`)
-}
 
 // The shape agentgate 0.55 (apiVersion 5) serves, with secrets beside the fields the reader keeps.
 const STATUS = {
@@ -106,9 +85,7 @@ describe('agentgate: optional health reader and pill', () => {
 		expect(view.sources.github.ok).toBe(true)
 
 		// Verify page.html agentgatePillModel hides pill on null or 0 alerts and renders pill on alerts.
-		const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
-		const ctx = vm.createContext({})
-		vm.runInContext(sliceFn(html, 'agentgatePillModel'), ctx)
+		const ctx = loadPage().window
 		const pillModel = ctx.agentgatePillModel as (x: unknown) => Record<string, unknown> | null
 
 		expect(pillModel(null)).toBeNull()

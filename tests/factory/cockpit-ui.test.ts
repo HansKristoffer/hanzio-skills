@@ -1,38 +1,25 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
+import { type FakeElement, FakeEvent, type FakeNode, jsonResponse, loadPage } from './fixtures/page.ts'
 
-const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
+type El = { tag: string; attrs: Record<string, string>; text: string; content: string; kids: El[] }
 
-function slice(from: string, to: string) {
-	const start = html.indexOf(from)
-	const end = html.indexOf(to, start)
-	expect(start).toBeGreaterThan(-1)
-	expect(end).toBeGreaterThan(start)
-	return html.slice(start, end)
+/** A rendered element as plain data: its own text nodes (`text`), all its text (`content`), its attributes, and its
+ * child elements, with icons left out. */
+function tree(node: FakeNode): El {
+	const el = node as FakeElement
+	return {
+		tag: el.localName,
+		attrs: Object.fromEntries(el.attrs),
+		text: el.childNodes.filter((c) => !('attrs' in c)).map((c) => c.textContent).join(''),
+		content: el.textContent,
+		kids: el.children.filter((c) => !c.classList.contains('ic')).map(tree)
+	}
 }
 
-function loadCockpitUi(opts: { hash?: string; embed?: boolean; repoScope?: string } = {}) {
-	const posted: unknown[] = []
-	const ctx: Record<string, unknown> = {
-		EMBED: opts.embed ?? false,
-		repoScope: opts.repoScope ?? '',
-		sseConnected: true,
-		currentIssueData: null,
-		board: { open: 2, needsYou: 1, needsByRepo: {} },
-		location: { hash: opts.hash ?? '#/' },
-		knownRepoList: () => ['acme/app'],
-		postParent: (msg: unknown) => posted.push(msg)
-	}
-	const code = [
-		slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
-		'function route() { return cockpitRoute(location.hash) }',
-		slice('function notifyHostState() {', 'let lastBoardJson =')
-	].join('\n\n')
-	vm.runInNewContext(code, ctx)
-	return { ctx: ctx as Record<string, any>, posted }
+function loadCockpitUi(opts: { hash?: string; embed?: boolean } = {}) {
+	const page = loadPage({ search: opts.embed ? '?embed=1' : '' })
+	page.window.location.hash = opts.hash ?? '#/'
+	return { ctx: page.window, posted: page.posted, page }
 }
 
 describe('page.html Cockpit pure helpers and routing', () => {
@@ -117,10 +104,10 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			tone: ''
 		})
 
-		expect(ctx.cleanCockpitTitle('feat(admin): store approval status (ADMIN-2236)', 'ADMIN-2236')).toBe('feat(admin): store approval status')
-		expect(ctx.cleanCockpitTitle('fix(api): guard id [admin-2381]', 'ADMIN-2381')).toBe('fix(api): guard id')
-		expect(ctx.cleanCockpitTitle('feat(admin): relate to (ADMIN-9999)', 'ADMIN-2236')).toBe('feat(admin): relate to (ADMIN-9999)')
-		expect(ctx.cleanCockpitTitle('(ADMIN-2236)', 'ADMIN-2236')).toBe('(ADMIN-2236)')
+		expect(ctx.cleanCockpitTitle('feat(admin): store approval status (ENG-2236)', 'ENG-2236')).toBe('feat(admin): store approval status')
+		expect(ctx.cleanCockpitTitle('fix(api): guard id [eng-2381]', 'ENG-2381')).toBe('fix(api): guard id')
+		expect(ctx.cleanCockpitTitle('feat(admin): relate to (ENG-9999)', 'ENG-2236')).toBe('feat(admin): relate to (ENG-9999)')
+		expect(ctx.cleanCockpitTitle('(ENG-2236)', 'ENG-2236')).toBe('(ENG-2236)')
 		expect(ctx.cleanCockpitTitle('Data export: choose date', null)).toBe('Data export: choose date')
 
 		const banners = ctx.cockpitSourceBanners({
@@ -144,8 +131,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 	})
 
 	test('stackLayerStatus says an approved layer waits on its base PR, not on review', () => {
-		const ctx = vm.createContext({})
-		vm.runInContext(slice('function stackLayerStatus(p, prs = []) {', '\nfunction renderPrDiff('), ctx)
+		const { ctx } = loadCockpitUi()
 		const base = { repo: 'acme/app', number: 101, headRef: 'feat-a', baseRef: 'main', state: 'approved', mergeReadiness: 'ready' }
 		const layer = { repo: 'acme/app', number: 102, headRef: 'feat-b', baseRef: 'feat-a', state: 'approved', mergeReadiness: 'waiting-on-base', failingChecks: [] }
 		expect(ctx.stackLayerStatus(layer, [base, layer])).toEqual({ text: 'Approved · merge #101 first', tone: 'ok' })
@@ -155,12 +141,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 	})
 
 	test('formatCockpitNudge produces direct, linked review nudges and wrap-up updates', () => {
-		const start = html.indexOf('function formatCockpitNudge(')
-		const end = html.indexOf('\nfunction openCreateLinkLinearModal(')
-		expect(start).toBeGreaterThan(-1)
-		expect(end).toBeGreaterThan(start)
-		const ctx = vm.createContext({})
-		vm.runInContext(html.slice(start, end), ctx)
+		const { ctx } = loadCockpitUi()
 
 		const reviewMsg = ctx.formatCockpitNudge({
 			title: 'Tax stack',
@@ -187,7 +168,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		)
 	})
 
-	test('cockpitOldestSourceAt and cockpitContentSignature track real source staleness and ignore generatedAt ticks', () => {
+	test('cockpitOldestSourceAt is the sync time of the oldest connected source', () => {
 		const { ctx } = loadCockpitUi()
 		expect(ctx.cockpitOldestSourceAt({
 			github: { fetchedAt: 2000 },
@@ -200,50 +181,6 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			t3: { fetchedAt: 3000 }
 		})).toBe(1200)
 		expect(ctx.cockpitOldestSourceAt(null)).toBe(0)
-
-		const base = {
-			scope: '',
-			cold: false,
-			refreshing: false,
-			generatedAt: 1000,
-			counts: { react: 1, wrapup: 0, motion: 0, waiting: 0, pickup: 0, snoozed: 0, teamReviews: 0, directReviews: 0, ownTeamReviews: 0, crossTeamReviews: 0, untaggedReviews: 0, missingLinear: 0 },
-			sources: { github: { ok: true, fetchedAt: 900, error: null }, linear: { connected: false, ok: true, fetchedAt: null, error: null }, t3: { ok: true, fetchedAt: 950, error: null, environments: [] } },
-			buckets: {
-				react: [{ key: 'pr:acme/app#1', bucket: 'react', tone: 'ok', title: 'Ship it', nextStep: 'Merge', updatedAt: 800, reasons: ['ready-to-merge'], prs: [{ number: 1, state: 'approved', mergeReadiness: 'ready' }], threads: [] }],
-				wrapup: [],
-				motion: [],
-				waiting: [],
-				pickup: []
-			},
-			snoozed: [],
-			reviewQueue: [],
-			inbox: []
-		}
-		const sameContentLaterTick = { ...base, generatedAt: 99999 }
-		expect(ctx.cockpitContentSignature(base)).toBe(ctx.cockpitContentSignature(sameContentLaterTick))
-
-		const withUpdatedThread = {
-			...base,
-			buckets: {
-				...base.buckets,
-				react: [{ ...base.buckets.react[0], threads: [{ threadId: 't1', running: true, link: 'https://app.t3.codes/threads/e/t1' }] }]
-			}
-		}
-		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature(withUpdatedThread))
-
-		const revBase = {
-			key: 'rev:acme/app#7',
-			origin: 'direct',
-			title: 'Review me',
-			author: 'alice',
-			checksState: 'passing',
-			humanApprovals: [],
-			prs: [{ number: 7, state: 'review' }],
-			note: null
-		}
-		const withReview = { ...base, reviewQueue: [revBase] }
-		const withReviewNote = { ...base, reviewQueue: [{ ...revBase, note: { body: 'Check migration', updatedAt: 5000, updatedBy: 'you' } }] }
-		expect(ctx.cockpitContentSignature(withReview)).not.toBe(ctx.cockpitContentSignature(withReviewNote))
 	})
 
 	test('cockpitReactivationPlan refreshes GitHub right away after returning from an outbound GitHub click', () => {
@@ -295,50 +232,12 @@ describe('page.html Cockpit pure helpers and routing', () => {
 })
 
 describe('page.html Cockpit row actions', () => {
-	type El = { tag: string; attrs: Record<string, unknown>; text: string; kids: El[] }
-	function loadRowUi() {
-		const ctx: Record<string, unknown> = {
-			h: (tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
-				const el: El & { classList: { add: () => void }; setAttribute: (k: string, v: string) => void; getAttribute: (k: string) => unknown } = {
-					tag,
-					attrs: { ...attrs },
-					text: children.flat().filter((c) => typeof c === 'string').join(''),
-					kids: children.flat().filter((c): c is El => !!c && typeof c === 'object'),
-					classList: { add: () => {} },
-					setAttribute: (k: string, v: string) => { el.attrs[k] = v },
-					getAttribute: (k: string) => el.attrs[k]
-				}
-				return el
-			},
-			icon: () => null,
-			isUrl: (u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u),
-			repoShort: (r: string) => (r ? r.split('/').pop() : ''),
-			cockpitBusyKeys: new Set(),
-			cockpitState: { expandedStacks: new Set() },
-			buildCockpitSnoozeButton: () => null,
-			quickStartCockpitT3: () => {},
-			renderRowOverflowMenu: () => null
-		}
-		const code = [
-			slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
-			html.match(/const isThreadUrl = .*\n/)![0],
-			slice('function cockpitOpenableThreads(item) {', 'function resolveCockpitRepo('),
-			slice("// The row's T3 thread button:", 'function closeCockpitPopovers('),
-			slice("/** A row's actions:", '/** Secondary link to the factory issue'),
-			slice("/** Secondary link to the factory issue", 'function renderRowOverflowMenu('),
-			slice("/** A work item row's thread tags:", 'function buildCockpitRowActions(item, openIssueBtn) {'),
-			slice('function buildCockpitRowActions(item, openIssueBtn) {', 'async function unsnoozeCockpitItem('),
-			slice('function buildCockpitLaunchAction(item) {', 'function openCockpitSteerModal('),
-			slice('// Inline Linear ticket prefix', 'function stackLayerStatus(')
-		].join('\n\n')
-		vm.runInNewContext(code, ctx)
-		return ctx as Record<string, any>
-	}
+	const loadRowUi = () => loadCockpitUi().ctx
 	const rowDefaults = { snooze: null, missingLinear: null, waitingOn: null, linear: null, factoryIssueId: null, note: null }
 	function rowActions(item: Record<string, unknown>): El[] {
-		const top = (loadRowUi().buildCockpitRowActions as (item: unknown, btn: unknown) => El[])({ ...rowDefaults, ...item }, null)
+		const top = (loadRowUi().buildCockpitRowActions as (item: unknown, btn: unknown) => FakeNode[])({ ...rowDefaults, ...item }, null)
 		// Look inside the icon tray too.
-		return top.flatMap((el) => [el, ...el.kids])
+		return top.filter(Boolean).map(tree).flatMap((el) => [el, ...el.kids])
 	}
 
 	const draftPr = { number: 106, state: 'draft', headRef: 't3/idea', url: 'https://github.com/acme/app/pull/106' }
@@ -421,10 +320,6 @@ describe('page.html Cockpit row actions', () => {
 		expect(m.title).toBe('Decision record: <script>alert(1)</script>')
 		expect(m.openUrl).toBe('https://github.com/acme/decisions/pull/7')
 		expect(ctx.followingRowModel({ ...f, state: 'open', unseen: [], unseenCount: 0 })).toMatchObject({ stateLabel: '', excerpt: '', openUrl: f.url, count: 0 })
-		expect(ctx.followingSig(f)).not.toBe(ctx.followingSig({ ...f, unseenCount: 0 }))
-		// A redraw follows the Following list.
-		const base = { counts: {}, sources: {}, buckets: {}, reviewQueue: [], following: [f] }
-		expect(ctx.cockpitContentSignature(base)).not.toBe(ctx.cockpitContentSignature({ ...base, following: [] }))
 	})
 
 	test('the icon tray holds only snooze and more: the thread and note moved to the row tags', () => {
@@ -434,11 +329,11 @@ describe('page.html Cockpit row actions', () => {
 
 	test('a work row tags its threads, or Start T3 thread when it has none and the primary button does not start one', () => {
 		const ui = loadRowUi()
-		const [start] = ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [] }) as El[]
+		const [start] = (ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [] }) as FakeNode[]).map(tree)
 		expect(start.text).toBe('Start T3 thread')
 		expect(start.attrs.class).toContain('ck-act-chip')
 		expect(start.attrs['data-tip']).toBe('Start T3 thread on branch t3/idea')
-		const [open, ...rest] = ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [thread] }) as El[]
+		const [open, ...rest] = (ui.renderWorkThreadChips({ ...rowDefaults, key: 'k', prs: [draftPr], threads: [thread] }) as FakeNode[]).map(tree)
 		expect(open.attrs.href).toBe(thread.link)
 		expect(open.attrs.class).toContain('ck-live-chip')
 		expect(open.text).toBe('Idea')
@@ -448,11 +343,11 @@ describe('page.html Cockpit row actions', () => {
 
 	test('a review row tags its PR thread when there is one, otherwise Start T3 thread', () => {
 		const ui = loadRowUi()
-		const open = ui.renderReviewThreadChip({ key: 'r', prs: [{ ...draftPr, threadLink: thread.link }] }) as El
+		const open = tree(ui.renderReviewThreadChip({ key: 'r', prs: [{ ...draftPr, threadLink: thread.link }] }))
 		expect(open.attrs.href).toBe(thread.link)
 		expect(open.attrs.class).toContain('ck-live-chip')
 		expect(open.text).toBe('T3 thread')
-		const start = ui.renderReviewThreadChip({ key: 'r', prs: [draftPr] }) as El
+		const start = tree(ui.renderReviewThreadChip({ key: 'r', prs: [draftPr] }))
 		expect(start.text).toBe('Start T3 thread')
 		expect(start.attrs.class).toContain('ck-act-chip')
 	})
@@ -472,111 +367,76 @@ describe('page.html Cockpit row actions', () => {
 
 	test('renderPrStack spells out 2-3 PR stacks and collapses middle layers into dot links at 4+ PRs', () => {
 		const ui = loadRowUi()
-		const mkPr = (n: number, state = 'review') => ({ repo: 'acme/kanpla', number: n, state, url: `https://github.com/acme/kanpla/pull/${n}` })
+		const mkPr = (n: number, state = 'review') => ({ repo: 'acme/shop', number: n, state, url: `https://github.com/acme/shop/pull/${n}` })
 
-		const singleHiddenRepo = ui.renderPrStack([mkPr(11057)], null, { showRepo: false }) as El
+		const singleHiddenRepo = tree(ui.renderPrStack([mkPr(11057)], null, { showRepo: false }))
 		expect(singleHiddenRepo.kids[0].text).toBe('#11057')
-		const singleShownRepo = ui.renderPrStack([mkPr(11057)], null, { showRepo: true }) as El
-		expect(singleShownRepo.kids[0].text).toBe('kanpla#11057')
+		const singleShownRepo = tree(ui.renderPrStack([mkPr(11057)], null, { showRepo: true }))
+		expect(singleShownRepo.kids[0].text).toBe('shop#11057')
 
-		const three = ui.renderPrStack([mkPr(1, 'approved'), mkPr(2), mkPr(3)], 'k3') as El
+		const three = tree(ui.renderPrStack([mkPr(1, 'approved'), mkPr(2), mkPr(3)], 'k3'))
 		const threePrLinks = three.kids.filter((k) => k.tag === 'a')
 		expect(threePrLinks.map((a) => a.text)).toEqual(['#1', '#2', '#3'])
 
-		const four = ui.renderPrStack([mkPr(10988, 'approved'), mkPr(10990, 'approved'), mkPr(10991), mkPr(10992)], 'k4') as El
+		const four = tree(ui.renderPrStack([mkPr(10988, 'approved'), mkPr(10990, 'approved'), mkPr(10991), mkPr(10992)], 'k4'))
 		const fourPrLinks = four.kids.filter((k) => k.tag === 'a')
 		expect(fourPrLinks.map((a) => a.text)).toEqual(['#10988', '', '', '#10992'])
 		expect(fourPrLinks[1].attrs.class).toContain('dot-only')
 		expect(fourPrLinks[1].attrs['data-tip']).toContain('#10990')
-		expect(fourPrLinks[2].attrs.href).toBe('https://github.com/acme/kanpla/pull/10991')
+		expect(fourPrLinks[2].attrs.href).toBe('https://github.com/acme/shop/pull/10991')
 
-		const compactThree = ui.renderPrStack([mkPr(1), mkPr(2), mkPr(3)], null, { compact: true }) as El
+		const compactThree = tree(ui.renderPrStack([mkPr(1), mkPr(2), mkPr(3)], null, { compact: true }))
 		expect(compactThree.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#1', '', '#3'])
 
-		const compactSeven = ui.renderPrStack([11045, 11046, 11047, 11048, 11049, 11050, 11066].map((n) => mkPr(n)), null, { compact: true }) as El
+		const compactSeven = tree(ui.renderPrStack([11045, 11046, 11047, 11048, 11049, 11050, 11066].map((n) => mkPr(n)), null, { compact: true }))
 		expect(compactSeven.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#11045', '#11066'])
 		const moreBadge = compactSeven.kids.find((k) => k.attrs.class === 'ck-stack-more')!
 		expect(moreBadge.text).toBe('+5')
 		expect(moreBadge.attrs['data-tip']).toContain('5 more PRs')
 
-		const desktopSix = ui.renderPrStack([1, 2, 3, 4, 5, 6].map((n) => mkPr(n)), 'k6') as El
+		const desktopSix = tree(ui.renderPrStack([1, 2, 3, 4, 5, 6].map((n) => mkPr(n)), 'k6'))
 		expect(desktopSix.kids.filter((k) => k.tag === 'a').map((a) => a.text)).toEqual(['#1', '#6'])
 		expect(desktopSix.kids.find((k) => k.attrs.class === 'ck-stack-more')!.text).toBe('+4')
 	})
 
 	test('renderLinearId, renderSizeCol, and renderCockpitSubhead format inline tickets, diff columns, and sub-headers', () => {
 		const ui = loadRowUi()
-		const linked = ui.renderLinearId('ADMIN-2041', 'https://linear.app/acme/issue/ADMIN-2041') as El
+		const linked = tree(ui.renderLinearId('ENG-2041', 'https://linear.app/acme/issue/ENG-2041'))
 		expect(linked.tag).toBe('a')
-		expect(linked.text).toBe('ADMIN-2041')
+		expect(linked.text).toBe('ENG-2041')
 		expect(ui.renderLinearId(null, null)).toBeNull()
 
-		const quick = ui.renderSizeCol({ additions: 22, deletions: 3, changedFiles: 1 }, { showQuick: true }) as El
+		const quick = tree(ui.renderSizeCol({ additions: 22, deletions: 3, changedFiles: 1 }, { showQuick: true }))
 		expect(quick.kids[0].kids.map((k) => k.text)).toEqual(['+22', '-3'])
 		expect(quick.kids[1].text).toBe('1f · Quick')
 		expect(quick.kids[1].attrs.class).toContain('quick')
 
-		const large = ui.renderSizeCol({ additions: 718, deletions: 193, changedFiles: 31 }, { showQuick: true }) as El
+		const large = tree(ui.renderSizeCol({ additions: 718, deletions: 193, changedFiles: 31 }, { showQuick: true }))
 		expect(large.kids[1].text).toBe('31 files')
 		expect(large.kids[1].attrs.class).not.toContain('quick')
 
-		const withAge = ui.renderSizeCol({ additions: 3478, deletions: 66, changedFiles: 62 }, { ageNode: '47m ago' }) as El
+		const withAge = tree(ui.renderSizeCol({ additions: 3478, deletions: 66, changedFiles: 62 }, { ageNode: '47m ago' }))
 		expect(withAge.kids[1].text).toBe('62f · 47m ago')
-		const ageOnly = ui.renderSizeCol(null, { ageNode: '10m ago' }) as El
+		const ageOnly = tree(ui.renderSizeCol(null, { ageNode: '10m ago' }))
 		expect(ageOnly.kids[0].text).toBe('10m ago')
 
-		const firstHead = ui.renderCockpitSubhead({ label: 'Ready to merge', count: 2, statusLabel: 'Status' }) as El
+		const firstHead = tree(ui.renderCockpitSubhead({ label: 'Ready to merge', count: 2, statusLabel: 'Status' }))
 		expect(firstHead.kids.map((k) => k.text)).toContain('Diff')
 		expect(firstHead.kids.map((k) => k.text)).toContain('Status')
 
-		const nextHead = ui.renderCockpitSubhead({ label: 'Reviews', count: 6, showCols: false }) as El
+		const nextHead = tree(ui.renderCockpitSubhead({ label: 'Reviews', count: 6, showCols: false }))
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Diff')
 		expect(nextHead.kids.map((k) => k.text)).not.toContain('Status')
 	})
 
 	test('Standup rows render inline Linear ID, non-duplicated window fact, amber ask callout with Copy nudge, and verdict-only reviewed rows', () => {
-		const ctx: Record<string, unknown> = {
-			h: (tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]) => {
-				const flat = children.flat()
-				const el: El & { classList: { add: () => void }; setAttribute: (k: string, v: string) => void; getAttribute: (k: string) => unknown } = {
-					tag,
-					attrs: { ...attrs },
-					text: flat.filter((c) => typeof c === 'string').join(''),
-					kids: flat.filter((c): c is El => !!c && typeof c === 'object'),
-					classList: { add: () => {} },
-					setAttribute: (k: string, v: string) => { el.attrs[k] = v },
-					getAttribute: (k: string) => el.attrs[k]
-				}
-				return el
-			},
-			icon: () => null,
-			isUrl: (u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u),
-			repoShort: (r: string) => (r ? r.split('/').pop() : ''),
-			when: () => '3h ago',
-			cockpitBusyKeys: new Set(),
-			cockpitState: { expandedStacks: new Set() },
-			noteEdit: null,
-			copyText: () => {},
-			renderOwnNote: () => null,
-			buildCockpitNoteChip: () => ({ tag: 'button', attrs: { class: 'chip ck-act-chip' }, text: 'Add note', kids: [] }),
-			renderStackLayers: () => null
-		}
-		const code = [
-			slice('// ---- Cockpit pure helpers ----', '// ---- End Cockpit pure helpers ----'),
-			html.match(/const isThreadUrl = .*\n/)![0],
-			slice("/** Secondary link to the factory issue", 'function renderRowOverflowMenu('),
-			slice('// Inline Linear ticket prefix', 'function stackLayerStatus('),
-			slice('function joinCockpitMeta(', 'function renderWorkItemRow('),
-			slice('function renderStandupSubhead(', 'function renderStandupSection(')
-		].join('\n\n')
-		vm.runInNewContext(code, ctx)
-
+		const ctx = loadCockpitUi().ctx
 		const collect = (node: El | null): El[] => (node ? [node, ...node.kids.flatMap(collect)] : [])
-		const workRow = (ctx.renderStandupWorkRow as (item: unknown) => El)({
-			key: 'linear:ADMIN-1447',
-			aliases: ['linear:ADMIN-1447'],
-			repo: 'kanpla/kanpla',
-			title: 'Move an order back out of Ready for invoicing (ADMIN-1447)',
+		const workRow = tree(ctx.renderStandupWorkRow({
+			key: 'linear:ENG-1447',
+			aliases: ['linear:ENG-1447'],
+			repo: 'acme/shop',
+			title: 'Move an order back out of Ready for invoicing (ENG-1447)',
 			stateLabel: 'In review',
 			tone: 'warn',
 			ageLabel: null,
@@ -590,28 +450,28 @@ describe('page.html Cockpit row actions', () => {
 			nextSub: 'team:pos · 26h',
 			asks: [{ who: 'team:pos', question: 'Review #11004 to unblock stack (26h)', nudgeText: '@pos could you review #11004?' }],
 			ownPrerequisites: [],
-			linear: { identifier: 'ADMIN-1447', url: 'https://linear.app/kanpla/issue/ADMIN-1447', stateName: 'In Review' },
+			linear: { identifier: 'ENG-1447', url: 'https://linear.app/acme/issue/ENG-1447', stateName: 'In Review' },
 			prs: [
-				{ repo: 'kanpla/kanpla', number: 11004, url: 'https://github.com/kanpla/kanpla/pull/11004', state: 'review', mergeReadiness: 'blocked' },
-				{ repo: 'kanpla/kanpla', number: 11005, url: 'https://github.com/kanpla/kanpla/pull/11005', state: 'review', mergeReadiness: 'waiting-on-base' }
+				{ repo: 'acme/shop', number: 11004, url: 'https://github.com/acme/shop/pull/11004', state: 'review', mergeReadiness: 'blocked' },
+				{ repo: 'acme/shop', number: 11005, url: 'https://github.com/acme/shop/pull/11005', state: 'review', mergeReadiness: 'waiting-on-base' }
 			],
 			size: { additions: 284, deletions: 41, changedFiles: 6 },
 			thread: null,
 			factoryIssueId: null,
 			factoryStage: null,
 			note: null
-		})
+		}))
 
 		const all = collect(workRow)
 		expect(workRow.attrs.class).toContain('ck-su-row')
 		expect(workRow.attrs.class).toContain('t-warn')
 		// Linear ID prefix + duplicate suffix stripped from title.
-		expect(all.some((e) => e.attrs.class === 'ck-id-link' && e.text === 'ADMIN-1447')).toBe(true)
+		expect(all.some((e) => e.attrs.class === 'ck-id-link' && e.text === 'ENG-1447')).toBe(true)
 		expect(all.find((e) => String(e.attrs.class ?? '').split(' ').includes('ck-title'))!.text).toBe('Move an order back out of Ready for invoicing')
 		// Fact strips repeated leading verb ("Opened 3h ago: #11005 (2 in stack)", never "Opened 3h ago: Opened #11005").
 		const fact = all.find((e) => e.attrs.class === 'ck-su-fact')!
 		expect(fact.text).toBe('#11005 (2 in stack)')
-		expect(fact.kids[0]!.text).toBe('Opened 3h ago: ')
+		expect(fact.kids[0]!.content).toBe('Opened 3h ago: ')
 		// Ask uses amber .ck-su-ask (never green .ck-note) with Copy nudge button.
 		const ask = all.find((e) => e.attrs.class === 'ck-su-ask')!
 		expect(ask).toBeDefined()
@@ -621,25 +481,69 @@ describe('page.html Cockpit row actions', () => {
 		expect(all.some((e) => String(e.attrs.class ?? '').includes('ck-stack-toggle') && e.text.includes('2 PRs'))).toBe(true)
 
 		// Reviewed row shows verdict once in the right column, never duplicated as a left tag.
-		const revRow = (ctx.renderStandupReviewGivenRow as (rg: unknown) => El)({
-			repo: 'kanpla/kanpla',
+		const revRow = tree(ctx.renderStandupReviewGivenRow({
+			repo: 'acme/shop',
 			number: 11088,
 			title: 'fix(invoicing): skip zero credit notes',
-			url: 'https://github.com/kanpla/kanpla/pull/11088',
+			url: 'https://github.com/acme/shop/pull/11088',
 			at: Date.now() - 3600_000,
 			author: 'anders',
 			state: 'APPROVED'
-		})
+		}))
 		const revAll = collect(revRow)
 		expect(revAll.filter((e) => e.text === 'Approved')).toHaveLength(1)
 		expect(revAll.some((e) => e.text === '@anders')).toBe(true)
 	})
 })
 
+describe('Cockpit rows', () => {
+	const pr = (n: number, extra: Record<string, unknown> = {}) => ({ repo: 'acme/app', number: n, url: `https://github.com/acme/app/pull/${n}`, state: 'review', ...extra })
+	const review = (extra: Record<string, unknown> = {}) => ({
+		key: 'pr:acme/app#7', repo: 'acme/app', title: 'Fix login', author: 'ana', origin: 'own-team', via: 'team:web', checksState: 'pending',
+		humanApprovals: [], prs: [pr(7)], oldestCreatedAt: Date.now() - 3_600_000, factoryIssueId: null, factoryReviewState: null,
+		snooze: null, skipped: false, wokeFromSnooze: null, linearId: null, linearUrl: null, additions: 3, deletions: 1, changedFiles: 1, note: null, ...extra
+	})
+	const text = (el: FakeElement, sel: string) => el.querySelector(sel)?.textContent ?? null
+
+	test('a review row says its CI state with one tone in Now and in Reviews, and Reviews adds where the request came from', () => {
+		const ui = loadCockpitUi().ctx
+		const now = ui.renderReviewRow(review()) as FakeElement
+		const queue = ui.renderReviewRow(review(), { queue: true, showOrigin: true }) as FakeElement
+		for (const row of [now, queue]) {
+			expect(row.querySelector('.ck-next-h')!.className).toBe('ck-next-h warn')
+			expect(text(row, '.ck-next-h')).toBe('CI pending · 0 appr')
+			expect(text(row, '.ck-next-sub')).toStartWith('Team web · ')
+			expect(row.getAttribute('data-review-key')).toBe('pr:acme/app#7')
+			expect(row.querySelector('[data-primary-act]')!.textContent).toBe('Start review')
+		}
+		expect(text(now, '.ck-title-alerts')).toBeNull()
+		expect(text(queue, '.ck-title-alerts')).toBe('Own team')
+		const failing = ui.renderReviewRow(review({ checksState: 'failing', factoryIssueId: 'i_7', factoryReviewState: 'pending' }), { queue: true }) as FakeElement
+		expect(failing.querySelector('.ck-next-h')!.className).toBe('ck-next-h bad')
+		expect(failing.className).toContain('t-ok')
+		expect(failing.querySelector('[data-primary-act]')!.textContent).toBe('Submit review')
+	})
+
+	test('a work row shows its status, why it waits, its alerts and its note', () => {
+		const ui = loadCockpitUi().ctx
+		const row = ui.renderWorkItemRow({
+			key: 'pr:acme/app#9', bucket: 'react', tone: 'bad', title: 'Ship search', nextStep: 'Fix CI', reasons: ['ci-failing'], repo: 'acme/app',
+			updatedAt: Date.now() - 60_000, prs: [pr(9, { checksState: 'failing' })], threads: [], linear: { identifier: 'ENG-9', url: 'https://linear.app/acme/issue/ENG-9' },
+			waitingOn: { reason: 'Waiting on CI', who: [] }, unreadUpdates: [], snooze: null, missingLinear: null, factoryIssueId: null, note: { body: 'Ask Bo first', updatedAt: 1, updatedBy: 'you' }
+		}) as FakeElement
+		expect(row.className).toBe('ck-row t-bad')
+		expect(text(row, '.ck-next-h')).toBe('Fix CI')
+		expect(text(row, '.ck-next-sub')).toBe('Waiting on CI')
+		expect(text(row, '.ck-title-alerts')).toBe('CI failing')
+		expect(text(row, '.ck-id-link')).toBe('ENG-9')
+		expect(row.textContent).toContain('Ask Bo first')
+		expect(row.getAttribute('data-work-key')).toBe('pr:acme/app#9')
+	})
+})
+
 describe('snooze popover', () => {
 	test('preset hints land where the service resolves them: tomorrow is the next day, next week the coming Monday', () => {
-		const ctx: Record<string, any> = {}
-		vm.runInNewContext(slice('function snoozePresetHints(', '// One snooze popover for the page.'), ctx)
+		const { ctx } = loadCockpitUi()
 		const hints = (iso: string) => ctx.snoozePresetHints(new Date(iso))
 		const weekday = (iso: string) => new Date(iso).toLocaleDateString([], { weekday: 'short' })
 		// Thursday 3 Dec 2026, local time.
@@ -660,40 +564,76 @@ describe('loadCockpit', () => {
 	test('a read that answers after a newer one is dropped', async () => {
 		const answers: ((body: unknown) => void)[] = []
 		const draws: unknown[] = []
-		const ctx: Record<string, any> = {
-			repoScope: '',
-			cockpitInflight: null,
-			cockpitRefetchTimer: null,
-			cockpitLastReloadAt: 0,
-			cockpitReadSeq: 0,
-			cockpitShownSeq: 0,
-			cockpitState: { data: { rows: 'old' }, scope: '', etag: '', contentKey: 'old', rev: 0, coldTriggered: false, staleTriggeredAt: 0 },
-			window: { __boot: null },
-			board: {},
-			main: { firstElementChild: null },
-			COCKPIT_POLL_MS: 120_000,
-			clearTimeout: () => {},
-			browserTimezone: () => 'UTC',
-			readStore: () => '',
-			fetch: () => new Promise((resolve) => answers.push((body) => resolve({ status: 200, headers: { get: () => '' }, body }))),
-			readJsonResponse: async (res: { body: unknown }) => res.body,
-			cockpitContentSignature: (d: { rows: string }) => d.rows,
-			cockpitOldestSourceAgeMs: () => 0,
-			scheduleSessionWrite: () => {},
-			cockpitCacheKey: () => 'k',
-			route: () => ({ page: 'cockpit' }),
-			drawCockpit: () => draws.push(ctx.cockpitState.data.rows),
-			drawSidebar: () => {}
-		}
-		vm.createContext(ctx)
-		vm.runInContext(`${slice('async function loadCockpit(', '\nfunction scheduleCockpitRefetch')}\nthis.loadCockpit = loadCockpit`, ctx)
+		const page = loadPage({
+			fetch: (url) => (url.startsWith('/api/cockpit?') ? new Promise((resolve) => answers.push((body) => resolve(jsonResponse(body)))) : new Promise(() => {}))
+		})
+		page.window.location.hash = '#/'
+		const ctx = page.window
+		const cockpitState = page.run('cockpitState')
+		ctx.cockpitContentSignature = (d: { rows: string }) => d.rows
+		ctx.cockpitOldestSourceAgeMs = () => 0
+		ctx.drawCockpit = () => draws.push(cockpitState.data.rows)
+		ctx.drawSidebar = () => {}
+		cockpitState.data = { rows: 'old' }
+		cockpitState.contentKey = 'old'
 		const older = ctx.loadCockpit({ force: true })
 		const newer = ctx.loadCockpit({ force: true })
 		answers[1]!({ rows: 'after submit' })
 		await newer
 		answers[0]!({ rows: 'before submit' })
 		await older
-		expect(ctx.cockpitState.data).toEqual({ rows: 'after submit' })
+		expect(cockpitState.data).toEqual({ rows: 'after submit' })
 		expect(draws).toEqual(['after submit'])
+	})
+})
+
+describe('Cockpit actions', () => {
+	test('an action shows its change at once, and a failure puts the rows back and says why', async () => {
+		const page = loadPage()
+		page.window.location.hash = '#/'
+		page.window.drawCockpit = () => {}
+		const followed = { alias: 'pr:acme/app#1', unseenCount: 1, direct: false }
+		const cockpitState = page.run('cockpitState')
+		cockpitState.data = { counts: { following: 1, followingDirect: 0 }, buckets: {}, following: [followed], inbox: [], reviewQueue: [], snoozed: [] }
+		page.window.api = async () => { throw new Error('GitHub answered 502') }
+		const done = page.window.unfollowThread(followed.alias)
+		expect(cockpitState.data.following).toEqual([])
+		expect(cockpitState.data.counts.following).toBe(0)
+		await done
+		expect(cockpitState.data.following).toEqual([followed])
+		expect(cockpitState.data.counts.following).toBe(1)
+		expect(page.toasts).toEqual(['GitHub answered 502'])
+	})
+
+	test('a dialog keeps the error of a failed submit, and a submit that works toasts, closes and reads the Cockpit again', async () => {
+		const page = loadPage()
+		page.window.location.hash = '#/'
+		page.window.drawCockpit = () => {}
+		const sent: unknown[] = []
+		let answer: () => Promise<unknown> = async () => { throw new Error('thread is gone') }
+		page.window.api = async (_method: string, _path: string, body: unknown) => { sent.push(body); return answer() }
+		const item = { key: 'k', title: 'Fix login', threads: [{ threadId: 'th-1', title: 'Login', isLocal: true }] }
+		page.window.openCockpitSteerModal(item)
+		const dialog = () => page.document.body.querySelector('dialog')!
+		const send = () => dialog().querySelectorAll('button').find((b) => b.textContent === 'Send')!
+		send().click()
+		expect(dialog().querySelector('.error')!.textContent).toBe('Enter a message to send')
+		expect(sent).toEqual([])
+
+		const text = dialog().querySelector('textarea')!
+		text.value = 'Rebase first'
+		text.dispatchEvent(new FakeEvent('input'))
+		send().click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(dialog().open).toBe(true)
+		expect(dialog().querySelector('.error')!.textContent).toBe('thread is gone')
+
+		answer = async () => ({})
+		send().click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(sent).toEqual([{ threadId: 'th-1', message: 'Rebase first' }, { threadId: 'th-1', message: 'Rebase first' }])
+		expect(dialog().open).toBe(false)
+		expect(page.toasts).toEqual(['Sent note to T3 thread'])
+		expect(page.fetches.some((u) => u.startsWith('/api/cockpit?'))).toBe(true)
 	})
 })

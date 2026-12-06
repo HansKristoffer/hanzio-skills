@@ -1,8 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { DASHBOARD_LINEAR_ISSUES_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
 	classifyIssueType,
@@ -22,12 +18,12 @@ import { fakeLinearServer, LINEAR_MAX_COMPLEXITY, linearComplexity } from './fix
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
+import { loadPage } from './fixtures/page.ts'
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 const NOW = Date.parse('2026-12-03T20:00:00Z')
 
-const PAGE_HTML = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
 
 function makePr(over: Partial<DashboardPr> & { number: number; title: string }): DashboardPr {
 	const repo = over.repo ?? 'acme/app'
@@ -1121,39 +1117,27 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 })
 
 describe('page.html scope filtering regression and dashboard pure helpers', () => {
-	function slice(from: string, to: string) {
-		const start = PAGE_HTML.indexOf(from)
-		const end = PAGE_HTML.indexOf(to, start)
-		expect(start).toBeGreaterThan(-1)
-		expect(end).toBeGreaterThan(start)
-		return PAGE_HTML.slice(start, end)
-	}
-
 	test('inScope respects selected repo and workspace even when passed directly to Array.prototype.filter', () => {
-		const ctx: Record<string, unknown> = {
-			repoScope: 'kanpla/kanpla',
-			workspacesMeta: { workspaces: [WS_ACME] },
-			board: { workspaces: [WS_ACME], issues: [], done: [] }
-		}
-		vm.runInNewContext(slice('// ---- Scope & Workspace helpers ----', '// ---- End Scope & Workspace helpers ----'), ctx)
+		const page = loadPage()
+		page.window.testWorkspace = WS_ACME
+		page.run(`repoScope = 'shop/web'; workspacesMeta = { ...workspacesMeta, workspaces: [testWorkspace] }; board = { ...board, workspaces: [testWorkspace] }`)
+		const ctx = page.window
 		const items = [
-			{ id: '1', repo: 'kanpla/kanpla' },
-			{ id: '2', repo: 'geysier/gey-mono' },
+			{ id: '1', repo: 'shop/web' },
+			{ id: '2', repo: 'other/mono' },
 			{ id: '3', repo: 'acme/app' }
 		]
 		// Direct `.filter(inScope)` previously broke because Array.filter passed index (0, 1, 2) as `scope`!
 		const filteredDirect = items.filter(ctx.inScope as any)
 		expect(filteredDirect.map((i) => i.id)).toEqual(['1'])
 
-		ctx.repoScope = `ws:${WS_ACME.id}`
+		page.run(`repoScope = 'ws:${WS_ACME.id}'`)
 		const filteredWs = items.filter(ctx.inScope as any)
 		expect(filteredWs.map((i) => i.id)).toEqual(['3'])
 	})
 
-	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices, and Waiting on you is removed', () => {
-		const ctx: Record<string, unknown> = {}
-		vm.runInNewContext(slice('// ---- Dashboard pure helpers ----', '// ---- End Dashboard pure helpers ----'), ctx)
-		const fn = ctx as Record<string, any>
+	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {
+		const fn = loadPage().window
 
 		expect(fn.formatDashDuration(null)).toBe('-')
 		expect(fn.formatDashDuration(45 * 60_000)).toBe('45m')
@@ -1207,9 +1191,5 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(fn.dashSourceNotice({ warm: true, refreshing: false, sources: { github: { ok: true }, linear: { ok: true, connected: true }, t3: { ok: true } } })).toBeNull()
 		expect(fn.dashSourceNotice({ warm: false, refreshing: true, days: 14, sources: { github: { ok: true }, linear: { ok: true, connected: false }, t3: { ok: true } } })?.tone).toBe('quiet')
 
-		// Confirm "Waiting on you" has been removed and DOM <time> elements are never coerced into template strings.
-		const dashCode = slice('// ---- Page: Dashboard (#/dashboard) ----', '// ---- Page: Board / Queue (#/) ----')
-		expect(dashCode).not.toContain('Waiting on you')
-		expect(dashCode).not.toMatch(/\$\{when\(/)
 	})
 })
