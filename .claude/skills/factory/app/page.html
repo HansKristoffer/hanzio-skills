@@ -3856,6 +3856,28 @@ function syncDashboardCacheSig() {
 	if (hit) hit.sig = dashboardViewSig()
 }
 
+/** A Dashboard card: title, the line under it, an optional badge or controls on the right, then `body`. */
+function chartCard({ title, sub, badge = null, cls = '', attrs = {} }, ...body) {
+	return h('section', { class: `card chart-card${cls ? ` ${cls}` : ''}`, ...attrs },
+		h('div', { class: 'chart-top' }, h('div', {}, h('h3', {}, title), h('p', {}, sub)), badge),
+		...body
+	)
+}
+
+/** Rebuilds a Dashboard card in place after one of its own controls changed, or redraws the page when it is not shown. */
+function rebuildCard(card, build) {
+	if (card.isConnected) {
+		card.replaceWith(build())
+		syncDashboardCacheSig()
+	} else {
+		dashState.rev++
+		drawDashboard()
+	}
+}
+
+/** A colour from the server, used only when it is a CSS variable or a hex colour. */
+const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
+
 function buildVelocityCard(data) {
 	const vel = data.velocity
 	const pts = vel.points || []
@@ -3974,13 +3996,10 @@ function buildVelocityCard(data) {
 		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
 		: pts.map((p) => p.label)
 
-	const card = h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Delivery and review velocity'),
-				h('p', {}, `${count(vel.totals.prsMerged, 'PR')} merged, ${vel.totals.prsCreated} created, and ${vel.totals.reviewsDone} reviewed over the last ${data.days} days`)
-			),
-			h('div', { class: 'vel-toggles' }, ...seriesDefs.map((s) =>
+	const card = chartCard({
+		title: 'Delivery and review velocity',
+		sub: `${count(vel.totals.prsMerged, 'PR')} merged, ${vel.totals.prsCreated} created, and ${vel.totals.reviewsDone} reviewed over the last ${data.days} days`,
+		badge: h('div', { class: 'vel-toggles' }, ...seriesDefs.map((s) =>
 				h('button', {
 					type: 'button',
 					class: `vel-pill${dashState.hiddenSeries.has(s.key) ? ' off' : ''}`,
@@ -3988,17 +4007,11 @@ function buildVelocityCard(data) {
 						if (dashState.hiddenSeries.has(s.key)) dashState.hiddenSeries.delete(s.key)
 						else if (dashState.hiddenSeries.size < seriesDefs.length - 1) dashState.hiddenSeries.add(s.key)
 						else return
-						if (card.isConnected) {
-							card.replaceWith(buildVelocityCard(data))
-							syncDashboardCacheSig()
-						} else {
-							dashState.rev++
-							drawDashboard()
-						}
+						rebuildCard(card, () => buildVelocityCard(data))
 					}
 				}, h('i', { style: `background:${s.color}` }), s.label)
 			))
-		),
+	},
 		svgWrap,
 		axisLabels.length ? h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl))) : null,
 		h('div', { class: 'vel-foot' },
@@ -4037,14 +4050,11 @@ function buildReviewsCard(data) {
 	]
 	const maxVerdict = Math.max(1, ...verdicts.map((v) => v.count))
 
-	return h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Code reviews done'),
-				h('p', {}, `Others' PRs you reviewed in the last ${data.days} days`)
-			),
-			h('span', { class: 'chart-badge' }, `${rev.totalRounds} ${rev.totalRounds === 1 ? 'round' : 'rounds'}`)
-		),
+	return chartCard({
+		title: 'Code reviews done',
+		sub: `Others' PRs you reviewed in the last ${data.days} days`,
+		badge: h('span', { class: 'chart-badge' }, `${rev.totalRounds} ${rev.totalRounds === 1 ? 'round' : 'rounds'}`)
+	},
 		h('div', { class: 'rev-headline' },
 			h('span', { class: 'rev-big' }, total),
 			h('span', { class: 'rev-ratio' },
@@ -4085,20 +4095,7 @@ function buildReviewsCard(data) {
 }
 
 function buildPrReadinessCard(data) {
-	const fb = data.prFeedback || {
-		reviewedPrs: 0, totalComments: 0, blockingComments: 0, nonBlockingComments: 0,
-		blockingCommentPct: null, resolvedComments: 0, resolvedPct: null,
-		avgCommentsPerPr: null, prevAvgCommentsPerPr: null, medianCommentsPerPr: null, avgBlockingPerPr: null,
-		firstPassApproved: 0, firstPassApprovedPct: null, prevFirstPassApprovedPct: null,
-		cleanApproved: 0, approvedWithComments: 0, neededRevision: 0, hadBlocking: 0, hadBlockingPct: null,
-		commentsPerPrBuckets: [
-			{ key: '0', label: '0', count: 0, pct: 0 },
-			{ key: '1-2', label: '1-2', count: 0, pct: 0 },
-			{ key: '3-5', label: '3-5', count: 0, pct: 0 },
-			{ key: '6+', label: '6+', count: 0, pct: 0 }
-		],
-		types: []
-	}
+	const fb = data.prFeedback
 	const reviewed = fb.reviewedPrs
 	const badgeTone = fb.firstPassApprovedPct === null ? '' : fb.firstPassApprovedPct >= 75 ? ' ok' : fb.firstPassApprovedPct < 50 ? ' warn' : ''
 	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
@@ -4117,18 +4114,16 @@ function buildPrReadinessCard(data) {
 	const buckets = fb.commentsPerPrBuckets || []
 	const maxBucket = Math.max(1, ...buckets.map((b) => b.count))
 
-	return h('section', { class: 'card chart-card', 'data-pr-readiness-card': '1' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'PR approval readiness'),
-				h('p', {}, reviewed > 0
-					? `First-pass approval and comments per PR across ${count(reviewed, 'reviewed PR')} in the last ${data.days} days`
-					: `Human review outcomes on your PRs in the last ${data.days} days`)
-			),
-			fb.firstPassApprovedPct !== null
-				? h('span', { class: `chart-badge${badgeTone}` }, `${fb.firstPassApprovedPct}% straight away`)
-				: null
-		),
+	return chartCard({
+		title: 'PR approval readiness',
+		sub: reviewed > 0
+			? `First-pass approval and comments per PR across ${count(reviewed, 'reviewed PR')} in the last ${data.days} days`
+			: `Human review outcomes on your PRs in the last ${data.days} days`,
+		badge: fb.firstPassApprovedPct !== null
+			? h('span', { class: `chart-badge${badgeTone}` }, `${fb.firstPassApprovedPct}% straight away`)
+			: null,
+		attrs: { 'data-pr-readiness-card': '1' }
+	},
 		reviewed > 0 ? h('div', { class: 'fb-metrics' },
 			h('div', { class: 'fb-metric' },
 				h('span', { class: 'fb-metric-lbl' }, 'Approved straight away'),
@@ -4193,17 +4188,13 @@ function buildPrReadinessCard(data) {
 }
 
 function buildPrCommentsCard(data) {
-	const fb = data.prFeedback || {
-		reviewedPrs: 0, totalComments: 0, blockingComments: 0, nonBlockingComments: 0,
-		blockingCommentPct: null, resolvedComments: 0, resolvedPct: null, types: []
-	}
+	const fb = data.prFeedback
 	const total = fb.totalComments
 	const blocking = fb.blockingComments
 	const nonBlocking = fb.nonBlockingComments
 	const nonBlockingPct = total > 0 ? Math.max(0, 100 - (fb.blockingCommentPct ?? 0)) : 0
 	const types = fb.types || []
 	const maxType = Math.max(1, ...types.map((t) => t.count))
-	const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
 
 	const badge = total > 0
 		? (blocking > 0
@@ -4213,14 +4204,12 @@ function buildPrCommentsCard(data) {
 			? h('span', { class: 'chart-badge ok' }, 'All clean')
 			: null
 
-	return h('section', { class: 'card chart-card', 'data-pr-comments-card': '1' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Review comments by type'),
-				h('p', {}, 'Blocking issues vs non-blocking comments received on your PRs')
-			),
-			badge
-		),
+	return chartCard({
+		title: 'Review comments by type',
+		sub: 'Blocking issues vs non-blocking comments received on your PRs',
+		badge: badge,
+		attrs: { 'data-pr-comments-card': '1' }
+	},
 		total > 0 ? h('div', { class: 'rev-headline' },
 			h('span', { class: 'rev-big' }, total),
 			h('span', { class: 'rev-ratio' },
@@ -4453,24 +4442,7 @@ function buildIssuesFunnelCard(data) {
 	const funnel = data.issuesFunnel
 	const cohorts = funnel.cohorts
 	const mode = dashState.flowFilter === 'assigned' || dashState.flowFilter === 'ideas' ? dashState.flowFilter : 'all'
-	const active = cohorts?.[mode] || {
-		total: funnel.sankey?.total ?? funnel.total,
-		assignedCount: funnel.sankey?.nodes?.find((n) => n.id === 'assigned')?.value ?? funnel.total,
-		ideasCount: funnel.sankey?.nodes?.find((n) => n.id === 'ideas')?.value ?? 0,
-		endToEndMedianMs: funnel.endToEndMedianMs,
-		sankey: funnel.sankey,
-		stepTimes: funnel.stages.slice(0, 3).map((s) => ({
-			key: s.key === 'assigned' ? 'entry' : s.key,
-			label: s.label,
-			tone: s.key === 'assigned' ? 'assigned' : s.key === 'started' ? 'work' : 'review',
-			timeMs: s.timeMs,
-			timeSharePct: s.timeSharePct,
-			timeIncludesOngoing: s.timeIncludesOngoing
-		}))
-	}
-	const allCohort = cohorts?.all || active
-	const assignedCohortCount = cohorts?.assigned?.total ?? allCohort.assignedCount
-	const ideasCohortCount = cohorts?.ideas?.total ?? allCohort.ideasCount
+	const active = cohorts[mode]
 
 	const sourceLabel = funnel.source === 'linear' ? 'Linear + GitHub'
 		: funnel.source === 'mixed' ? 'Linear + Factory + GitHub'
@@ -4491,9 +4463,9 @@ function buildIssuesFunnelCard(data) {
 				: `Assigned issues and self-started ideas to review and outcome (${sourceLabel})`)
 
 	const tabs = [
-		{ key: 'all', label: 'All', count: allCohort.total },
-		{ key: 'assigned', label: 'Assigned', count: assignedCohortCount },
-		{ key: 'ideas', label: 'Ideas', count: ideasCohortCount }
+		{ key: 'all', label: 'All', count: cohorts.all.total },
+		{ key: 'assigned', label: 'Assigned', count: cohorts.assigned.total },
+		{ key: 'ideas', label: 'Ideas', count: cohorts.ideas.total }
 	]
 	const emptyText = mode === 'assigned'
 		? `No assigned issues tracked in the last ${data.days} days.`
@@ -4501,13 +4473,10 @@ function buildIssuesFunnelCard(data) {
 			? `No self-started ideas tracked in the last ${data.days} days.`
 			: `No assigned issues or ideas tracked in the last ${data.days} days.`
 
-	const card = h('section', { class: 'card chart-card dash-section', 'data-work-flow-card': mode },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Work flow and time per step'),
-				h('p', {}, subCopy)
-			),
-			h('div', { class: 'chart-head-meta' },
+	const card = chartCard({
+		title: 'Work flow and time per step',
+		sub: subCopy,
+		badge: h('div', { class: 'chart-head-meta' },
 				h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Work flow source filter' },
 					...tabs.map((t) => h('button', {
 						type: 'button',
@@ -4518,21 +4487,17 @@ function buildIssuesFunnelCard(data) {
 						onclick: () => {
 							if (dashState.flowFilter === t.key) return
 							dashState.flowFilter = t.key
-							if (card.isConnected) {
-								card.replaceWith(buildIssuesFunnelCard(data))
-								syncDashboardCacheSig()
-							} else {
-								dashState.rev++
-								drawDashboard()
-							}
+							rebuildCard(card, () => buildIssuesFunnelCard(data))
 						}
 					}, t.label, ' ', h('span', { class: 'cnt' }, t.count)))
 				),
 				active.endToEndMedianMs !== null
 					? h('span', { class: 'chart-badge ok' }, `Cycle ${formatDashDuration(active.endToEndMedianMs)}`)
 					: null
-			)
-		),
+			),
+		cls: 'dash-section',
+		attrs: { 'data-work-flow-card': mode }
+	},
 		buildSankeyChart(active.sankey, {
 			idPrefix: `sk-work-${mode}`,
 			width: 1040,
@@ -4573,18 +4538,15 @@ function buildPrFunnelCard(data) {
 	const resolvedTotal = pr.merged + pr.closedUnmerged
 	const closedPct = pr.created > 0 ? Math.round((pr.closedUnmerged / pr.created) * 100) : 0
 
-	return h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Pull request flow'),
-				h('p', {}, pr.created
-					? `${count(pr.created, 'PR')} created across ${count(pr.distinctIssues, 'issue')}${pr.avgPrsPerIssue ? ` · ${pr.avgPrsPerIssue} PRs/issue` : ''}${pr.stackedPrs ? ` · ${pr.stackedPrs} stacked` : ''}`
-					: `Created PRs to review, merge, or close in the last ${data.days} days`)
-			),
-			pr.mergeRatePct !== null
-				? h('span', { class: 'chart-badge ok' }, `${pr.mergeRatePct}% merged`)
-				: null
-		),
+	return chartCard({
+		title: 'Pull request flow',
+		sub: pr.created
+			? `${count(pr.created, 'PR')} created across ${count(pr.distinctIssues, 'issue')}${pr.avgPrsPerIssue ? ` · ${pr.avgPrsPerIssue} PRs/issue` : ''}${pr.stackedPrs ? ` · ${pr.stackedPrs} stacked` : ''}`
+			: `Created PRs to review, merge, or close in the last ${data.days} days`,
+		badge: pr.mergeRatePct !== null
+			? h('span', { class: 'chart-badge ok' }, `${pr.mergeRatePct}% merged`)
+			: null
+	},
 		buildSankeyChart(pr.sankey, {
 			idPrefix: 'sk-pr',
 			compact: true,
@@ -4621,18 +4583,15 @@ function buildIdeasFunnelCard(data) {
 	].filter(Boolean).join(' · ')
 	const activeIdeas = Math.max(0, ideas.created - ideas.merged - ideas.droppedOrSettled)
 
-	return h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Ideas flow'),
-				h('p', {}, ideas.created
-					? `${count(ideas.created, 'idea')} created${originParts ? ` (${originParts})` : ''}`
-					: `Local thread to refinement, review PR, and outcome in the last ${data.days} days`)
-			),
-			ideas.overallMergePct !== null
-				? h('span', { class: 'chart-badge accent' }, `${ideas.overallMergePct}% shipped`)
-				: null
-		),
+	return chartCard({
+		title: 'Ideas flow',
+		sub: ideas.created
+			? `${count(ideas.created, 'idea')} created${originParts ? ` (${originParts})` : ''}`
+			: `Local thread to refinement, review PR, and outcome in the last ${data.days} days`,
+		badge: ideas.overallMergePct !== null
+			? h('span', { class: 'chart-badge accent' }, `${ideas.overallMergePct}% shipped`)
+			: null
+	},
 		buildSankeyChart(ideas.sankey, {
 			idPrefix: 'sk-ideas',
 			compact: true,
@@ -4663,7 +4622,6 @@ function buildIssueTypesCard(data) {
 	if (mode === 'assigned' && assigned.total === 0 && workedOn.total > 0) mode = 'workedOn'
 	const current = mode === 'assigned' ? assigned : workedOn
 	const slices = current.slices || []
-	const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
 	const indexedSlices = slices.map((s, idx) => ({ ...s, _origIdx: idx, colorToken: safeColorToken(s.colorToken) }))
 	const arcs = buildDonutArcs(indexedSlices, 62)
 
@@ -4733,21 +4691,12 @@ function buildIssueTypesCard(data) {
 	const switchPieMode = (nextMode) => {
 		if (dashState.pieMode === nextMode) return
 		dashState.pieMode = nextMode
-		if (card.isConnected) {
-			card.replaceWith(buildIssueTypesCard(data))
-			syncDashboardCacheSig()
-		} else {
-			dashState.rev++
-			drawDashboard()
-		}
+		rebuildCard(card, () => buildIssueTypesCard(data))
 	}
-	const card = h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'Issue types'),
-				h('p', {}, 'Distribution by type across Linear labels, Factory kind, and PR prefixes')
-			),
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Issue type filter' },
+	const card = chartCard({
+		title: 'Issue types',
+		sub: 'Distribution by type across Linear labels, Factory kind, and PR prefixes',
+		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Issue type filter' },
 				h('button', {
 					type: 'button',
 					class: mode === 'assigned' ? 'on' : '',
@@ -4759,7 +4708,7 @@ function buildIssueTypesCard(data) {
 					onclick: () => switchPieMode('workedOn')
 				}, 'Worked on ', h('span', { class: 'cnt' }, workedOn.total))
 			)
-		),
+	},
 		slices.length > 0
 			? h('div', { class: 'donut-layout' }, donutWrap, h('div', { class: 'donut-legend' }, ...legendRows))
 			: h('div', { class: 'donut-layout' },
@@ -4777,18 +4726,15 @@ function buildDeliveryHealthCard(data) {
 	const showRepos = data.repoBreakdown.length > 1
 	const showFactory = fac.totalClosed > 0 || fac.open > 0
 
-	return h('section', { class: 'card chart-card' },
-		h('div', { class: 'chart-top' },
-			h('div', {},
-				h('h3', {}, 'PR sizes and delivery profile'),
-				h('p', {}, sz.total
-					? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines changed · ${sz.smallPct ?? 0}% under 400 lines`
-					: `Lines changed per PR in the last ${data.days} days`)
-			),
-			sz.smallPct !== null
-				? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
-				: null
-		),
+	return chartCard({
+		title: 'PR sizes and delivery profile',
+		sub: sz.total
+			? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines changed · ${sz.smallPct ?? 0}% under 400 lines`
+			: `Lines changed per PR in the last ${data.days} days`,
+		badge: sz.smallPct !== null
+			? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
+			: null
+	},
 		h('div', { class: 'size-bars' }, ...sz.buckets.map((b) => {
 			const hPx = Math.max(2, Math.round((b.count / maxSizeCnt) * 60))
 			const color = b.key === 'xl' ? 'var(--series-2)' : b.key === 'l' ? 'var(--series-4)' : 'var(--series-1)'

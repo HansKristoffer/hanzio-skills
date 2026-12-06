@@ -26,13 +26,13 @@ test.each([
 	['#/board', 'Pick a colour'],
 	['#/issue/t1', 'Blue or green?'],
 	['#/done', 'Done'],
-	['#/', 'Cockpit'],
+	['#/', 'React now'],
 	['#/reviews', 'Reviews'],
 	['#/standup', 'Standup'],
 	['#/following', 'Following'],
-	['#/dashboard', 'Dashboard'],
-	['#/intake', 'Intake'],
-	['#/settings', 'Settings']
+	['#/dashboard', 'Work flow and time per step'],
+	['#/intake', 'Add source'],
+	['#/settings', 'All projects']
 ])('%s draws', async (hash, text) => {
 	expect(await boot(hash)).toContain(text)
 })
