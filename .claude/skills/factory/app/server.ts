@@ -68,7 +68,6 @@ import {
 	isCleanBaseMerge,
 	isSafeBranchName,
 	readConfig,
-	readConfigSnapshotAsync,
 	repoInfo,
 	slugify,
 	type ConfigRead
@@ -1067,7 +1066,7 @@ export function startServer(options: ServerOptions) {
 			kind,
 			text: message.slice(0, MAX_EVENT)
 		})
-		changes.publish({ channel: 'feed' })
+		changes.publish({ channel: 'feed', issue: issueId })
 	}
 
 	/** Keeps the notice for MCP event clients and posts it to the webhook when it takes this event. Neither failing
@@ -1102,7 +1101,7 @@ export function startServer(options: ServerOptions) {
 				now,
 				payload: JSON.stringify({ event, at: now, ...payload })
 			})
-			changes.publish({ channel: 'feed' })
+			changes.publish({ channel: 'feed', issue: issueId })
 			webhook.enqueue(event, issueId, payload, now)
 		} catch (error) {
 			console.error(`factory: webhook: ${(error as Error).message}`)
@@ -1208,7 +1207,7 @@ export function startServer(options: ServerOptions) {
 			return (db.query(`select coalesce(max(id), 0) as n from ${table}`).get() as { n: number }).n
 		},
 		prunedThrough: (name) => prunedThrough(db, name === 'issue.update' ? 'events' : 'notices'),
-		onChange: (wake) => changes.subscribe((change) => change.channel !== 'cockpit' && change.channel !== 'closed' && wake())
+		onChange: (wake) => changes.subscribe((change) => (change.channel === 'factory' || change.channel === 'feed') && wake(change.issue))
 	}
 
 	/** Any report or run by the thread says it is working again, so it no longer waits on others, and whatever the
@@ -1274,9 +1273,9 @@ export function startServer(options: ServerOptions) {
 		return resolve({ global: settingsRow('global'), file: config.file, ...(intake && { repo: { reviewPipeline: { intake } } }) })
 	}
 
-	function resolveFor(root: string, repo: string, fetch: boolean) {
+	async function resolveFor(root: string, repo: string, fetch: boolean) {
 		// A project kept on this machine never reads the file, so a broken file there is no error.
-		const config: ConfigRead = storeChoice(repo) === 'machine' ? { file: null } : readConfig(root, { fetch })
+		const config: ConfigRead = storeChoice(repo) === 'machine' ? { file: null } : (await readConfig(root, { fetch })).config
 		const store = storeOf(repo, config)
 		return { config, store, resolved: projectLayers(repo, store, config) }
 	}
@@ -1338,7 +1337,7 @@ export function startServer(options: ServerOptions) {
 		let issue = getIssue(id)
 		if (issue && issue.state !== 'open') fail(409, `issue ${id} is ${issue.state}`)
 		const info = issue ? { repo: issue.repo, root: issue.root } : repoInfo(text(body.cwd, 'cwd', { required: true })!)
-		const settings = resolveFor(info.root, info.repo, true)
+		const settings = await resolveFor(info.root, info.repo, true)
 		const { config, store, resolved } = settings
 		const now = Date.now()
 		if (!issue && !title) fail(400, 'title is required for a new issue')
@@ -1704,7 +1703,7 @@ export function startServer(options: ServerOptions) {
 		const onFallback = body.fallback === true
 		if (onFallback && stage === 'land') fail(400, 'fallback: land runs in the orchestrator, which has no fallback')
 		const priorRuns = runsOf(issue.id)
-		let chosen = stage === 'land' ? null : stageTarget(settings, stage, false)
+		let chosen = stage === 'land' ? null : stageTarget(settings, stage)
 		if (stage === 'review' && (on ?? 'pr') === 'pr' && !onFallback) {
 			// Put the review child itself on the primary picked reviewer (off the implementer's provider when possible)
 			// so it acts as Reviewer 1 instead of spawning a duplicate copy of itself.
@@ -2502,7 +2501,7 @@ export function startServer(options: ServerOptions) {
 		const roots = checkouts()
 		const entries = await Promise.all(
 			[...roots].map(async ([repo, root]) => {
-				const { branch, config } = await readConfigSnapshotAsync(root)
+				const { branch, config } = await readConfig(root, { fetch: false })
 				const page = settingsRow(`repo:${repo}`) ?? {}
 				const store = storeOf(repo, config)
 				return [
@@ -2570,7 +2569,7 @@ export function startServer(options: ServerOptions) {
 		prUrl?: string | null
 		prStack?: StackEntry[]
 		link?: string | null
-		resolved: ReturnType<typeof resolveFor>
+		resolved: Awaited<ReturnType<typeof resolveFor>>
 		merge?: 'ask' | 'never' | null
 		pipeline?: 'build' | 'review'
 		entry?: EntryStage
@@ -2784,10 +2783,10 @@ export function startServer(options: ServerOptions) {
 		review = false,
 		prStack?: StackEntry[]
 	) {
-		const offline = !fetchDefault(info.root)
-		const settings = resolveFor(info.root, info.repo, false)
+		const offline = !(await fetchDefault(info.root))
+		const settings = await resolveFor(info.root, info.repo, false)
 		const { resolved } = settings
-		const branch = freeBranch(info.root, pr ? `pr-${pr.split('/').pop()}` : slugify(title))
+		const branch = await freeBranch(info.root, pr ? `pr-${pr.split('/').pop()}` : slugify(title))
 		const item = `Title: ${title}${source ? `\nSource: ${source}` : ''}${pr ? `\nPR: ${pr}` : ''}\n\n${issueBody ?? ''}`.trimEnd()
 		const begin =
 			review && prStack && prStack.length > 1
@@ -2879,6 +2878,8 @@ export function startServer(options: ServerOptions) {
 		const source = optionalSource(body.source)
 		const keys = [`thread\n${threadId}`, ...[source, pr].filter((k): k is string => !!k).map((k) => `${repo}\n${k}`)]
 		return whileStarting(keys, body.title, async () => {
+			// Read before the checks, so nothing awaits between the checks and the insert.
+			const settings = await resolveFor(root, repo, false)
 			const existing = getIssue(threadId)
 			if (existing?.state === 'open') return duplicateOf(existing)
 			if (existing) {
@@ -2895,7 +2896,7 @@ export function startServer(options: ServerOptions) {
 				source,
 				prUrl: pr,
 				link: body.link,
-				resolved: resolveFor(root, repo, false),
+				resolved: settings,
 				entry
 			})
 			if (raced) return raced
@@ -3628,7 +3629,7 @@ export function startServer(options: ServerOptions) {
 			// A PR that is open again can be merged or closed again, and that is news again.
 			if (pr.state === 'open') db.query('update issues set pr_end_known = null where id = $id').run({ id: issue.id })
 			if (by === 'thread') {
-				db.query('update issues set pr_synced_by_thread = $now, pr_pokes = 0, pr_poked_at = null where id = $id').run({ now, id: issue.id })
+				db.query('update issues set pr_pokes = 0, pr_poked_at = null where id = $id').run({ id: issue.id })
 				// This sync resets the pokes, so without this a merged or closed PR would wake the thread on every pass.
 				if (pr.state !== 'open') db.query('update issues set pr_end_known = $state where id = $id').run({ state: pr.state, id: issue.id })
 				// The thread has now seen what it waited for, so the wait is over and nothing wakes it for it again.
@@ -4551,7 +4552,7 @@ export function startServer(options: ServerOptions) {
 
 			let stackChanged = false
 			let roundStartedAt = issue.round_started_at
-			const teams = resolveFor(issue.root, issue.repo, false).resolved.settings.reviewPipeline.intake?.teams ?? []
+			const teams = (await resolveFor(issue.root, issue.repo, false)).resolved.settings.reviewPipeline.intake?.teams ?? []
 			for (const entry of prs) {
 				if (getIssue(issue.id)?.state !== 'open') break
 				if (stack.length && entry.state !== 'open') continue
@@ -5332,12 +5333,12 @@ export function startServer(options: ServerOptions) {
 			if (baseRefGiven) {
 				if (!isSafeBranchName(baseRefGiven)) fail(400, 'baseRef is not a valid git ref')
 				base = baseRefGiven
-				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				branch = branchGiven ?? await freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
 				workspace = { worktree: true, base, branch }
 			} else {
-				const fetched = fetchDefault(project.root)
+				const fetched = await fetchDefault(project.root)
 				base = defaultRef(project.root)
-				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				branch = branchGiven ?? await freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
 				workspace = { worktree: true, base, branch, ...(!fetched && { offline: `the fetch of ${base} failed, so the worktree starts from the last ${base} this machine has` }) }
 			}
 		}
@@ -5518,42 +5519,7 @@ export function startServer(options: ServerOptions) {
 				messages: state.messages.map((m) => ({ role: m.role, text: m.text.length > 4000 ? `${m.text.slice(0, 4000)}\n[cut: ${m.text.length - 4000} more characters]` : m.text }))
 			}
 		},
-		waitForUpdate: (given, seconds, since, limit) => {
-			const id = given ? resolveIssue(given) : null
-			const newest = () => (db.query('select coalesce(max(id), 0) as n from events').get() as { n: number }).n
-			const from = since ?? newest()
-			// The timeline since the cursor: what happened, in which issue, so the next call can be the right one.
-			const timeline = () => {
-				const rows = db
-					.query(`select e.*, i.title from events e join issues i on i.id = e.issue_id where e.id > $from and ($id is null or e.issue_id = $id) order by e.id limit $limit`)
-					.all({ from, id, limit: limit + 1 }) as (EventRow & { title: string })[]
-				const page = rows.slice(0, limit)
-				return {
-					changed: page.length > 0,
-					// The last change returned: passing it back as since resumes right after it.
-					cursor: page.at(-1)?.id ?? from,
-					more: rows.length > limit,
-					issues: Object.fromEntries(page.map((e) => [e.issue_id, e.title])),
-					changes: page.map((e) => ({ id: e.id, issue: e.issue_id, kind: e.kind, text: cut(e.text), at: e.at }))
-				}
-			}
-			const ready = timeline()
-			if (ready.changed) return Promise.resolve(ready)
-			return new Promise((done) => {
-				const timer = setTimeout(() => {
-					unsubscribe()
-					done({ changed: false, timedOut: true, cursor: from })
-				}, seconds * 1000)
-				const unsubscribe = changes.subscribe((change) => {
-					if (change.channel === 'closed') return done({ changed: false, timedOut: true, cursor: from })
-					if (change.channel !== 'factory' || (id && change.issue !== id)) return
-					clearTimeout(timer)
-					unsubscribe()
-					// The change can be one with no timeline entry, such as the settings or a dev environment.
-					done({ ...timeline(), changed: true, ...(change.issue === null && { settingsChanged: true }) })
-				})
-			})
-		},
+		events: eventFeed,
 		settings: async (repo) => {
 			const view = await settingsView()
 			const only = repo?.toLowerCase()
@@ -5782,7 +5748,7 @@ export function startServer(options: ServerOptions) {
 		'POST /api/runs/:id/report': local(async ({ req, id, body }) => runReport(req, id, await body())),
 		'POST /api/settings/resolve': local(async ({ body }) => {
 			const info = repoInfo(text((await body()).cwd, 'cwd', { required: true })!)
-			const { config, store, resolved } = resolveFor(info.root, info.repo, true)
+			const { config, store, resolved } = await resolveFor(info.root, info.repo, true)
 			return {
 				repo: info.repo,
 				store,

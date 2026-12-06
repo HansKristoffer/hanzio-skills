@@ -6,10 +6,10 @@
 // (mcp-events.ts). No SDK, since a skill is installed as one folder with no dependencies.
 import { EVENT_ERRORS, EVENTS_EXTENSION, EventError, listEvents, pollEvents, streamEvents, type EventFeed } from './mcp-events.ts'
 
-export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 /** The stateless revision, negotiated per request through `_meta` and `server/discover` instead of `initialize`.
  * SEP-3415's events are defined for it. */
-export const STATELESS_VERSION = '2026-07-28'
+const STATELESS_VERSION = '2026-07-28'
 const PROTOCOL_KEY = 'io.modelcontextprotocol/protocolVersion'
 const EVENT_METHODS = ['events/poll', 'events/stream', 'events/subscribe', 'events/unsubscribe']
 
@@ -54,7 +54,8 @@ export type FactoryApi = {
 	deliver: (issue: string) => Promise<unknown>
 	message: (issue: string, text: string) => Promise<unknown>
 	readThread: (issue: string, messages: number) => Promise<unknown>
-	waitForUpdate: (issue: string | null, seconds: number, since: number | undefined, limit: number) => Promise<unknown>
+	/** The timeline and notices as MCP events; wait_for_update reads the timeline from it too. */
+	events: EventFeed
 	settings: (repo?: string) => unknown
 	putSettings: (scope: string, body: unknown) => unknown
 	putStore: (repo: string, body: Json) => unknown
@@ -70,7 +71,7 @@ export type FactoryApi = {
 	unfollowThread: (aliasOrUrl: string) => unknown
 }
 
-export const INSTRUCTIONS = `The factory works issues (bugs and features) through T3 Code threads, from research to a merged, deployed PR. Each issue is one thread; the threads decide and do the work, and this server lets you watch them and do what waits for a person.
+const INSTRUCTIONS = `The factory works issues (bugs and features) through T3 Code threads, from research to a merged, deployed PR. Each issue is one thread; the threads decide and do the work, and this server lets you watch them and do what waits for a person.
 
 - Start with list_decisions: the questions waiting for an answer, each with its options and the thread's recommendation. Answer with answer_decision; the answer "recommended" takes the recommendation. A blocking one (provisional: false) stops its issue until answered; a provisional one only tells the thread whether you agree, since it went on with its recommendation.
 - list_issues and get_issue show every issue. needsYou: true means a person has to act: a decision waits, or the thread is stuck (it stopped answering, so open its threadLink in T3 Code; read_thread shows its latest messages).
@@ -89,7 +90,7 @@ const str = (description: string, extra: Partial<Property> = {}): Property => ({
 const ISSUE = str('The issue id, as list_issues gives it, or a distinct part of it.')
 
 /** Checks the arguments against the tool's schema, and lists every problem at once. */
-export function invalid(schema: Schema, args: Json) {
+function invalid(schema: Schema, args: Json) {
 	const problems: string[] = []
 	for (const key of schema.required ?? []) {
 		if (args[key] === undefined || args[key] === '') problems.push(`${key} is required`)
@@ -117,13 +118,13 @@ export function invalid(schema: Schema, args: Json) {
 
 /** What to call after an error, so a wrong id is one step from the right one. */
 function nextStep(message: string) {
-	if (/no repository|give repo/.test(message)) return 'factory_info lists the repositories; a new one is started once from the factory\'s machine, with cwd.'
+	if (/no repository|give repo|no T3 Code project checks out/.test(message)) return 'factory_info lists the repositories; a new one is started once from the factory\'s machine, with cwd.'
 	if (/^ambiguous issue id/.test(message)) return 'give more of the id: one of the ones listed.'
 	if (/no settings for/.test(message)) return 'factory_info lists the repositories.'
 	if (/^no webhook post|is .*, not failed/.test(message)) return 'get_webhook lists the latest posts and their state.'
 	if (/^(no|ambiguous) project/.test(message)) return 'list_projects lists the projects, with their ids.'
 	if (/T3 Code's projects|T3 Code keeps no projects/.test(message)) return "T3 Code may not run on the factory's machine, or keeps its data elsewhere (T3CODE_HOME)."
-	if (/^no issue/.test(message)) return 'list_issues gives the ids of open issues; state: all includes the closed ones.'
+	if (/(^|: )no issue/.test(message)) return 'list_issues gives the ids of open issues; state: all includes the closed ones.'
 	if (/^no decision/.test(message)) return 'list_decisions gives the ones that wait; get_issue gives every decision of an issue.'
 	if (/already answered/.test(message)) return 'Nothing to do: get_decision shows the answer.'
 	if (/no failed webhook post/.test(message)) return 'get_webhook lists the latest posts and their state.'
@@ -131,6 +132,41 @@ function nextStep(message: string) {
 	if (/has no PR yet/.test(message)) return 'get_issue shows the stage; the implement stage opens the PR.'
 	if (/cannot find (this issue's|the) thread/.test(message)) return 'drop_issue closes it, or create_issue with again: true starts the item over.'
 	return null
+}
+
+/**
+ * The `issue.update` events after `since` (the newest one when not given), at once when there are any, otherwise as
+ * soon as the feed changes, or timedOut. A change with no timeline entry (settings, a dev environment) still returns,
+ * with settingsChanged when it belongs to no issue.
+ */
+async function waitForUpdate(feed: EventFeed, issue: string | undefined, seconds: number, since: number | undefined, limit: number) {
+	const filter = feed.filter(issue ? { issue } : {})
+	const from = since ?? feed.head('issue.update')
+	const changes = () => {
+		const { rows, more } = feed.read('issue.update', filter, from, limit, null)
+		return {
+			changed: rows.length > 0,
+			// The last change returned: passing it back as since resumes right after it.
+			cursor: rows.at(-1)?.id ?? from,
+			more,
+			issues: Object.fromEntries(rows.map((r) => [r.data.issue, r.data.title])),
+			changes: rows.map((r) => ({ id: r.id, issue: r.data.issue, kind: r.data.kind, text: r.data.text, at: r.at }))
+		}
+	}
+	const ready = changes()
+	if (ready.changed) return ready
+	return new Promise((done) => {
+		const timer = setTimeout(() => {
+			stop()
+			done({ changed: false, timedOut: true, cursor: from })
+		}, seconds * 1000)
+		const stop = feed.onChange((changed) => {
+			if (filter.issue && changed !== filter.issue) return
+			clearTimeout(timer)
+			stop()
+			done({ ...changes(), changed: true, ...(changed === null && { settingsChanged: true }) })
+		})
+	})
 }
 
 /** The board's issue, cut down to what an agent needs to choose what to do next. */
@@ -354,8 +390,8 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			run: (args, { loopback }) => {
 				const repo = typeof args.repo === 'string' ? args.repo.trim() : ''
 				const cwd = typeof args.cwd === 'string' ? args.cwd.trim() : ''
-				const repoProblem = !repo && !cwd ? "give repo (or cwd, from the factory's machine)" : repo && !api.repos().includes(repo.toLowerCase()) ? `no repository ${repo}: the factory knows ${api.repos().join(', ') || 'no repository yet'}` : null
-				const problems = [repoProblem, !args.title && !args.pr && 'give a title, or a pr to take in'].filter(Boolean)
+				// Which repository and title the service checks; these two are either-or, which the schema cannot say.
+				const problems = [!repo && !cwd && "give repo (or cwd, from the factory's machine)", !args.title && !args.pr && 'give a title, or a pr to take in'].filter(Boolean)
 				if (problems.length) throw new Error(`create_issue: ${problems.join('; ')}`)
 				const { title, body, source, pr, review, stack, merge, again } = args
 				return api.newThread({ ...(repo && { repo }), title, body, source, pr, review, stack, merge, again, ...(cwd && { cwd }) }, loopback)
@@ -446,7 +482,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 				}
 			},
 			readOnly: true,
-			run: (args) => api.waitForUpdate((args.issue as string | undefined) ?? null, (args.timeoutSeconds as number | undefined) ?? 50, args.since as number | undefined, (args.limit as number | undefined) ?? 20)
+			run: (args) => waitForUpdate(api.events, args.issue as string | undefined, (args.timeoutSeconds as number | undefined) ?? 50, args.since as number | undefined, (args.limit as number | undefined) ?? 20)
 		},
 		{
 			name: 'dev_environment',
@@ -583,7 +619,7 @@ const toolError = (message: string) => {
 	return { content: [{ type: 'text', text: next ? `${message}\nNext: ${next}` : message }], isError: true }
 }
 
-type Served = { tools: Tool[]; version: string; loopback: boolean; events?: EventFeed }
+type Served = { tools: Tool[]; version: string; loopback: boolean; events: EventFeed }
 
 function unsupportedProtocol(id: unknown, params: Json | undefined) {
 	const asked = (params?._meta as Json | undefined)?.[PROTOCOL_KEY]
@@ -609,7 +645,7 @@ async function handle(message: unknown, served: Served) {
 	const ok = (result: Json) => (isNotification ? null : { jsonrpc: '2.0', id, result: { ...result, resultType: 'complete' } })
 	const protoErr = unsupportedProtocol(id, params)
 	if (protoErr) return protoErr
-	const capabilities = { tools: { listChanged: false }, ...(events && { extensions: { [EVENTS_EXTENSION]: {} } }) }
+	const capabilities = { tools: { listChanged: false }, extensions: { [EVENTS_EXTENSION]: {} } }
 	switch (method) {
 		case 'initialize': {
 			const wanted = String(params?.protocolVersion ?? '')
@@ -632,10 +668,8 @@ async function handle(message: unknown, served: Served) {
 		case 'ping':
 			return ok({})
 		case 'events/list':
-			if (!events) break
 			return ok(listEvents(events))
 		case 'events/poll':
-			if (!events) break
 			try {
 				return ok(pollEvents(events, params))
 			} catch (error) {
@@ -643,12 +677,10 @@ async function handle(message: unknown, served: Served) {
 				throw error
 			}
 		case 'events/stream':
-			if (!events) break
 			// serveMcp answers a stream itself; one inside a batch cannot have its own response stream.
 			return rpcError(id, -32600, 'events/stream must be the only message in its request')
 		case 'events/subscribe':
 		case 'events/unsubscribe':
-			if (!events) break
 			return rpcError(id, EVENT_ERRORS.unsupported, 'webhook delivery needs a signed-in client, and this server has no sign-in: use events/poll or events/stream, or set_webhook for signed posts', {
 				feature: 'deliveryMode',
 				value: 'webhook'
@@ -709,15 +741,15 @@ function headerMismatch(req: Request, message: unknown) {
 
 export type McpOptions = {
 	/** The factory's event types, served by the events extension. */
-	events?: EventFeed
+	events: EventFeed
 	/** Lifts the server's idle timeout for this request, which an event stream needs. */
-	keepOpen?: () => void
-	/** Optional abort signal (e.g. server shutdown) that closes open event streams. */
-	signal?: AbortSignal
+	keepOpen: () => void
+	/** Server shutdown, which closes open event streams. */
+	signal: AbortSignal
 }
 
 /** The /mcp endpoint. The caller has already checked the Host and Origin. */
-export async function serveMcp(req: Request, tools: Tool[], version: string, loopback: boolean, options: McpOptions = {}) {
+export async function serveMcp(req: Request, tools: Tool[], version: string, loopback: boolean, options: McpOptions) {
 	if (req.method !== 'POST') {
 		// No server-to-client stream and no sessions: everything comes back in the POST's answer.
 		return new Response(null, { status: 405, headers: { allow: 'POST' } })
@@ -740,13 +772,12 @@ export async function serveMcp(req: Request, tools: Tool[], version: string, loo
 		if (mismatch) return Response.json(mismatch, { status: 400 })
 	}
 	const single = !Array.isArray(body) ? (body as { id?: unknown; method?: unknown; params?: Json } | null) : null
-	if (options.events && single && typeof single === 'object' && single.method === 'events/stream' && single.id !== undefined) {
+	if (single && typeof single === 'object' && single.method === 'events/stream' && single.id !== undefined) {
 		const protoErr = unsupportedProtocol(single.id, single.params)
 		if (protoErr) return Response.json(protoErr)
 		try {
-			const streamSignal = options.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal
-			const stream = streamEvents(options.events, single.id, single.params, streamSignal)
-			options.keepOpen?.()
+			const stream = streamEvents(options.events, single.id, single.params, AbortSignal.any([req.signal, options.signal]))
+			options.keepOpen()
 			return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } })
 		} catch (error) {
 			if (error instanceof EventError) return Response.json(rpcError(single.id, error.code, error.message, error.data))

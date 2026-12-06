@@ -5,8 +5,28 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildBrief } from '../../.claude/skills/factory/app/brief.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
-import { RESULT_SHAPES, check, describe, example, outcomeShape, type ResultKind } from '../../.claude/skills/factory/app/results.ts'
+import { RESULT_SHAPES, check, describe, outcomeShape, type ResultKind, type Shape } from '../../.claude/skills/factory/app/results.ts'
 import { defaults } from '../../.claude/skills/factory/app/settings.ts'
+
+/** A value of the shape, with every optional key filled. */
+function example(shape: Shape): unknown {
+	switch (shape.t) {
+		case 'string':
+			return '…'
+		case 'number':
+			return 1
+		case 'boolean':
+			return true
+		case 'enum':
+			return shape.values[0]
+		case 'list':
+			return [example(shape.of)]
+		case 'object':
+			return Object.fromEntries(Object.entries(shape.fields).map(([key, value]) => [key, example(value)]))
+		case 'either':
+			return example(shape.of[0]!)
+	}
+}
 
 let h: Harness
 let work: string

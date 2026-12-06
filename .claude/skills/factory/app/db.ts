@@ -424,13 +424,13 @@ const NOTICE_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /** Reads a raw string value from the `settings` key-value table, or null when absent. */
-export function readSetting(db: Database, scope: string): string | null {
+function readSetting(db: Database, scope: string): string | null {
 	const row = db.query('select value from settings where scope = $scope').get({ scope }) as { value: string } | null
 	return row ? row.value : null
 }
 
 /** Writes a raw string value into `settings`, or deletes the row when `value` is null. */
-export function writeSetting(db: Database, scope: string, value: string | null) {
+function writeSetting(db: Database, scope: string, value: string | null) {
 	if (value === null) {
 		db.query('delete from settings where scope = $scope').run({ scope })
 	} else {

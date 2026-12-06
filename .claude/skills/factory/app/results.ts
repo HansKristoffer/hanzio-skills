@@ -166,26 +166,6 @@ export function describe(shape: Shape): string {
 	}
 }
 
-/** A value of the shape, with every optional key filled, for the brief's example and the tests. */
-export function example(shape: Shape): unknown {
-	switch (shape.t) {
-		case 'string':
-			return '…'
-		case 'number':
-			return 1
-		case 'boolean':
-			return true
-		case 'enum':
-			return shape.values[0]
-		case 'list':
-			return [example(shape.of)]
-		case 'object':
-			return Object.fromEntries(Object.entries(shape.fields).map(([key, value]) => [key, example(value)]))
-		case 'either':
-			return example(shape.of[0]!)
-	}
-}
-
 const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
 

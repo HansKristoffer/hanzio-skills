@@ -78,7 +78,7 @@ export function publicEvidence(row: EvidenceRow, folder: string, prBase: string 
 }
 
 /** Items under one title belong together: a before and an after, or the states of one screen. */
-export function grouped<T extends { title: string }>(items: T[]) {
+function grouped<T extends { title: string }>(items: T[]) {
 	const groups = new Map<string, T[]>()
 	for (const item of items) groups.set(item.title, [...(groups.get(item.title) ?? []), item])
 	return [...groups.entries()].map(([title, of]) => ({ title, items: of }))

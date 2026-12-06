@@ -3,10 +3,9 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFi
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { APP_DIR, DEFAULT_PORT, SKILL_DIR } from '../../.claude/skills/factory/app/env.ts'
+import { APP_DIR, DEFAULT_PORT, SKILL_DIR, isDefaultInstall, serverEnv } from '../../.claude/skills/factory/app/env.ts'
 import {
 	REV_FILE,
-	buildReloadEnv,
 	createSelfUpdater,
 	readRev,
 	resolveAgentgate,
@@ -78,24 +77,19 @@ describe('self-update helpers', () => {
 		expect(Date.now() - started).toBeLessThan(2000)
 	})
 
-	test('buildReloadEnv strips FACTORY_VERSION and preserves usesUnit semantics on default home/port', () => {
-		const defaultHome = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'factory')
-		const onDefault = buildReloadEnv(defaultHome, DEFAULT_PORT, {
-			PATH: '/usr/bin',
-			FACTORY_HOME: defaultHome,
-			FACTORY_VERSION: 'old-version'
-		})
-		expect(onDefault.FACTORY_HOME).toBeUndefined()
-		expect(onDefault.FACTORY_VERSION).toBeUndefined()
-		expect(onDefault.FACTORY_PORT).toBe(String(DEFAULT_PORT))
-
-		const onCustom = buildReloadEnv('/tmp/custom-home', 4499, {
-			PATH: '/usr/bin',
-			FACTORY_VERSION: 'old-version'
-		})
-		expect(onCustom.FACTORY_HOME).toBe('/tmp/custom-home')
-		expect(onCustom.FACTORY_PORT).toBe('4499')
-		expect(onCustom.FACTORY_VERSION).toBeUndefined()
+	test('a reload CLI given the default home by FACTORY_HOME still counts as the default install, so it uses the unit', () => {
+		const saved = process.env.FACTORY_HOME
+		try {
+			process.env.FACTORY_HOME = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'factory')
+			expect(isDefaultInstall(DEFAULT_PORT)).toBe(true)
+			expect(isDefaultInstall(DEFAULT_PORT + 1)).toBe(false)
+			process.env.FACTORY_HOME = '/tmp/custom-home'
+			expect(isDefaultInstall(DEFAULT_PORT)).toBe(false)
+			expect(serverEnv(4499)).toMatchObject({ FACTORY_HOME: '/tmp/custom-home', FACTORY_PORT: '4499' })
+		} finally {
+			if (saved === undefined) delete process.env.FACTORY_HOME
+			else process.env.FACTORY_HOME = saved
+		}
 	})
 })
 

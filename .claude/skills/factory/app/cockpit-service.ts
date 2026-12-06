@@ -1887,10 +1887,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const folder = deps.checkout(project.root)
 		if (!folder.exists) fail(409, `project ${project.title}: its folder ${project.root} is gone`)
 
-		let resolvedBranch: ReturnType<typeof resolveWorktreeBranch> | null = null
+		let resolvedBranch: Awaited<ReturnType<typeof resolveWorktreeBranch>> | null = null
 		if (folder.git) {
 			try {
-				resolvedBranch = resolveWorktreeBranch(project.root, {
+				resolvedBranch = await resolveWorktreeBranch(project.root, {
 					mode: branchMode,
 					targetBranch: effectiveTargetBranch,
 					linearIdentifier,

@@ -7,7 +7,7 @@ export type StreamEvent = { id: number; issue: string | null; kind: string }
 
 /** `factory`: an issue or a setting changed. `cockpit`: the Cockpit's data changed. `feed`: a timeline entry or a
  * notice was added that changed nothing the page shows. `closed`: the service stops. */
-export type Change = { channel: 'factory'; issue: string | null; kind: string } | { channel: 'cockpit' | 'feed' | 'closed' }
+export type Change = { channel: 'factory'; issue: string | null; kind: string } | { channel: 'feed'; issue: string | null } | { channel: 'cockpit' | 'closed' }
 
 const KEEP = 200
 const MAX_WAIT_S = 25
