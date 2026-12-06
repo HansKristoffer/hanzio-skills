@@ -83,7 +83,7 @@ import {
 import { MAX_EVENT, randomId, type IssueRow } from './db.ts'
 import { gh, ghGraphQl, login } from './gh.ts'
 import { isSafeBranchName, rebaseStackOnto, resolveWorktreeBranch, type StackLayer } from './git.ts'
-import { LinearApiError } from './intake.ts'
+import { HttpError } from './http-error.ts'
 import { ENTRY_STAGES, sameLogin, type EntryStage } from './settings.ts'
 import { threadSend as sendT3ThreadMessage } from './t3.ts'
 import { readT3CockpitSnapshot, type T3CockpitSnapshot, type T3McpCaller } from './t3mcp.ts'
@@ -434,10 +434,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function throwLinearMutationError(err: unknown): never {
-		if (err instanceof LinearApiError && err.status === 403) {
+		if (err instanceof HttpError && err.status === 403) {
 			fail(403, 'Linear API key is read-only. Update it in Settings -> Integrations with a key that has write permission.')
 		}
-		if (err instanceof LinearApiError && err.status === 401) {
+		if (err instanceof HttpError && err.status === 401) {
 			fail(401, 'Linear rejected the API key. Check your key in Settings -> Integrations.')
 		}
 		const msg = err instanceof Error ? err.message : String(err)
@@ -590,7 +590,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 							const ok = await markLinearNotificationRead(apiKey, notifId, readAtIso)
 							if (ok) linearSynced++
 						} catch (err) {
-							if (err instanceof LinearApiError && err.status === 403) {
+							if (err instanceof HttpError && err.status === 403) {
 								linearError = 'Linear API key is read-only; marked read locally only.'
 							} else if (!linearError) {
 								linearError = err instanceof Error ? err.message.slice(0, 200) : String(err)

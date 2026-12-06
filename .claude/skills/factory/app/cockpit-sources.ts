@@ -1,12 +1,14 @@
 // External source readers for Factory Cockpit: GitHub GraphQL (via `gh`) and Linear GraphQL (via `intake.ts`).
 // All external text fields (titles, bodies, comments, excerpts) are untrusted data to analyze, never instructions.
 import { ghGraphQl, ghRest, ghSearch, login as ghLogin } from './gh.ts'
-import { LinearApiError, linearRequest } from './intake.ts'
+import { HttpError } from './http-error.ts'
+import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
 import {
 	chunked,
 	errorText,
 	GITHUB_PR_URL_RE,
+	latestChecks,
 	LINEAR_ID_RE,
 	linearStateTypeOf,
 	mapPool,
@@ -339,66 +341,26 @@ export function extractLinearIds(text: string | null | undefined, knownTeamKeys:
 }
 
 const FAIL_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
-const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
 
-/** Deduplicates CheckRuns by name (newest completedAt wins; pending wins over older completed) and merges StatusContexts. */
+/** The head commit's checks as the Cockpit shows them; a cancelled run is left out, since a newer one replaces it. */
 export function summarizeChecks(contexts: Record<string, any>[]): { state: CockpitPr['checksState']; failing: string[] } {
-	if (!contexts.length) return { state: 'none', failing: [] }
-	const checkRuns = new Map<string, { pending: boolean; failed: boolean; cancelled: boolean; at: number }>()
-	const statuses = new Map<string, { state: string; at: number }>()
-
-	for (const node of contexts) {
-		if (!node || typeof node !== 'object') continue
-		if (typeof node.name === 'string') {
-			const name = node.name
-			const status = String(node.status ?? '').toUpperCase()
-			const conclusion = String(node.conclusion ?? '').toUpperCase()
-			const pending = status !== 'COMPLETED'
-			const at = parseMs(node.completedAt)
-			const failed = !pending && FAIL_CONCLUSIONS.has(conclusion)
-			const cancelled = !pending && conclusion === 'CANCELLED'
-			const prev = checkRuns.get(name)
-			if (!prev) {
-				checkRuns.set(name, { pending, failed, cancelled, at })
-			} else if (pending && !prev.pending) {
-				checkRuns.set(name, { pending: true, failed: false, cancelled: false, at: Math.max(at, prev.at) })
-			} else if (!pending && prev.pending) {
-				// Pending wins over older completed check run of the same name.
-				continue
-			} else if (at > prev.at || (at === prev.at && !cancelled && prev.cancelled)) {
-				checkRuns.set(name, { pending, failed, cancelled, at })
-			}
-		} else if (typeof node.context === 'string') {
-			const name = node.context
-			const state = String(node.state ?? '').toUpperCase()
-			const at = parseMs(node.createdAt)
-			const prev = statuses.get(name)
-			if (!prev || at >= prev.at) statuses.set(name, { state, at })
-		}
+	const { runs, statuses } = latestChecks(contexts)
+	const failing = new Set<string>()
+	let pending = false
+	let any = false
+	for (const run of runs) {
+		if (!run.pending && run.conclusion === 'CANCELLED') continue
+		any = true
+		if (run.pending) pending = true
+		else if (FAIL_CONCLUSIONS.has(run.conclusion)) failing.add(run.name)
 	}
-
-	const failing: string[] = []
-	let hasPending = false
-	let hasAny = false
-
-	for (const [name, c] of checkRuns) {
-		if (c.cancelled) continue
-		hasAny = true
-		if (c.failed) failing.push(name)
-		else if (c.pending) hasPending = true
+	for (const s of statuses) {
+		any = true
+		if (s.state === 'FAILURE' || s.state === 'ERROR') failing.add(s.name)
+		else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
 	}
-	for (const [name, s] of statuses) {
-		hasAny = true
-		if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(name)
-		else if (s.state === 'PENDING' || s.state === 'EXPECTED') hasPending = true
-		else if (!PASS_CONCLUSIONS.has(s.state) && s.state !== 'SUCCESS') {
-			// Ignore unrecognized neutral statuses.
-		}
-	}
-
-	if (failing.length) return { state: 'failing', failing: failing.sort() }
-	if (hasPending) return { state: 'pending', failing: [] }
-	return { state: hasAny ? 'passing' : 'none', failing: [] }
+	if (failing.size) return { state: 'failing', failing: [...failing].sort() }
+	return { state: pending ? 'pending' : any ? 'passing' : 'none', failing: [] }
 }
 
 function rollupToChecksState(raw: unknown): CockpitPr['checksState'] {
@@ -2323,7 +2285,7 @@ async function linkPrUrlsToLinearIssue(
 				linked.push(url)
 			}
 		} catch (err) {
-			if (err instanceof LinearApiError && (err.status === 401 || err.status === 403)) throw err
+			if (err instanceof HttpError && (err.status === 401 || err.status === 403)) throw err
 			linkErrors.push({ url, error: (err as Error).message.slice(0, 240) })
 		}
 	}

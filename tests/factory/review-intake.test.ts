@@ -4,8 +4,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FAKE_GH, tempDir } from './fixtures/harness.ts'
-import { annotateStacks, pickToStart, readReviewRequests, resolveStackForPr, type ReviewItem, type StartInput } from '../../.claude/skills/factory/app/review-intake.ts'
-import type { ReviewIntake } from '../../.claude/skills/factory/app/settings.ts'
+import { annotateStacks, readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type StartOrderInput } from '../../.claude/skills/factory/app/review-intake.ts'
 
 let dir: string
 beforeEach(() => {
@@ -71,31 +70,27 @@ test('the review list keeps PRs asking the login or a listed team, once each, ol
 	})
 })
 
-// Only the fields pickToStart reads. The team request is the oldest, so a pick that ignored direct-first would take it.
+// Only the fields startOrder reads. The team request is the oldest, so an order that ignored direct-first would take it.
 const item = (number: number, via: ReviewItem['via'], createdAt: number) => ({ number, via, createdAt, url: `https://github.com/acme/api/pull/${number}` }) as ReviewItem
 const ITEMS = [item(3, 'direct', 300), item(1, 'team:platform-team', 100), item(2, 'direct', 200)]
 
-const pick = (intake: Partial<ReviewIntake>, rest: Partial<Omit<StartInput, 'intake'>> = {}) =>
-	pickToStart({ items: ITEMS, intake: { auto: 'all', teams: ['platform-team'], cap: 5, ...intake }, busy: 0, open: new Set(), skips: [], ...rest }).map(
-		(i) => i.number
-	)
+const pick = (rest: Partial<StartOrderInput> = {}) =>
+	startOrder({ items: ITEMS, auto: 'all', open: new Set(), skips: [], snoozed: new Set(), ...rest }).map((i) => i.number)
 
 test('auto-start takes direct requests, then team ones under all, oldest first within each', () => {
-	expect(pick({ auto: 'off' })).toEqual([])
 	expect(pick({ auto: 'direct' })).toEqual([2, 3])
 	expect(pick({ auto: 'all' })).toEqual([2, 3, 1])
 })
 
-test('auto-start fills only the slots busy review issues leave and passes over PRs that have an issue', () => {
-	expect(pick({ cap: 2 }, { busy: 1 })).toEqual([2])
-	expect(pick({ cap: 2 }, { busy: 2 })).toEqual([])
-	expect(pick({}, { open: new Set(['https://github.com/acme/api/pull/2']) })).toEqual([3, 1])
+test('auto-start passes over PRs that have an issue or are snoozed', () => {
+	expect(pick({ open: new Set(['https://github.com/acme/api/pull/2']) })).toEqual([3, 1])
+	expect(pick({ snoozed: new Set([3]) })).toEqual([2, 1])
 })
 
 test('a skip holds a PR back until a review request comes after it', () => {
-	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: null }] })).toEqual([3, 1])
-	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: 900 }] })).toEqual([3, 1])
-	expect(pick({}, { skips: [{ pr: 2, at: 1000, lastRequestAt: 1100 }] })).toEqual([2, 3, 1])
+	expect(pick({ skips: [{ pr: 2, at: 1000, lastRequestAt: null }] })).toEqual([3, 1])
+	expect(pick({ skips: [{ pr: 2, at: 1000, lastRequestAt: 900 }] })).toEqual([3, 1])
+	expect(pick({ skips: [{ pr: 2, at: 1000, lastRequestAt: 1100 }] })).toEqual([2, 3, 1])
 })
 
 const stacked = (number: number, baseRef: string, headRef: string, via: ReviewItem['via'], createdAt: number) =>
@@ -122,25 +117,22 @@ test('annotateStacks groups chained PRs bottom-up even when upper layers are old
 	expect(cyclic.map((i) => i.number)).toEqual([1, 2])
 })
 
-test('pickToStart starts stacked PRs bottom-up, promotes eligible ancestors of direct PRs, and does not deadlock on skipped parents', () => {
+test('startOrder starts stacked PRs bottom-up, promotes eligible ancestors of direct PRs, and does not deadlock on skipped parents', () => {
 	const stack = [
 		stacked(10050, 'b1', 'b2', 'direct', 100),
 		stacked(10965, 'main', 'b1', 'team:platform-team', 300),
 		stacked(10966, 'b2', 'b3', 'team:platform-team', 400),
 		stacked(20000, 'main', 'other', 'direct', 250)
 	]
-	const run = (intake: Partial<ReviewIntake>, rest: Partial<Omit<StartInput, 'intake' | 'items'>> = {}) =>
-		pickToStart({ items: stack, intake: { auto: 'all', teams: ['platform-team'], cap: 5, ...intake }, busy: 0, open: new Set(), skips: [], ...rest }).map(
-			(i) => i.number
-		)
+	const run = (rest: Partial<StartOrderInput> = {}) =>
+		startOrder({ items: annotateStacks(stack), auto: 'all', open: new Set(), skips: [], snoozed: new Set(), ...rest }).map((i) => i.number)
 
 	// Under `all`: #10965 (parent of direct #10050) is promoted ahead of #10050; #20000 (direct) beats team-only child #10966.
-	expect(run({ auto: 'all', cap: 5 })).toEqual([10965, 10050, 20000, 10966])
-	expect(run({ auto: 'all', cap: 2 })).toEqual([10965, 10050])
+	expect(run()).toEqual([10965, 10050, 20000, 10966])
 	// Under `direct`: team-only parent #10965 is ineligible, so direct #10050 still starts without deadlocking.
-	expect(run({ auto: 'direct', cap: 5 })).toEqual([10050, 20000])
+	expect(run({ auto: 'direct' })).toEqual([10050, 20000])
 	// Skipping parent #10965 lets #10050 start normally.
-	expect(run({ auto: 'all', cap: 2 }, { skips: [{ pr: 10965, at: 1000, lastRequestAt: null }] })).toEqual([10050, 20000])
+	expect(run({ skips: [{ pr: 10965, at: 1000, lastRequestAt: null }] })).toEqual([10050, 20000, 10966])
 })
 
 test('resolveStackForPr finds the full bottom-up stack from any PR in the chain, excluding unrelated PRs by the same author', () => {

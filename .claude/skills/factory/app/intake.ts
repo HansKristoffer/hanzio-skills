@@ -3,6 +3,7 @@
 // and comments), so the thread gets what the tracker holds now rather than what the page showed.
 import { randomBytes } from 'node:crypto'
 import { gh, ghGraphQl, login } from './gh.ts'
+import { fail, HttpError } from './http-error.ts'
 
 export const SOURCE_KINDS = ['github', 'linear'] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
@@ -48,18 +49,6 @@ const COMMENTS_MAX = 50
 const TIMEOUT_MS = 15_000
 
 export const linearUrl = () => process.env.FACTORY_LINEAR_URL || 'https://api.linear.app/graphql'
-
-export class IntakeError extends Error {
-	constructor(
-		readonly status: number,
-		message: string
-	) {
-		super(message)
-	}
-}
-const fail = (status: number, message: string): never => {
-	throw new IntakeError(status, message)
-}
 
 const str = (value: unknown, name: string, max: number, problems: string[]) => {
 	if (value === undefined || value === null || value === '') return undefined
@@ -226,17 +215,7 @@ export const githubViewer = (): Promise<{ ok: true; login: string } | { ok: fals
 
 // ---- Linear ----
 
-export class LinearApiError extends Error {
-	constructor(
-		public readonly status: number,
-		message: string
-	) {
-		super(message)
-		this.name = 'LinearApiError'
-	}
-}
-
-/** Shared Linear GraphQL request helper distinguishing 401 (invalid key) from 403 (missing write scope). */
+/** Every Linear GraphQL request. Throws an HttpError: 401 for a refused key, 403 for one without the permission, 502 otherwise. */
 export async function linearRequest<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
 	let res: Response
 	try {
@@ -248,34 +227,22 @@ export async function linearRequest<T>(key: string, query: string, variables: Re
 			signal: AbortSignal.timeout(TIMEOUT_MS)
 		})
 	} catch (error) {
-		throw new LinearApiError(502, `Linear could not be reached: ${(error as Error).message}`)
+		throw new HttpError(502, `Linear could not be reached: ${(error as Error).message}`)
 	}
 	const json = (await res.json().catch(() => null)) as {
 		data?: T
 		errors?: { message: string; extensions?: { code?: string; statusCode?: number; userPresentableMessage?: string } }[]
 	} | null
-	if (res.status === 401) throw new LinearApiError(401, 'Linear refused the API key; connect it again')
-	if (res.status === 403) throw new LinearApiError(403, 'Linear API key lacks write permission for this action')
+	if (res.status === 401) throw new HttpError(401, 'Linear refused the API key; connect it again')
+	if (res.status === 403) throw new HttpError(403, 'Linear API key lacks write permission for this action')
 	const forbiddenErr = json?.errors?.find((e) => e.extensions?.code === 'FORBIDDEN' || e.extensions?.statusCode === 403 || /forbidden|permission/i.test(e.message))
-	if (forbiddenErr) throw new LinearApiError(403, `Linear API key lacks permission: ${forbiddenErr.message}`)
+	if (forbiddenErr) throw new HttpError(403, `Linear API key lacks permission: ${forbiddenErr.message}`)
 	if (!res.ok || !json || json.errors?.length || !json.data) {
 		// Linear's own sentence says more than its message: "Query too complex" there names the complexity and the limit.
 		const said = json?.errors?.map((e) => e.extensions?.userPresentableMessage || e.message).join('; ')
-		throw new LinearApiError(502, `Linear answered ${res.status}: ${said || 'no data'}`)
+		throw new HttpError(502, `Linear answered ${res.status}: ${said || 'no data'}`)
 	}
 	return json.data
-}
-
-async function linear<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
-	try {
-		return await linearRequest<T>(key, query, variables)
-	} catch (error) {
-		if (error instanceof LinearApiError) {
-			if (error.status === 401) fail(401, 'Linear refused the API key; connect it again')
-			fail(error.status, error.message)
-		}
-		throw error
-	}
 }
 
 const LINEAR_ISSUE = `id identifier title url createdAt updatedAt priorityLabel
@@ -337,7 +304,7 @@ async function linearList(source: IntakeSource, key: string): Promise<IntakeItem
 	const items: IntakeItem[] = []
 	let after: string | null = null
 	do {
-		const data: { issues: { nodes: LinearIssue[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } = await linear(
+		const data: { issues: { nodes: LinearIssue[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } = await linearRequest(
 			key,
 			`query($filter: IssueFilter, $after: String) { issues(first: 100, after: $after, filter: $filter, orderBy: updatedAt) {
 				nodes { ${LINEAR_ISSUE} } pageInfo { hasNextPage endCursor } } }`,
@@ -353,7 +320,7 @@ type LinearFull = LinearIssue & { team?: { key: string } }
 
 async function linearIssue(key: string, apiKey: string): Promise<LinearFull> {
 	if (!/^[A-Za-z][A-Za-z0-9_-]*-\d+$/.test(key)) fail(400, `item: ${key} is not a Linear identifier such as ENG-12`)
-	const data = await linear<{ issue: LinearFull | null }>(
+	const data = await linearRequest<{ issue: LinearFull | null }>(
 		apiKey,
 		`query($id: String!) { issue(id: $id) { ${LINEAR_ISSUE} description team { key }
 			comments(last: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
@@ -404,7 +371,7 @@ export async function readLinearUrl(url: string, apiKey: string | null) {
 
 /** Who the key belongs to, so the page shows the connection is good before it is saved. */
 export async function linearViewer(key: string) {
-	const data = await linear<{ viewer: { name: string; email?: string }; organization: { name: string; urlKey: string } }>(
+	const data = await linearRequest<{ viewer: { name: string; email?: string }; organization: { name: string; urlKey: string } }>(
 		key,
 		'{ viewer { name email } organization { name urlKey } }'
 	)
@@ -412,7 +379,7 @@ export async function linearViewer(key: string) {
 }
 
 export async function linearTeams(key: string) {
-	const data = await linear<{ teams: { nodes: { key: string; name: string }[] } }>(key, '{ teams(first: 100) { nodes { key name } } }')
+	const data = await linearRequest<{ teams: { nodes: { key: string; name: string }[] } }>(key, '{ teams(first: 100) { nodes { key name } } }')
 	return data.teams.nodes.map((t) => ({ key: t.key, name: t.name })).sort((a, b) => a.key.localeCompare(b.key))
 }
 
@@ -435,7 +402,7 @@ export async function itemComments(source: string, linearKey: string | null): Pr
 	}
 	const key = trimmed.match(LINEAR_ISSUE_URL)?.[2]?.toUpperCase()
 	if (!key || !linearKey) return null
-	const data = await linear<{ issue: Pick<LinearIssue, 'comments'> | null }>(
+	const data = await linearRequest<{ issue: Pick<LinearIssue, 'comments'> | null }>(
 		linearKey,
 		`query($id: String!) { issue(id: $id) { comments(last: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
 		{ id: key }

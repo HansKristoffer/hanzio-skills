@@ -13,7 +13,7 @@ import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
-import { pickToStart, type ReviewItem } from '../../.claude/skills/factory/app/review-intake.ts'
+import { startOrder, type ReviewItem } from '../../.claude/skills/factory/app/review-intake.ts'
 import type { T3CockpitSnapshot } from '../../.claude/skills/factory/app/t3mcp.ts'
 
 const NOW = Date.parse('2026-12-02T12:00:00Z')
@@ -386,7 +386,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(wake(legacyStored, [base, approvedMoved])).toEqual([])
 	})
 
-	test('pickToStart excludes active snoozed PRs under both direct and all auto modes', () => {
+	test('startOrder excludes active snoozed PRs under both direct and all auto modes', () => {
 		const items: ReviewItem[] = [
 			{
 				number: 201,
@@ -409,10 +409,9 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 				createdAt: NOW - 5_000
 			}
 		]
-		const picked = pickToStart({
+		const picked = startOrder({
 			items,
-			intake: { teams: ['core'], auto: 'all', cap: 3 },
-			busy: 0,
+			auto: 'all',
 			open: new Set(),
 			skips: [],
 			snoozed: new Set([201])

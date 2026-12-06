@@ -188,38 +188,35 @@ export function resolveStackForPr(anchorNumber: number, authorPrs: StackPr[]): R
 	return attachStack(root, walkBottomUp(root))
 }
 
-export type StartInput = {
+export type StartOrderInput = {
+	/** As `readReviewRequests` gives them, with their stacks. */
 	items: ReviewItem[]
-	intake: ReviewIntake
-	/** Busy review issues in this project now. */
-	busy: number
+	auto: Exclude<ReviewIntake['auto'], 'off'>
 	/** PR URLs that already have an open review issue. */
 	open: Set<string>
 	/** `lastRequestAt`: the newest review request event, in ms, filled by the caller. */
 	skips: { pr: number; at: number; lastRequestAt: number | null }[]
 	/** PR numbers currently snoozed in Cockpit (never auto-started while snoozed). */
-	snoozed?: Set<number>
+	snoozed: Set<number>
 }
 
-/** The items to auto-start now, in start order. `off` gives []; `direct` only direct; `all` direct then team;
- * oldest first within each; stacked PRs always start bottom-up (and a directly-requested child promotes its
- * eligible ancestors under `all` so the base layer starts first); at most cap - busy; a skip holds unless
- * lastRequestAt > at. */
-export function pickToStart({ items, intake, busy, open, skips, snoozed }: StartInput): ReviewItem[] {
-	const room = intake.cap - busy
-	if (intake.auto === 'off' || room <= 0) return []
-
+/**
+ * The items auto-start may start, in the order to start them: `direct` takes only direct requests, `all` direct then
+ * team ones; oldest first within each; a stack always bottom-up, and under `all` a directly requested child promotes
+ * its eligible ancestors so the base layer starts first. A skip holds unless a request came after it. How many fit
+ * (the intake's cap, a stack taking one slot) is the caller's to decide.
+ */
+export function startOrder({ items, auto, open, skips, snoozed }: StartOrderInput): ReviewItem[] {
 	// A new review request after a Skip asks for the review again, so the skip lapses.
 	const skipped = new Set(skips.filter((s) => s.lastRequestAt === null || s.lastRequestAt <= s.at).map((s) => s.pr))
-	const annotated = items.some((i) => i.stack) ? items : annotateStacks(items)
 	const openLow = new Set([...open].map((u) => u.toLowerCase()))
-	const eligible = annotated.filter((item) => {
-		if (openLow.has(item.url.toLowerCase()) || skipped.has(item.number) || snoozed?.has(item.number)) return false
-		return intake.auto === 'all' || item.via === 'direct'
+	const eligible = items.filter((item) => {
+		if (openLow.has(item.url.toLowerCase()) || skipped.has(item.number) || snoozed.has(item.number)) return false
+		return auto === 'all' || item.via === 'direct'
 	})
 
 	// Walk all annotated items so a middle PR that is already open/skipped/snoozed does not cut off ancestor promotion.
-	const allByNum = new Map(annotated.map((i) => [i.number, i]))
+	const allByNum = new Map(items.map((i) => [i.number, i]))
 	const directPrs = new Set<number>()
 	for (const i of eligible) {
 		if (i.via !== 'direct') continue
@@ -239,7 +236,7 @@ export function pickToStart({ items, intake, busy, open, skips, snoozed }: Start
 		stackAt.set(root, prev === undefined ? i.createdAt : Math.min(prev, i.createdAt))
 	}
 
-	const ordered = eligible.slice().sort((a, b) => {
+	return eligible.slice().sort((a, b) => {
 		const ta = tierOf(a)
 		const tb = tierOf(b)
 		if (ta !== tb) return ta - tb
@@ -248,5 +245,4 @@ export function pickToStart({ items, intake, busy, open, skips, snoozed }: Start
 		if (ra !== rb) return stackAt.get(ra)! - stackAt.get(rb)! || ra - rb
 		return (a.stack?.index ?? 0) - (b.stack?.index ?? 0) || a.createdAt - b.createdAt || a.number - b.number
 	})
-	return ordered.slice(0, room)
 }
