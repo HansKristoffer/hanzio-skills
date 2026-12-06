@@ -28,7 +28,7 @@ export type ReviewIntake = {
 	cap: number
 }
 
-export const INTAKE_DEFAULTS: ReviewIntake = { auto: 'off', teams: [], cap: 3 }
+const INTAKE_DEFAULTS: ReviewIntake = { auto: 'off', teams: [], cap: 3 }
 
 export type Settings = {
 	orchestrator: Target
@@ -353,10 +353,5 @@ export function stageFallbacks(settings: Settings, stage: DelegatedStage): Targe
 	return Array.isArray(raw) ? raw.map(targetOf) : [targetOf(raw)]
 }
 
-/** The target a delegated stage runs on, without its note: its own, or a fallback (1-based index, or first when `true`). */
-export function stageTarget(settings: Settings, stage: DelegatedStage, fallback: boolean | number = false): Target | null {
-	if (!fallback) return targetOf(settings.stages[stage])
-	const chain = stageFallbacks(settings, stage)
-	const index = typeof fallback === 'number' ? fallback - 1 : 0
-	return chain[index] ?? null
-}
+/** The target a delegated stage runs on, without its note or fallbacks. */
+export const stageTarget = (settings: Settings, stage: DelegatedStage): Target => targetOf(settings.stages[stage])

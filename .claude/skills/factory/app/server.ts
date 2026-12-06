@@ -1963,7 +1963,7 @@ export function startServer(options: ServerOptions) {
 		const onFallback = rawFallback === true || (typeof rawFallback === 'number' && Number.isInteger(rawFallback) && rawFallback >= 1)
 		if (onFallback && stage === 'land') fail(400, 'fallback: land runs in the orchestrator, which has no fallback')
 		const priorRuns = runsOf(issue.id)
-		let chosen = stage === 'land' ? null : stageTarget(settings, stage, false)
+		let chosen = stage === 'land' ? null : stageTarget(settings, stage)
 		if (stage === 'review' && (on ?? 'pr') === 'pr' && !onFallback) {
 			// Put the review child itself on the primary picked reviewer (off the implementer's provider when possible)
 			// so it acts as Reviewer 1 instead of spawning a duplicate copy of itself.
