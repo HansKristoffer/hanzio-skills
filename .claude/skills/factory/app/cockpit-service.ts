@@ -2108,16 +2108,18 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function loadDigests(): Map<string, WorkItemDigest> {
-		const rows = db.query('select item_key, digest_json from cockpit_digests').all() as { item_key: string; digest_json: string }[]
+		const rows = db.query('select item_key, digest_json, updated_at from cockpit_digests').all() as { item_key: string; digest_json: string; updated_at: number }[]
 		const out = new Map<string, WorkItemDigest>()
 		for (const r of rows) {
 			try {
-				const parsed = JSON.parse(r.digest_json) as WorkItemDigest
+				const parsed = JSON.parse(r.digest_json) as Omit<WorkItemDigest, 'stale' | 'updatedAt'>
 				out.set(r.item_key, {
 					did: parsed.did ?? null,
 					decided: parsed.decided ?? null,
 					nextHint: parsed.nextHint ?? null,
-					asks: Array.isArray(parsed.asks) ? parsed.asks : []
+					asks: Array.isArray(parsed.asks) ? parsed.asks : [],
+					stale: false,
+					updatedAt: r.updated_at
 				})
 			} catch {
 				// Ignore corrupt cached digest JSON; the next digest pass will regenerate it.

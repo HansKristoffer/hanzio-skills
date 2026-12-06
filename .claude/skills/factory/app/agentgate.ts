@@ -22,7 +22,7 @@ function parseStatus(raw: unknown, checkedAt: number): AgentgateHealth | null {
 			command: 'agentgate nodes'
 		})
 	}
-	return { reachable: true, checkedAt, version, alerts }
+	return { reachable: true, checkedAt, version, alerts, providers: [] }
 }
 
 export async function readAgentgateHealth(fetcher: AgentgateFetch = fetch): Promise<AgentgateHealth | null> {

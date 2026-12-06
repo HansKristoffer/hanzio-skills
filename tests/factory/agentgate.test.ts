@@ -57,7 +57,7 @@ describe('agentgate: optional health reader and pill', () => {
 
 	test('keeps the daemon version and an alert per offline always-on node, and nothing else from the reply', async () => {
 		const health = await readAgentgateHealth(serving(STATUS))
-		expect(health).toMatchObject({ reachable: true, version: '0.55.0-test' })
+		expect(health).toMatchObject({ reachable: true, version: '0.55.0-test', providers: [] })
 		expect(health!.alerts).toEqual([
 			{ severity: 'bad', kind: 'node', title: 'Always-on node offline: node-west-1', detail: 'Node is unreachable from Agentgate.', command: 'agentgate nodes' }
 		])
@@ -113,7 +113,7 @@ describe('agentgate: optional health reader and pill', () => {
 		const pillModel = ctx.agentgatePillModel as (x: unknown) => Record<string, unknown> | null
 
 		expect(pillModel(null)).toBeNull()
-		expect(pillModel({ reachable: true, checkedAt: 1, version: '0.55.0', alerts: [] })).toBeNull()
+		expect(pillModel({ reachable: true, checkedAt: 1, version: '0.55.0', alerts: [], providers: [] })).toBeNull()
 		const shown = pillModel(await readAgentgateHealth(serving(STATUS)))
 		expect(shown).toMatchObject({ tone: 'bad', count: 1 })
 	})

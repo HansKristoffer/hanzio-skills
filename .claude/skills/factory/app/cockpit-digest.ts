@@ -163,7 +163,7 @@ function buildDigestCliArgs(model: string): string[] {
 
 type ParsedDigestPayload = {
 	headline: string
-	items: Map<string, WorkItemDigest>
+	items: Map<string, Omit<WorkItemDigest, 'stale' | 'updatedAt'>>
 }
 
 /** Reads the `structured_output` of `claude --output-format json --json-schema`. */
@@ -176,7 +176,7 @@ function parseDigestOutput(rawStdout: string): ParsedDigestPayload | null {
 	}
 	if (!obj || typeof obj.headline !== 'string' || !obj.headline.trim() || !Array.isArray(obj.items)) return null
 
-	const items = new Map<string, WorkItemDigest>()
+	const items = new Map<string, Omit<WorkItemDigest, 'stale' | 'updatedAt'>>()
 	for (const rawItem of obj.items) {
 		if (!rawItem || typeof rawItem !== 'object') continue
 		const it = rawItem as Record<string, unknown>

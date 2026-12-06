@@ -235,6 +235,8 @@ export type WorkItemDigest = {
 	decided: string | null
 	nextHint: string | null
 	asks: { who: string; question: string }[]
+	stale: boolean
+	updatedAt: number
 }
 
 export type CockpitFactoryIssue = {
@@ -341,7 +343,7 @@ export type StackedOn = {
 
 export type AgentgateAlert = {
 	severity: 'warn' | 'bad'
-	kind: 'node'
+	kind: 'quota' | 'login' | 'mcp' | 'restart' | 'node' | 'files'
 	title: string
 	detail: string
 	command?: string
@@ -352,6 +354,8 @@ export type AgentgateHealth = {
 	checkedAt: number
 	version: string | null
 	alerts: AgentgateAlert[]
+	/** Always empty: the agentgate this reads sends no provider quotas at the top level. Kept for MCP readers. */
+	providers: { provider: string; activeExhausted: boolean; lowestRemainingPct: number | null; resetsAt: number | null }[]
 }
 
 export type SourceStatus = {
