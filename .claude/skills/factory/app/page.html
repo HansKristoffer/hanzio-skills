@@ -5356,30 +5356,34 @@ async function withCockpitBusy(key, fn) {
 	}
 }
 
-function applyOptimisticCockpit(mutator) {
-	const prev = cockpitState.data
-	if (!prev) return () => {}
-	const next = {
-		...prev,
-		counts: { ...prev.counts },
-		buckets: {
-			react: [...(prev.buckets?.react || [])],
-			wrapup: [...(prev.buckets?.wrapup || [])],
-			motion: [...(prev.buckets?.motion || [])],
-			waiting: [...(prev.buckets?.waiting || [])],
-			pickup: [...(prev.buckets?.pickup || [])]
-		},
-		snoozed: [...(prev.snoozed || [])],
-		inbox: [...(prev.inbox || [])],
-		reviewQueue: (prev.reviewQueue || []).map((r) => ({ ...r }))
-	}
-	mutator(next)
-	setCockpitData(next)
-	return () => {
-		if (cockpitState.data === next) setCockpitData(prev)
-		else void loadCockpit({ force: true })
-	}
+/** One Cockpit action. `optimistic` changes a copy of the view, shown at once; `call` asks the server and returns the
+ * toast to show. The Cockpit is then read again. A failure undoes the optimistic change and toasts the error. While it
+ * runs, controls with `data-busy-key` = `busyKey` are disabled and a second click is ignored. */
+function cockpitAction(busyKey, call, { optimistic } = {}) {
+	return withCockpitBusy(busyKey, async () => {
+		const prev = cockpitState.data
+		let shown = null
+		if (optimistic && prev) {
+			// Mutators replace the lists they change, so a shallow copy keeps `prev` intact for the rollback.
+			shown = { ...prev, counts: { ...prev.counts }, buckets: { ...prev.buckets } }
+			optimistic(shown)
+			setCockpitData(shown)
+		}
+		try {
+			const message = await call()
+			if (message) toast(message)
+			// Set before the read: live events skip their own read while this one runs.
+			cockpitLastReloadAt = Date.now()
+			await loadCockpit({ force: true })
+		} catch (e) {
+			if (shown && cockpitState.data === shown) setCockpitData(prev)
+			else if (shown) void loadCockpit({ force: true })
+			toast(e.message)
+		}
+	})
 }
+
+const COCKPIT_BUCKETS = ['react', 'wrapup', 'motion', 'waiting', 'pickup']
 
 const isFollowInboxItem = (it) => String(it?.id || '').startsWith('follow:')
 
@@ -5398,45 +5402,32 @@ async function ackCockpitInbox(items) {
 		if (it.prAlias) prAliases[it.id] = it.prAlias
 		if (it.linearNotificationId) linearNotificationIds.push(it.linearNotificationId)
 	}
-	await withCockpitBusy(`ack:${ids[0]}`, async () => {
-		const rollback = applyOptimisticCockpit((d) => {
+	await cockpitAction(`ack:${ids[0]}`, async () => {
+		const res = await api('POST', '/api/cockpit/inbox/ack', { ids, kind: 'inbox', prAliases, linearNotificationIds })
+		return res.linearError ? `Marked read locally (${res.linearError})` : ids.length === 1 ? 'Marked read' : `Marked ${ids.length} items read`
+	}, {
+		optimistic: (d) => {
 			d.inbox = d.inbox.filter((it) => !idSet.has(it.id))
-			for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+			for (const bName of COCKPIT_BUCKETS) {
 				d.buckets[bName] = d.buckets[bName].map((w) => {
 					if (!(w.unreadUpdates || []).some((u) => idSet.has(u.id))) return w
 					return { ...w, unreadUpdates: w.unreadUpdates.filter((u) => !idSet.has(u.id)) }
 				})
 			}
-		})
-		try {
-			const res = await api('POST', '/api/cockpit/inbox/ack', { ids, kind: 'inbox', prAliases, linearNotificationIds })
-			if (res.linearError) toast(`Marked read locally (${res.linearError})`)
-			else toast(ids.length === 1 ? 'Marked read' : `Marked ${ids.length} items read`)
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback()
-			toast(e.message)
 		}
 	})
 }
 
 async function dismissCockpitWrapup(item) {
-	await withCockpitBusy(`wrapup:${item.key}`, async () => {
-		const rollback = applyOptimisticCockpit((d) => {
+	await cockpitAction(`wrapup:${item.key}`, async () => {
+		const prAlias = (item.aliases || []).find((a) => a.startsWith('pr:')) || undefined
+		await api('POST', '/api/cockpit/inbox/ack', { ids: item.aliases || [item.key], kind: 'wrapup', prAlias })
+		return 'Dismissed wrap-up'
+	}, {
+		optimistic: (d) => {
 			const before = d.buckets.wrapup.length
 			d.buckets.wrapup = d.buckets.wrapup.filter((w) => w.key !== item.key)
-			if (d.buckets.wrapup.length < before) d.counts.wrapup = Math.max(0, d.counts.wrapup - (before - d.buckets.wrapup.length))
-		})
-		try {
-			const prAlias = (item.aliases || []).find((a) => a.startsWith('pr:')) || undefined
-			await api('POST', '/api/cockpit/inbox/ack', { ids: item.aliases || [item.key], kind: 'wrapup', prAlias })
-			toast('Dismissed wrap-up')
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback()
-			toast(e.message)
+			d.counts.wrapup = Math.max(0, d.counts.wrapup - (before - d.buckets.wrapup.length))
 		}
 	})
 }
@@ -5765,25 +5756,20 @@ async function quickStartCockpitT3(target, opts = {}) {
 	}
 
 	const busyKey = opts.busyKey || `t3:${target?.key || prUrl || linearIdentifier || title}`
-	await withCockpitBusy(busyKey, async () => {
-		try {
-			const res = await api('POST', '/api/cockpit/thread/start', {
-				mode: 't3',
-				repo,
-				title,
-				linearIdentifier,
-				prUrl,
-				targetBranch,
-				branchMode,
-				stackOnPrNumber,
-				reuseExisting: branchMode !== 'stack'
-			})
-			toast(formatT3StartToast(res))
-			if (res.threadLink) openExternalUrl(res.threadLink)
-			await loadCockpit({ force: true })
-		} catch (e) {
-			toast(e.message)
-		}
+	await cockpitAction(busyKey, async () => {
+		const res = await api('POST', '/api/cockpit/thread/start', {
+			mode: 't3',
+			repo,
+			title,
+			linearIdentifier,
+			prUrl,
+			targetBranch,
+			branchMode,
+			stackOnPrNumber,
+			reuseExisting: branchMode !== 'stack'
+		})
+		if (res.threadLink) openExternalUrl(res.threadLink)
+		return formatT3StartToast(res)
 	})
 }
 
@@ -6104,29 +6090,23 @@ async function unsnoozeCockpitItem({ groupId, aliases, dismissWokeOnly = false }
 	const aliasSet = new Set(aliases || [])
 	const matchesItem = (it) => (groupId && (it.snooze?.groupId === groupId || it.wokeFromSnooze?.groupId === groupId))
 		|| (aliasSet.size > 0 && (it.aliases || [it.key]).some((a) => aliasSet.has(a)))
-	const rollback = applyOptimisticCockpit((d) => {
-		if (dismissWokeOnly) {
-			for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
-				d.buckets[bName] = d.buckets[bName].map((w) => (matchesItem(w) ? { ...w, wokeFromSnooze: null } : w))
+	await cockpitAction(`unsnooze:${groupId || aliases?.[0]}`, async () => {
+		await api('POST', '/api/cockpit/unsnooze', { groupId, aliases, dismissWokeOnly })
+		return dismissWokeOnly ? 'Dismissed wake badge' : 'Unsnoozed'
+	}, {
+		optimistic: (d) => {
+			if (dismissWokeOnly) {
+				for (const bName of COCKPIT_BUCKETS) d.buckets[bName] = d.buckets[bName].map((w) => (matchesItem(w) ? { ...w, wokeFromSnooze: null } : w))
+				d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, wokeFromSnooze: null } : r))
+			} else {
+				const before = d.snoozed.length
+				d.snoozed = d.snoozed.filter((w) => !matchesItem(w))
+				d.counts.snoozed = Math.max(0, d.counts.snoozed - (before - d.snoozed.length))
+				d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, snooze: null } : r))
+				recomputeReviewCounts(d)
 			}
-			d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, wokeFromSnooze: null } : r))
-		} else {
-			const before = d.snoozed.length
-			d.snoozed = d.snoozed.filter((w) => !matchesItem(w))
-			if (d.snoozed.length < before) d.counts.snoozed = Math.max(0, d.counts.snoozed - (before - d.snoozed.length))
-			d.reviewQueue = d.reviewQueue.map((r) => (matchesItem(r) ? { ...r, snooze: null } : r))
-			recomputeReviewCounts(d)
 		}
 	})
-	try {
-		await api('POST', '/api/cockpit/unsnooze', { groupId, aliases, dismissWokeOnly })
-		toast(dismissWokeOnly ? 'Dismissed wake badge' : 'Unsnoozed')
-		cockpitLastReloadAt = Date.now()
-		await loadCockpit({ force: true })
-	} catch (e) {
-		rollback()
-		toast(e.message)
-	}
 }
 
 /** Where each snooze preset lands, worked out in the browser's timezone the way the service resolves it. */
@@ -6224,42 +6204,31 @@ function openCockpitSnoozePopover(target, anchor) {
 		const presetLabel = presets.find((p) => p[0] === chosenPreset)?.[1] || chosenPreset
 		const isReview = !target.bucket && target.origin !== undefined
 		const optimisticSnooze = { groupId: target.snooze?.groupId || `opt:${target.key}`, presetLabel, wakeOnActivity, note: note.trim() || null }
-		const rollback = applyOptimisticCockpit((d) => {
-			if (isReview) {
-				d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
-				recomputeReviewCounts(d)
-			} else {
-				for (const bName of ['react', 'wrapup', 'motion', 'waiting', 'pickup']) {
+		close()
+		await cockpitAction(`snooze:${target.key}`, async () => {
+			const body = { aliases, originalBucket, preset: chosenPreset, wakeOnActivity, note: note.trim() || undefined, scope: repoScope || '', tz: browserTimezone() }
+			const res = await api('POST', '/api/cockpit/snooze', body).catch((e) => { throw new Error(`Snooze failed: ${e.message}`) })
+			return `Snoozed (${res.snooze.presetLabel})`
+		}, {
+			optimistic: (d) => {
+				if (isReview) {
+					d.reviewQueue = d.reviewQueue.map((r) => (r.key === target.key ? { ...r, snooze: optimisticSnooze } : r))
+					recomputeReviewCounts(d)
+					return
+				}
+				for (const bName of COCKPIT_BUCKETS) {
 					const before = d.buckets[bName].length
 					d.buckets[bName] = d.buckets[bName].filter((w) => w.key !== target.key)
-					if (d.buckets[bName].length < before) d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
+					d.counts[bName] = Math.max(0, d.counts[bName] - (before - d.buckets[bName].length))
 				}
 				if (!target.snooze) {
-					d.snoozed.unshift({ ...target, snooze: optimisticSnooze })
-					d.counts.snoozed = (d.counts.snoozed || 0) + 1
+					d.snoozed = [{ ...target, snooze: optimisticSnooze }, ...d.snoozed]
+					d.counts.snoozed++
 				} else {
 					d.snoozed = d.snoozed.map((w) => (w.key === target.key ? { ...w, snooze: optimisticSnooze } : w))
 				}
 			}
 		})
-		close()
-		try {
-			const res = await api('POST', '/api/cockpit/snooze', {
-				aliases,
-				originalBucket,
-				preset: chosenPreset,
-				wakeOnActivity,
-				note: note.trim() || undefined,
-				scope: repoScope || '',
-				tz: browserTimezone()
-			})
-			toast(`Snoozed (${res.snooze.presetLabel})`)
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback()
-			toast(`Snooze failed: ${e.message}`)
-		}
 	}
 
 	const hints = snoozePresetHints()
@@ -6645,14 +6614,9 @@ function openCockpitMergeModal(item) {
 }
 
 async function updateCockpitPrBranch(pr) {
-	await withCockpitBusy(`update:${pr.repo}#${pr.number}`, async () => {
-		try {
-			await api('POST', '/api/cockpit/pr/update-branch', { repo: pr.repo, number: pr.number, headOid: pr.headOid })
-			toast(`Requested branch update on #${pr.number}`)
-			await loadCockpit({ force: true })
-		} catch (e) {
-			toast(e.message)
-		}
+	await cockpitAction(`update:${pr.repo}#${pr.number}`, async () => {
+		await api('POST', '/api/cockpit/pr/update-branch', { repo: pr.repo, number: pr.number, headOid: pr.headOid })
+		return `Requested branch update on #${pr.number}`
 	})
 }
 
@@ -6685,40 +6649,28 @@ function describeStackRebase(r) {
 }
 
 async function rebaseCockpitPr(rb) {
-	await withCockpitBusy(`rebase:${rb.repo}#${rb.number}`, async () => {
-		try {
-			const res = await api('POST', '/api/cockpit/pr/rebase', { repo: rb.repo, number: rb.number, headOid: rb.headOid, parentNumber: rb.parentNumber })
-			toast(describeStackRebase(res))
-			if (res.conflict?.handedTo === 'new-thread' && res.conflict.threadLink) openExternalUrl(res.conflict.threadLink)
-			await loadCockpit({ force: true })
-		} catch (e) {
-			toast(e.message)
-		}
+	await cockpitAction(`rebase:${rb.repo}#${rb.number}`, async () => {
+		const res = await api('POST', '/api/cockpit/pr/rebase', { repo: rb.repo, number: rb.number, headOid: rb.headOid, parentNumber: rb.parentNumber })
+		if (res.conflict?.handedTo === 'new-thread' && res.conflict.threadLink) openExternalUrl(res.conflict.threadLink)
+		return describeStackRebase(res)
 	})
 }
 
 async function startCockpitReview(rev, { skip = false } = {}) {
 	const basePr = rev.prs?.[0]
 	if (!basePr?.url) return
-	await withCockpitBusy(`review:${rev.key}`, async () => {
-		const rollback = skip ? applyOptimisticCockpit((d) => {
+	await cockpitAction(`review:${rev.key}`, async () => {
+		if (skip) {
+			await api('POST', '/api/intake/reviews/skip', { repo: rev.repo, pr: basePr.number })
+			return `Skipped #${basePr.number}`
+		}
+		await api('POST', '/api/intake/reviews/start', { repo: rev.repo, pr: basePr.url, stack: rev.prs.length > 1 })
+		return rev.prs.length > 1 ? `Started stack review (${rev.prs.length} PRs)` : `Started review for #${basePr.number}`
+	}, {
+		optimistic: skip ? (d) => {
 			d.reviewQueue = d.reviewQueue.map((r) => (r.key === rev.key ? { ...r, skipped: true } : r))
 			recomputeReviewCounts(d)
-		}) : null
-		try {
-			if (skip) {
-				await api('POST', '/api/intake/reviews/skip', { repo: rev.repo, pr: basePr.number })
-				toast(`Skipped #${basePr.number}`)
-			} else {
-				await api('POST', '/api/intake/reviews/start', { repo: rev.repo, pr: basePr.url, stack: rev.prs.length > 1 })
-				toast(rev.prs.length > 1 ? `Started stack review (${rev.prs.length} PRs)` : `Started review for #${basePr.number}`)
-			}
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback?.()
-			toast(e.message)
-		}
+		} : null
 	})
 }
 
@@ -7844,20 +7796,11 @@ function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 async function markFollowingSeen(aliases) {
 	const set = new Set((aliases || []).filter(Boolean))
 	if (!set.size) return
-	await withCockpitBusy(`follow-seen:${[...set][0]}`, async () => {
-		const rollback = applyOptimisticCockpit((d) => {
-			d.inbox = (d.inbox || []).filter((it) => !(isFollowInboxItem(it) && set.has(it.prAlias)))
-			d.following = (d.following || []).map((f) => set.has(f.alias) ? { ...f, unseen: [], unseenCount: 0, direct: false } : f)
-			d.counts.following = (d.following || []).filter((f) => f.unseenCount > 0).length
-			d.counts.followingDirect = (d.following || []).filter((f) => f.direct).length
-		})
-		try {
-			await api('POST', '/api/cockpit/follow/seen', { aliases: [...set] })
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback()
-			toast(e.message)
+	await cockpitAction(`follow-seen:${[...set][0]}`, () => api('POST', '/api/cockpit/follow/seen', { aliases: [...set] }).then(() => ''), {
+		optimistic: (d) => {
+			d.inbox = d.inbox.filter((it) => !(isFollowInboxItem(it) && set.has(it.prAlias)))
+			d.following = d.following.map((f) => set.has(f.alias) ? { ...f, unseen: [], unseenCount: 0, direct: false } : f)
+			countFollowing(d)
 		}
 	})
 }
@@ -7893,39 +7836,31 @@ function renderFollowingRow(f) {
 async function followThreadLink(url, input) {
 	const link = String(url || '').trim()
 	if (!link) return
-	await withCockpitBusy('follow-link', async () => {
-		try {
-			const res = await api('POST', '/api/cockpit/follow', { url: link })
-			if (res && res.ok === false) return toast(res.error || 'Could not follow it')
-			if (input) input.value = ''
-			followingDraft = ''
-			toast(`Following ${res.alias}`)
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			toast(e.message)
-		}
+	await cockpitAction('follow-link', async () => {
+		const res = await api('POST', '/api/cockpit/follow', { url: link })
+		if (res.ok === false) throw new Error(res.error || 'Could not follow it')
+		if (input) input.value = ''
+		followingDraft = ''
+		return `Following ${res.alias}`
 	})
 }
 
 /** Unfollows a thread. It leaves the list at once and comes back if the server says no. */
 async function unfollowThread(alias) {
-	await withCockpitBusy(`unfollow:${alias}`, async () => {
-		const rollback = applyOptimisticCockpit((d) => {
-			d.following = (d.following || []).filter((f) => f.alias !== alias)
-			d.counts.following = d.following.filter((f) => f.unseenCount > 0).length
-			d.counts.followingDirect = d.following.filter((f) => f.direct).length
-		})
-		try {
-			await api('POST', '/api/cockpit/unfollow', { alias })
-			toast('Unfollowed. Commenting on it again does not follow it again.')
-			cockpitLastReloadAt = Date.now()
-			await loadCockpit({ force: true })
-		} catch (e) {
-			rollback()
-			toast(e.message)
+	await cockpitAction(`unfollow:${alias}`, async () => {
+		await api('POST', '/api/cockpit/unfollow', { alias })
+		return 'Unfollowed. Commenting on it again does not follow it again.'
+	}, {
+		optimistic: (d) => {
+			d.following = d.following.filter((f) => f.alias !== alias)
+			countFollowing(d)
 		}
 	})
+}
+
+function countFollowing(d) {
+	d.counts.following = d.following.filter((f) => f.unseenCount > 0).length
+	d.counts.followingDirect = d.following.filter((f) => f.direct).length
 }
 
 /** What the Following lens says about who acted last: "You · 2h ago", "ana · 3d ago". */

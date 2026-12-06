@@ -541,3 +541,22 @@ describe('loadCockpit', () => {
 		expect(draws).toEqual(['after submit'])
 	})
 })
+
+describe('Cockpit actions', () => {
+	test('an action shows its change at once, and a failure puts the rows back and says why', async () => {
+		const page = loadPage()
+		page.window.location.hash = '#/'
+		page.window.drawCockpit = () => {}
+		const followed = { alias: 'pr:acme/app#1', unseenCount: 1, direct: false }
+		const cockpitState = page.run('cockpitState')
+		cockpitState.data = { counts: { following: 1, followingDirect: 0 }, buckets: {}, following: [followed], inbox: [], reviewQueue: [], snoozed: [] }
+		page.window.api = async () => { throw new Error('GitHub answered 502') }
+		const done = page.window.unfollowThread(followed.alias)
+		expect(cockpitState.data.following).toEqual([])
+		expect(cockpitState.data.counts.following).toBe(0)
+		await done
+		expect(cockpitState.data.following).toEqual([followed])
+		expect(cockpitState.data.counts.following).toBe(1)
+		expect(page.toasts).toEqual(['GitHub answered 502'])
+	})
+})
