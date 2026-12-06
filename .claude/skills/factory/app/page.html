@@ -2995,7 +2995,6 @@ function inScope(item, scope, workspaces) {
 	return ws.repos.some((r) => r.toLowerCase() === repo)
 }
 
-// ---- End Scope & Workspace helpers ----
 
 // ---- Cockpit pure helpers ----
 
@@ -3207,7 +3206,6 @@ function cockpitReactivationPlan({ oldestAge, t3Age, outboundGithubAt, now }) {
 	return { clearOutboundGithub, refresh: null }
 }
 
-// ---- End Cockpit pure helpers ----
 
 function route() {
 	return cockpitRoute(location.hash)
@@ -3792,7 +3790,6 @@ function dashSourceNotice(data) {
 	return null
 }
 
-// ---- End Dashboard pure helpers ----
 
 // ---- Page: Dashboard (#/dashboard) ----
 
