@@ -2617,7 +2617,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			if (!agFresh) {
 				// Run agentgate health check independently so a slow probe never delays Linear Phase-2.
 				agentgateJob = (async () => {
-					const health = await readAgentgateHealth({ fetcher: deps.options.agentgateFetcher })
+					const health = await readAgentgateHealth(deps.options.agentgateFetcher)
 					cache.agentgate = health
 					if (health) saveCache('agentgate', health.checkedAt, health)
 					lastSourceRefreshAt.set('agentgate', Date.now())

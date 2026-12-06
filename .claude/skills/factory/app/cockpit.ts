@@ -343,7 +343,7 @@ export type StackedOn = {
 
 export type AgentgateAlert = {
 	severity: 'warn' | 'bad'
-	kind: 'quota' | 'login' | 'mcp' | 'restart' | 'node' | 'files'
+	kind: 'node'
 	title: string
 	detail: string
 	command?: string
@@ -354,7 +354,6 @@ export type AgentgateHealth = {
 	checkedAt: number
 	version: string | null
 	alerts: AgentgateAlert[]
-	providers: { provider: string; activeExhausted: boolean; lowestRemainingPct: number | null; resetsAt: number | null }[]
 }
 
 export type SourceStatus = {
