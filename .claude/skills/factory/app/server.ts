@@ -4184,7 +4184,7 @@ export function startServer(options: ServerOptions) {
 			// A PR that is open again can be merged or closed again, and that is news again.
 			if (pr.state === 'open') db.query('update issues set pr_end_known = null where id = $id').run({ id: issue.id })
 			if (by === 'thread') {
-				db.query('update issues set pr_synced_by_thread = $now, pr_pokes = 0, pr_poked_at = null where id = $id').run({ now, id: issue.id })
+				db.query('update issues set pr_pokes = 0, pr_poked_at = null where id = $id').run({ id: issue.id })
 				// This sync resets the pokes, so without this a merged or closed PR would wake the thread on every pass.
 				if (pr.state !== 'open') db.query('update issues set pr_end_known = $state where id = $id').run({ state: pr.state, id: issue.id })
 				// The thread has now seen what it waited for, so the wait is over and nothing wakes it for it again.

@@ -7,7 +7,7 @@ import { sh } from './env.ts'
 export const UNIT = 'factory'
 const LABEL = 'dev.factory.service'
 
-export const unitPath = () =>
+const unitPath = () =>
 	join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd', 'user', `${UNIT}.service`)
 const plistPath = () => join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`)
 
