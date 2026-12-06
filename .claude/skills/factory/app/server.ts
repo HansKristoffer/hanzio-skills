@@ -68,7 +68,6 @@ import {
 	isCleanBaseMerge,
 	isSafeBranchName,
 	readConfig,
-	readConfigSnapshotAsync,
 	repoInfo,
 	repoInfoAsync,
 	slugify,
@@ -1484,9 +1483,9 @@ export function startServer(options: ServerOptions) {
 		return resolve({ global: settingsRow('global'), file: config.file, ...(intake && { repo: { reviewPipeline: { intake } } }) })
 	}
 
-	function resolveFor(root: string, repo: string, fetch: boolean) {
+	async function resolveFor(root: string, repo: string, fetch: boolean) {
 		// A project kept on this machine never reads the file, so a broken file there is no error.
-		const config: ConfigRead = storeChoice(repo) === 'machine' ? { file: null } : readConfig(root, { fetch })
+		const config: ConfigRead = storeChoice(repo) === 'machine' ? { file: null } : (await readConfig(root, { fetch })).config
 		const store = storeOf(repo, config)
 		return { config, store, resolved: projectLayers(repo, store, config) }
 	}
@@ -1548,7 +1547,7 @@ export function startServer(options: ServerOptions) {
 		let issue = getIssue(id)
 		if (issue && issue.state !== 'open') fail(409, `issue ${id} is ${issue.state}`)
 		const info = issue ? { repo: issue.repo, root: issue.root } : repoInfo(text(body.cwd, 'cwd', { required: true })!)
-		const { config, store, resolved } = resolveFor(info.root, info.repo, true)
+		const { config, store, resolved } = await resolveFor(info.root, info.repo, true)
 		const now = Date.now()
 		const prDuplicate = taken ? openWithPr(info.repo, taken.url, id) : null
 		if (prDuplicate) return prDuplicate
@@ -2992,7 +2991,7 @@ export function startServer(options: ServerOptions) {
 		const roots = preloadedRoots ?? (await checkoutsAsync())
 		const entries = await Promise.all(
 			[...roots].map(async ([repo, root]) => {
-				const { branch, config } = await readConfigSnapshotAsync(root)
+				const { branch, config } = await readConfig(root, { fetch: false })
 				const page = settingsRow(`repo:${repo}`) ?? {}
 				const store = storeOf(repo, config)
 				return [
@@ -3231,9 +3230,9 @@ export function startServer(options: ServerOptions) {
 		review = false,
 		prStack?: StackEntry[]
 	) {
-		const offline = !fetchDefault(info.root)
-		const { config, resolved } = resolveFor(info.root, info.repo, false)
-		const branch = freeBranch(info.root, pr ? `pr-${pr.split('/').pop()}` : slugify(title))
+		const offline = !(await fetchDefault(info.root))
+		const { config, resolved } = await resolveFor(info.root, info.repo, false)
+		const branch = await freeBranch(info.root, pr ? `pr-${pr.split('/').pop()}` : slugify(title))
 		const item = `Title: ${title}${source ? `\nSource: ${source}` : ''}${pr ? `\nPR: ${pr}` : ''}\n\n${issueBody ?? ''}`.trimEnd()
 		const begin =
 			review && prStack && prStack.length > 1
@@ -3359,7 +3358,7 @@ export function startServer(options: ServerOptions) {
 		}
 		const duplicate = (pr ? openWithPr(repo, pr) : null) ?? (source ? openWithSource(repo, source) : null)
 		if (duplicate) return duplicate
-		const { config, resolved } = resolveFor(root, repo, false)
+		const { config, resolved } = await resolveFor(root, repo, false)
 		const now = Date.now()
 		try {
 			db.query(
@@ -5118,7 +5117,7 @@ export function startServer(options: ServerOptions) {
 
 			let stackChanged = false
 			let roundStartedAt = issue.round_started_at
-			const teams = resolveFor(issue.root, issue.repo, false).resolved.settings.reviewPipeline.intake?.teams ?? []
+			const teams = (await resolveFor(issue.root, issue.repo, false)).resolved.settings.reviewPipeline.intake?.teams ?? []
 			for (const entry of prs) {
 				if (getIssue(issue.id)?.state !== 'open') break
 				if (stack.length && entry.state !== 'open') continue
@@ -6025,12 +6024,12 @@ export function startServer(options: ServerOptions) {
 			if (baseRefGiven) {
 				if (!isSafeBranchName(baseRefGiven)) fail(400, 'baseRef is not a valid git ref')
 				base = baseRefGiven
-				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				branch = branchGiven ?? await freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
 				workspace = { worktree: true, base, branch }
 			} else {
-				const fetched = fetchDefault(project.root)
+				const fetched = await fetchDefault(project.root)
 				base = defaultRef(project.root)
-				branch = branchGiven ?? freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
+				branch = branchGiven ?? await freeBranch(project.root, slugify(title ?? message.trim().split('\n')[0]!, 'thread'), 't3')
 				workspace = { worktree: true, base, branch, ...(!fetched && { offline: `the fetch of ${base} failed, so the worktree starts from the last ${base} this machine has` }) }
 			}
 		}
@@ -6569,7 +6568,7 @@ export function startServer(options: ServerOptions) {
 		if (method === 'POST' && url.pathname === '/api/settings/resolve') {
 			local()
 			const info = repoInfo(text((await body()).cwd, 'cwd', { required: true })!)
-			const { config, store, resolved } = resolveFor(info.root, info.repo, true)
+			const { config, store, resolved } = await resolveFor(info.root, info.repo, true)
 			return {
 				repo: info.repo,
 				store,

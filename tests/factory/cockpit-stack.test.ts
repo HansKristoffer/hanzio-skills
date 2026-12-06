@@ -37,7 +37,7 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(isSafeBranchName('feat@{0}')).toBe(false)
 	})
 
-	test('findIssueBranch and resolveWorktreeBranch handle deleted/renamed files and local base behind origin', () => {
+	test('findIssueBranch and resolveWorktreeBranch handle deleted/renamed files and local base behind origin', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'factory-branch-test-'))
 		dirs.push(root)
 
@@ -96,11 +96,11 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(localMainHead).not.toBe(remoteMainHead)
 
 		// 1. findIssueBranch locates unfetched remote branch TEAM-120 without matching TEAM-12.
-		expect(findIssueBranch(work, 'TEAM-120')).toEqual({ branch: 'feat/team-120-tax-base', remote: true })
-		expect(findIssueBranch(work, 'TEAM-999')).toBeNull()
+		expect(await findIssueBranch(work, 'TEAM-120')).toEqual({ branch: 'feat/team-120-tax-base', remote: true })
+		expect(await findIssueBranch(work, 'TEAM-999')).toBeNull()
 
 		// 2. auto mode with linearIdentifier fetches remote branch and reuses its exact name (no local collision).
-		const autoFound = resolveWorktreeBranch(work, {
+		const autoFound = await resolveWorktreeBranch(work, {
 			mode: 'auto',
 			linearIdentifier: 'TEAM-120',
 			title: 'Tax base calculation'
@@ -113,7 +113,7 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(runGit(work, ['rev-parse', 'origin/feat/team-120-tax-base'])).toBe(remoteTaxHead)
 
 		// 3. auto mode when target branch already exists locally avoids git worktree branch collision.
-		const localConflict = resolveWorktreeBranch(work, {
+		const localConflict = await resolveWorktreeBranch(work, {
 			mode: 'auto',
 			targetBranch: 'feat/local-conflict',
 			title: 'Local conflict work'
@@ -125,7 +125,7 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(localConflict.branch.startsWith('t3/')).toBe(true)
 
 		// 4. auto mode with no matching branch fetches origin/main (advancing past behind local main).
-		const fromMain = resolveWorktreeBranch(work, {
+		const fromMain = await resolveWorktreeBranch(work, {
 			mode: 'auto',
 			linearIdentifier: 'TEAM-999',
 			title: 'Fresh feature from main'
@@ -136,7 +136,7 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(runGit(work, ['rev-parse', 'origin/main'])).toBe(remoteMainHead)
 
 		// 5. stack mode branches a fresh PR branch on top of parent PR's branch.
-		const stacked = resolveWorktreeBranch(work, {
+		const stacked = await resolveWorktreeBranch(work, {
 			mode: 'stack',
 			targetBranch: 'feat/team-120-tax-base',
 			title: 'Tax UI drawer'
@@ -147,13 +147,13 @@ describe('git branch resolution for T3 threads and stacked PRs', () => {
 		expect(stacked.branch).toBe('t3/tax-ui-drawer')
 
 		// 6. Unsafe branch names are rejected.
-		expect(() =>
+		expect(
 			resolveWorktreeBranch(work, {
 				mode: 'stack',
 				targetBranch: '--upload-pack=evil',
 				title: 'Bad'
 			})
-		).toThrow()
+		).rejects.toThrow()
 	})
 })
 

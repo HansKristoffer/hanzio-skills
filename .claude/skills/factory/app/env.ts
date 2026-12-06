@@ -57,12 +57,12 @@ export function factoryPort() {
 
 /** Runs a command and never throws: Bun throws when the program is not installed, and Tailscale, systemd or
  * git can be missing on a machine. */
-export function sh(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}) {
+export function sh(args: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: string } = {}) {
 	try {
 		const result = Bun.spawnSync(args, {
 			cwd: options.cwd,
 			env: { ...process.env, ...options.env },
-			stdin: 'ignore',
+			stdin: options.stdin === undefined ? 'ignore' : Buffer.from(options.stdin),
 			stdout: 'pipe',
 			stderr: 'pipe'
 		})
