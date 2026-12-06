@@ -226,16 +226,28 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	const reviewSubmittedAt = new Map<string, number>()
 	const lastSourceRefreshAt = new Map<CockpitSourceName, number>()
 	let lastLocalT3RefreshAt = 0
-	let refreshInflight: Promise<void> | null = null
-	let refreshActiveSources = new Set<CockpitSourceName>()
-	let refreshActiveLocalOnly = false
-	let pendingRefresh: { sources: Set<CockpitSourceName>; localOnly: boolean; force: boolean } | null = null
+	type RefreshRun = { sources: Set<CockpitSourceName>; localOnly: boolean; force: boolean }
+	/** The sync running now, and the one asked for while it runs that it does not cover. */
+	let activeRefresh: RefreshRun | null = null
+	let pendingRefresh: RefreshRun | null = null
 	let settleTimer: Timer | undefined
 	let stopped = false
-	const digestInflightByScope = new Map<string, Promise<{ summarized: number; skipped: number; headlineUpdated: boolean; error: string | null }>>()
 	const morningDigestLastAttempt = new Map<string, number>()
 	const dashboardSnapshots = new Map<string, DashboardSnapshot>()
-	const dashboardInflight = new Map<string, Promise<void>>()
+	const inflight = new Map<string, Promise<unknown>>()
+
+	/** Runs `run` unless a run under `key` is still going, and then answers that one instead. `after` runs once it
+	 * has settled and is no longer going. */
+	function singleFlight<T>(key: string, run: () => Promise<T>, after?: () => void): Promise<T> {
+		const going = inflight.get(key) as Promise<T> | undefined
+		if (going) return going
+		const p = run().finally(() => {
+			inflight.delete(key)
+			after?.()
+		})
+		inflight.set(key, p)
+		return p
+	}
 	const lastDashboardRefreshAt = new Map<string, number>()
 	const DASHBOARD_CACHE_PREFIX = 'dashboard:'
 	const DASHBOARD_SNAPSHOT_MAX = 8
@@ -2156,15 +2168,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { summarized, skipped, headlineUpdated: true, error: null }
 	}
 
-	async function refreshDigest(opts: { scope?: string; force?: boolean; now?: number; tz?: string } = {}) {
-		const scopeKey = formatScope(parseScope(opts.scope ?? null)) || 'all'
-		const existing = digestInflightByScope.get(scopeKey)
-		if (existing) return existing
-		const run = runDigestRefresh(opts).finally(() => {
-			if (digestInflightByScope.get(scopeKey) === run) digestInflightByScope.delete(scopeKey)
-		})
-		digestInflightByScope.set(scopeKey, run)
-		return run
+	function refreshDigest(opts: { scope?: string; force?: boolean; now?: number; tz?: string } = {}) {
+		return singleFlight(`digest:${formatScope(parseScope(opts.scope ?? null)) || 'all'}`, () => runDigestRefresh(opts))
 	}
 
 	async function checkMorningDigest(now = Date.now()): Promise<{ ran: string[]; skippedSources: string[] }> {
@@ -2210,26 +2215,14 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { ran, skippedSources }
 	}
 
-	const searchCache = new Map<
-		string,
-		{
-			at: number
-			value: {
-				query: string
-				scope: string
-				github: { ok: boolean; error: string | null; items: CockpitGitHubSearchHit[] }
-				linear: { connected: boolean; ok: boolean; error: string | null; items: CockpitLinearSearchHit[] }
-			}
-		}
-	>()
-
 	type SearchResult = {
 		query: string
 		scope: string
 		github: { ok: boolean; error: string | null; items: CockpitGitHubSearchHit[] }
 		linear: { connected: boolean; ok: boolean; error: string | null; items: CockpitLinearSearchHit[] }
 	}
-	const searchInflight = new Map<string, Promise<SearchResult>>()
+	/** GitHub's search API allows 30 requests a minute, so a palette query typed again within 15 seconds is answered from here. */
+	const searchCache = new Map<string, { at: number; value: SearchResult }>()
 
 	async function search(rawQuery: string | null, rawScope: string | null): Promise<SearchResult> {
 		const query = (rawQuery ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
@@ -2251,9 +2244,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const cached = searchCache.get(cacheKey)
 		if (cached && now - cached.at < 15_000) return cached.value
 
-		const inflight = searchInflight.get(cacheKey)
-		if (inflight) return inflight
-
 		const activeWs = workspaceForScope(parsed, workspaces)
 		const repos =
 			parsed.kind === 'repo'
@@ -2263,26 +2253,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					: [...new Set([...checkouts().keys(), ...workspaces.flatMap((w) => w.repos)])]
 		const teamKeys = activeWs?.linearTeams ?? []
 
-		const req = Promise.all([
-			searchGitHubItems({ query, repos, limit: 8 }),
-			searchLinearIssues({ apiKey, query, teamKeys, limit: 8 })
-		])
-			.then(([github, linear]): SearchResult => {
-				const value = { query, scope: scopeRaw, github, linear }
-				if (github.ok && linear.ok) {
-					searchCache.set(cacheKey, { at: Date.now(), value })
-					while (searchCache.size > 40) {
-						const oldest = searchCache.keys().next().value
-						if (oldest !== undefined) searchCache.delete(oldest)
-					}
-				}
-				return value
-			})
-			.finally(() => {
-				if (searchInflight.get(cacheKey) === req) searchInflight.delete(cacheKey)
-			})
-		searchInflight.set(cacheKey, req)
-		return req
+		return singleFlight(`search:${cacheKey}`, async (): Promise<SearchResult> => {
+			const [github, linear] = await Promise.all([searchGitHubItems({ query, repos, limit: 8 }), searchLinearIssues({ apiKey, query, teamKeys, limit: 8 })])
+			const value = { query, scope: scopeRaw, github, linear }
+			if (github.ok && linear.ok) {
+				searchCache.set(cacheKey, { at: Date.now(), value })
+				if (searchCache.size > 40) searchCache.delete(searchCache.keys().next().value!)
+			}
+			return value
+		})
 	}
 
 	function viewCached(rawScope: string | null): CachedPayload<CockpitResponse> {
@@ -2306,7 +2285,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				agentgate: cache.agentgate,
 				digestEnabled: loadCockpitConfig().digest.enabled,
 				cold: isCold(),
-				refreshing: refreshInflight !== null,
+				refreshing: inflight.has('refresh'),
 				now
 			})
 		)
@@ -2356,7 +2335,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				factoryIssues: factoryData.issues,
 				factoryReviewedPrUrls: factoryData.reviewedPrUrls,
 				warm: stored?.schemaVersion === DASHBOARD_SNAPSHOT_VERSION,
-				refreshing: dashboardInflight.has(scopeKey),
+				refreshing: inflight.has(`dashboard:${scopeKey}`),
 				now
 			})
 		})
@@ -2377,37 +2356,34 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const schemaStale = existing !== null && existing.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION
 		const cooldown = opts.force || schemaStale ? 0 : opts.auto ? autoCooldown : manualCooldown
 		const lastAt = Math.max(lastDashboardRefreshAt.get(scopeKey) ?? 0, existing?.fetchedAt ?? 0)
-		if (!dashboardInflight.has(scopeKey) && cooldown > 0 && lastAt > 0 && now - lastAt < cooldown) {
+		const key = `dashboard:${scopeKey}`
+		const going = inflight.has(key)
+		if (!going && cooldown > 0 && lastAt > 0 && now - lastAt < cooldown) {
 			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, fetchedAt: existing?.fetchedAt ?? null }
 		}
 
-		let run = dashboardInflight.get(scopeKey)
-		if (!run) {
-			const workspaces = loadWorkspaces()
-			const config = loadCockpitConfig()
-			const p = fetchDashboardSnapshot({
+		const workspaces = loadWorkspaces()
+		const config = loadCockpitConfig()
+		const run = singleFlight(
+			key,
+			() =>
+				fetchDashboardSnapshot({
 				scope,
 				workspaces,
-				knownTeamKeys: knownTeamKeys(cache.linear, workspaces),
-				viewerLogin: cache.github?.login ?? existing?.github.login ?? null,
-				linearApiKey: linearKey(),
-				callT3Tool: deps.callT3Tool,
+					knownTeamKeys: knownTeamKeys(cache.linear, workspaces),
+					viewerLogin: cache.github?.login ?? existing?.github.login ?? null,
+					linearApiKey: linearKey(),
+					callT3Tool: deps.callT3Tool,
 				includeLinkedMachines: config.includeLinkedMachines,
 				previous: existing
-			})
-				.then((snap) => {
-					if (stopped) return
-					saveDashboardSnapshot(scopeKey, snap)
-					lastDashboardRefreshAt.set(scopeKey, Date.now())
-				})
-				.finally(() => {
-					if (dashboardInflight.get(scopeKey) === p) dashboardInflight.delete(scopeKey)
-					emitCockpit({ dashboard: true })
-				})
-			run = p
-			dashboardInflight.set(scopeKey, p)
-			emitCockpit({ dashboard: true })
-		}
+			}).then((snap) => {
+				if (stopped) return
+				saveDashboardSnapshot(scopeKey, snap)
+				lastDashboardRefreshAt.set(scopeKey, Date.now())
+			}),
+			() => emitCockpit({ dashboard: true })
+		)
+		if (!going) emitCockpit({ dashboard: true })
 
 		if (opts.async) {
 			void run.catch(() => {})
@@ -2571,25 +2547,16 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (followsSynced) pushFollows()
 	}
 
-	function startRefreshRun(sources: CockpitSourceName[], localOnly: boolean, force: boolean) {
-		refreshActiveSources = new Set(sources)
-		refreshActiveLocalOnly = localOnly
-		const run = runRefresh(sources, localOnly, force).finally(() => {
-			if (refreshInflight !== run) return
-			if (!stopped && pendingRefresh) {
-				const next = pendingRefresh
-				pendingRefresh = null
-				startRefreshRun([...next.sources], next.localOnly, next.force)
-				return
-			}
-			// Clear refreshInflight BEFORE emitting so clients reacting to the final SSE event always read refreshing: false.
-			refreshInflight = null
-			refreshActiveSources = new Set()
-			refreshActiveLocalOnly = false
-			emitCockpit()
-		})
-		refreshInflight = run
-		return run
+	/** Starts a sync; when it ends, starts the one asked for meanwhile, or tells the page the syncing is over. */
+	function startRefresh(run: RefreshRun) {
+		activeRefresh = run
+		void singleFlight('refresh', () => runRefresh([...run.sources], run.localOnly, run.force), () => {
+			activeRefresh = null
+			const next = pendingRefresh
+			pendingRefresh = null
+			if (next && !stopped) startRefresh(next)
+			else emitCockpit()
+		}).catch(() => {})
 	}
 
 	async function refresh(opts: { sources?: CockpitSourceName[]; async?: boolean; auto?: boolean; force?: boolean; localOnly?: boolean } = {}) {
@@ -2605,7 +2572,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const cooldown = isLocalT3Only && opts.auto ? Math.min(baseCooldown, 15_000) : baseCooldown
 
 		// Per-source cooldown: a local T3 turn settle never starves GitHub or Linear from refreshing.
-		if (!refreshInflight && cooldown > 0) {
+		const going = inflight.has('refresh')
+		if (!going && cooldown > 0) {
 			const allFresh = isLocalT3Only
 				? lastLocalT3RefreshAt > 0 && now - lastLocalT3RefreshAt < cooldown
 				: sources.every((s) => {
@@ -2617,18 +2585,16 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			}
 		}
 
-		let waitFor: Promise<void>
-		if (!refreshInflight) {
-			waitFor = startRefreshRun(sources, localOnly, opts.force === true)
+		if (!going) {
+			startRefresh({ sources: new Set(sources), localOnly, force: opts.force === true })
 			// Notify connected clients right away that a sync is underway.
 			emitCockpit()
-		} else {
+		} else if (activeRefresh) {
 			// If a narrower run is in flight (e.g. local-only T3 settle) and a caller asks for uncovered sources
 			// or a full T3/forced refresh, queue a follow-up run so those sources are never silently dropped.
-			const missing = sources.filter(
-				(s) => !refreshActiveSources.has(s) || (s === 't3' && !localOnly && refreshActiveLocalOnly)
-			)
-			const needsQueue = missing.length > 0 || (opts.force === true && isLocalT3Only && refreshActiveSources.size > 1)
+			const active = activeRefresh
+			const missing = sources.filter((s) => !active.sources.has(s) || (s === 't3' && !localOnly && active.localOnly))
+			const needsQueue = missing.length > 0 || (opts.force === true && isLocalT3Only && active.sources.size > 1)
 			if (needsQueue) {
 				const queueSources = missing.length > 0 ? missing : sources
 				if (pendingRefresh) {
@@ -2639,17 +2605,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					pendingRefresh = { sources: new Set(queueSources), localOnly, force: opts.force === true }
 				}
 			}
-			waitFor = refreshInflight
 		}
 
-		if (opts.async) {
-			void waitFor.catch(() => {})
-			return { ok: true, refreshing: true, sources: sourcesSummary() }
-		}
+		if (opts.async) return { ok: true, refreshing: true, sources: sourcesSummary() }
 		// Wait until both the active run and any chained follow-up run covering our requested sources have finished.
-		while (refreshInflight) {
-			await refreshInflight
-		}
+		while (inflight.has('refresh')) await inflight.get('refresh')
 		return { ok: true, refreshing: false, sources: sourcesSummary() }
 	}
 
@@ -2678,7 +2638,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	 * Cockpit has read them (a snapshot cached from before a restart counts), and refreshes each one whose last sync,
 	 * or failed attempt, is `COCKPIT_POLL_MS` old. Returns the sources it refreshed. */
 	async function pollSources(now = Date.now()): Promise<CockpitSourceName[]> {
-		if (stopped || refreshInflight || (!cache.github && !cache.linear)) return []
+		if (stopped || inflight.has('refresh') || (!cache.github && !cache.linear)) return []
 		// The page and this clock both tick every 30s; the slack keeps a source from waiting a whole extra tick.
 		const dueAt = COCKPIT_POLL_MS - 2_000
 		const due = (['github', 'linear'] as const).filter((source) => {
