@@ -5,10 +5,11 @@ import {
 	prAliasOf,
 	resolveSnoozePreset,
 	zonedParts,
+	type CockpitFactoryIssue,
 	type CockpitResponse,
 	type StoredSnoozeRecord
 } from '../../.claude/skills/factory/app/cockpit.ts'
-import type { CockpitLinearIssue, CockpitPr, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
+import type { CockpitLinearIssue, CockpitPr, CockpitReviewSearchHit, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -384,6 +385,95 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		const legacyStored = makeStored(legacyAliases, legacySnap, { snoozedAt })
 		const approvedMoved = { ...nextIssueChild, mergeStateStatus: 'CLEAN', mergeReadiness: 'ready' as const, approvedBy: [{ login: 'person-1', at: NOW }] }
 		expect(wake(legacyStored, [base, approvedMoved])).toEqual([])
+	})
+
+	const ghOf = (over: Partial<GitHubCockpitSnapshot> = {}): GitHubCockpitSnapshot => ({
+		ok: true,
+		fetchedAt: NOW,
+		error: null,
+		login: 'person-0',
+		rateRemaining: 4500,
+		rateResetAt: null,
+		reviewsTruncated: false,
+		openPrs: [],
+		mergedPrs: [],
+		mentions: [],
+		reviewsGiven: [],
+		reviewHits: [],
+		...over
+	})
+
+	test('wakes on a new factory decision or a review round ready to submit on the factory issue the snooze names', () => {
+		const pr = makePr({ number: 401 })
+		const issue = (over: Partial<CockpitFactoryIssue> = {}): CockpitFactoryIssue => ({
+			id: 'iss-401',
+			repo: 'acme/app',
+			title: 'Build 401',
+			pipeline: 'build',
+			stage: 'implement',
+			prUrl: null,
+			prStackUrls: [pr.url],
+			needsYou: false,
+			running: true,
+			actionLabel: null,
+			openDecisionIds: ['d-old'],
+			pendingReviewRoundIds: [],
+			hasMergeDecision: false,
+			mergeGateHeld: false,
+			updatedAt: NOW,
+			...over
+		})
+		const ctx = (factoryIssues: CockpitFactoryIssue[]) => ({ github: ghOf({ openPrs: [pr] }), linear: null, t3: null, factoryIssues })
+		const aliases = [prAliasOf('acme/app', 401)]
+		// The issue is found by a PR of its stack; the snapshot holds what was open when the work was snoozed.
+		const snap = buildWakeSnapshot(aliases, ctx([issue()]))
+		expect(snap.factory).toEqual({ openDecisionIds: ['d-old'], pendingReviewRoundIds: [] })
+		const stored = makeStored(aliases, snap)
+		const reasons = (issues: CockpitFactoryIssue[]) => evaluateSnoozeWakes(stored, ctx(issues), NOW).map((w) => w.reason)
+
+		expect(reasons([issue()])).toEqual([])
+		expect(reasons([issue({ openDecisionIds: [] })])).toEqual([])
+		expect(reasons([issue({ openDecisionIds: ['d-old', 'd-new'] })])).toEqual(['Factory needs decision'])
+		expect(reasons([issue({ pendingReviewRoundIds: ['round-1'] })])).toEqual(['Review ready to submit'])
+		// An issue on another PR is not this work's.
+		expect(reasons([issue({ prStackUrls: ['https://github.com/acme/app/pull/999'], openDecisionIds: ['d-new'] })])).toEqual([])
+		// A snooze that names the issue itself finds it with no PR.
+		const byId = makeStored(['factory:iss-401'], buildWakeSnapshot(['factory:iss-401'], ctx([issue({ prStackUrls: [] })])))
+		expect(evaluateSnoozeWakes(byId, ctx([issue({ prStackUrls: [], openDecisionIds: ['d-new'] })]), NOW).map((w) => w.reason)).toEqual(['Factory needs decision'])
+	})
+
+	test('a snoozed review request wakes on new commits or a new approval', () => {
+		const hit = (over: Partial<CockpitReviewSearchHit> = {}): CockpitReviewSearchHit => ({
+			repo: 'acme/lib',
+			number: 7,
+			url: 'https://github.com/acme/lib/pull/7',
+			title: 'Lib change',
+			author: 'person-2',
+			baseRef: 'main',
+			headRef: 'feat/lib',
+			headOid: '7'.repeat(40),
+			createdAt: NOW - 3600_000,
+			updatedAt: NOW - 3600_000,
+			additions: 3,
+			deletions: 1,
+			changedFiles: 1,
+			checksState: 'passing',
+			humanApprovals: ['person-1'],
+			humanReviewCount: 1,
+			via: 'direct',
+			asCodeOwner: false,
+			...over
+		})
+		const ctx = (reviewHits: CockpitReviewSearchHit[]) => ({ github: ghOf({ reviewHits }), linear: null, t3: null, factoryIssues: [] })
+		const aliases = [prAliasOf('acme/lib', 7)]
+		const snap = buildWakeSnapshot(aliases, ctx([hit()]))
+		expect(snap.github?.prs[aliases[0]!]).toMatchObject({ approvedBy: ['person-1'], headOid: '7'.repeat(40) })
+		const stored = makeStored(aliases, snap)
+		const reasons = (h: CockpitReviewSearchHit) => evaluateSnoozeWakes(stored, ctx([h]), NOW).map((w) => w.reason)
+
+		expect(reasons(hit())).toEqual([])
+		expect(reasons(hit({ headOid: '8'.repeat(40) }))).toEqual(['New commits on #7'])
+		expect(reasons(hit({ humanApprovals: ['person-1', 'person-3'] }))).toEqual(['New review from person-3'])
 	})
 
 	test('pickToStart excludes active snoozed PRs under both direct and all auto modes', () => {
