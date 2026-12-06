@@ -41,8 +41,85 @@ export type ReactReason =
 	| 'missing-linear'
 	| 'post-merge-wrapup'
 
-/** Reasons a running thread or Factory stage cannot settle on its own, so they stay in React now. */
-const NEEDS_YOU_WHILE_RUNNING: ReadonlySet<ReactReason> = new Set(['ready-to-merge', 'factory-decision', 'factory-review-submit', 'factory-stuck', 't3-pending-request'])
+type ReactNowReason = Exclude<ReactReason, 'post-merge-wrapup'>
+
+/** What a row's React now reason needs, picked from to fill in its next step. */
+type ReasonContext = {
+	openPrs: CockpitPr[]
+	isStack: boolean
+	factory: CockpitFactoryIssue | null
+	mergeReadyPr: WorkItem['mergeReadyPr']
+	updateBranchPr: WorkItem['updateBranchPr']
+	rebasePr: WorkItem['rebasePr']
+	partialPr: CockpitPr | null
+}
+
+/** Standup's Next for a reason, with the row's own next step under it when that says more. */
+const standupNext = (next: string) => ({ next, sub: (item: WorkItem) => (item.nextStep !== next ? item.nextStep : null) })
+const standupDecision = { next: 'Needs decision', sub: (item: WorkItem) => item.factoryActionLabel || 'Open Factory' }
+
+/**
+ * Each React now reason, in the order a row picks its top one by: the row takes that reason's priority, tone and next
+ * step. `needsYou`: a running thread or factory stage cannot settle it, so the row stays in React now while one runs.
+ * `blocks`: Standup lists the row as blocked. `standup`: Standup's Next for it.
+ */
+const REASONS: Record<
+	ReactNowReason,
+	{ priority: number; tone: WorkTone; next: (c: ReasonContext) => string; needsYou?: true; blocks?: true; standup?: { next: string; sub: (item: WorkItem) => string | null } }
+> = {
+	'ready-to-merge': {
+		priority: 1000,
+		tone: 'ok',
+		needsYou: true,
+		next: ({ mergeReadyPr: pr }) =>
+			pr!.factoryMergeHeld ? `Review Factory merge gate for #${pr!.number}` : pr!.isInMergeQueue ? `Queued in merge queue (#${pr!.number})` : `Merge #${pr!.number}`
+	},
+	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
+	'factory-review-submit': { priority: 900, tone: 'warn', needsYou: true, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
+	'needs-rebase': { priority: 870, tone: 'warn', next: (c) => `Rebase #${c.rebasePr!.number} onto ${c.rebasePr!.onto}` },
+	'changes-requested': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('Changes requested'),
+		next: (c) => (c.isStack ? `Address changes on #${c.openPrs.find((p) => p.changesRequestedBy.length > 0)!.number}` : 'Address requested changes')
+	},
+	'merge-conflict': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('Merge conflict'),
+		next: (c) => (c.isStack ? `Resolve conflict on #${c.openPrs.find((p) => p.hasConflict)!.number}` : 'Resolve merge conflict')
+	},
+	'ci-failing': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('CI failing'),
+		next: (c) => (c.isStack ? `Fix CI on #${c.openPrs.find((p) => p.checksState === 'failing')!.number}` : 'Fix failing CI')
+	},
+	'needs-branch-update': { priority: 800, tone: 'warn', next: (c) => `Update branch on #${c.updateBranchPr!.number} to merge` },
+	'approval-with-comment': {
+		priority: 760,
+		tone: 'ok',
+		next: (c) => (c.partialPr ? `Read approval comment (${c.partialPr.approvedBy.length} approved · more required)` : 'Read approval comment')
+	},
+	'approval-dismissed': { priority: 740, tone: 'warn', blocks: true, next: () => 'Re-request dismissed approval' },
+	'unresolved-comments': { priority: 740, tone: 'warn', blocks: true, next: () => 'Reply to review comments' },
+	't3-pending-request': {
+		priority: 720,
+		tone: 'warn',
+		needsYou: true,
+		blocks: true,
+		standup: { next: 'Needs input', sub: () => 'Answer T3 thread' },
+		next: () => 'Answer pending T3 thread request'
+	},
+	'missing-linear': { priority: 680, tone: 'warn', next: () => 'Create or link Linear issue' },
+	'factory-stuck': { priority: 650, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Check Factory issue' }
+}
+
+/** A row's React now reasons in `REASONS` order: the first is the one it is there for. */
+const reactNowReasons = (reasons: ReactReason[]) => (Object.keys(REASONS) as ReactNowReason[]).filter((r) => reasons.includes(r))
 
 export type CockpitInboxItem = {
 	id: string
@@ -1907,64 +1984,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let priorityScore = 10
 		let nextStep = 'Pick up'
 
-		const reactOnlyReasons = reasons.filter((r) => r !== 'post-merge-wrapup')
+		const [top] = reactNowReasons(reasons)
 		const isRunning = hasRunningThread || !!c.factory?.running
 		const runningStep = c.factory?.running ? `Factory running (${c.factory.stage})` : hasRunningThread ? 'T3 thread running' : 'CI checks running'
-		if (reactOnlyReasons.length > 0) {
+		if (top) {
 			bucket = 'react'
-			if (mergeReadyPr) {
-				tone = 'ok'
-				priorityScore = 1000
-				nextStep = mergeReadyPr.factoryMergeHeld
-					? `Review Factory merge gate for #${mergeReadyPr.number}`
-					: mergeReadyPr.isInMergeQueue
-						? `Queued in merge queue (#${mergeReadyPr.number})`
-						: `Merge #${mergeReadyPr.number}`
-			} else if (reasons.includes('factory-decision') || reasons.includes('factory-review-submit')) {
-				tone = 'warn'
-				priorityScore = 900
-				nextStep = c.factory?.actionLabel || 'Answer Factory decision'
-			} else if (rebasePr) {
-				tone = 'warn'
-				priorityScore = 870
-				nextStep = `Rebase #${rebasePr.number} onto ${rebasePr.onto}`
-			} else if (reasons.includes('changes-requested') || reasons.includes('ci-failing') || reasons.includes('merge-conflict')) {
-				tone = 'bad'
-				priorityScore = 850
-				const isStack = c.prs.length > 1
-				const changesPr = openPrs.find((p) => p.changesRequestedBy.length > 0)
-				const conflictPr = openPrs.find((p) => p.hasConflict)
-				const failPr = openPrs.find((p) => p.checksState === 'failing')
-				nextStep = changesPr
-					? (isStack ? `Address changes on #${changesPr.number}` : 'Address requested changes')
-					: conflictPr
-						? (isStack ? `Resolve conflict on #${conflictPr.number}` : 'Resolve merge conflict')
-						: (isStack && failPr ? `Fix CI on #${failPr.number}` : 'Fix failing CI')
-			} else if (reasons.includes('needs-branch-update')) {
-				tone = 'warn'
-				priorityScore = 800
-				nextStep = `Update branch on #${updateBranchPr!.number} to merge`
-			} else if (reasons.includes('approval-with-comment')) {
-				tone = 'ok'
-				priorityScore = 760
-				nextStep = partialPr ? `Read approval comment (${partialPr.approvedBy.length} approved · more required)` : 'Read approval comment'
-			} else if (reasons.includes('approval-dismissed') || reasons.includes('unresolved-comments')) {
-				tone = 'warn'
-				priorityScore = 740
-				nextStep = reasons.includes('approval-dismissed') ? 'Re-request dismissed approval' : 'Reply to review comments'
-			} else if (reasons.includes('t3-pending-request')) {
-				tone = 'warn'
-				priorityScore = 720
-				nextStep = 'Answer pending T3 thread request'
-			} else if (reasons.includes('missing-linear')) {
-				tone = 'warn'
-				priorityScore = 680
-				nextStep = 'Create or link Linear issue'
-			} else {
-				tone = 'warn'
-				priorityScore = 650
-				nextStep = c.factory?.actionLabel || 'Check Factory issue'
-			}
+			tone = REASONS[top].tone
+			priorityScore = REASONS[top].priority
+			nextStep = REASONS[top].next({ openPrs, isStack: c.prs.length > 1, factory: c.factory, mergeReadyPr, updateBranchPr, rebasePr, partialPr })
 		} else if (needsWrapUp) {
 			bucket = 'wrapup'
 			tone = 'ok'
@@ -1992,7 +2019,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 
 		// While an agent is on it, a conflict or failing CI is its job; only reasons it cannot settle keep the item in React now.
-		if (bucket === 'react' && isRunning && !reactOnlyReasons.some((r) => NEEDS_YOU_WHILE_RUNNING.has(r))) {
+		if (bucket === 'react' && isRunning && !reactNowReasons(reasons).some((r) => REASONS[r].needsYou)) {
 			bucket = 'motion'
 			tone = 'live'
 			priorityScore = 500
@@ -2820,17 +2847,6 @@ function isUnstartedBacklogItem(item: WorkItem): boolean {
 	)
 }
 
-const STANDUP_BLOCKER_REASONS: ReadonlySet<ReactReason> = new Set([
-	'changes-requested',
-	'ci-failing',
-	'merge-conflict',
-	'approval-dismissed',
-	'unresolved-comments',
-	'factory-decision',
-	'factory-stuck',
-	't3-pending-request'
-])
-
 export type BuildStandupInput = {
 	cockpit: CockpitResponse
 	github: GitHubCockpitSnapshot | null
@@ -3254,6 +3270,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		}
 
 		// Concise factual Next + NextSub for the right column.
+		const rules = reactNowReasons(item.reasons).map((r) => REASONS[r])
+		const standupReason = rules.find((r) => r.standup)?.standup
 		let next: string | null = item.digest?.nextHint ?? null
 		let nextSub: string | null = null
 		if (stateLabel === 'Merged' && !item.needsWrapUp) {
@@ -3265,21 +3283,9 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		} else if (item.mergeReadyPr) {
 			next = item.mergeReadyPr.isInMergeQueue ? 'In merge queue' : item.mergeReadyPr.factoryMergeHeld ? 'Merge gate' : 'Ready to merge'
 			nextSub = `Merge #${item.mergeReadyPr.number}`
-		} else if (item.reasons.includes('changes-requested')) {
-			next = 'Changes requested'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('ci-failing')) {
-			next = 'CI failing'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('merge-conflict')) {
-			next = 'Merge conflict'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('factory-decision') || item.reasons.includes('factory-stuck')) {
-			next = 'Needs decision'
-			nextSub = item.factoryActionLabel || 'Open Factory'
-		} else if (item.reasons.includes('t3-pending-request')) {
-			next = 'Needs input'
-			nextSub = 'Answer T3 thread'
+		} else if (standupReason) {
+			next = standupReason.next
+			nextSub = standupReason.sub(item)
 		} else if (item.needsWrapUp) {
 			next = 'Wrap up'
 			nextSub = item.linear ? `Linear still ${item.linear.stateName}` : 'Notify stakeholders'
@@ -3303,12 +3309,10 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			nextSub = item.waitingOn?.who?.length ? item.waitingOn.who.join(', ') : null
 		}
 
-		const hasBlockerReason = item.reasons.some((r) => STANDUP_BLOCKER_REASONS.has(r))
-		const isBlocked = asks.length > 0 || hasBlockerReason
-		const tone: WorkTone =
-			hasBlockerReason && (item.reasons.includes('changes-requested') || item.reasons.includes('ci-failing') || item.reasons.includes('merge-conflict'))
-				? 'bad'
-				: isBlocked
+		const isBlocked = asks.length > 0 || rules.some((r) => r.blocks)
+		const tone: WorkTone = rules.some((r) => r.tone === 'bad')
+			? 'bad'
+			: isBlocked
 					? 'warn'
 					: mergedInWindowNums.length > 0 || linearCompletedInWindow || !!item.mergeReadyPr
 						? 'ok'
