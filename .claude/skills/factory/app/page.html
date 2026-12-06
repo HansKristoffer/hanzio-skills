@@ -2575,6 +2575,26 @@ function openSheet(slot, attrs, title, body) {
 	showSheet(el)
 }
 
+/** A stat tile: a label with an optional colour dot, the value with an optional delta or arrow, and an optional line
+ * under it. `onclick` makes it a toggle button (`active` when on), `href` a link. */
+function statTile({ label, dot, value, tone = '', delta, arrow = false, sub, onclick, href, active = false }) {
+	return h(onclick ? 'button' : href ? 'a' : 'div', {
+		type: onclick ? 'button' : undefined,
+		href,
+		class: `stat-tile${active ? ' active' : ''}`,
+		'aria-pressed': onclick ? String(active) : undefined,
+		onclick
+	},
+		h('span', { class: 'stat-lbl' }, dot ? h('span', { class: 'dot', style: `background:${dot}` }) : null, label),
+		h('span', { class: 'stat-val-row' },
+			h('span', { class: `stat-val${tone ? ` ${tone}` : ''}` }, value),
+			delta ? h('span', { class: `stat-delta${delta.cls ? ` ${delta.cls}` : ''}` }, delta.text) : null,
+			arrow ? h('span', { class: 'arr' }, icon('arrowR', 'sm')) : null
+		),
+		sub ? h('span', { class: 'stat-sub', title: sub }, sub) : null
+	)
+}
+
 function fill(el, ...nodes) {
 	const frag = document.createDocumentFragment()
 	for (let i = 0; i < nodes.length; i++) appendNodes(frag, nodes[i])
@@ -4838,12 +4858,7 @@ async function drawDashboard() {
 			),
 			dashState.error
 				? h('div', { class: 'notice bad', role: 'alert' }, dashState.error, ' ', h('button', { type: 'button', class: 'btn sm', onclick: retry }, 'Try again'))
-				: h('div', { class: 'stat-strip' }, ...Array.from({ length: 5 }, () =>
-					h('div', { class: 'stat-tile' },
-						h('span', { class: 'stat-lbl' }, 'Loading'),
-						h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val subtle' }, '-'))
-					)
-				))
+				: h('div', { class: 'stat-strip' }, ...Array.from({ length: 5 }, () => statTile({ label: 'Loading', value: '-', tone: 'subtle' })))
 		))
 		return
 	}
@@ -4861,18 +4876,6 @@ async function drawDashboard() {
 	)
 	const notice = dashSourceNotice(data)
 
-	const kpiTile = (label, value, sub, deltaInfo, opts = {}) =>
-		h('div', { class: 'stat-tile' },
-			h('span', { class: 'stat-lbl' },
-				opts.dot ? h('span', { class: 'dot', style: `background:${opts.dot}` }) : null,
-				label
-			),
-			h('span', { class: 'stat-val-row' },
-				h('span', { class: `stat-val${opts.tone ? ` ${opts.tone}` : ''}` }, value),
-				deltaInfo ? h('span', { class: `stat-delta${deltaInfo.cls ? ` ${deltaInfo.cls}` : ''}` }, deltaInfo.text) : null
-			),
-			h('span', { class: 'stat-sub', title: sub }, sub)
-		)
 
 	const prMergedSub = [
 		k.prsMerged.mergeRatePct !== null ? `${k.prsMerged.mergeRatePct}% merge rate` : null,
@@ -4933,11 +4936,11 @@ async function drawDashboard() {
 		),
 		notice ? h('div', { class: `dash-banner${notice.tone === 'warn' ? ' warn' : ''}` }, h('span', {}, notice.text)) : null,
 		h('section', { class: 'stat-strip', 'aria-label': 'Headline statistics' },
-			kpiTile('PRs merged', k.prsMerged.value, prMergedSub, formatDashDelta(k.prsMerged.delta, data.days), { dot: 'var(--series-3)' }),
-			kpiTile('Issues completed', k.issuesCompleted.value, issuesSub, formatDashDelta(k.issuesCompleted.delta, data.days), { dot: 'var(--series-1)' }),
-			kpiTile('Reviews done', k.reviewsDone.value, reviewsSub, formatDashDelta(k.reviewsDone.delta, data.days), { dot: 'var(--series-5)' }),
-			kpiTile('Ideas created', k.ideasCreated.value, ideasSub, formatDashDelta(k.ideasCreated.delta, data.days), { dot: 'var(--accent)' }),
-			kpiTile('Median PR lead time', formatDashDuration(k.prLeadTime.medianMs), leadSub, leadDelta)
+			statTile({ label: 'PRs merged', dot: 'var(--series-3)', value: k.prsMerged.value, delta: formatDashDelta(k.prsMerged.delta, data.days), sub: prMergedSub }),
+			statTile({ label: 'Issues completed', dot: 'var(--series-1)', value: k.issuesCompleted.value, delta: formatDashDelta(k.issuesCompleted.delta, data.days), sub: issuesSub }),
+			statTile({ label: 'Reviews done', dot: 'var(--series-5)', value: k.reviewsDone.value, delta: formatDashDelta(k.reviewsDone.delta, data.days), sub: reviewsSub }),
+			statTile({ label: 'Ideas created', dot: 'var(--accent)', value: k.ideasCreated.value, delta: formatDashDelta(k.ideasCreated.delta, data.days), sub: ideasSub }),
+			statTile({ label: 'Median PR lead time', value: formatDashDuration(k.prLeadTime.medianMs), delta: leadDelta, sub: leadSub })
 		),
 		h('div', { class: 'dash-hero' },
 			buildVelocityCard(data),
@@ -8158,13 +8161,9 @@ function ensureCockpitNowShell() {
 		cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b
 		if (cockpitState.data) patchCockpitNow(cockpitState.data)
 	}
-	const makeTile = (key, label, dotColor) => {
-		const valEl = h('span', { class: 'stat-val' }, '0')
-		const btn = h('button', { type: 'button', class: 'stat-tile', 'aria-pressed': 'false', onclick: () => toggleBucket(key) },
-			h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dotColor}` }), label),
-			h('span', { class: 'stat-val-row' }, valEl)
-		)
-		return { key, btn, valEl }
+	const makeTile = (key, label, dot) => {
+		const btn = statTile({ label, dot, value: '0', onclick: () => toggleBucket(key) })
+		return { key, btn, valEl: btn.querySelector('.stat-val') }
 	}
 	const tiles = {
 		react: makeTile('react', 'React now', 'var(--warn-dot)'),
@@ -9469,16 +9468,8 @@ function renderStandupView() {
 			? `${st.stats.blocked} need${st.stats.blocked === 1 ? 's' : ''} attention`
 			: 'Nothing blocking you'
 
-	const makeTile = (key, label, dotColor, count, sub, valCls = '') => h('button', {
-		type: 'button',
-		class: `stat-tile${cockpitStandup.filter === key ? ' active' : ''}`,
-		'aria-pressed': cockpitStandup.filter === key ? 'true' : 'false',
-		onclick: () => toggleFilter(key)
-	},
-		h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dotColor}` }), label),
-		h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${valCls ? ` ${valCls}` : ''}` }, String(count))),
-		h('span', { class: 'stat-sub' }, sub)
-	)
+	const makeTile = (key, label, dot, count, sub, tone = '') =>
+		statTile({ label, dot, value: String(count), tone, sub, onclick: () => toggleFilter(key), active: cockpitStandup.filter === key })
 
 	const statStrip = h('section', { class: 'stat-strip cols-4 ck-stats', 'aria-label': 'Standup summary' },
 		makeTile('blocked', 'Blocked & asks', 'var(--warn-dot)', st.stats.blocked, blockedSub, st.stats.blocked ? 'warn' : ''),
@@ -9863,26 +9854,9 @@ function drawBoard() {
 			cockpitLensSwitcher('factory')
 		),
 		h('section', { class: 'stat-strip', 'aria-label': 'Board overview' },
-			h('button', { type: 'button', class: `stat-tile${boardFilter.quick === 'needs' ? ' active' : ''}`, onclick: () => toggleTile('needs') },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--warn-dot)' }), 'Needs you'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: `stat-val${cntNeeds ? ' warn' : ''}` }, cntNeeds), h('span', { class: 'arr' }, icon('arrowR', 'sm')))
-			),
-			h('button', { type: 'button', class: `stat-tile${boardFilter.quick === 'working' ? ' active' : ''}`, onclick: () => toggleTile('working') },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'Working'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, cntWorking), h('span', { class: 'arr' }, icon('arrowR', 'sm')))
-			),
-			h('button', { type: 'button', class: `stat-tile${boardFilter.quick === 'waiting' ? ' active' : ''}`, onclick: () => toggleTile('waiting') },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--ok)' }), 'Waiting'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, cntWaiting), h('span', { class: 'arr' }, icon('arrowR', 'sm')))
-			),
-			h('button', { type: 'button', class: `stat-tile${boardFilter.quick === 'paused' ? ' active' : ''}`, onclick: () => toggleTile('paused') },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--fg-subtle)' }), 'Paused'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, cntPaused), h('span', { class: 'arr' }, icon('arrowR', 'sm')))
-			),
-			h('a', { class: 'stat-tile', href: '#/done' },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--ok)' }), 'Shipped (30d)'),
-				h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val' }, scopedDoneShipped), h('span', { class: 'arr' }, icon('arrowR', 'sm')))
-			)
+			...[['needs', 'Needs you', 'var(--warn-dot)', cntNeeds, cntNeeds ? 'warn' : ''], ['working', 'Working', 'var(--accent)', cntWorking], ['waiting', 'Waiting', 'var(--ok)', cntWaiting], ['paused', 'Paused', 'var(--fg-subtle)', cntPaused]]
+				.map(([key, label, dot, value, tone]) => statTile({ label, dot, value, tone, arrow: true, onclick: () => toggleTile(key), active: boardFilter.quick === key })),
+			statTile({ label: 'Shipped (30d)', dot: 'var(--ok)', value: scopedDoneShipped, arrow: true, href: '#/done' })
 		),
 		scoped.length ? h('div', { class: 'filter-bar' },
 			h('div', { class: 'filter-row' },
@@ -10020,26 +9994,10 @@ function drawDone() {
 			)
 		),
 		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Done summary' },
-			h('div', { class: 'stat-tile' },
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: 'background:var(--ok)' }), 'Shipped'),
-				h('span', { class: 'stat-val' }, shipped.length),
-				h('span', { class: 'stat-sub' }, `${allDone.length - shipped.length} closed with other outcome`)
-			),
-			h('div', { class: 'stat-tile' },
-				h('span', { class: 'stat-lbl' }, 'Avg cycle time'),
-				h('span', { class: 'stat-val' }, avgMin !== null ? span(avgMin * 60000) : '-'),
-				h('span', { class: 'stat-sub' }, 'From intake to ship')
-			),
-			h('div', { class: 'stat-tile' },
-				h('span', { class: 'stat-lbl' }, 'Merged by'),
-				h('span', { class: 'stat-val' }, shipped.length ? `${autoMerged} / ${humanMerged}` : '-'),
-				h('span', { class: 'stat-sub' }, 'Factory auto / Human')
-			),
-			h('div', { class: 'stat-tile' },
-				h('span', { class: 'stat-lbl' }, 'Verified deploys'),
-				h('span', { class: 'stat-val' }, shipped.filter((i) => i.deploy === 'verified').length),
-				h('span', { class: 'stat-sub' }, `${shipped.filter((i) => i.deploy === 'unverified').length} unverified`)
-			)
+			statTile({ label: 'Shipped', dot: 'var(--ok)', value: shipped.length, sub: `${allDone.length - shipped.length} closed with other outcome` }),
+			statTile({ label: 'Avg cycle time', value: avgMin !== null ? span(avgMin * 60000) : '-', sub: 'From intake to ship' }),
+			statTile({ label: 'Merged by', value: shipped.length ? `${autoMerged} / ${humanMerged}` : '-', sub: 'Factory auto / Human' }),
+			statTile({ label: 'Verified deploys', value: shipped.filter((i) => i.deploy === 'verified').length, sub: `${shipped.filter((i) => i.deploy === 'unverified').length} unverified` })
 		),
 		allDone.length > 1 ? h('div', { class: 'filter-bar' },
 			h('div', { class: 'filter-row' },
