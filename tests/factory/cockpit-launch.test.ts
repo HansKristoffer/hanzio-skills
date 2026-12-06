@@ -384,6 +384,11 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		}
 		expect(h.calls().some((c) => c.args[0] === 'thread' && c.args[1] === 'send')).toBe(false)
 
+		// A merged PR has left the Cockpit's PRs: merging it again is refused before GitHub is asked.
+		const gone = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash' })
+		expect(gone.status).toBe(409)
+		expect(String(gone.body.error)).toContain('not in the last Cockpit sync')
+
 		// 7. A background merge that fails returns GitHub's reason and steers no thread.
 		const readyPr = livePr({
 			state: 'OPEN',
@@ -404,6 +409,8 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 				'merge-async-result': { out: { status: 'failed', details: { message: 'Head branch was modified. Review and try the merge again.' } } }
 			})
 		)
+		// The next sync finds #101 open again.
+		expect((await h.call('POST', '/api/cockpit/refresh', { force: true })).status).toBe(200)
 		const sendsBefore = h.calls().filter((c) => c.args[0] === 'thread' && c.args[1] === 'send').length
 		const failed = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash', rebaseChildren: true })
 		expect(failed.status).toBe(409)

@@ -158,6 +158,12 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 				checkouts: () => new Map([['acme/app', dir]]),
 				intakeProjects: () => [],
 				collectFactoryIssues: () => [],
+				checkPrMergeGate: () => ({ held: false }),
+				collectDashboardFactoryData: () => ({ issues: [], reviewedPrUrls: new Set() }),
+				intakeRepoTeams: () => new Map(),
+				stateRevision: () => 0,
+				notifyFollow: () => {},
+				cockpitUrl: () => '#/following',
 				getIssue: () => null,
 				findProject: () => ({ root: dir, title: 'app' }),
 				checkout: () => ({ exists: true, git: true }),
@@ -294,6 +300,11 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 					if (gateMode === 'throw') throw new Error('corrupt pr_state JSON')
 					return { held: true, issueId: 'iss-77', reason: 'Factory merge gate holds this PR' }
 				},
+				collectDashboardFactoryData: () => ({ issues: [], reviewedPrUrls: new Set() }),
+				intakeRepoTeams: () => new Map(),
+				stateRevision: () => 0,
+				notifyFollow: () => {},
+				cockpitUrl: () => '#/following',
 				getIssue: () => null,
 				findProject: () => ({ root: dir, title: 'app' }),
 				checkout: () => ({ exists: true, git: true }),
@@ -305,9 +316,9 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 			})
 
 			const sha = 'a'.repeat(40)
-			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/merge gate/i)
+			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/^409: Cannot verify Factory merge gate for PR #77: corrupt pr_state JSON/)
 			gateMode = 'hold'
-			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/merge gate/i)
+			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/^403: Factory merge gate holds this PR/)
 			svc.stop()
 			db.close()
 		} finally {

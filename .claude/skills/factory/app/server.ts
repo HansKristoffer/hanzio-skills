@@ -2968,7 +2968,6 @@ export function startServer(options: ServerOptions) {
 		options: {
 			autoCooldownMs: options.cockpitAutoCooldownMs,
 			manualCooldownMs: options.cockpitManualCooldownMs,
-			settleDebounceMs: options.cockpitSettleDebounceMs,
 			digestSettingsPath: options.cockpitDigestSettingsPath,
 			agentgateFetcher: options.agentgateFetcher
 		}

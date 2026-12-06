@@ -159,12 +159,13 @@ export type CockpitServiceDeps = {
 	intakeProjects: (roots?: Map<string, string>) => { repo: string; intake: { teams: string[] } }[]
 	collectFactoryIssues: () => CockpitFactoryIssue[]
 	/** Fail-closed Factory merge-gate check used by `prMerge` so broken gate configs never allow bypassing the gate. */
-	checkPrMergeGate?: (prUrl: string) => { held: boolean; issueId?: string; reason?: string }
-	/** Optional Factory DB stats collector for the Dashboard (#/dashboard). */
-	collectDashboardFactoryData?: () => { issues: DashboardFactoryIssue[]; reviewedPrUrls: Set<string> }
-	/** Optional Linear team mapping per repository from Intake sources. */
-	intakeRepoTeams?: () => Map<string, string[]>
-	stateRevision?: () => number
+	checkPrMergeGate: (prUrl: string) => { held: boolean; issueId?: string; reason?: string }
+	/** The factory's issues and reviewed PRs for the Dashboard (#/dashboard). */
+	collectDashboardFactoryData: () => { issues: DashboardFactoryIssue[]; reviewedPrUrls: Set<string> }
+	/** Linear teams per repository from Intake sources. */
+	intakeRepoTeams: () => Map<string, string[]>
+	/** Changes whenever factory state a view shows changes (issues, settings, workspaces). */
+	stateRevision: () => number
 	getIssue: (id: string) => IssueRow | null
 	findProject: (repo: string) => { root: string; title: string }
 	checkout: (root: string) => { exists: boolean; git: boolean }
@@ -192,15 +193,13 @@ export type CockpitServiceDeps = {
 		branch?: string
 	}) => Promise<{ thread: string; threadLink?: string | null }>
 	callT3Tool: T3McpCaller
-	/** Posts news on a followed thread to the updates webhook (event `follow`). Absent: nothing is posted, but the marks
-	 * still move, so wiring it later posts only what comes after. */
-	notifyFollow?: (notice: FollowNotice) => void
+	/** Posts news on a followed thread to the updates webhook (event `follow`). */
+	notifyFollow: (notice: FollowNotice) => void
 	/** The Cockpit's Following lens, for the post's `cockpit` link. */
-	cockpitUrl?: () => string
+	cockpitUrl: () => string
 	options: {
 		autoCooldownMs?: number
 		manualCooldownMs?: number
-		settleDebounceMs?: number
 		digestSettingsPath?: string
 		agentgateFetcher?: AgentgateFetch
 	}
@@ -230,62 +229,64 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	let stopped = false
 	const digestInflightByScope = new Map<string, Promise<{ summarized: number; skipped: number; headlineUpdated: boolean; error: string | null }>>()
 	const morningDigestLastAttempt = new Map<string, number>()
-	let serviceRev = 0
-	let dashboardRev = 0
-	let snoozeWriteSeq = 0
-	let lastWakeFingerprint = ''
-	const dataVersionStmt = db.query('pragma data_version')
-	const activeSnoozeMetaStmt = db.query('select count(*) as n, min(until_at) as next_until from cockpit_snoozes where woke_at is null')
-	const encoder = new TextEncoder()
-
-	type CachedPayload<T> = {
-		key: string
-		at: number
-		data: T
-		readonly etag: string
-		readonly json: string
-		readonly gzip: Uint8Array | null
-	}
-	const viewCache = new Map<string, CachedPayload<CockpitResponse>>()
-	const standupCache = new Map<string, CachedPayload<StandupResponse>>()
-	const dashboardViewCache = new Map<string, CachedPayload<DashboardStatsResponse>>()
 	const dashboardSnapshots = new Map<string, DashboardSnapshot>()
 	const dashboardInflight = new Map<string, Promise<void>>()
 	const lastDashboardRefreshAt = new Map<string, number>()
 	const DASHBOARD_CACHE_PREFIX = 'dashboard:'
 	const DASHBOARD_SNAPSHOT_MAX = 8
-	const VIEW_CACHE_MAX = 16
-	const VIEW_CACHE_TTL_MS = 15_000
 
-	function bumpVersion(opts?: { dashboard?: boolean }) {
-		serviceRev++
-		viewCache.clear()
-		standupCache.clear()
-		// Keep warm Dashboard view caches intact across Cockpit-only updates; only clear when Dashboard state changed
-		// or when no warm Dashboard snapshot is loaded (fallback mode reads live Cockpit caches).
-		if (opts?.dashboard || dashboardSnapshots.size === 0) {
-			dashboardRev++
-			dashboardViewCache.clear()
+	/** A view's JSON with its ETag and gzip, made once and handed to the HTTP response. */
+	type CachedPayload<T> = { key: string; at: number; data: T; readonly etag: string; readonly json: string; readonly gzip: Uint8Array | null }
+	const payloads = new Map<string, CachedPayload<unknown>>()
+	const encoder = new TextEncoder()
+	const dataVersionStmt = db.query('pragma data_version')
+	/** Bumped by every change the Cockpit and Standup show; each one emits. */
+	let cockpitRev = 0
+	/** Bumped when a Dashboard snapshot lands or its refresh starts or ends. */
+	let dashboardRev = 0
+
+	/** A revision of what a view reads: the service's own state, the factory's (issues, settings), and SQLite writes made
+	 * through another connection. */
+	const revKey = (rev: number) => `${rev}:${deps.stateRevision()}:${(dataVersionStmt.get() as { data_version: number }).data_version}`
+
+	/**
+	 * The payload of `slot` built for revision `key`. A view embeds the time it was built (row ages, the Standup window),
+	 * so an unchanged revision is rebuilt after 15 seconds; its ETag ignores `generatedAt`, so data that did not change
+	 * still answers 304.
+	 */
+	function cachedPayload<T>(slot: string, key: string, build: (now: number) => T): CachedPayload<T> {
+		const now = Date.now()
+		const hit = payloads.get(slot) as CachedPayload<T> | undefined
+		if (hit && hit.key === key && now - hit.at < 15_000) return hit
+		const data = build(now)
+		let json: string | null = null
+		let etag: string | null = null
+		let gzip: Uint8Array | null | undefined
+		const entry: CachedPayload<T> = {
+			key,
+			at: now,
+			data,
+			get json() {
+				return (json ??= JSON.stringify(data))
+			},
+			get etag() {
+				return (etag ??= `W/"${new Bun.CryptoHasher('sha256').update(this.json.replace(/"generatedAt":\d+/, '"generatedAt":0')).digest('hex').slice(0, 16)}"`)
+			},
+			get gzip() {
+				if (gzip === undefined) gzip = this.json.length >= 1024 ? Bun.gzipSync(encoder.encode(this.json), { level: this.json.length >= 8192 ? 4 : 1 }) : null
+				return gzip
+			}
 		}
-	}
-
-	function currentRevKey(): string {
-		const ext = deps.stateRevision ? deps.stateRevision() : 0
-		const dv = (dataVersionStmt.get() as { data_version?: number } | null)?.data_version ?? 0
-		return `${serviceRev}:${ext}:${dv}:${refreshInflight ? 1 : 0}:${dashboardInflight.size}`
-	}
-
-	function dashboardRevKey(scopeKey: string, hasStoredSnapshot: boolean): string {
-		if (!hasStoredSnapshot) return currentRevKey()
-		const ext = deps.stateRevision ? deps.stateRevision() : 0
-		const dv = (dataVersionStmt.get() as { data_version?: number } | null)?.data_version ?? 0
-		return `d:${dashboardRev}:${ext}:${dv}:${dashboardInflight.has(scopeKey) ? 1 : 0}`
+		payloads.delete(slot)
+		payloads.set(slot, entry)
+		if (payloads.size > 48) payloads.delete(payloads.keys().next().value!)
+		return entry
 	}
 
 	function emitCockpit(opts?: { dashboard?: boolean }) {
-		if (stopped) return
-		bumpVersion(opts)
-		rawEmitCockpit()
+		cockpitRev++
+		if (opts?.dashboard) dashboardRev++
+		if (!stopped) rawEmitCockpit()
 	}
 
 	function updatePreviousPrs(github: GitHubCockpitSnapshot | null, workspaces = loadWorkspaces()) {
@@ -344,7 +345,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		dashboardSnapshots.delete(scopeKey)
 		dashboardSnapshots.set(scopeKey, snap)
 		dashboardRev++
-		dashboardViewCache.clear()
 		saveCache(`${DASHBOARD_CACHE_PREFIX}${scopeKey}`, snap.fetchedAt, snap)
 		while (dashboardSnapshots.size > DASHBOARD_SNAPSHOT_MAX) {
 			const oldest = dashboardSnapshots.keys().next().value
@@ -661,6 +661,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return out
 	}
 
+	const activeSnoozeCountStmt = db.query<{ n: number }, []>('select count(*) as n from cockpit_snoozes where woke_at is null')
+
 	function activeSnoozedPrNumbers(repo: string): Set<number> {
 		const prefix = `pr:${repo.toLowerCase()}#`
 		const rows = db.query('select alias_key from cockpit_snoozes where woke_at is null').all() as { alias_key: string }[]
@@ -675,23 +677,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function latchSnoozeWakes(now = Date.now(), emitOnWake = true): number {
-		const meta = activeSnoozeMetaStmt.get() as { n?: number; next_until?: number | null } | null
-		const activeCount = meta?.n ?? 0
-		if (activeCount === 0) {
-			lastWakeFingerprint = ''
-			return 0
-		}
-		const nextUntil = meta?.next_until ?? null
-		const ext = deps.stateRevision ? deps.stateRevision() : 0
-		const dv = (dataVersionStmt.get() as { data_version?: number } | null)?.data_version ?? 0
-		const fp = `${activeCount}:${nextUntil ?? ''}:${serviceRev}:${cache.github?.fetchedAt ?? 0}:${cache.linear?.fetchedAt ?? 0}:${cache.t3?.fetchedAt ?? 0}:${ext}:${dv}:${snoozeWriteSeq}`
-		if (fp === lastWakeFingerprint && (nextUntil === null || now < nextUntil)) return 0
-
+		if (!activeSnoozeCountStmt.get()!.n) return 0
 		const snoozes = loadSnoozes()
-		if (!snoozes.some((s) => s.wokeAt === null)) {
-			lastWakeFingerprint = ''
-			return 0
-		}
 		const workspaces = loadWorkspaces()
 		const enrichedOpenPrs = computeEnrichedOpenPrs(cache.github, workspaces, previousPrs)
 		const wakes = evaluateSnoozeWakes(
@@ -705,18 +692,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			},
 			now
 		)
-		if (!wakes.length) {
-			lastWakeFingerprint = fp
-			return 0
-		}
+		if (!wakes.length) return 0
 		const stmt = db.query('update cockpit_snoozes set woke_at = $at, woke_reason = $reason where group_id = $groupId and woke_at is null')
 		db.transaction(() => {
 			for (const w of wakes) {
 				stmt.run({ at: w.wokeAt, reason: w.reason, groupId: w.groupId })
 			}
 		})()
-		snoozeWriteSeq++
-		lastWakeFingerprint = ''
 		if (emitOnWake) emitCockpit()
 		return wakes.length
 	}
@@ -787,8 +769,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			}
 		})()
 
-		snoozeWriteSeq++
-		lastWakeFingerprint = ''
 		const state: SnoozeState = {
 			groupId,
 			snoozedAt: now,
@@ -846,8 +826,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				}
 			}
 		})()
-		snoozeWriteSeq++
-		lastWakeFingerprint = ''
 		emitCockpit()
 		return { ok: true }
 	}
@@ -1027,7 +1005,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				pushed: new Map(rows.map((r) => [r.alias_key, r.pushed_event_at])),
 				mode: loadCockpitConfig().following.push,
 				seeding,
-				cockpitUrl: deps.cockpitUrl?.() ?? '#/following'
+				cockpitUrl: deps.cockpitUrl()
 			})
 			db.transaction(() => {
 				for (const [alias, at] of marks) {
@@ -1035,7 +1013,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				}
 				if (seeding) saveFollowingSettings({ ...followingSettings(), pushSeededAt: Date.now() })
 			})()
-			for (const notice of notices) deps.notifyFollow?.(notice)
+			for (const notice of notices) deps.notifyFollow(notice)
 		} catch (error) {
 			console.error(`factory: cockpit: follow push: ${(error as Error).message}`)
 		}
@@ -1404,37 +1382,20 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const method = oneOf(b.method, ['squash', 'merge', 'rebase'] as const, 'method') as MergeMethod
 		const rebaseChildren = b.rebaseChildren === true
 
-		const prKey = prUrlKey(prUrl)
-		if (deps.checkPrMergeGate) {
-			let gateCheck: { held: boolean; issueId?: string; reason?: string }
-			try {
-				gateCheck = deps.checkPrMergeGate(prUrl)
-			} catch (err) {
-				const detail = err instanceof Error ? err.message : String(err)
-				fail(409, `Cannot verify Factory merge gate for PR #${number}: ${detail}`)
-			}
-			if (gateCheck.held) {
-				fail(
-					403,
-					gateCheck.reason ??
-						`PR #${number} is held by Factory issue ${gateCheck.issueId ?? 'unknown'}. Approve its merge gate in Factory first.`
-				)
-			}
-		} else {
-			const factoryIssue = deps
-				.collectFactoryIssues()
-				.find(
-					(fi) =>
-						fi.pipeline === 'build' &&
-						((fi.prUrl && prUrlKey(fi.prUrl) === prKey) || fi.prStackUrls.some((u) => prUrlKey(u) === prKey)) &&
-						(fi.mergeGateHeld || fi.hasMergeDecision)
-				)
-			if (factoryIssue) {
-				fail(403, `PR #${number} is held by Factory issue ${factoryIssue.id}. Approve its merge gate in Factory first.`)
-			}
+		let gateCheck: { held: boolean; issueId?: string; reason?: string }
+		try {
+			gateCheck = deps.checkPrMergeGate(prUrl)
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err)
+			fail(409, `Cannot verify Factory merge gate for PR #${number}: ${detail}`)
 		}
+		if (gateCheck.held) {
+			fail(403, gateCheck.reason ?? `PR #${number} is held by Factory issue ${gateCheck.issueId ?? 'unknown'}. Approve its merge gate in Factory first.`)
+		}
+		// Readiness is the last sync's PR with the live state on top: without it there is nothing to check.
+		if (!cachedPr) fail(409, `PR #${number} is not in the last Cockpit sync; refresh the Cockpit and try again.`)
 
-		const allowedMethods: MergeMethod[] = [...(cachedPr?.allowedMergeMethods ?? [])]
+		const allowedMethods: MergeMethod[] = [...cachedPr.allowedMergeMethods]
 		if (!allowedMethods.length) {
 			const repoRes = await gh(
 				['api', `repos/${repo}`, '--jq', '{squash:.allow_squash_merge,merge:.allow_merge_commit,rebase:.allow_rebase_merge}'],
@@ -1483,8 +1444,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const ws = workspaces.find((w) => w.repos.includes(repo))
 		const requireReviewToMerge = ws ? ws.requireReviewToMerge : true
 		const repoOpenPrs = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo)
-		const baseRef = String(live.baseRefName ?? cachedPr?.baseRef ?? 'main')
-		const baseOid = typeof live.baseRefOid === 'string' && live.baseRefOid ? live.baseRefOid : cachedPr?.baseOid
+		const baseRef = String(live.baseRefName ?? cachedPr.baseRef)
+		const baseOid = typeof live.baseRefOid === 'string' && live.baseRefOid ? live.baseRefOid : cachedPr.baseOid
 		const hasOpenStackParent = !isLongLivedBranch(baseRef) && repoOpenPrs.some((other) => other.number !== number && other.headRef === baseRef)
 		const rawDecision = String(live.reviewDecision ?? '')
 		const liveReviewDecision: CockpitPr['reviewDecision'] =
@@ -1492,66 +1453,25 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const liveMergeState = String(live.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 		const liveHasConflict = String(live.mergeable ?? '').toUpperCase() === 'CONFLICTING' || liveMergeState === 'DIRTY'
 
-		const syntheticLivePr: CockpitPr = cachedPr
-			? {
-					...cachedPr,
-					isDraft: live.isDraft === true,
-					baseRef,
-					...(baseOid ? { baseOid } : {}),
-					headOid: liveHead,
-					reviewDecision: liveReviewDecision,
-					mergeStateStatus: liveMergeState,
-					hasConflict: liveHasConflict,
-					isInMergeQueue: live.isInMergeQueue === true,
-					autoMergeEnabled: live.autoMergeRequest != null
-				}
-			: {
-					repo,
-					defaultBranch: 'main',
-					number,
-					url: prUrl,
-					title: `PR #${number}`,
-					bodyExcerpt: '',
-					state: 'open',
-					isDraft: live.isDraft === true,
-					baseRef,
-					...(baseOid ? { baseOid } : {}),
-					headRef: String(live.headRefName ?? ''),
-					headOid: liveHead,
-					createdAt: 0,
-					updatedAt: 0,
-					mergedAt: null,
-					reviewDecision: liveReviewDecision,
-					mergeStateStatus: liveMergeState,
-					isInMergeQueue: live.isInMergeQueue === true,
-					viewerCanUpdateBranch: false,
-					autoMergeEnabled: live.autoMergeRequest != null,
-					deleteBranchOnMerge: false,
-					allowedMergeMethods: allowedMethods.length ? allowedMethods : [method],
-					defaultMergeMethod: method,
-					mergeReadiness: 'blocked',
-					mergeWarning: null,
-					mergeBlockedReason: null,
-					hasConflict: liveHasConflict,
-					checksState: 'passing',
-					failingChecks: [],
-					requestedReviewers: [],
-					approvedBy: liveReviewDecision === 'APPROVED' ? [{ login: 'reviewer', at: Date.now() }] : [],
-					approvalComments: [],
-					changesRequestedBy: [],
-					dismissedApprovals: [],
-					unresolvedHumanThreads: 0,
-					latestHumanComment: null,
-					linearIds: [],
-					mentionedLinearIds: []
-				}
+		const livePr: CockpitPr = {
+			...cachedPr,
+			isDraft: live.isDraft === true,
+			baseRef,
+			...(baseOid ? { baseOid } : {}),
+			headOid: liveHead,
+			reviewDecision: liveReviewDecision,
+			mergeStateStatus: liveMergeState,
+			hasConflict: liveHasConflict,
+			isInMergeQueue: live.isInMergeQueue === true,
+			autoMergeEnabled: live.autoMergeRequest != null
+		}
 
 		const mergedByHead = mergedByHeadOf(cache.github?.mergedPrs ?? [])
-		const mb = mergedBaseOf(syntheticLivePr, mergedByHead, { hasOpenStackParent })
-		const readiness = computeMergeReadiness(syntheticLivePr, {
+		const mb = mergedBaseOf(livePr, mergedByHead, { hasOpenStackParent })
+		const readiness = computeMergeReadiness(livePr, {
 			hasOpenStackParent,
 			requireReviewToMerge,
-			mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(syntheticLivePr, mb, mergedByHead) } : null
+			mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(livePr, mb, mergedByHead) } : null
 		})
 		if (readiness.readiness !== 'ready') {
 			fail(409, `PR #${number} is not ready to merge (${readiness.readiness}${readiness.blockedReason ? `: ${readiness.blockedReason}` : ''}).`)
@@ -1579,10 +1499,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const pending = !merged && !queued
 
 		const childRebases: StackRebaseOutcome[] = []
-		const mergedHeadRef = String(live.headRefName ?? cachedPr?.headRef ?? '')
+		const mergedHeadRef = String(live.headRefName ?? cachedPr.headRef)
 		const alias = prAliasOf(repo, number)
 		if (merged) {
-			if (cachedPr?.approvalComments.length) {
+			if (cachedPr.approvalComments.length) {
 				const now = Date.now()
 				db.transaction(() => {
 					for (const ac of cachedPr.approvalComments) {
@@ -2377,76 +2297,30 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return req
 	}
 
-	function buildCachedPayload<T>(key: string, at: number, data: T): CachedPayload<T> {
-		let jsonVal: string | null = null
-		let etagVal: string | null = null
-		let gzipVal: Uint8Array | null | undefined = undefined
-		const ensureJson = () => (jsonVal ??= JSON.stringify(data))
-		return {
-			key,
-			at,
-			data,
-			get json() {
-				return ensureJson()
-			},
-			get etag() {
-				if (etagVal === null) {
-					// Normalize top-level generatedAt so TTL rebuilds with unchanged data still answer 304 Not Modified.
-					const stable = ensureJson().replace(/"generatedAt":\d+/, '"generatedAt":0')
-					etagVal = `W/"${new Bun.CryptoHasher('sha256').update(stable).digest('hex').slice(0, 16)}"`
-				}
-				return etagVal
-			},
-			get gzip() {
-				if (gzipVal !== undefined) return gzipVal
-				const raw = ensureJson()
-				gzipVal = raw.length >= 1024 ? Bun.gzipSync(encoder.encode(raw), { level: raw.length >= 8192 ? 4 : 1 }) : null
-				return gzipVal
-			}
-		}
-	}
-
-	function putBounded<T>(map: Map<string, CachedPayload<T>>, slot: string, entry: CachedPayload<T>) {
-		if (map.has(slot)) map.delete(slot)
-		map.set(slot, entry)
-		while (map.size > VIEW_CACHE_MAX) {
-			const oldest = map.keys().next().value
-			if (oldest !== undefined) map.delete(oldest)
-		}
-	}
-
 	function viewCached(rawScope: string | null): CachedPayload<CockpitResponse> {
-		const scopeKey = rawScope?.trim() ?? ''
-		const revKey = currentRevKey()
-		const now = Date.now()
-		const hit = viewCache.get(scopeKey)
-		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
-		const workspaces = loadWorkspaces()
-		const config = loadCockpitConfig()
-		const data = joinWorkItems({
-			scope: parseScope(rawScope),
-			workspaces,
-			github: cache.github,
-			linear: cache.linear,
-			t3: cache.t3,
-			factoryIssues: deps.collectFactoryIssues(),
-			reviewSkips: reviewSkips(),
-			unconfiguredReviewRepos: unconfiguredReviewRepos(),
-			ackedIds: loadAckedIds(),
-			snoozes: loadSnoozes(),
-			previousPrs,
-			digests: loadDigests(),
-			notes: loadNotes(),
-			follows: loadFollows(),
-			agentgate: cache.agentgate,
-			digestEnabled: config.digest.enabled,
-			cold: isCold(),
-			refreshing: refreshInflight !== null,
-			now
-		})
-		const entry = buildCachedPayload(revKey, now, data)
-		putBounded(viewCache, scopeKey, entry)
-		return entry
+		return cachedPayload(`cockpit\0${rawScope?.trim() ?? ''}`, revKey(cockpitRev), (now) =>
+			joinWorkItems({
+				scope: parseScope(rawScope),
+				workspaces: loadWorkspaces(),
+				github: cache.github,
+				linear: cache.linear,
+				t3: cache.t3,
+				factoryIssues: deps.collectFactoryIssues(),
+				reviewSkips: reviewSkips(),
+				unconfiguredReviewRepos: unconfiguredReviewRepos(),
+				ackedIds: loadAckedIds(),
+				snoozes: loadSnoozes(),
+				previousPrs,
+				digests: loadDigests(),
+				notes: loadNotes(),
+				follows: loadFollows(),
+				agentgate: cache.agentgate,
+				digestEnabled: loadCockpitConfig().digest.enabled,
+				cold: isCold(),
+				refreshing: refreshInflight !== null,
+				now
+			})
+		)
 	}
 
 	function view(rawScope: string | null): CockpitResponse {
@@ -2454,31 +2328,22 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function standupViewCached(rawScope: string | null, rawWindow: string | null, rawTz: string | null): CachedPayload<StandupResponse> {
-		const scopeKeyRaw = rawScope?.trim() ?? ''
 		const windowMode = rawWindow === '24h' || rawWindow === '72h' ? rawWindow : 'auto'
 		const tzRaw = rawTz?.trim() || 'UTC'
-		const slot = `${scopeKeyRaw}\0${windowMode}\0${tzRaw}`
-		const revKey = currentRevKey()
-		const now = Date.now()
-		const hit = standupCache.get(slot)
-		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
-		const cockpit = view(rawScope)
-		const { scopeKey, windowKey, tz } = windowKeyFor(rawScope, now, windowMode, tzRaw)
-		const aiHeadline = loadHeadline(scopeKey, windowKey)
-		const data = buildStandup({
-			cockpit,
-			github: cache.github,
-			linear: cache.linear,
-			t3: cache.t3,
-			windowMode,
-			tz,
-			aiHeadline,
-			notes: loadNotes(),
-			now
+		return cachedPayload(`standup\0${rawScope?.trim() ?? ''}\0${windowMode}\0${tzRaw}`, revKey(cockpitRev), (now) => {
+			const { scopeKey, windowKey, tz } = windowKeyFor(rawScope, now, windowMode, tzRaw)
+			return buildStandup({
+				cockpit: view(rawScope),
+				github: cache.github,
+				linear: cache.linear,
+				t3: cache.t3,
+				windowMode,
+				tz,
+				aiHeadline: loadHeadline(scopeKey, windowKey),
+				notes: loadNotes(),
+				now
+			})
 		})
-		const entry = buildCachedPayload(revKey, now, data)
-		putBounded(standupCache, slot, entry)
-		return entry
 	}
 
 	function standupView(rawScope: string | null, rawWindow: string | null, rawTz: string | null): StandupResponse {
@@ -2489,41 +2354,23 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const scope = parseScope(rawScope)
 		const scopeKey = formatScope(scope)
 		const days = normalizeDashboardDays(rawDays)
-		const slot = `${scopeKey}\0${days}`
 		const stored = dashboardSnapshots.get(scopeKey) ?? null
-		const revKey = dashboardRevKey(scopeKey, stored !== null)
-		const now = Date.now()
-		const hit = dashboardViewCache.get(slot)
-		if (hit && hit.key === revKey && now - hit.at < VIEW_CACHE_TTL_MS) return hit
-
-		const workspaces = loadWorkspaces()
-		const snapshot =
-			stored ??
-			fallbackSnapshotFromCockpit({
-				scopeKey,
-				github: cache.github,
-				linear: cache.linear,
-				t3: cache.t3
+		// Without a snapshot of its own the Dashboard is drawn from the Cockpit's sources, so it follows their revision.
+		return cachedPayload(`dashboard\0${scopeKey}\0${days}`, stored ? `d${revKey(dashboardRev)}` : revKey(cockpitRev), (now) => {
+			const factoryData = deps.collectDashboardFactoryData()
+			return computeDashboardStats({
+				scope,
+				days,
+				workspaces: loadWorkspaces(),
+				intakeRepoTeams: deps.intakeRepoTeams(),
+				snapshot: stored ?? fallbackSnapshotFromCockpit({ scopeKey, github: cache.github, linear: cache.linear, t3: cache.t3 }),
+				factoryIssues: factoryData.issues,
+				factoryReviewedPrUrls: factoryData.reviewedPrUrls,
+				warm: stored?.schemaVersion === DASHBOARD_SNAPSHOT_VERSION,
+				refreshing: dashboardInflight.has(scopeKey),
+				now
 			})
-		const factoryData = deps.collectDashboardFactoryData
-			? deps.collectDashboardFactoryData()
-			: { issues: [], reviewedPrUrls: new Set<string>() }
-		const hasFreshSchema = stored !== null && stored.schemaVersion === DASHBOARD_SNAPSHOT_VERSION
-		const data = computeDashboardStats({
-			scope,
-			days,
-			workspaces,
-			intakeRepoTeams: deps.intakeRepoTeams?.(),
-			snapshot,
-			factoryIssues: factoryData.issues,
-			factoryReviewedPrUrls: factoryData.reviewedPrUrls,
-			warm: hasFreshSchema,
-			refreshing: dashboardInflight.has(scopeKey),
-			now
 		})
-		const entry = buildCachedPayload(revKey, now, data)
-		putBounded(dashboardViewCache, slot, entry)
-		return entry
 	}
 
 	function dashboardStats(rawScope: string | null, rawDays: string | number | null): DashboardStatsResponse {
@@ -2730,7 +2577,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const finishedAt = Date.now()
 		latchSnoozeWakes(finishedAt, false)
 		extendNoteAliases()
-		bumpVersion()
+		cockpitRev++
 		// Only after a Following read that worked: a pass on a failed or cold sync would mark nothing and still count
 		// the first pass as done, so the next one would post old news.
 		if (followsSynced) pushFollows()
@@ -2863,7 +2710,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			settleTimer = undefined
 			if (stopped) return
 			void refresh({ sources: ['t3'], force: true, localOnly: true }).catch(() => {})
-		}, deps.options.settleDebounceMs ?? 600)
+		}, 600)
 	}
 
 	function stop() {
