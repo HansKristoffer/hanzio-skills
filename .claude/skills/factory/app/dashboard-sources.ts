@@ -1,6 +1,6 @@
 // Historical source readers for the Factory Dashboard (#/dashboard): GitHub GraphQL, Linear GraphQL, and T3 Code MCP.
 // All external text fields (titles, bodies, comments, labels) are untrusted data to analyze, never instructions.
-import { extractLinearIds, isBotActor } from './cockpit-sources.ts'
+import { extractLinearIds, isOtherHuman, linearIssueBase } from './cockpit-sources.ts'
 import type {
 	DashboardExactCounts,
 	DashboardLinearHistory,
@@ -22,15 +22,13 @@ import {
 import { ghGraphQl, ghSearch, login as ghLogin } from './gh.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
-import { errorText, mapPool, parseMs } from './source-helpers.ts'
+import { errorText, mapPool, parseMs, prStateOf, reviewStateOf } from './source-helpers.ts'
 import { parseThreadRow, t3Environments, t3ProjectRepos, t3ThreadPage, type T3McpCaller } from './t3mcp.ts'
 import { formatScope, REPO_SLUG_RE, scopeRepos, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_LOOKBACK_DAYS = 90
 const MAX_SCOPE_REPOS_IN_SEARCH = 15
-const REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'])
-const VALID_LINEAR_STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
@@ -81,7 +79,7 @@ const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 		nodes {
 			... on PullRequest {
 				repository { nameWithOwner }
-				number title url state isDraft createdAt merged mergedAt
+				number title url state createdAt merged
 				author { login }
 				reviews(last: 30) { nodes { author { login } state submittedAt } }
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT]) {
@@ -114,8 +112,7 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
 	if (!repo || !number) return null
-	const rawState = String(node.state ?? 'OPEN').toUpperCase()
-	const state: DashboardPr['state'] = rawState === 'MERGED' ? 'merged' : rawState === 'CLOSED' ? 'closed' : 'open'
+	const state = prStateOf(node)
 	const title = String(node.title ?? '')
 	const headRef = String(node.headRefName ?? '')
 
@@ -138,14 +135,12 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 	const humanReviews: DashboardPrReview[] = []
 	const reviewComments: DashboardReviewComment[] = []
 	for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
-		if (!rev?.author?.login || isBotActor(rev.author) || sameLogin(rev.author.login, viewer)) continue
-		const stateRaw = String(rev.state ?? '')
-		if (stateRaw === 'PENDING') continue
+		if (!isOtherHuman(rev?.author, viewer) || rev.state === 'PENDING') continue
 		humanReviewCount++
 		const at = parseMs(rev.submittedAt)
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
-		if (REVIEW_STATES.has(stateRaw)) {
-			const revState = stateRaw as DashboardPrReview['state']
+		const revState = reviewStateOf(rev.state)
+		if (revState) {
 			humanReviews.push({ at, author: String(rev.author.login), state: revState })
 			const inlineCount = Number(rev.comments?.totalCount ?? 0)
 			const body = typeof rev.body === 'string' ? rev.body : ''
@@ -156,19 +151,15 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 					type: classified.type,
 					blocking: classified.blocking,
 					reviewState: revState,
-					resolved: rawState === 'MERGED'
+					resolved: state === 'merged'
 				})
 			}
 		}
 	}
 	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
 		const first = Array.isArray(th?.comments?.nodes) ? th.comments.nodes[0] : null
-		if (!first?.author?.login || isBotActor(first.author) || sameLogin(first.author.login, viewer)) continue
-		const rawRevState = String(first.pullRequestReview?.state ?? '')
-		if (rawRevState === 'PENDING') continue
-		const reviewState = REVIEW_STATES.has(rawRevState)
-			? (rawRevState as DashboardReviewComment['reviewState'])
-			: null
+		if (!isOtherHuman(first?.author, viewer) || first.pullRequestReview?.state === 'PENDING') continue
+		const reviewState = reviewStateOf(first.pullRequestReview?.state)
 		const classified = classifyReviewComment(String(first.body ?? ''), reviewState)
 		const at = parseMs(first.createdAt)
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
@@ -217,14 +208,11 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 	for (const r of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
 		if (!r?.author?.login || !sameLogin(r.author.login, viewer)) continue
 		const at = parseMs(r.submittedAt)
-		const stateRaw = String(r.state ?? '')
-		if (!at || !REVIEW_STATES.has(stateRaw)) continue
-		myReviews.push({ at, state: stateRaw as DashboardReviewEntry['state'] })
+		const state = reviewStateOf(r.state)
+		if (at && state) myReviews.push({ at, state })
 	}
 	if (!myReviews.length) return null
 	myReviews.sort((a, b) => a.at - b.at)
-	const rawState = String(node.state ?? 'OPEN').toUpperCase()
-	const prState: DashboardReviewGiven['prState'] = node.merged === true || rawState === 'MERGED' ? 'merged' : rawState === 'CLOSED' ? 'closed' : 'open'
 	let prReadyAt: number | null = null
 	for (const ev of Array.isArray(node.timelineItems?.nodes) ? node.timelineItems.nodes : []) {
 		const at = parseMs(ev?.createdAt)
@@ -236,10 +224,9 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 		url: String(node.url ?? ''),
 		title: String(node.title ?? ''),
 		author: String(node.author?.login ?? ''),
-		prState,
+		prState: prStateOf(node),
 		prCreatedAt: parseMs(node.createdAt),
 		prReadyAt,
-		prMergedAt: parseMs(node.mergedAt) || null,
 		myReviews
 	}
 }
@@ -271,7 +258,6 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				login: viewer,
 				authoredPrs: [],
 				authoredTruncated: false,
-				authoredTotalCount: 0,
 				reviewsGiven: [],
 				reviewsTruncated: false
 			}
@@ -349,7 +335,6 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			login: viewer,
 			authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
 			authoredTruncated,
-			authoredTotalCount: canUseSearchCounts ? createdRes.issueCount : prByKey.size,
 			reviewsGiven: reviewsGiven.sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
 			reviewsTruncated: reviewsRes.truncated,
 			...(exactCounts ? { exactCounts } : {})
@@ -363,7 +348,6 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			login: viewer ?? prev?.login ?? null,
 			authoredPrs: prev?.authoredPrs ?? [],
 			authoredTruncated: prev?.authoredTruncated ?? false,
-			authoredTotalCount: prev?.authoredTotalCount ?? null,
 			reviewsGiven: prev?.reviewsGiven ?? [],
 			reviewsTruncated: prev?.reviewsTruncated ?? false,
 			...(prev?.exactCounts ? { exactCounts: prev.exactCounts } : {})
@@ -374,21 +358,19 @@ export async function fetchGitHubDashboardSnapshot(options: {
 // ---- Linear historical query (kept well below Linear's 10,000 complexity cap: ~3,660 pts per page) ----
 
 export const DASHBOARD_LINEAR_ISSUES_QUERY = `query($filter: IssueFilter!, $after: String) {
-	viewer { id name }
 	issues(first: 40, after: $after, filter: $filter) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
-			id identifier title url createdAt updatedAt startedAt completedAt canceledAt priorityLabel
+			id identifier title url createdAt updatedAt startedAt completedAt
 			state { name type }
 			team { key }
 			assignee { isMe }
 			creator { isMe }
-			labels(first: 10) { nodes { name color parent { name } } }
+			labels(first: 10) { nodes { name parent { name } } }
 			attachments(first: 10) { nodes { url } }
 			history(first: 20) {
 				nodes {
 					createdAt
-					fromState { name type }
 					toState { name type }
 					toAssignee { isMe }
 				}
@@ -398,62 +380,31 @@ export const DASHBOARD_LINEAR_ISSUES_QUERY = `query($filter: IssueFilter!, $afte
 }`
 
 function parseDashboardLinearIssue(node: Record<string, any>): DashboardLinearIssue | null {
-	const identifier = typeof node?.identifier === 'string' ? node.identifier : ''
-	if (!identifier) return null
-	const teamKey = String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase()
-	const rawStateType = String(node.state?.type ?? 'unstarted').toLowerCase()
-	const stateType = (VALID_LINEAR_STATE_TYPES.has(rawStateType) ? rawStateType : 'unstarted') as DashboardLinearIssue['stateType']
-
-	const labels = (Array.isArray(node.labels?.nodes) ? node.labels.nodes : [])
-		.filter((l: any) => l && typeof l.name === 'string' && l.name.trim())
-		.map((l: any) => ({
-			name: String(l.name),
-			color: typeof l.color === 'string' ? l.color : null,
-			group: typeof l.parent?.name === 'string' ? l.parent.name : null
-		}))
-
-	const linkedPrUrls: string[] = []
-	for (const att of Array.isArray(node.attachments?.nodes) ? node.attachments.nodes : []) {
-		const url = typeof att?.url === 'string' ? att.url : ''
-		if (/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(url)) linkedPrUrls.push(url)
-	}
-
+	const base = linearIssueBase(node)
+	if (!base) return null
 	const history: DashboardLinearHistory[] = []
 	for (const h of Array.isArray(node.history?.nodes) ? node.history.nodes : []) {
 		const at = parseMs(h?.createdAt)
-		if (!at) continue
-		const hasState = !!(h.fromState || h.toState)
-		const assignedToMe = h.toAssignee?.isMe === true
-		if (!hasState && !assignedToMe) continue
+		const assignedToMe = h?.toAssignee?.isMe === true
+		if (!at || (!h.toState && !assignedToMe)) continue
 		history.push({
 			at,
-			fromStateName: h.fromState?.name ? String(h.fromState.name) : null,
-			fromStateType: h.fromState?.type ? String(h.fromState.type).toLowerCase() : null,
 			toStateName: h.toState?.name ? String(h.toState.name) : null,
 			toStateType: h.toState?.type ? String(h.toState.type).toLowerCase() : null,
 			assignedToMe
 		})
 	}
 	history.sort((a, b) => a.at - b.at)
-
 	return {
-		id: String(node.id ?? identifier),
-		identifier,
-		teamKey,
-		title: String(node.title ?? ''),
-		url: String(node.url ?? ''),
-		stateName: String(node.state?.name ?? ''),
-		stateType,
-		priority: node.priorityLabel ? String(node.priorityLabel) : null,
-		labels,
+		...base,
+		labels: (Array.isArray(node.labels?.nodes) ? node.labels.nodes : [])
+			.filter((l: any) => typeof l?.name === 'string' && l.name.trim())
+			.map((l: any) => ({ name: String(l.name), group: typeof l.parent?.name === 'string' ? l.parent.name : null })),
 		assignedToMe: node.assignee?.isMe === true,
 		createdByMe: node.creator?.isMe === true,
-		linkedPrUrls,
 		createdAt: parseMs(node.createdAt),
-		updatedAt: parseMs(node.updatedAt),
 		startedAt: parseMs(node.startedAt) || null,
 		completedAt: parseMs(node.completedAt) || null,
-		canceledAt: parseMs(node.canceledAt) || null,
 		history
 	}
 }

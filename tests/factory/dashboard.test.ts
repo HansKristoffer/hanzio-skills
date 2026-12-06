@@ -292,8 +292,6 @@ describe('dashboard-stats pure engine', () => {
 		expect(stats.prFunnel.reachedReview).toBe(4) // 101, 102, 103, 105 (not draft 104)
 		expect(stats.prFunnel.merged).toBe(2)
 		expect(stats.prFunnel.closedUnmerged).toBe(1)
-		expect(stats.prFunnel.openDraft).toBe(1)
-		expect(stats.prFunnel.openReview).toBe(1)
 		expect(stats.prFunnel.mergeRatePct).toBe(40) // 2 / 5
 		expect(stats.prFunnel.resolvedMergeRatePct).toBe(67) // 2 / (2 + 1)
 		expect(stats.prFunnel.stackedPrs).toBe(2) // 102 and 103
@@ -382,18 +380,20 @@ describe('dashboard-stats pure engine', () => {
 		})
 
 		expect(stats.issuesFunnel.source).toBe('linear')
-		expect(stats.issuesFunnel.stages.map((s) => [s.key, s.count])).toEqual([
+		const flow = stats.issuesFunnel.cohorts.assigned
+		expect(flow.sankey.nodes.map((n) => [n.id, n.value])).toEqual([
 			['assigned', 3],
 			['started', 2],
 			['review', 2],
+			['open', 2],
 			['merged', 1]
 		])
-		// Assigned->Started: both ADMIN-1 (12h) and ADMIN-2 (12h) => median 12h
-		expect(stats.issuesFunnel.stages[0]!.timeMs).toBe(12 * HOUR)
-		// Started->Review: both ADMIN-1 (24h) and ADMIN-2 (24h) => median 24h
-		expect(stats.issuesFunnel.stages[1]!.timeMs).toBe(24 * HOUR)
-		// Review->Merged: ADMIN-1 (6h) => median 6h
-		expect(stats.issuesFunnel.stages[2]!.timeMs).toBe(6 * HOUR)
+		// Assigned->Started: ADMIN-1 and ADMIN-2 12h each; Started->Review: 24h each; Review->Merged: ADMIN-1 6h.
+		expect(flow.stepTimes.map((t) => [t.key, t.timeMs])).toEqual([
+			['entry', 12 * HOUR],
+			['started', 24 * HOUR],
+			['review', 6 * HOUR]
+		])
 		// Total cycle (started->merged): ADMIN-1 (30h)
 		expect(stats.issuesFunnel.endToEndMedianMs).toBe(30 * HOUR)
 

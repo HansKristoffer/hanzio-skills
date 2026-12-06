@@ -3,7 +3,19 @@
 import { ghGraphQl, ghRest, ghSearch, login as ghLogin } from './gh.ts'
 import { LinearApiError, linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
-import { chunked, errorText, mapPool, parseMs } from './source-helpers.ts'
+import {
+	chunked,
+	errorText,
+	GITHUB_PR_URL_RE,
+	LINEAR_ID_RE,
+	linearStateTypeOf,
+	mapPool,
+	parseMs,
+	prStateOf,
+	reviewStateOf,
+	type LinearStateType,
+	type ReviewState
+} from './source-helpers.ts'
 import type { T3ThreadSummary } from './t3mcp.ts'
 import { REPO_SLUG_RE } from './workspaces.ts'
 
@@ -64,9 +76,31 @@ export type CockpitPr = {
 
 export type PrSize = { additions: number; deletions: number; changedFiles: number }
 
-function prSizeOf(node: Record<string, any>): { size: PrSize } | Record<string, never> {
-	if (typeof node.additions !== 'number') return {}
-	return { size: { additions: node.additions, deletions: Number(node.deletions ?? 0), changedFiles: Number(node.changedFiles ?? 0) } }
+/** What every read of a pull request names it by: repository, branches, title, its Linear ids, and its size. */
+function prBaseOf(node: Record<string, any>, knownTeamKeys: string[]) {
+	const defaultBranch = String(node.repository?.defaultBranchRef?.name ?? 'main')
+	const title = String(node.title ?? '')
+	const headRef = String(node.headRefName ?? '')
+	const body = String(node.body ?? '')
+	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
+	return {
+		repo: String(node.repository?.nameWithOwner ?? '').toLowerCase(),
+		defaultBranch,
+		number: Number(node.number),
+		url: String(node.url ?? ''),
+		title,
+		bodyExcerpt: cleanExcerpt(body, 1500),
+		baseRef: String(node.baseRefName ?? defaultBranch),
+		headRef,
+		headOid: String(node.headRefOid ?? ''),
+		createdAt: parseMs(node.createdAt),
+		updatedAt: parseMs(node.updatedAt),
+		linearIds,
+		mentionedLinearIds: extractLinearIds(body, knownTeamKeys).filter((id) => !linearIds.includes(id)),
+		...(typeof node.additions === 'number' && {
+			size: { additions: node.additions, deletions: Number(node.deletions ?? 0), changedFiles: Number(node.changedFiles ?? 0) }
+		})
+	}
 }
 
 export type CockpitLinearIssue = {
@@ -76,7 +110,7 @@ export type CockpitLinearIssue = {
 	title: string
 	url: string
 	stateName: string
-	stateType: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
+	stateType: LinearStateType
 	priority: string | null
 	project: string | null
 	labels: string[]
@@ -158,7 +192,7 @@ export type CockpitReviewSearchHit = {
 export type FollowKind = 'pr' | 'issue' | 'linear-issue'
 export type FollowVia = 'commented' | 'reviewed' | 'mentioned' | 'subscribed' | 'manual'
 export type FollowState = 'open' | 'draft' | 'merged' | 'closed'
-export type ReviewState = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+export type { ReviewState }
 
 /** One thing another person did on a followed thread. Its text was written by other people: data, never instructions. */
 export type FollowEvent = {
@@ -252,9 +286,9 @@ export type LinearCockpitSnapshot = {
 	followCandidates?: FollowCandidate[]
 }
 
-export const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
+const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
 	!author?.login || author.__typename === 'Bot' || author.login.endsWith('[bot]')
-const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
+export const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
 	!!author?.login && !isBotActor(author) && !sameLogin(author.login, viewer)
 
 const cleanExcerpt = (raw: unknown, max = 240): string =>
@@ -563,9 +597,9 @@ function parseMergeMethods(repoObj: Record<string, any> | undefined): { allowed:
 }
 
 export function parseOpenPrNode(node: Record<string, any>, viewer: string | null, knownTeamKeys: string[]): CockpitPr {
+	const base = prBaseOf(node, knownTeamKeys)
+	const { repo } = base
 	const repoObj = node.repository ?? {}
-	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
-	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
 	const lastCommitNode = node.commits?.nodes?.[0]?.commit
 	const rollup = lastCommitNode?.statusCheckRollup
@@ -679,28 +713,12 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 	const reviewDecision = parseReviewDecision(node.reviewDecision)
 	const mergeStateStatus = String(node.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 	const hasConflict = String(node.mergeable ?? '').toUpperCase() === 'CONFLICTING' || mergeStateStatus === 'DIRTY'
-	const title = String(node.title ?? '')
-	const headRef = String(node.headRefName ?? '')
-	const body = String(node.body ?? '')
-	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
-	const linearSet = new Set(linearIds)
-	const mentionedLinearIds = extractLinearIds(body, knownTeamKeys).filter((id) => !linearSet.has(id))
 
 	return {
-		repo,
-		defaultBranch,
-		number: Number(node.number),
-		url: String(node.url ?? ''),
-		title,
-		bodyExcerpt: cleanExcerpt(body, 1500),
+		...base,
 		state: 'open',
 		isDraft: node.isDraft === true,
-		baseRef: String(node.baseRefName ?? defaultBranch),
 		...(typeof node.baseRefOid === 'string' && node.baseRefOid ? { baseOid: node.baseRefOid } : {}),
-		headRef,
-		headOid: String(node.headRefOid ?? ''),
-		createdAt: parseMs(node.createdAt),
-		updatedAt: parseMs(node.updatedAt),
 		mergedAt: null,
 		reviewDecision,
 		mergeStateStatus,
@@ -723,40 +741,19 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		unresolvedHumanThreads,
 		latestHumanComment,
 		latestOpenThread,
-		linearIds,
-		mentionedLinearIds,
 		mentionComments,
 		...(lastCommit ? { lastCommit } : {}),
-		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {}),
-		...prSizeOf(node)
+		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {})
 	}
 }
 
 function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): CockpitPr {
-	const repoObj = node.repository ?? {}
-	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
-	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
-	const title = String(node.title ?? '')
-	const headRef = String(node.headRefName ?? '')
-	const body = String(node.body ?? '')
-	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
-	const linearSet = new Set(linearIds)
-	const mentionedLinearIds = extractLinearIds(body, knownTeamKeys).filter((id) => !linearSet.has(id))
 	return {
-		repo,
-		defaultBranch,
-		number: Number(node.number),
-		url: String(node.url ?? ''),
-		title,
-		bodyExcerpt: cleanExcerpt(body, 1500),
+		...prBaseOf(node, knownTeamKeys),
 		state: 'merged',
 		isDraft: false,
-		baseRef: String(node.baseRefName ?? defaultBranch),
-		headRef,
-		headOid: String(node.headRefOid ?? ''),
-		createdAt: parseMs(node.createdAt),
-		updatedAt: parseMs(node.updatedAt),
 		mergedAt: parseMs(node.mergedAt) || parseMs(node.updatedAt),
+		// A merged pull request has nothing left to review, check or merge.
 		reviewDecision: 'APPROVED',
 		mergeStateStatus: 'CLEAN',
 		isInMergeQueue: false,
@@ -776,10 +773,7 @@ function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): 
 		changesRequestedBy: [],
 		dismissedApprovals: [],
 		unresolvedHumanThreads: 0,
-		latestHumanComment: null,
-		linearIds,
-		mentionedLinearIds,
-		...prSizeOf(node)
+		latestHumanComment: null
 	}
 }
 
@@ -960,7 +954,12 @@ export function tagsLogin(body: string, login: string | null): boolean {
 }
 
 const SUBSCRIPTIONS = new Set(['SUBSCRIBED', 'UNSUBSCRIBED', 'IGNORED'])
-const REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'])
+/** A followed thread's state; `prState`/`issueState` are the aliases the follow queries read `state` under. */
+function followStateOf(node: Record<string, any>): FollowState {
+	const isPr = node.prState !== undefined
+	const state = prStateOf({ state: isPr ? node.prState : node.issueState, merged: isPr && node.merged })
+	return state === 'open' && isPr && node.isDraft ? 'draft' : state
+}
 const subscriptionOf = (raw: unknown): CockpitFollowedThread['viewerSubscription'] =>
 	SUBSCRIPTIONS.has(String(raw)) ? (String(raw) as CockpitFollowedThread['viewerSubscription']) : null
 const listOf = (conn: unknown): Record<string, any>[] =>
@@ -977,8 +976,7 @@ export function parseFollowedThread(node: Record<string, any>, viewer: string | 
 	const number = Number(node.number)
 	if (!repo || !Number.isFinite(number) || number <= 0) return null
 	const url = String(node.url ?? '')
-	const rawState = String((isPr ? node.prState : node.issueState) ?? 'OPEN').toUpperCase()
-	const state: FollowState = isPr && (node.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && node.isDraft ? 'draft' : 'open'
+	const state = followStateOf(node)
 
 	const events: FollowEvent[] = []
 	let myLastActivityAt: number | null = null
@@ -1007,7 +1005,7 @@ export function parseFollowedThread(node: Record<string, any>, viewer: string | 
 	// Reviews. A COMMENTED review with no body is only the wrapper of inline comments, which count as thread comments.
 	for (const r of listOf(node.reviews)) {
 		const at = parseMs(r.submittedAt)
-		const reviewState = REVIEW_STATES.has(String(r.state)) ? (String(r.state) as ReviewState) : null
+		const reviewState = reviewStateOf(r.state)
 		if (!reviewState) continue
 		if (r.author?.login && sameLogin(r.author.login, viewer) && at && (!myLatestReview || at > myLatestReview.at)) myLatestReview = { at, state: reviewState }
 		const body = String(r.body ?? '')
@@ -1267,9 +1265,7 @@ export async function readFollowedThreads(input: FollowReadInput): Promise<Cockp
 		const l = light.get(id)
 		if (!l) continue
 		const prev = previousById.get(id)
-		const isPr = l.prState !== undefined
-		const rawState = String((isPr ? l.prState : l.issueState) ?? 'OPEN').toUpperCase()
-		const state: FollowState = isPr && (l.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && l.isDraft ? 'draft' : 'open'
+		const state = followStateOf(l)
 		const updatedAt = parseMs(l.updatedAt)
 		const headOid = l.headRefOid ? String(l.headRefOid) : null
 		const moved = !prev || prev.updatedAt !== updatedAt || (prev.head?.oid ?? null) !== headOid || prev.state !== state
@@ -1451,7 +1447,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					const at = parseMs(r.submittedAt)
 					if (at >= sinceMs && at > latestAt) {
 						latestAt = at
-						latestState = REVIEW_STATES.has(String(r.state)) ? (String(r.state) as ReviewState) : null
+						latestState = reviewStateOf(r.state)
 					}
 				}
 				if (latestAt > 0) {
@@ -1622,13 +1618,15 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // came to 15,841 and every sync failed with "Query too complex" (2026-12-03). With first: 20 fifty issues cost
 // 5,227. Keep every query here well under the limit: the fake Linear in tests/factory/fixtures/ refuses one that
 // is over it.
-const LINEAR_ISSUE_FIELDS = `
+const LINEAR_ISSUE_CORE = `
 	id identifier title url updatedAt completedAt priorityLabel
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
 	assignee { name isMe }
 	project { name }
+`
+const LINEAR_ISSUE_FIELDS = `${LINEAR_ISSUE_CORE}
 	attachments(first: 20) { nodes { url } }
 	inverseRelations(first: 20) {
 		nodes {
@@ -1652,15 +1650,7 @@ const LINEAR_ASSIGNED_QUERY = `query {
 const LINEAR_COMPLETED_ASSIGNED_QUERY = `query($since: DateTimeOrDuration!) {
 	viewer {
 		assignedIssues(first: 25, filter: { state: { type: { eq: "completed" } }, completedAt: { gte: $since } }) {
-			nodes {
-				id identifier title url updatedAt completedAt priorityLabel
-				state { name type }
-				team { key }
-				labels(first: 10) { nodes { name } }
-				assignee { name }
-				project { name }
-				attachments(first: 10) { nodes { url } }
-			}
+			nodes { ${LINEAR_ISSUE_CORE} attachments(first: 10) { nodes { url } } }
 		}
 	}
 }`
@@ -1723,14 +1713,27 @@ const LINEAR_NOTIFICATIONS_QUERY = `query($filter: NotificationFilter!) {
 	}
 }`
 
-const VALID_LINEAR_STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
+/** What every read of a Linear issue gives, or null for a node without an identifier. */
+export function linearIssueBase(node: Record<string, any>) {
+	const identifier = typeof node?.identifier === 'string' ? node.identifier : ''
+	if (!identifier) return null
+	const attachments: Record<string, any>[] = Array.isArray(node.attachments?.nodes) ? node.attachments.nodes : []
+	return {
+		id: String(node.id ?? identifier),
+		identifier,
+		teamKey: String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase(),
+		title: String(node.title ?? ''),
+		url: String(node.url ?? ''),
+		stateName: String(node.state?.name ?? ''),
+		stateType: linearStateTypeOf(node.state?.type),
+		updatedAt: parseMs(node.updatedAt),
+		linkedPrUrls: attachments.map((a) => (typeof a?.url === 'string' ? a.url : '')).filter((url) => GITHUB_PR_URL_RE.test(url))
+	}
+}
 
 function parseLinearIssue(node: Record<string, any>, viewerName: string | null): CockpitLinearIssue | null {
-	if (!node?.identifier) return null
-	const identifier = String(node.identifier)
-	const teamKey = String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase()
-	const stateTypeRaw = String(node.state?.type ?? 'unstarted').toLowerCase()
-	const stateType = (VALID_LINEAR_STATE_TYPES.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
+	const base = linearIssueBase(node)
+	if (!base) return null
 	const blockedBy: CockpitLinearIssue['blockedBy'] = []
 	for (const rel of node.inverseRelations?.nodes ?? []) {
 		if (rel?.type !== 'blocks' || !rel.issue?.identifier) continue
@@ -1744,21 +1747,10 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 			assigneeName: rel.issue.assignee?.name ? String(rel.issue.assignee.name) : null
 		})
 	}
-	const linkedPrUrls: string[] = []
-	for (const att of node.attachments?.nodes ?? []) {
-		const url = typeof att?.url === 'string' ? att.url : ''
-		if (/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(url)) linkedPrUrls.push(url)
-	}
 	const assigneeName = node.assignee?.name ? String(node.assignee.name) : null
 	const completedAt = parseMs(node.completedAt) || null
 	return {
-		id: String(node.id ?? identifier),
-		identifier,
-		teamKey,
-		title: String(node.title ?? ''),
-		url: String(node.url ?? ''),
-		stateName: String(node.state?.name ?? ''),
-		stateType,
+		...base,
 		priority: node.priorityLabel ? String(node.priorityLabel) : null,
 		project: node.project?.name ? String(node.project.name) : null,
 		labels: (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? '')).filter(Boolean),
@@ -1768,8 +1760,6 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 				? node.assignee.isMe
 				: !!assigneeName && !!viewerName && assigneeName.toLowerCase() === viewerName.toLowerCase(),
 		blockedBy,
-		linkedPrUrls,
-		updatedAt: parseMs(node.updatedAt),
 		...(completedAt ? { completedAt } : {})
 	}
 }
@@ -2043,7 +2033,7 @@ export type FetchLinearOptions = {
  */
 const issueFilterFor = (identifiers: string[]) => ({
 	or: identifiers.flatMap((id) => {
-		const m = id.match(/^([A-Z][A-Z0-9_]*)-(\d+)$/)
+		const m = id.match(LINEAR_ID_RE)
 		return m ? [{ and: [{ team: { key: { eq: m[1] } } }, { number: { eq: Number(m[2]) } }] }] : []
 	})
 })
@@ -2305,7 +2295,7 @@ async function ensureLinearTeamsAndViewer(
 }
 
 async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
-	const m = identifier.trim().toUpperCase().match(/^([A-Z][A-Z0-9_]*)-(\d+)$/)
+	const m = identifier.trim().toUpperCase().match(LINEAR_ID_RE)
 	if (!m) return null
 	const res = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(1), { filter: issueFilterFor([`${m[1]}-${m[2]}`]) })
 	const node = (res.issues?.nodes ?? []).find((n: any) => String(n?.identifier ?? '').toUpperCase() === `${m[1]}-${m[2]}`)
@@ -2453,17 +2443,10 @@ export type CockpitGitHubSearchHit = {
 	updatedAt: number
 }
 
-export type CockpitLinearSearchHit = {
-	id: string
-	identifier: string
-	teamKey: string
-	title: string
-	url: string
-	stateName: string
-	stateType: CockpitLinearIssue['stateType']
-	assigneeName: string | null
-	updatedAt: number
-}
+export type CockpitLinearSearchHit = Pick<
+	CockpitLinearIssue,
+	'id' | 'identifier' | 'teamKey' | 'title' | 'url' | 'stateName' | 'stateType' | 'assigneeName' | 'updatedAt'
+>
 
 const COCKPIT_LIVE_GH_SEARCH_QUERY = `query($q: String!) {
 	rateLimit { remaining }
@@ -2524,22 +2507,14 @@ export async function searchGitHubItems(options: {
 		for (const n of nodes) {
 			if (!n || typeof n !== 'object' || !n.number || !n.url) continue
 			const isPr = n.__typename === 'PullRequest' || /\/pull\/\d+/i.test(String(n.url))
-			const rawState = String(n.state ?? 'OPEN').toUpperCase()
-			const state: CockpitGitHubSearchHit['state'] =
-				isPr && n.isDraft && rawState === 'OPEN'
-					? 'draft'
-					: rawState === 'MERGED'
-						? 'merged'
-						: rawState === 'CLOSED'
-							? 'closed'
-							: 'open'
+			const state = prStateOf(n)
 			items.push({
 				kind: isPr ? 'pr' : 'issue',
 				repo: String(n.repository?.nameWithOwner ?? '').toLowerCase(),
 				number: Number(n.number),
 				title: String(n.title ?? ''),
 				url: String(n.url),
-				state,
+				state: state === 'open' && isPr && n.isDraft ? 'draft' : state,
 				author: n.author?.login ? String(n.author.login) : null,
 				updatedAt: parseMs(n.updatedAt)
 			})
@@ -2562,30 +2537,23 @@ export async function searchLinearIssues(options: {
 	const term = sanitizeSearchTerm(options.query)
 	if (term.length < 2) return { connected: true, ok: true, error: null, items: [] }
 	const limit = Math.max(1, Math.min(8, options.limit ?? 8))
-	const cleanTeams = [...new Set((options.teamKeys ?? []).map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9_]{0,19}$/.test(k)))]
+	const cleanTeams = [...new Set((options.teamKeys ?? []).map((k) => k.trim().toUpperCase()).filter((k) => LINEAR_KEY_RE.test(k)))]
 	const filter = cleanTeams.length ? { team: { key: { in: cleanTeams } } } : undefined
 
-	const toHit = (node: Record<string, any>): CockpitLinearSearchHit | null => {
-		if (!node?.identifier || !node?.url) return null
-		const identifier = String(node.identifier)
-		const stateTypeRaw = String(node.state?.type ?? 'unstarted').toLowerCase()
-		const validStates = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
-		const stateType = (validStates.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
-		return {
-			id: String(node.id ?? identifier),
-			identifier,
-			teamKey: String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase(),
-			title: String(node.title ?? ''),
-			url: String(node.url),
-			stateName: String(node.state?.name ?? ''),
-			stateType,
-			assigneeName: node.assignee?.name ? String(node.assignee.name) : null,
-			updatedAt: parseMs(node.updatedAt)
-		}
-	}
+	const toHit = (issue: Omit<CockpitLinearSearchHit, 'assigneeName'> & { assigneeName?: string | null }): CockpitLinearSearchHit => ({
+		id: issue.id,
+		identifier: issue.identifier,
+		teamKey: issue.teamKey,
+		title: issue.title,
+		url: issue.url,
+		stateName: issue.stateName,
+		stateType: issue.stateType,
+		assigneeName: issue.assigneeName ?? null,
+		updatedAt: issue.updatedAt
+	})
 
 	try {
-		const exactPromise = /^[A-Z][A-Z0-9_]*-\d+$/i.test(term)
+		const exactPromise = LINEAR_ID_RE.test(term.toUpperCase())
 			? fetchLinearIssueByIdentifier(options.apiKey, term, null).catch(() => null)
 			: Promise.resolve(null)
 		const searchPromise = linearRequest<Record<string, any>>(options.apiKey, LINEAR_SEARCH_ISSUES_QUERY, {
@@ -2594,22 +2562,11 @@ export async function searchLinearIssues(options: {
 		})
 		const [exact, res] = await Promise.all([exactPromise, searchPromise])
 		const byId = new Map<string, CockpitLinearSearchHit>()
-		if (exact && (!cleanTeams.length || cleanTeams.includes(exact.teamKey))) {
-			byId.set(exact.identifier.toUpperCase(), {
-				id: exact.id,
-				identifier: exact.identifier,
-				teamKey: exact.teamKey,
-				title: exact.title,
-				url: exact.url,
-				stateName: exact.stateName,
-				stateType: exact.stateType,
-				assigneeName: exact.assigneeName,
-				updatedAt: exact.updatedAt
-			})
-		}
+		if (exact && (!cleanTeams.length || cleanTeams.includes(exact.teamKey))) byId.set(exact.identifier.toUpperCase(), toHit(exact))
 		for (const node of res?.searchIssues?.nodes ?? []) {
-			const hit = toHit(node)
-			if (!hit) continue
+			const base = node?.url ? linearIssueBase(node) : null
+			if (!base) continue
+			const hit = toHit({ ...base, assigneeName: node.assignee?.name ? String(node.assignee.name) : null })
 			const key = hit.identifier.toUpperCase()
 			if (!byId.has(key)) byId.set(key, hit)
 			if (byId.size >= limit) break
