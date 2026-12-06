@@ -7,7 +7,16 @@
 //     found, to gh/reviews-search.json and gh/reviews-state.json
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readPr, reviewReads } from '../../../.claude/skills/factory/app/gh.ts'
+import { ghGraphQl, parsePrUrl, readPr, REVIEW_QUERIES } from '../../../.claude/skills/factory/app/gh.ts'
+
+// The answers as GitHub gives them, `{ data }`, which is what the fake `gh` replays.
+const reviewReads = {
+	search: async (q: string) => ({ data: await ghGraphQl(REVIEW_QUERIES.search, { q }) }),
+	state: async (pr: string) => {
+		const ref = parsePrUrl(pr)
+		return { data: await ghGraphQl(REVIEW_QUERIES.state, { owner: ref.owner, name: ref.name, pr: ref.number }) }
+	}
+}
 
 const people = new Map<string, string>()
 const person = (login: string) => {

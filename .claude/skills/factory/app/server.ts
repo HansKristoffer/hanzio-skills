@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { buildBrief, buildOverviewBrief, fenced, stageFile } from './brief.ts'
+import { fail, HttpError } from './http-error.ts'
 import {
 	normalizeCockpitConfig,
 	normalizeWorkspaces,
@@ -114,7 +115,6 @@ import {
 import {
 	commentText,
 	githubViewer,
-	IntakeError,
 	itemComments,
 	LINEAR_ISSUE_URL,
 	linearSource,
@@ -147,7 +147,7 @@ import {
 } from './pr.ts'
 import { check, outcomeShape } from './results.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
-import { pickToStart, readReviewRequests, resolveStackForPr, type ReviewItem, type ReviewStack } from './review-intake.ts'
+import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
 import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
@@ -248,19 +248,6 @@ const OWN_COMMENT = MARKER('').slice(0, -' -->'.length)
 /** How much of one new comment on an item the issue's text keeps, and how much of them all the message shows. */
 const COMMENT_MAX = 4000
 const COMMENTS_MESSAGE_MAX = 8000
-
-class HttpError extends Error {
-	constructor(
-		readonly status: number,
-		message: string
-	) {
-		super(message)
-	}
-}
-
-function fail(status: number, message: string): never {
-	throw new HttpError(status, message)
-}
 
 function decodeSegment(raw: string): string {
 	try {
@@ -2470,7 +2457,7 @@ export function startServer(options: ServerOptions) {
 
 	/** A Linear issue names no repository; an intake source for its team does, when only one repository has one. */
 	async function fetchLinearItem(url: string) {
-		const item = await viaIntake(() => readLinearUrl(url, linearKey()))
+		const item = await readLinearUrl(url, linearKey())
 		const repos = new Set(intakeSources().filter((s) => s.kind === 'linear' && s.linear?.team === item.team).map((s) => s.repo))
 		return {
 			kind: 'issue',
@@ -3422,15 +3409,6 @@ export function startServer(options: ServerOptions) {
 	const intakeSources = () => readScope<IntakeSource[]>('intake:sources') ?? []
 	const linearKey = () => readScope<LinearConnection>('intake:linear')?.key ?? null
 	const intakeSource = (id: string) => intakeSources().find((s) => s.id === id) ?? fail(404, `no intake source ${id}`)
-	/** The intake module throws its own error, with the status the page should see. */
-	const viaIntake = async <T>(work: () => Promise<T>): Promise<T> => {
-		try {
-			return await work()
-		} catch (error) {
-			if (error instanceof IntakeError) fail(error.status, error.message)
-			throw error
-		}
-	}
 
 	const GH_VIEWER_OK_MS = 5 * 60 * 1000
 	const GH_VIEWER_ERR_MS = 10_000
@@ -3471,7 +3449,7 @@ export function startServer(options: ServerOptions) {
 	async function connectLinear(body: Record<string, unknown>) {
 		const key = text(body.apiKey, 'apiKey', { required: true, max: 500 })!.trim()
 		if (/\s/.test(key)) fail(400, 'apiKey: an API key has no spaces')
-		const who = await viaIntake(() => linearViewer(key))
+		const who = await linearViewer(key)
 		writeScope('intake:linear', { key, ...who, connectedAt: Date.now() } satisfies LinearConnection)
 		sourceItemsEpoch++
 		sourceItemsCache.clear()
@@ -3534,7 +3512,7 @@ export function startServer(options: ServerOptions) {
 			if (!pending) {
 				own = true
 				const epoch = sourceItemsEpoch
-				pending = viaIntake(() => listItems(source, linearKey())).then((items) => {
+				pending = listItems(source, linearKey()).then((items) => {
 					const now = Date.now()
 					const fresh = { at: now, items, readAt: now }
 					if (epoch === sourceItemsEpoch) sourceItemsCache.set(source.id, fresh)
@@ -3556,7 +3534,7 @@ export function startServer(options: ServerOptions) {
 	async function startFromSource(id: string, body: Record<string, unknown>) {
 		const source = intakeSource(id)
 		const key = text(body.item, 'item', { required: true, max: 100 })!
-		const item = await viaIntake(() => readItem(source, key, linearKey()))
+		const item = await readItem(source, key, linearKey())
 		return newThread(
 			{ repo: source.repo, title: item.title.slice(0, 300), body: item.body, source: item.url, merge: source.merge, again: body.again === true },
 			false
@@ -3620,7 +3598,7 @@ export function startServer(options: ServerOptions) {
 		return `Stack: PR ${index} of ${total}${parent ? ` (stacked on #${parent})` : ' (base of stack)'}. Merge order: ${prs.map((n) => `#${n}`).join(' -> ')}.`
 	}
 
-	/** Lapses the skips a newer review request lifted, then starts what `pickToStart` allows. */
+	/** Lapses the skips a newer review request lifted, then starts what `startOrder` gives, as far as the cap allows. */
 	async function autoStart(repo: string, intake: ReviewIntake, items: ReviewItem[], me: string) {
 		const skipRows = db.query('select pr, at from review_skips where repo = $repo').all({ repo }) as { pr: number; at: number }[]
 		const skips = await Promise.all(
@@ -3641,7 +3619,7 @@ export function startServer(options: ServerOptions) {
 		const issueOf = reviewIssuesOf(repo)
 		const open = new Set(items.filter((item) => issueOf(item.url)).map((item) => item.url))
 		const snoozed = cockpit.activeSnoozedPrNumbers(repo)
-		const allEligible = pickToStart({ items, intake: { ...intake, cap: Math.max(intake.cap, items.length) }, busy: 0, open, skips, snoozed })
+		const allEligible = startOrder({ items, auto: intake.auto, open, skips, snoozed })
 		const room = intake.cap - busyReviews(repo)
 		if (room <= 0) return
 		const startedStacks = new Set<number>()
@@ -6652,7 +6630,7 @@ export function startServer(options: ServerOptions) {
 			}
 			if (method === 'GET' && url.pathname === '/api/intake/linear/teams') {
 				const key = linearKey() ?? fail(409, 'Linear is not connected')
-				return { teams: await viaIntake(() => linearTeams(key)) }
+				return { teams: await linearTeams(key) }
 			}
 			if (parts[2] === 'sources') {
 				if (method === 'POST' && parts.length === 3) return saveSource(null, await body())

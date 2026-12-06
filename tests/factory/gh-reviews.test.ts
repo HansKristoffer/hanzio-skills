@@ -98,11 +98,11 @@ test('reviewState gives the head, who is asked now and every request oldest firs
 })
 
 test('onlyMergeCommits holds only when every new commit has two parents', async () => {
-	replies({ 'review-compare': { out: [2, 2] } })
+	replies({ 'review-compare': { out: { status: 'ahead', total_commits: 2, parents: [2, 2] } } })
 	expect(await onlyMergeCommits(PR, 'aaa', 'bbb')).toBe(true)
 	expect(calls()[0]![1]).toBe('repos/acme/api/compare/aaa...bbb')
 
-	replies({ 'review-compare': { out: [2, 1, 2] } })
+	replies({ 'review-compare': { out: { status: 'ahead', total_commits: 3, parents: [2, 1, 2] } } })
 	expect(await onlyMergeCommits(PR, 'aaa', 'bbb')).toBe(false)
 })
 

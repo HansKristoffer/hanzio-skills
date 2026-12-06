@@ -4,6 +4,7 @@
 import { prUrlKey } from './cockpit.ts'
 import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapshot } from './cockpit-sources.ts'
 import type { T3CockpitSnapshot } from './t3mcp.ts'
+import { isLongLivedBranch, type LinearStateType, type ReviewState } from './source-helpers.ts'
 import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
@@ -11,7 +12,6 @@ export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
 export const DASHBOARD_SNAPSHOT_VERSION = 2
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const RELEASE_BRANCH_RE = /^(main|master|develop|dev|staging|production|prod|release\/.+|hotfix\/.+)$/i
 
 export type DashboardReviewCommentType =
 	| 'issue'
@@ -28,14 +28,14 @@ export type DashboardReviewComment = {
 	at: number
 	type: DashboardReviewCommentType
 	blocking: boolean
-	reviewState: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | null
+	reviewState: ReviewState | null
 	resolved: boolean
 }
 
 export type DashboardPrReview = {
 	at: number
 	author: string
-	state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+	state: ReviewState
 }
 
 export type DashboardPr = {
@@ -67,7 +67,7 @@ export type DashboardPr = {
 
 export type DashboardReviewEntry = {
 	at: number
-	state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+	state: ReviewState
 }
 
 export type DashboardReviewGiven = {
@@ -79,20 +79,16 @@ export type DashboardReviewGiven = {
 	prState: 'open' | 'merged' | 'closed'
 	prCreatedAt: number
 	prReadyAt: number | null
-	prMergedAt: number | null
 	myReviews: DashboardReviewEntry[]
 }
 
 export type DashboardLinearLabel = {
 	name: string
-	color: string | null
 	group: string | null
 }
 
 export type DashboardLinearHistory = {
 	at: number
-	fromStateName: string | null
-	fromStateType: string | null
 	toStateName: string | null
 	toStateType: string | null
 	assignedToMe: boolean
@@ -105,8 +101,7 @@ export type DashboardLinearIssue = {
 	title: string
 	url: string
 	stateName: string
-	stateType: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
-	priority: string | null
+	stateType: LinearStateType
 	labels: DashboardLinearLabel[]
 	assignedToMe: boolean
 	createdByMe: boolean
@@ -115,7 +110,6 @@ export type DashboardLinearIssue = {
 	updatedAt: number
 	startedAt: number | null
 	completedAt: number | null
-	canceledAt: number | null
 	history: DashboardLinearHistory[]
 }
 
@@ -132,7 +126,6 @@ export type DashboardT3Thread = {
 	createdAt: number
 	updatedAt: number
 	pullRequestCount: number
-	openPullRequestCount: number
 	pullRequests: { repository: string; number: number; url: string; state: string }[]
 }
 
@@ -176,7 +169,6 @@ export type DashboardSnapshot = {
 		login: string | null
 		authoredPrs: DashboardPr[]
 		authoredTruncated: boolean
-		authoredTotalCount: number | null
 		reviewsGiven: DashboardReviewGiven[]
 		reviewsTruncated: boolean
 		exactCounts?: Record<string, DashboardExactCounts>
@@ -197,19 +189,6 @@ export type DashboardSnapshot = {
 		threads: DashboardT3Thread[]
 		truncated: boolean
 	}
-}
-
-export type FunnelStageStat = {
-	key: string
-	label: string
-	count: number
-	pctOfStart: number
-	stepConversionPct: number | null
-	currentlyHere: number
-	timeMs: number | null
-	timeSamples: number
-	timeIncludesOngoing: boolean
-	timeSharePct: number
 }
 
 export type DashboardSankeyTone = 'assigned' | 'ideas' | 'work' | 'review' | 'open' | 'merged' | 'closed'
@@ -271,7 +250,6 @@ export type VelocityPoint = {
 	prsCreated: number
 	prsMerged: number
 	reviewsDone: number
-	issuesCompleted: number
 }
 
 export type DashboardStatsResponse = {
@@ -281,14 +259,13 @@ export type DashboardStatsResponse = {
 	warm: boolean
 	refreshing: boolean
 	sources: {
-		github: { ok: boolean; stale: boolean; fetchedAt: number | null; error: string | null; truncated: boolean }
-		linear: { ok: boolean; stale: boolean; connected: boolean; fetchedAt: number | null; error: string | null; truncated: boolean }
-		t3: { ok: boolean; stale: boolean; fetchedAt: number | null; error: string | null; truncated: boolean }
+		github: { ok: boolean; fetchedAt: number | null; error: string | null }
+		linear: { ok: boolean; connected: boolean; fetchedAt: number | null; error: string | null }
+		t3: { ok: boolean; fetchedAt: number | null; error: string | null }
 	}
 	kpis: {
 		prsMerged: {
 			value: number
-			prev: number | null
 			delta: number | null
 			mergeRatePct: number | null
 			resolvedMergeRatePct: number | null
@@ -296,14 +273,12 @@ export type DashboardStatsResponse = {
 		}
 		issuesCompleted: {
 			value: number
-			prev: number | null
 			delta: number | null
 			openInFlow: number
 			medianCycleMs: number | null
 		}
 		reviewsDone: {
 			value: number
-			prev: number | null
 			delta: number | null
 			mergedCount: number
 			mergedPct: number | null
@@ -311,7 +286,6 @@ export type DashboardStatsResponse = {
 		}
 		ideasCreated: {
 			value: number
-			prev: number | null
 			delta: number | null
 			inRefinement: number
 			mergedCount: number
@@ -332,7 +306,6 @@ export type DashboardStatsResponse = {
 			prsCreated: number
 			prsMerged: number
 			reviewsDone: number
-			issuesCompleted: number
 			additions: number
 			deletions: number
 			avgMergedPerWeek: number
@@ -345,7 +318,6 @@ export type DashboardStatsResponse = {
 		total: number
 		canceled: number
 		endToEndMedianMs: number | null
-		stages: FunnelStageStat[]
 		sankey: DashboardSankeyGraph
 		cohorts: {
 			all: WorkFlowCohortStats
@@ -358,11 +330,8 @@ export type DashboardStatsResponse = {
 		reachedReview: number
 		merged: number
 		closedUnmerged: number
-		openDraft: number
-		openReview: number
 		mergeRatePct: number | null
 		resolvedMergeRatePct: number | null
-		reviewRatePct: number | null
 		stackedPrs: number
 		stackedPct: number | null
 		distinctIssues: number
@@ -380,7 +349,6 @@ export type DashboardStatsResponse = {
 		merged: number
 		droppedOrSettled: number
 		overallMergePct: number | null
-		stages: FunnelStageStat[]
 		origins: { localThreads: number; draftPrStacks: number; linearIdeas: number }
 		sankey: DashboardSankeyGraph
 	}
@@ -444,8 +412,6 @@ export type DashboardStatsResponse = {
 		humanMerged: number
 		verifiedDeploys: number
 		avgReviewRounds: number | null
-		medianCycleMs: number | null
-		outcomes: { outcome: string; count: number }[]
 	}
 	repoBreakdown: { repo: string; prsCreated: number; prsMerged: number; reviewsDone: number }[]
 }
@@ -687,7 +653,7 @@ export function classifyReviewComment(
 /** True when a top-level review summary (with 0 inline comments) carries substantive feedback worth counting. */
 export function isSubstantiveReviewSummary(
 	body: string,
-	state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+	state: ReviewState
 ): boolean {
 	if (state === 'APPROVED' || state === 'DISMISSED') return false
 	const cleaned = cleanHeaderPrefix(extractCommentHeaderLine(body))
@@ -759,14 +725,8 @@ export function prReachedReview(pr: DashboardPr): boolean {
 	return false
 }
 
-function isStackedPr(pr: DashboardPr, authoredHeadsByRepo: Map<string, Set<string>>): boolean {
-	if (!pr.baseRef || pr.baseRef === pr.defaultBranch) return false
-	if (RELEASE_BRANCH_RE.test(pr.baseRef)) return false
-	const heads = authoredHeadsByRepo.get(pr.repo)
-	if (heads?.has(pr.baseRef)) return true
-	// Targeting a non-default feature branch is also a stacked PR even if the base PR aged out of the window.
-	return true
-}
+/** Based on a feature branch, whether or not its base PR is in the window. */
+const isStackedPr = (pr: DashboardPr) => !!pr.baseRef && pr.baseRef !== pr.defaultBranch && !isLongLivedBranch(pr.baseRef)
 
 function buildTypeSlices(counts: Map<string, { meta: TypeMeta; count: number }>): { total: number; slices: IssueTypeSlice[] } {
 	const entries = [...counts.values()].filter((e) => e.count > 0)
@@ -866,7 +826,6 @@ export function fallbackSnapshotFromCockpit(input: {
 		prState: 'open',
 		prCreatedAt: r.at,
 		prReadyAt: null,
-		prMergedAt: null,
 		myReviews: [{ at: r.at, state: r.state ?? 'COMMENTED' }]
 	}))
 
@@ -878,8 +837,7 @@ export function fallbackSnapshotFromCockpit(input: {
 		url: i.url,
 		stateName: i.stateName,
 		stateType: i.stateType,
-		priority: i.priority,
-		labels: i.labels.map((name) => ({ name, color: null, group: null })),
+		labels: i.labels.map((name) => ({ name, group: null })),
 		assignedToMe: i.assignedToMe,
 		createdByMe: false,
 		linkedPrUrls: i.linkedPrUrls,
@@ -887,7 +845,6 @@ export function fallbackSnapshotFromCockpit(input: {
 		updatedAt: i.updatedAt,
 		startedAt: i.stateType === 'started' || i.stateType === 'completed' ? i.updatedAt : null,
 		completedAt: i.stateType === 'completed' ? (i.completedAt ?? i.updatedAt) : null,
-		canceledAt: i.stateType === 'canceled' ? i.updatedAt : null,
 		history: []
 	}))
 
@@ -904,7 +861,6 @@ export function fallbackSnapshotFromCockpit(input: {
 		createdAt: t.createdAt,
 		updatedAt: t.updatedAt,
 		pullRequestCount: t.pullRequests.length,
-		openPullRequestCount: t.pullRequests.filter((p) => p.state === 'open').length,
 		pullRequests: t.pullRequests.map((p) => ({ repository: p.repository, number: p.number, url: p.url, state: p.state }))
 	}))
 
@@ -919,7 +875,6 @@ export function fallbackSnapshotFromCockpit(input: {
 			login: input.github?.login ?? null,
 			authoredPrs,
 			authoredTruncated: false,
-			authoredTotalCount: null,
 			reviewsGiven,
 			reviewsTruncated: false
 		},
@@ -1023,15 +978,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const scopedPrUrlSet = new Set(scopedPrs.map((p) => prUrlKey(p.url)))
 	const prByUrl = new Map<string, DashboardPr>()
 	const prsByLinearId = new Map<string, DashboardPr[]>()
-	const authoredHeadsByRepo = new Map<string, Set<string>>()
+	// The scoped PRs by `repo:headRef`, the key a stacked PR's base or a thread's branch names.
+	const prByRepoHead = new Map<string, DashboardPr>()
 	for (const p of scopedPrs) {
 		prByUrl.set(prUrlKey(p.url), p)
-		let heads = authoredHeadsByRepo.get(p.repo)
-		if (!heads) {
-			heads = new Set()
-			authoredHeadsByRepo.set(p.repo, heads)
-		}
-		if (p.headRef) heads.add(p.headRef)
+		if (p.headRef) prByRepoHead.set(`${p.repo}:${p.headRef}`, p)
 		for (const id of p.linearIds) {
 			const up = id.toUpperCase()
 			const list = prsByLinearId.get(up) ?? []
@@ -1069,32 +1020,21 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const prCreatedCount = useExactPrCounts ? exact!.created : prsCreatedInWin.length
 	const prMergedCohort = useExactPrCounts ? exact!.merged : prsCreatedInWin.filter((p) => p.state === 'merged').length
 	const prClosedCohort = useExactPrCounts ? exact!.closed : prsCreatedInWin.filter((p) => p.state === 'closed').length
-	const prOpenTotalCohort = Math.max(0, prCreatedCount - prMergedCohort - prClosedCohort)
-	const prOpenDraftCohort = useExactPrCounts
-		? Math.min(prOpenTotalCohort, exact!.draft)
-		: prsCreatedInWin.filter((p) => p.state === 'open' && p.isDraft).length
-	const prOpenReviewCohort = useExactPrCounts
-		? Math.max(0, prOpenTotalCohort - prOpenDraftCohort)
-		: prsCreatedInWin.filter((p) => p.state === 'open' && !p.isDraft).length
 	const prReachedReviewRaw = prsCreatedInWin.filter(prReachedReview).length
 	const prReachedReviewCohort = useExactPrCounts
 		? Math.max(prMergedCohort, prCreatedCount - exact!.draft)
 		: prReachedReviewRaw
 
-	const stackedInWin = prsCreatedInWin.filter((p) => isStackedPr(p, authoredHeadsByRepo)).length
+	const stackedInWin = prsCreatedInWin.filter((p) => isStackedPr(p)).length
 
 	// Count distinct work issues represented by created PRs (grouped by primary Linear ID or stack root).
 	// Index all scoped PRs (not just current-window created PRs) so cross-window and previous-period stacks collapse accurately.
 	const prIssueKeys = new Set<string>()
-	const allPrByRepoHead = new Map<string, DashboardPr>()
-	for (const p of scopedPrs) {
-		if (p.headRef) allPrByRepoHead.set(`${p.repo}:${p.headRef}`, p)
-	}
 	const stackRootKey = (p: DashboardPr): string => {
 		const seen = new Set<number>([p.number])
 		let cur = p
 		while (cur.baseRef && cur.baseRef !== cur.defaultBranch) {
-			const parent = allPrByRepoHead.get(`${cur.repo}:${cur.baseRef}`)
+			const parent = prByRepoHead.get(`${cur.repo}:${cur.baseRef}`)
 			if (!parent || seen.has(parent.number)) break
 			seen.add(parent.number)
 			cur = parent
@@ -1383,9 +1323,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const activeFunnelItems = funnelItems.filter((f) => !f.canceled)
 	const canceledFunnelCount = funnelItems.length - activeFunnelItems.length
 	const fAssigned = activeFunnelItems.length
-	const fStarted = activeFunnelItems.filter((f) => f.reachedStarted).length
-	const fReview = activeFunnelItems.filter((f) => f.reachedReview).length
-	const fMerged = activeFunnelItems.filter((f) => f.reachedMerged).length
 
 	// Dwell times for each step: completed transitions first; if none completed yet for a step, use ongoing dwell times.
 	const calcStepTime = (
@@ -1401,106 +1338,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		return { ms: null, samples: 0, ongoing: false }
 	}
 
-	const tAssignedTrans: number[] = []
-	const tAssignedOngoing: number[] = []
-	const tWorkTrans: number[] = []
-	const tWorkOngoing: number[] = []
-	const tReviewTrans: number[] = []
-	const tReviewOngoing: number[] = []
+	// Assigned (or started) to merged, for issues merged so far.
 	const tCycleCompleted: number[] = []
-
 	for (const f of activeFunnelItems) {
-		if (f.reachedStarted) {
-			if (f.startedAt !== null && f.startedAt >= f.assignedAt) {
-				tAssignedTrans.push(f.startedAt - f.assignedAt)
-			}
-		} else if (now >= f.assignedAt) {
-			tAssignedOngoing.push(now - f.assignedAt)
-		}
-
-		if (f.reachedStarted) {
-			if (f.reachedReview) {
-				if (f.startedAt !== null && f.reviewAt !== null && f.reviewAt >= f.startedAt) {
-					tWorkTrans.push(f.reviewAt - f.startedAt)
-				}
-			} else if (f.startedAt !== null && now >= f.startedAt) {
-				tWorkOngoing.push(now - f.startedAt)
-			}
-		}
-
-		if (f.reachedReview) {
-			if (f.reachedMerged) {
-				if (f.reviewAt !== null && f.mergedAt !== null && f.mergedAt >= f.reviewAt) {
-					tReviewTrans.push(f.mergedAt - f.reviewAt)
-				}
-			} else if (f.reviewAt !== null && now >= f.reviewAt) {
-				tReviewOngoing.push(now - f.reviewAt)
-			}
-		}
-
 		if (f.reachedMerged && f.mergedAt !== null) {
 			const base = f.startedAt ?? f.assignedAt
 			if (f.mergedAt >= base) tCycleCompleted.push(f.mergedAt - base)
 		}
 	}
-
-	const stepAssigned = calcStepTime(tAssignedTrans, tAssignedOngoing)
-	const stepWork = calcStepTime(tWorkTrans, tWorkOngoing)
-	const stepReview = calcStepTime(tReviewTrans, tReviewOngoing)
 	const endToEndMedianMs = median(tCycleCompleted)
-	const sumStepMs = (stepAssigned.ms ?? 0) + (stepWork.ms ?? 0) + (stepReview.ms ?? 0)
-	const timeShare = (ms: number | null) => (ms !== null && sumStepMs > 0 ? Math.round((ms / sumStepMs) * 100) : 0)
-
-	const issuesFunnelStages: FunnelStageStat[] = [
-		{
-			key: 'assigned',
-			label: 'Assigned',
-			count: fAssigned,
-			pctOfStart: fAssigned > 0 ? 100 : 0,
-			stepConversionPct: null,
-			currentlyHere: activeFunnelItems.filter((f) => !f.reachedStarted).length,
-			timeMs: stepAssigned.ms,
-			timeSamples: stepAssigned.samples,
-			timeIncludesOngoing: stepAssigned.ongoing,
-			timeSharePct: timeShare(stepAssigned.ms)
-		},
-		{
-			key: 'started',
-			label: 'Started work',
-			count: fStarted,
-			pctOfStart: pct(fStarted, fAssigned) ?? 0,
-			stepConversionPct: pct(fStarted, fAssigned),
-			currentlyHere: activeFunnelItems.filter((f) => f.reachedStarted && !f.reachedReview).length,
-			timeMs: stepWork.ms,
-			timeSamples: stepWork.samples,
-			timeIncludesOngoing: stepWork.ongoing,
-			timeSharePct: timeShare(stepWork.ms)
-		},
-		{
-			key: 'review',
-			label: 'In review',
-			count: fReview,
-			pctOfStart: pct(fReview, fAssigned) ?? 0,
-			stepConversionPct: pct(fReview, fStarted),
-			currentlyHere: activeFunnelItems.filter((f) => f.reachedReview && !f.reachedMerged).length,
-			timeMs: stepReview.ms,
-			timeSamples: stepReview.samples,
-			timeIncludesOngoing: stepReview.ongoing,
-			timeSharePct: timeShare(stepReview.ms)
-		},
-		{
-			key: 'merged',
-			label: 'Merged',
-			count: fMerged,
-			pctOfStart: pct(fMerged, fAssigned) ?? 0,
-			stepConversionPct: pct(fMerged, fReview),
-			currentlyHere: fMerged,
-			timeMs: endToEndMedianMs,
-			timeSamples: tCycleCompleted.length,
-			timeIncludesOngoing: false,
-			timeSharePct: 0
-		}
-	]
 
 	const issuesCompletedInWin = activeFunnelItems.filter(
 		(f) => f.reachedMerged && f.mergedAt !== null && f.mergedAt >= startAt && f.mergedAt <= now
@@ -1524,10 +1370,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const ideasByKey = new Map<string, IdeaRecord>()
 	const ideaClaimedPrs = new Set<string>()
 	const ideaClaimedLinear = new Set<string>()
-	const prByRepoBranch = new Map<string, DashboardPr>()
-	for (const p of scopedPrs) {
-		if (p.headRef) prByRepoBranch.set(`${p.repo}:${p.headRef}`, p)
-	}
 
 	// Build a helper to test if a Linear issue was created by someone else (not an idea originated by viewer).
 	const isExternalLinearTicket = (id: string): boolean => {
@@ -1611,7 +1453,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				if (hit) matchedPrs.push(hit)
 			}
 			if (th.repo && th.branch) {
-				const hit = prByRepoBranch.get(`${th.repo.toLowerCase()}:${th.branch}`)
+				const hit = prByRepoHead.get(`${th.repo.toLowerCase()}:${th.branch}`)
 				if (hit && !matchedPrs.some((x) => x.url === hit.url)) matchedPrs.push(hit)
 			}
 			if (matchedPrs.length === 0 && th.pullRequestCount > 0) {
@@ -1769,58 +1611,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const ideaStep1 = median(ideaLocalToRef)
 	const ideaStep2 = median(ideaRefToRev)
 	const ideaStep3 = median(ideaRevToMrg)
-	const ideaSumMs = (ideaStep1 ?? 0) + (ideaStep2 ?? 0) + (ideaStep3 ?? 0)
-
-	const ideasStages: FunnelStageStat[] = [
-		{
-			key: 'local_thread',
-			label: 'Local thread',
-			count: ideaCreated,
-			pctOfStart: ideaCreated > 0 ? 100 : 0,
-			stepConversionPct: null,
-			currentlyHere: ideaList.filter((x) => !x.reachedRefinement && !x.dropped).length,
-			timeMs: ideaStep1,
-			timeSamples: ideaLocalToRef.length,
-			timeIncludesOngoing: false,
-			timeSharePct: ideaStep1 !== null && ideaSumMs > 0 ? Math.round((ideaStep1 / ideaSumMs) * 100) : 0
-		},
-		{
-			key: 'refinement',
-			label: 'Refinement',
-			count: ideaRefinement,
-			pctOfStart: pct(ideaRefinement, ideaCreated) ?? 0,
-			stepConversionPct: pct(ideaRefinement, ideaCreated),
-			currentlyHere: ideaList.filter((x) => x.reachedRefinement && !x.reachedReview && !x.dropped).length,
-			timeMs: ideaStep2,
-			timeSamples: ideaRefToRev.length,
-			timeIncludesOngoing: false,
-			timeSharePct: ideaStep2 !== null && ideaSumMs > 0 ? Math.round((ideaStep2 / ideaSumMs) * 100) : 0
-		},
-		{
-			key: 'review_pr',
-			label: 'Review PR',
-			count: ideaReview,
-			pctOfStart: pct(ideaReview, ideaCreated) ?? 0,
-			stepConversionPct: pct(ideaReview, ideaRefinement),
-			currentlyHere: ideaList.filter((x) => x.reachedReview && !x.reachedMerged && !x.dropped).length,
-			timeMs: ideaStep3,
-			timeSamples: ideaRevToMrg.length,
-			timeIncludesOngoing: false,
-			timeSharePct: ideaStep3 !== null && ideaSumMs > 0 ? Math.round((ideaStep3 / ideaSumMs) * 100) : 0
-		},
-		{
-			key: 'merged',
-			label: 'Merged',
-			count: ideaMerged,
-			pctOfStart: pct(ideaMerged, ideaCreated) ?? 0,
-			stepConversionPct: pct(ideaMerged, ideaReview),
-			currentlyHere: ideaMerged,
-			timeMs: null,
-			timeSamples: 0,
-			timeIncludesOngoing: false,
-			timeSharePct: 0
-		}
-	]
 
 	// ---- 4b. Sankey Flow Graphs (exact per-item conservation for Issues+Ideas, PRs, and Ideas) ----
 	const buildSankey = (
@@ -1847,6 +1637,28 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (n <= 0) return
 		const k = `${from}->${to}`
 		map.set(k, (map.get(k) ?? 0) + n)
+	}
+	/**
+	 * Walks each item from its entry node through the stages it reached, in order, and ends it in merged (only after
+	 * the last stage), closed or open. Counts every node and link, so the graph conserves items.
+	 */
+	const walkFlow = (items: { entry: string; reached: boolean[]; merged: boolean; closed: boolean }[], stages: string[]) => {
+		const counts = new Map<string, number>()
+		const links = new Map<string, number>()
+		const visit = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1)
+		for (const item of items) {
+			let at = item.entry
+			visit(at)
+			const depth = stages.findIndex((_, i) => !item.reached[i])
+			for (const stage of stages.slice(0, depth === -1 ? stages.length : depth)) {
+				bumpLink(links, at, stage)
+				visit((at = stage))
+			}
+			const end = depth === -1 && item.merged ? 'merged' : item.closed ? 'closed' : 'open'
+			bumpLink(links, at, end)
+			visit(end)
+		}
+		return { count: (id: string) => counts.get(id) ?? 0, links }
 	}
 
 	// Unified Issues + Ideas Sankey: Column 0 splits into Assigned (external/assigned issues) and Ideas (self-started).
@@ -1907,8 +1719,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		mode: 'all' | 'assigned' | 'ideas',
 		overrides?: { assignedWait?: { ms: number | null; ongoing: boolean }; ideasWait?: { ms: number | null; ongoing: boolean } }
 	): WorkFlowCohortStats => {
-		const counts = { assigned: 0, ideas: 0, started: 0, review: 0, open: 0, merged: 0, closed: 0 }
-		const links = new Map<string, number>()
+		const flow = walkFlow(
+			items.map((w) => ({ entry: w.origin, reached: [w.reachedStarted, w.reachedReview], merged: w.reachedMerged, closed: w.closed })),
+			['started', 'review']
+		)
 		const entryTrans: number[] = []
 		const entryOngoing: number[] = []
 		const workTrans: number[] = []
@@ -1917,33 +1731,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const revOngoing: number[] = []
 		const cycleSamples: number[] = []
 
+		// Dwell times: a step's completed transitions, or how long the items still in it have waited.
 		for (const w of items) {
-			counts[w.origin]++
 			if (!w.reachedStarted) {
-				const dst = w.closed ? 'closed' : 'open'
-				bumpLink(links, w.origin, dst)
-				counts[dst]++
 				if (!w.closed && w.trackEntryDwell && now >= w.entryAt) entryOngoing.push(now - w.entryAt)
 			} else {
-				bumpLink(links, w.origin, 'started')
-				counts.started++
 				if (w.trackEntryDwell && w.startedAt !== null && w.startedAt >= w.entryAt) {
 					entryTrans.push(w.startedAt - w.entryAt)
 				}
 				if (!w.reachedReview) {
-					const dst = w.closed ? 'closed' : 'open'
-					bumpLink(links, 'started', dst)
-					counts[dst]++
 					if (!w.closed && w.startedAt !== null && now >= w.startedAt) workOngoing.push(now - w.startedAt)
 				} else {
-					bumpLink(links, 'started', 'review')
-					counts.review++
 					if (w.startedAt !== null && w.reviewAt !== null && w.reviewAt >= w.startedAt) {
 						workTrans.push(w.reviewAt - w.startedAt)
 					}
-					const dst = w.reachedMerged ? 'merged' : w.closed ? 'closed' : 'open'
-					bumpLink(links, 'review', dst)
-					counts[dst]++
 					if (w.reachedMerged) {
 						if (w.reviewAt !== null && w.mergedAt !== null && w.mergedAt >= w.reviewAt) {
 							revTrans.push(w.mergedAt - w.reviewAt)
@@ -1970,15 +1771,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const sankey = buildSankey(
 			items.length,
 			[
-				{ id: 'assigned', label: 'Assigned', column: 0, value: counts.assigned, tone: 'assigned', timeMs: assignedWait.ms, timeLabel: 'wait', timeIncludesOngoing: assignedWait.ongoing },
-				{ id: 'ideas', label: 'Ideas', column: 0, value: counts.ideas, tone: 'ideas', timeMs: ideasWait.ms, timeLabel: 'to start', timeIncludesOngoing: ideasWait.ongoing },
-				{ id: 'started', label: 'Started work', column: 1, value: counts.started, tone: 'work', timeMs: workStep.ms, timeLabel: 'active', timeIncludesOngoing: workStep.ongoing },
-				{ id: 'review', label: 'In review', column: 2, value: counts.review, tone: 'review', timeMs: revStep.ms, timeLabel: 'in review', timeIncludesOngoing: revStep.ongoing },
-				{ id: 'open', label: 'Open', column: 3, value: counts.open, tone: 'open' },
-				{ id: 'merged', label: 'Merged', column: 3, value: counts.merged, tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
-				{ id: 'closed', label: 'Closed', column: 3, value: counts.closed, tone: 'closed' }
+				{ id: 'assigned', label: 'Assigned', column: 0, value: flow.count('assigned'), tone: 'assigned', timeMs: assignedWait.ms, timeLabel: 'wait', timeIncludesOngoing: assignedWait.ongoing },
+				{ id: 'ideas', label: 'Ideas', column: 0, value: flow.count('ideas'), tone: 'ideas', timeMs: ideasWait.ms, timeLabel: 'to start', timeIncludesOngoing: ideasWait.ongoing },
+				{ id: 'started', label: 'Started work', column: 1, value: flow.count('started'), tone: 'work', timeMs: workStep.ms, timeLabel: 'active', timeIncludesOngoing: workStep.ongoing },
+				{ id: 'review', label: 'In review', column: 2, value: flow.count('review'), tone: 'review', timeMs: revStep.ms, timeLabel: 'in review', timeIncludesOngoing: revStep.ongoing },
+				{ id: 'open', label: 'Open', column: 3, value: flow.count('open'), tone: 'open' },
+				{ id: 'merged', label: 'Merged', column: 3, value: flow.count('merged'), tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
+				{ id: 'closed', label: 'Closed', column: 3, value: flow.count('closed'), tone: 'closed' }
 			],
-			links
+			flow.links
 		)
 
 		const stepTimes: WorkFlowStepTime[] = [
@@ -2010,8 +1811,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 
 		return {
 			total: items.length,
-			assignedCount: counts.assigned,
-			ideasCount: counts.ideas,
+			assignedCount: flow.count('assigned'),
+			ideasCount: flow.count('ideas'),
 			endToEndMedianMs: cycleMs,
 			sankey,
 			stepTimes
@@ -2035,24 +1836,17 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	// PR Funnel Sankey: PRs created -> Reached review -> Open / Merged / Closed unmerged.
 	const prDraftMedian = median(draftToReviewDurations)
 	const prReviewMedian = median(reviewToMergeDurations)
-	const prLinks = new Map<string, number>()
+	let prLinks = new Map<string, number>()
 	const prSankeyCounts = { created: 0, review: 0, open: 0, merged: 0, closed: 0 }
 	if (!useExactPrCounts) {
-		for (const p of prsCreatedInWin) {
-			prSankeyCounts.created++
-			if (!prReachedReview(p)) {
-				const dst = p.state === 'closed' ? 'closed' : 'open'
-				bumpLink(prLinks, 'created', dst)
-				prSankeyCounts[dst]++
-			} else {
-				bumpLink(prLinks, 'created', 'review')
-				prSankeyCounts.review++
-				const dst = p.state === 'merged' ? 'merged' : p.state === 'closed' ? 'closed' : 'open'
-				bumpLink(prLinks, 'review', dst)
-				prSankeyCounts[dst]++
-			}
-		}
+		const flow = walkFlow(
+			prsCreatedInWin.map((p) => ({ entry: 'created', reached: [prReachedReview(p)], merged: p.state === 'merged', closed: p.state === 'closed' })),
+			['review']
+		)
+		for (const id of ['created', 'review', 'open', 'merged', 'closed'] as const) prSankeyCounts[id] = flow.count(id)
+		prLinks = flow.links
 	} else {
+		// The searches were cut short: lay the exact counts out as a flow.
 		const openTotal = Math.max(0, prCreatedCount - prMergedCohort - prClosedCohort)
 		const notReviewed = Math.max(0, prCreatedCount - prReachedReviewCohort)
 		const createdToOpen = Math.min(notReviewed, openTotal)
@@ -2085,41 +1879,21 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	)
 
 	// Ideas Funnel Sankey: Local thread -> Refinement -> Review PR -> Active / Merged / Settled.
-	const idLinks = new Map<string, number>()
-	const idCounts = { local_thread: 0, refinement: 0, review_pr: 0, open: 0, merged: 0, closed: 0 }
-	for (const x of ideaList) {
-		idCounts.local_thread++
-		if (!x.reachedRefinement) {
-			const dst = x.dropped ? 'closed' : 'open'
-			bumpLink(idLinks, 'local_thread', dst)
-			idCounts[dst]++
-		} else {
-			bumpLink(idLinks, 'local_thread', 'refinement')
-			idCounts.refinement++
-			if (!x.reachedReview) {
-				const dst = x.dropped ? 'closed' : 'open'
-				bumpLink(idLinks, 'refinement', dst)
-				idCounts[dst]++
-			} else {
-				bumpLink(idLinks, 'refinement', 'review_pr')
-				idCounts.review_pr++
-				const dst = x.reachedMerged ? 'merged' : x.dropped ? 'closed' : 'open'
-				bumpLink(idLinks, 'review_pr', dst)
-				idCounts[dst]++
-			}
-		}
-	}
+	const ideaFlow = walkFlow(
+		ideaList.map((x) => ({ entry: 'local_thread', reached: [x.reachedRefinement, x.reachedReview], merged: x.reachedMerged, closed: x.dropped })),
+		['refinement', 'review_pr']
+	)
 	const ideasSankey = buildSankey(
-		idCounts.local_thread,
+		ideaList.length,
 		[
-			{ id: 'local_thread', label: 'Local thread', column: 0, value: idCounts.local_thread, tone: 'ideas', timeMs: ideaStep1, timeLabel: 'to refine' },
-			{ id: 'refinement', label: 'Refinement', column: 1, value: idCounts.refinement, tone: 'work', timeMs: ideaStep2, timeLabel: 'to review' },
-			{ id: 'review_pr', label: 'Review PR', column: 2, value: idCounts.review_pr, tone: 'review', timeMs: ideaStep3, timeLabel: 'to merge' },
-			{ id: 'open', label: 'Active', column: 3, value: idCounts.open, tone: 'open' },
-			{ id: 'merged', label: 'Merged', column: 3, value: idCounts.merged, tone: 'merged' },
-			{ id: 'closed', label: 'Settled', column: 3, value: idCounts.closed, tone: 'closed' }
+			{ id: 'local_thread', label: 'Local thread', column: 0, value: ideaFlow.count('local_thread'), tone: 'ideas', timeMs: ideaStep1, timeLabel: 'to refine' },
+			{ id: 'refinement', label: 'Refinement', column: 1, value: ideaFlow.count('refinement'), tone: 'work', timeMs: ideaStep2, timeLabel: 'to review' },
+			{ id: 'review_pr', label: 'Review PR', column: 2, value: ideaFlow.count('review_pr'), tone: 'review', timeMs: ideaStep3, timeLabel: 'to merge' },
+			{ id: 'open', label: 'Active', column: 3, value: ideaFlow.count('open'), tone: 'open' },
+			{ id: 'merged', label: 'Merged', column: 3, value: ideaFlow.count('merged'), tone: 'merged' },
+			{ id: 'closed', label: 'Settled', column: 3, value: ideaFlow.count('closed'), tone: 'closed' }
 		],
-		idLinks
+		ideaFlow.links
 	)
 
 	// ---- 5. Issue Types Pie Chart (Assigned vs Worked On) ----
@@ -2161,8 +1935,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			label: shortDayLabel(bStart),
 			prsCreated: 0,
 			prsMerged: 0,
-			reviewsDone: 0,
-			issuesCompleted: 0
+			reviewsDone: 0
 		}
 	})
 	const bucketIdx = (ts: number) => {
@@ -2181,11 +1954,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	for (const r of reviewsInWin) {
 		const i = bucketIdx(r.firstReviewAt)
 		if (i >= 0) velocityPoints[i]!.reviewsDone++
-	}
-	for (const f of activeFunnelItems) {
-		if (!f.reachedMerged || !f.mergedAt || f.mergedAt < startAt || f.mergedAt > now) continue
-		const i = bucketIdx(f.mergedAt)
-		if (i >= 0) velocityPoints[i]!.issuesCompleted++
 	}
 
 	let peakMerged = 0
@@ -2219,12 +1987,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	)
 	const factoryShipped = factoryClosedInWin.filter((fi) => fi.outcome === 'shipped')
 	const factoryOpenCount = scopedFactoryBuild.filter((fi) => fi.state === 'open').length
-	const factoryOutcomes = ['shipped', 'not-a-bug', 'already-fixed', 'duplicate', 'dropped']
-		.map((outcome) => ({ outcome, count: factoryClosedInWin.filter((fi) => fi.outcome === outcome).length }))
-		.filter((o) => o.count > 0)
-	const factoryCycleMs = median(
-		factoryShipped.map((fi) => (fi.closedAt ?? fi.updatedAt) - fi.createdAt).filter((d) => d >= 0)
-	)
 	const factoryAvgRounds = factoryShipped.length
 		? Number((factoryShipped.reduce((s, fi) => s + fi.reviewRounds, 0) / factoryShipped.length).toFixed(1))
 		: null
@@ -2409,31 +2171,24 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		sources: {
 			github: {
 				ok: input.snapshot.github.ok,
-				stale: !input.snapshot.github.ok && (input.snapshot.github.authoredPrs.length > 0 || input.snapshot.github.reviewsGiven.length > 0),
 				fetchedAt: input.snapshot.github.fetchedAt,
-				error: input.snapshot.github.error,
-				truncated: input.snapshot.github.authoredTruncated || input.snapshot.github.reviewsTruncated
+				error: input.snapshot.github.error
 			},
 			linear: {
 				ok: input.snapshot.linear.ok,
-				stale: !input.snapshot.linear.ok && input.snapshot.linear.issues.length > 0,
 				connected: input.snapshot.linear.connected,
 				fetchedAt: input.snapshot.linear.fetchedAt,
-				error: input.snapshot.linear.error,
-				truncated: input.snapshot.linear.truncated
+				error: input.snapshot.linear.error
 			},
 			t3: {
 				ok: input.snapshot.t3.ok,
-				stale: !input.snapshot.t3.ok && input.snapshot.t3.threads.length > 0,
 				fetchedAt: input.snapshot.t3.fetchedAt,
-				error: input.snapshot.t3.error,
-				truncated: input.snapshot.t3.truncated
+				error: input.snapshot.t3.error
 			}
 		},
 		kpis: {
 			prsMerged: {
 				value: prsMergedThroughput,
-				prev: prevPrsMerged,
 				delta: prevPrsMerged !== null ? prsMergedThroughput - prevPrsMerged : null,
 				mergeRatePct: pct(prMergedCohort, prCreatedCount),
 				resolvedMergeRatePct: pct(prMergedCohort, prMergedCohort + prClosedCohort),
@@ -2441,14 +2196,12 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			},
 			issuesCompleted: {
 				value: issuesCompletedInWin,
-				prev: prevIssuesCompleted,
 				delta: prevIssuesCompleted !== null ? issuesCompletedInWin - prevIssuesCompleted : null,
 				openInFlow: issuesOpenInFlow,
 				medianCycleMs: endToEndMedianMs
 			},
 			reviewsDone: {
 				value: reviewsInWin.length,
-				prev: prevReviewsDone,
 				delta: prevReviewsDone !== null ? reviewsInWin.length - prevReviewsDone : null,
 				mergedCount: reviewsMerged,
 				mergedPct: pct(reviewsMerged, reviewsInWin.length),
@@ -2456,7 +2209,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			},
 			ideasCreated: {
 				value: ideaCreated,
-				prev: prevIdeasCount,
 				delta: prevIdeasCount !== null ? ideaCreated - prevIdeasCount : null,
 				inRefinement: ideaRefinement,
 				mergedCount: ideaMerged,
@@ -2477,7 +2229,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				prsCreated: prCreatedCount,
 				prsMerged: prsMergedThroughput,
 				reviewsDone: reviewsInWin.length,
-				issuesCompleted: issuesCompletedInWin,
 				additions: prsMergedInWin.reduce((s, p) => s + p.additions, 0),
 				deletions: prsMergedInWin.reduce((s, p) => s + p.deletions, 0),
 				avgMergedPerWeek: Number(((prsMergedThroughput / days) * 7).toFixed(1)),
@@ -2490,7 +2241,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			total: fAssigned,
 			canceled: canceledFunnelCount,
 			endToEndMedianMs,
-			stages: issuesFunnelStages,
 			sankey: issuesSankey,
 			cohorts: {
 				all: allCohort,
@@ -2503,11 +2253,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			reachedReview: prReachedReviewCohort,
 			merged: prMergedCohort,
 			closedUnmerged: prClosedCohort,
-			openDraft: prOpenDraftCohort,
-			openReview: prOpenReviewCohort,
 			mergeRatePct: pct(prMergedCohort, prCreatedCount),
 			resolvedMergeRatePct: pct(prMergedCohort, prMergedCohort + prClosedCohort),
-			reviewRatePct: pct(prReachedReviewCohort, prCreatedCount),
 			stackedPrs: stackedInWin,
 			stackedPct: pct(stackedInWin, prsCreatedInWin.length),
 			distinctIssues: distinctIssuesFromPrs,
@@ -2527,7 +2274,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			merged: ideaMerged,
 			droppedOrSettled: ideaDropped,
 			overallMergePct: pct(ideaMerged, ideaCreated),
-			stages: ideasStages,
 			origins: {
 				localThreads: ideaList.filter((x) => x.origin === 'local-thread').length,
 				draftPrStacks: ideaList.filter((x) => x.origin === 'draft-pr-stack').length,
@@ -2573,8 +2319,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			humanMerged: factoryShipped.filter((fi) => fi.mergedBy === 'person').length,
 			verifiedDeploys: factoryShipped.filter((fi) => fi.deploy === 'verified').length,
 			avgReviewRounds: factoryAvgRounds,
-			medianCycleMs: factoryCycleMs,
-			outcomes: factoryOutcomes
 		},
 		repoBreakdown
 	}

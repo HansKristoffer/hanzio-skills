@@ -286,9 +286,14 @@ describe('Following: the reads', () => {
 		process.env.FACTORY_GH = FAKE_GH
 		process.env.FAKE_GH_LOG = join(dir, 'gh.log')
 		process.env.FAKE_GH_REPLY = join(dir, 'reply.json')
+		// A call GitHub failed in passing fails at once, unless a test asks for retries.
+		process.env.FACTORY_GH_RETRY_MS = ''
 		delete process.env.FAKE_GH_PR
 	})
-	afterEach(() => rmSync(dir, { recursive: true, force: true }))
+	afterEach(() => {
+		delete process.env.FACTORY_GH_RETRY_MS
+		rmSync(dir, { recursive: true, force: true })
+	})
 
 	const replies = (value: Record<string, unknown>) => writeFileSync(join(dir, 'reply.json'), JSON.stringify({ ...quietLists, ...value }))
 	const queries = () =>
@@ -301,7 +306,7 @@ describe('Following: the reads', () => {
 		return { light: q.filter((x) => !x.includes('timelineItems(')).length, full: q.filter((x) => x.includes('timelineItems(')).length }
 	}
 	const sync = (over: Partial<Parameters<typeof fetchGitHubCockpitSnapshot>[0]> = {}) =>
-		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: [], viewerLogin: VIEWER, retryDelaysMs: [], ...over })
+		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: [], viewerLogin: VIEWER, ...over })
 
 	test('a quiet sync reads no details; one 30 minutes on reads them all again', async () => {
 		replies({ 'cockpit-follow-details': details(prThread(1)) })

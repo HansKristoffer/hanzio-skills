@@ -2,6 +2,7 @@
 // action, what blocks the merge, and the merge gate. Pure functions; the server stores and serves them.
 import type { RawPr } from './gh.ts'
 import { sameLogin, type Settings } from './settings.ts'
+import { latestChecks } from './source-helpers.ts'
 
 export const MARKER = (issue: string) => `<!-- factory:${issue} -->`
 const MARKED = /<!-- factory:[^>]+ -->/
@@ -109,6 +110,9 @@ function comment(node: Record<string, any>, settings: Settings, written: Set<str
 	}
 }
 
+/** A cancelled run fails the gate: it never went green. */
+const GATE_FAILS = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
+
 function checksOf(raw: RawPr): PrState['checks'] {
 	const failing: string[] = []
 	let pending = false
@@ -120,41 +124,13 @@ function checksOf(raw: RawPr): PrState['checks'] {
 	} else {
 		const rollup = (raw.view.statusCheckRollup ?? []) as Record<string, any>[]
 		if (!rollup.length) return { state: raw.workflows === 0 ? 'absent' : 'none', failing }
-		// Deduplicate CheckRuns by (workflowName, name) and StatusContexts by context (newest wins, pending beats older
-		// completed), so a flaky CI job re-run to green clears its old failure without letting another workflow's job
-		// of the same name mask a failure.
-		const checkRuns = new Map<string, { name: string; pending: boolean; failed: boolean; at: number }>()
-		const statuses = new Map<string, { state: string; at: number }>()
-		for (const check of rollup) {
-			if (!check || typeof check !== 'object') continue
-			if (check.__typename === 'StatusContext' || (typeof check.context === 'string' && typeof check.name !== 'string')) {
-				const name = String(check.context ?? check.name ?? 'check')
-				const state = String(check.state ?? '').toUpperCase()
-				const at = time(check.createdAt)
-				const prev = statuses.get(name)
-				if (!prev || at >= prev.at) statuses.set(name, { state, at })
-				continue
-			}
-			const name = String(check.name ?? check.context ?? 'check')
-			const workflow = typeof check.workflowName === 'string' ? check.workflowName : ''
-			const key = `${workflow}\0${name}`
-			const isPending = check.status !== 'COMPLETED'
-			const isFailed =
-				!isPending &&
-				['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'].includes(String(check.conclusion ?? '').toUpperCase())
-			const at = time(check.completedAt ?? check.startedAt)
-			const prev = checkRuns.get(key)
-			if (!prev) checkRuns.set(key, { name, pending: isPending, failed: isFailed, at })
-			else if (isPending && !prev.pending) checkRuns.set(key, { name, pending: true, failed: false, at: Math.max(at, prev.at) })
-			else if (!isPending && prev.pending) continue
-			else if (at >= prev.at) checkRuns.set(key, { name, pending: isPending, failed: isFailed, at })
+		const { runs, statuses } = latestChecks(rollup)
+		for (const run of runs) {
+			if (run.pending) pending = true
+			else if (GATE_FAILS.has(run.conclusion)) failing.push(run.name)
 		}
-		for (const c of checkRuns.values()) {
-			if (c.pending) pending = true
-			else if (c.failed) failing.push(c.name)
-		}
-		for (const [name, s] of statuses) {
-			if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(name)
+		for (const s of statuses) {
+			if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(s.name)
 			else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
 		}
 	}
