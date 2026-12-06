@@ -235,8 +235,6 @@ export type WorkItemDigest = {
 	decided: string | null
 	nextHint: string | null
 	asks: { who: string; question: string }[]
-	stale: boolean
-	updatedAt: number
 }
 
 export type CockpitFactoryIssue = {
