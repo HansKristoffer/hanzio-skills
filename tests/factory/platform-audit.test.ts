@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import vm from 'node:vm'
 import { createCockpitService } from '../../.claude/skills/factory/app/cockpit-service.ts'
 import { evaluateSnoozeWakes, type StoredSnoozeRecord, type WakeEvaluationContext } from '../../.claude/skills/factory/app/cockpit.ts'
 import { openDatabase, type PrReviewRow } from '../../.claude/skills/factory/app/db.ts'
@@ -12,15 +11,8 @@ import { nextStep, SETTLE_MS } from '../../.claude/skills/factory/app/rounds.ts'
 import { startServer } from '../../.claude/skills/factory/app/server.ts'
 import { defaults } from '../../.claude/skills/factory/app/settings.ts'
 import { parseWebhook } from '../../.claude/skills/factory/app/webhook.ts'
+import { loadPage } from './fixtures/page.ts'
 
-const PAGE_HTML = readFileSync(new URL('../../.claude/skills/factory/app/page.html', import.meta.url), 'utf8')
-
-function slicePage(from: string, to: string) {
-	const start = PAGE_HTML.indexOf(from)
-	const end = PAGE_HTML.indexOf(to, start)
-	if (start < 0 || end < 0) throw new Error(`slice not found: ${from} .. ${to}`)
-	return PAGE_HTML.slice(start, end)
-}
 
 function makeTempDir() {
 	return mkdtempSync(join(tmpdir(), 'factory-fixes-'))
@@ -488,32 +480,7 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 	})
 
 	test('page.html pure helpers: mixed-case isValidScope, safe cockpitRoute, zero-slice buildDonutArcs, non-nested mdInline', () => {
-		const scopeSlice = slicePage('// ---- Scope & Workspace helpers ----', '// ---- End Scope & Workspace helpers ----')
-		const routeSlice = slicePage('function safeDecodeSegment(', 'function stackPillState(')
-		const donutSlice = slicePage('function buildDonutArcs(', 'function buildSankeyLayout(')
-		const mdSlice = slicePage('const MD_INLINE =', 'const MD_FENCE =')
-
-		const nodes: unknown[] = []
-		const h = (tag: string, attrs: Record<string, unknown> | null, ...children: unknown[]) => ({ tag, attrs, children })
-		const isUrl = (u: string) => !!u && /^https?:\/\//.test(u)
-		const safeLink = (u: string, lbl: string) => (isUrl(u) ? h('a', { href: u }, lbl) : null)
-
-		const sandbox = vm.createContext({
-			h,
-			isUrl,
-			safeLink,
-			board: { workspaces: [], repos: [], issues: [], done: [] },
-			workspacesMeta: { workspaces: [] },
-			repoScope: '',
-			repoShort: (r: string) => r.split('/').pop() || r,
-			writeStore: () => {},
-			drawSidebar: () => {},
-			draw: () => {},
-			renderedIssueShellId: null,
-			scopeMenuOpen: false,
-			nodes
-		})
-		vm.runInContext(`${scopeSlice}\n${routeSlice}\n${donutSlice}\n${mdSlice}`, sandbox)
+		const sandbox = loadPage().window
 
 		expect(sandbox.isValidScope('Acme/MyRepo', ['Acme/MyRepo'], [])).toBe(true)
 		expect(sandbox.isValidScope('acme/myrepo', ['Acme/MyRepo'], [])).toBe(true)
@@ -531,9 +498,8 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 		expect(arcs[0].label).toBe('Bug')
 
 		// Markdown link whose label contains a bare URL must not produce nested <a> tags
-		const rendered = sandbox.mdInline('[see https://example.com](https://target.example.com)')
-		const json = JSON.stringify(rendered)
-		const aCount = (json.match(/"tag":"a"/g) || []).length
-		expect(aCount).toBe(1)
+		const box = sandbox.document.createElement('div')
+		sandbox.appendNodes(box, sandbox.mdInline('[see https://example.com](https://target.example.com)'))
+		expect(box.querySelectorAll('a')).toHaveLength(1)
 	})
 })

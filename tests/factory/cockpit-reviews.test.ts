@@ -1,32 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { buildReviewQueue, joinWorkItems, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import type { CockpitReviewSearchHit, GitHubCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
+import { loadPage } from './fixtures/page.ts'
 
 const NOW = Date.parse('2026-12-02T12:00:00Z')
 
-function sliceFn(source: string, name: string): string {
-	const needle = `function ${name}(`
-	const start = source.indexOf(needle)
-	if (start < 0) throw new Error(`function ${name} not found`)
-	let depth = 0
-	let opened = false
-	for (let i = start; i < source.length; i++) {
-		const ch = source[i]
-		if (ch === '{') {
-			depth++
-			opened = true
-		} else if (ch === '}') {
-			depth--
-			if (opened && depth === 0) return source.slice(start, i + 1)
-		}
-	}
-	throw new Error(`unclosed function ${name}`)
-}
 
 function makeHit(over: Partial<CockpitReviewSearchHit> = {}): CockpitReviewSearchHit {
 	const repo = over.repo ?? 'acme/app'
@@ -213,9 +192,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.counts.teamReviews).toBe(4) // 301-302 stack (1), 303 (1), 304 (1), 305 (1); 306 skipped, 307 snoozed
 
 		// Verify page.html filterReviewQueueItems helper in a vm sandbox.
-		const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
-		const ctx = vm.createContext({})
-		vm.runInContext(sliceFn(html, 'filterReviewQueueItems'), ctx)
+		const ctx = loadPage().window
 		const filterFn = ctx.filterReviewQueueItems as (q: typeof queue, f: Record<string, unknown>) => typeof queue
 
 		expect(filterFn(queue, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' }).length).toBe(5)

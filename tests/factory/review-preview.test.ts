@@ -1,17 +1,9 @@
 // Which PR a review issue's dev environment runs, as the page reads it: the top open PR of a stack, and the newest
-// head the service saw there, so the card says when the environment fell behind. Slices the page's real function.
+// head the service saw there, so the card says when the environment fell behind.
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
+import { loadPage } from './fixtures/page.ts'
 
-const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
-const start = html.indexOf('function reviewPreviewTarget(')
-const end = html.indexOf('function previewCard(', start)
-const context: Record<string, unknown> = {}
-vm.runInNewContext(`${html.slice(start, end)}\nthis.reviewPreviewTarget = reviewPreviewTarget`, context)
-const target = context.reviewPreviewTarget as (data: unknown) => { head: string | null; note: string | null }
+const target = loadPage().window.reviewPreviewTarget as (data: unknown) => { head: string | null; note: string | null }
 
 const url = (n: number) => `https://github.com/acme/api/pull/${n}`
 const round = (n: number, r: number, head: string, headSeen: string | null = null) => ({ prUrl: url(n), round: r, head, headSeen })

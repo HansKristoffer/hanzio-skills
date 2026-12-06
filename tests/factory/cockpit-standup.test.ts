@@ -1,8 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { buildStandup, joinWorkItems, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import type { CockpitFollowedThread, CockpitLinearIssue, CockpitPr, FollowEvent, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
@@ -10,25 +6,8 @@ import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
 import type { T3CockpitSnapshot } from '../../.claude/skills/factory/app/t3mcp.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
+import { loadPage } from './fixtures/page.ts'
 
-function sliceFn(source: string, name: string): string {
-	const needle = `function ${name}(`
-	const start = source.indexOf(needle)
-	if (start < 0) throw new Error(`function ${name} not found`)
-	let depth = 0
-	let opened = false
-	for (let i = start; i < source.length; i++) {
-		const ch = source[i]
-		if (ch === '{') {
-			depth++
-			opened = true
-		} else if (ch === '}') {
-			depth--
-			if (opened && depth === 0) return source.slice(start, i + 1)
-		}
-	}
-	throw new Error(`unclosed function ${name}`)
-}
 
 const TUE = Date.parse('2026-12-01T10:00:00Z') // Tuesday in Copenhagen
 
@@ -482,9 +461,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 		expect(st72.sections.carriedOver).toHaveLength(0)
 
 		// Verify page.html formatStandupCopy in vm sandbox.
-		const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
-		const ctx = vm.createContext({})
-		vm.runInContext(sliceFn(html, 'formatStandupCopy'), ctx)
+		const ctx = loadPage().window
 		const copy = (ctx.formatStandupCopy as (s: StandupResponse) => string)(st)
 		expect(copy).toContain('**Standup (Last 24h):**')
 		expect(copy).toContain('**Blocked & to ask:**')
