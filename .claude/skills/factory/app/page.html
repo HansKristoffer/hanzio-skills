@@ -2548,6 +2548,33 @@ function emptyAfterClose(el) {
 	el.emptyTimer = setTimeout(() => { if (!el.open) el.replaceChildren() }, 240)
 }
 
+/** The dialog kept in `slot.el`, made on first use. A click on its backdrop closes it. */
+function lazyDialog(slot, attrs) {
+	if (!slot.el) {
+		slot.el = h('dialog', { ...attrs, onclick: (e) => { if (e.target === slot.el) slot.el.close() } })
+		document.body.append(slot.el)
+	}
+	return slot.el
+}
+
+/** A side sheet kept in `slot.el`: it takes focus and empties after its exit transition, after `onclose`. */
+function lazySheet(slot, attrs, onclose) {
+	return lazyDialog(slot, { tabindex: '-1', ...attrs, onclose: () => { onclose?.(); emptyAfterClose(slot.el) } })
+}
+
+const closeButton = (el, { esc = true } = {}) =>
+	h('button', { type: 'button', class: 'btn sm', onclick: () => el.close() }, icon('close', 'sm'), 'Close', esc ? h('span', { class: 'kbd' }, 'Esc') : null)
+
+/** The title bar of a sheet or modal, with its Close button. */
+const viewBar = (title, el, opts) => h('div', { class: 'view-bar' }, h('strong', {}, title), closeButton(el, opts))
+
+/** Opens the side sheet kept in `slot.el` with a title bar and `body`. */
+function openSheet(slot, attrs, title, body) {
+	const el = lazySheet(slot, attrs)
+	fill(el, viewBar(title, el), body)
+	showSheet(el)
+}
+
 function fill(el, ...nodes) {
 	const frag = document.createDocumentFragment()
 	for (let i = 0; i < nodes.length; i++) appendNodes(frag, nodes[i])
@@ -3226,10 +3253,7 @@ function ciBadge(state) {
 
 const mobileNav = { el: null }
 function openMobileNav() {
-	if (!mobileNav.el) {
-		mobileNav.el = h('dialog', { class: 'drawer-nav', 'aria-label': 'Navigation', onclick: (e) => { if (e.target === mobileNav.el) mobileNav.el.close() } })
-		document.body.append(mobileNav.el)
-	}
+	lazyDialog(mobileNav, { class: 'drawer-nav', 'aria-label': 'Navigation' })
 	fill(mobileNav.el, ...buildSidebarContent(() => mobileNav.el.close(), true))
 	if (!mobileNav.el.open) mobileNav.el.showModal()
 }
@@ -5289,27 +5313,39 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 const cockpitDialog = { el: null, gen: 0 }
 /** A side sheet by default; `centered` opens it as a modal in the middle of the page, for a short choice. */
 function openCockpitDialog(title, subtitle, renderContent, { centered = false } = {}) {
-	if (!cockpitDialog.el) {
-		cockpitDialog.el = h('dialog', {
-			class: 'sheet no-foot',
-			'aria-label': 'Cockpit action',
-			onclick: (e) => { if (e.target === cockpitDialog.el) cockpitDialog.el.close() },
-			tabindex: '-1',
-			onclose: () => { cockpitDialog.gen++; emptyAfterClose(cockpitDialog.el) }
-		})
-		document.body.append(cockpitDialog.el)
-	}
-	const el = cockpitDialog.el
+	const el = lazySheet(cockpitDialog, { class: 'sheet no-foot', 'aria-label': 'Cockpit action' }, () => { cockpitDialog.gen++ })
 	const myGen = ++cockpitDialog.gen
 	el.className = centered ? 'modal' : 'sheet no-foot'
 	el.setAttribute('aria-label', title)
 	const close = () => { if (myGen === cockpitDialog.gen && el.open) el.close() }
+	const form = { busy: false, error: '' }
+	const fail = (message) => { form.error = message; draw() }
+	/** Submits: `fn` asks the server and returns the toast, which closes the dialog, or null to keep it open. The
+	 * Cockpit is read again either way; an error stays in the dialog. */
+	const run = async (fn) => {
+		form.busy = true
+		form.error = ''
+		draw()
+		try {
+			const message = await fn()
+			form.busy = false
+			if (message === null) draw()
+			else {
+				if (message) toast(message)
+				close()
+			}
+			await loadCockpit({ force: true })
+		} catch (e) {
+			form.busy = false
+			fail(e.message)
+		}
+	}
 	// A redraw rebuilds the dialog, so the control that had focus (marked with data-fk) gets it back.
 	const draw = ({ focus } = {}) => {
 		if (myGen !== cockpitDialog.gen) return
 		const active = el.contains(document.activeElement) ? document.activeElement : null
 		const focusKey = focus || active?.dataset?.fk || null
-		const content = renderContent({ close, redraw: draw })
+		const content = renderContent({ close, redraw: draw, form, run, fail })
 		fill(el,
 			h('div', { style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 24px;border-bottom:1px solid var(--border)' },
 				h('div', { style: 'min-width:0' },
@@ -5324,6 +5360,20 @@ function openCockpitDialog(title, subtitle, renderContent, { centered = false } 
 	}
 	draw()
 	if (!el.open) showSheet(el)
+}
+
+/** A Cockpit dialog's error line and buttons: `left` on the left, then Cancel and the primary button. */
+function dialogFoot({ close, form }, { label, busyLabel, onclick, left = null, cancel = 'Cancel' }) {
+	const buttons = [
+		h('button', { type: 'button', class: 'btn sm', onclick: close }, cancel),
+		label ? h('button', { type: 'button', class: 'btn primary sm', disabled: form.busy, onclick }, form.busy ? busyLabel : label) : null
+	]
+	return [
+		form.error ? h('div', { class: 'error', role: 'alert' }, form.error) : null,
+		left
+			? h('div', { style: 'display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-top:8px' }, left, h('div', { style: 'display:flex;gap:6px' }, ...buttons))
+			: h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px' }, ...buttons)
+	]
 }
 
 function syncCockpitBusyDom(key) {
@@ -5470,8 +5520,6 @@ function openCreateLinkLinearModal(item) {
 	let assignToMe = true
 	let identifier = ''
 	let teams = []
-	let busy = false
-	let error = ''
 	let partialResult = null
 
 	const loadTeams = async (redraw) => {
@@ -5484,13 +5532,12 @@ function openCreateLinkLinearModal(item) {
 	}
 
 	let fetchedTeams = false
-	openCockpitDialog('Attach Linear issue', item.title, ({ close, redraw }) => {
+	openCockpitDialog('Attach Linear issue', item.title, ({ close, redraw, form, run, fail }) => {
 		if (!fetchedTeams) { fetchedTeams = true; void loadTeams(redraw) }
 		const submitCreate = async () => {
-			if (!teamKey.trim()) { error = 'Select or enter a Linear team key'; redraw(); return }
-			if (!title.trim()) { error = 'Title is required'; redraw(); return }
-			busy = true; error = ''; redraw()
-			try {
+			if (!teamKey.trim()) return fail('Select or enter a Linear team key')
+			if (!title.trim()) return fail('Title is required')
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/linear/create', {
 					teamKey: teamKey.trim().toUpperCase(),
 					title: title.trim(),
@@ -5500,80 +5547,53 @@ function openCreateLinkLinearModal(item) {
 				})
 				if (res.linkErrors?.length) {
 					partialResult = res
-					busy = false
-					redraw()
-					await loadCockpit({ force: true })
-					return
+					return null
 				}
-				toast(`Created ${res.issue.identifier} and linked PR${prUrls.length === 1 ? '' : 's'}`)
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return `Created ${res.issue.identifier} and linked PR${prUrls.length === 1 ? '' : 's'}`
+			})
 		}
 
 		const retryFailedLinks = async () => {
-			if (!partialResult) return
-			busy = true; error = ''; redraw()
-			try {
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/linear/link', {
 					identifier: partialResult.issue.identifier,
 					prUrls: partialResult.linkErrors.map((x) => x.url)
 				})
 				if (res.linkErrors?.length) {
 					partialResult = { ...partialResult, linkErrors: res.linkErrors }
-					busy = false
-					redraw()
-					return
+					return null
 				}
-				toast(`Linked remaining PRs to ${partialResult.issue.identifier}`)
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return `Linked remaining PRs to ${partialResult.issue.identifier}`
+			})
 		}
 
 		const submitLink = async () => {
-			if (!identifier.trim()) { error = 'Enter a Linear identifier (e.g. TEAM-42)'; redraw(); return }
-			busy = true; error = ''; redraw()
-			try {
+			if (!identifier.trim()) return fail('Enter a Linear identifier (e.g. TEAM-42)')
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/linear/link', {
 					identifier: identifier.trim().toUpperCase(),
 					prUrls
 				})
 				if (res.linkErrors?.length) {
 					partialResult = res
-					busy = false
-					redraw()
-					await loadCockpit({ force: true })
-					return
+					return null
 				}
-				toast(`Linked ${res.issue.identifier}`)
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return `Linked ${res.issue.identifier}`
+			})
 		}
 
 		if (partialResult) {
 			return [
 				h('div', { class: 'notice warn' }, `Issue ${partialResult.issue.identifier} exists, but ${partialResult.linkErrors.length} PR link(s) failed.`),
 				...partialResult.linkErrors.map((le) => h('div', { class: 'mono', style: 'font-size:12px;color:var(--bad)' }, `${le.url}: ${le.error}`)),
-				error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-				h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px' },
-					h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Done'),
-					h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: retryFailedLinks }, busy ? 'Retrying...' : 'Retry failed links')
-				)
+				...dialogFoot({ close, form }, { cancel: 'Done', label: 'Retry failed links', busyLabel: 'Retrying...', onclick: retryFailedLinks })
 			]
 		}
 
 		return [
 			h('div', { class: 'seg', style: 'align-self:flex-start' },
-				h('button', { type: 'button', class: mode === 'create' ? 'on' : '', onclick: () => { mode = 'create'; error = ''; redraw() } }, 'Create new issue'),
-				h('button', { type: 'button', class: mode === 'link' ? 'on' : '', onclick: () => { mode = 'link'; error = ''; redraw() } }, 'Link existing')
+				h('button', { type: 'button', class: mode === 'create' ? 'on' : '', onclick: () => { mode = 'create'; form.error = ''; redraw() } }, 'Create new issue'),
+				h('button', { type: 'button', class: mode === 'link' ? 'on' : '', onclick: () => { mode = 'link'; form.error = ''; redraw() } }, 'Link existing')
 			),
 			mode === 'create'
 				? [
@@ -5606,11 +5626,7 @@ function openCreateLinkLinearModal(item) {
 					),
 					prUrls.length ? h('div', { class: 'subtle', style: 'font-size:12px' }, `PRs to attach: ${prUrls.join(', ')}`) : null
 				],
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px' },
-				h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-				h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: mode === 'create' ? submitCreate : submitLink }, busy ? 'Saving...' : mode === 'create' ? 'Create & link PR' : 'Link PR')
-			)
+			...dialogFoot({ close, form }, { label: mode === 'create' ? 'Create & link PR' : 'Link PR', busyLabel: 'Saving...', onclick: mode === 'create' ? submitCreate : submitLink })
 		]
 	})
 }
@@ -5621,30 +5637,23 @@ function openWrapUpModal(item) {
 	const prLinks = targetPrs.filter((p) => p?.url).map((p) => `[#${p.number}](${p.url})`).join(', ')
 	let comment = prLinks ? `Merged ${prLinks}.` : 'Shipped.'
 	let markDone = !!item.linear
-	let busy = false
-	let error = ''
 
-	openCockpitDialog('Wrap up merged work', item.linear ? `${item.linear.identifier} · ${item.title}` : item.title, ({ close, redraw }) => {
+	openCockpitDialog('Wrap up merged work', item.linear ? `${item.linear.identifier} · ${item.title}` : item.title, ({ close, redraw, form, run, fail }) => {
 		const submit = async () => {
 			if (!item.linear) {
 				await dismissCockpitWrapup(item)
 				close()
 				return
 			}
-			busy = true; error = ''; redraw()
-			try {
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/linear/wrapup', {
 					identifier: item.linear.identifier,
 					aliases: item.aliases || [item.key],
 					comment: comment.trim() || undefined,
 					markDone
 				})
-				toast(res.stateName ? `Wrapped up ${item.linear.identifier} (${res.stateName})` : `Updated ${item.linear.identifier}`)
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return res.stateName ? `Wrapped up ${item.linear.identifier} (${res.stateName})` : `Updated ${item.linear.identifier}`
+			})
 		}
 
 		return [
@@ -5660,17 +5669,15 @@ function openWrapUpModal(item) {
 					)
 				]
 				: h('p', { class: 'muted', style: 'font-size:13px' }, 'No Linear ticket is linked to this merged PR. Copy a stakeholder update or dismiss this wrap-up.'),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:8px' },
-				h('div', { style: 'display:flex;gap:6px' },
+			...dialogFoot({ close, form }, {
+				left: h('div', { style: 'display:flex;gap:6px' },
 					h('button', { type: 'button', class: 'btn sm', onclick: () => copyText(formatCockpitNudge(item), 'Copied stakeholder update') }, icon('copy', 'sm'), 'Copy update'),
-					h('button', { type: 'button', class: 'btn quiet sm', disabled: busy, onclick: async () => { await dismissCockpitWrapup(item); close() } }, 'Dismiss')
+					h('button', { type: 'button', class: 'btn quiet sm', disabled: form.busy, onclick: async () => { await dismissCockpitWrapup(item); close() } }, 'Dismiss')
 				),
-				h('div', { style: 'display:flex;gap:6px' },
-					h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-					item.linear ? h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? 'Updating...' : markDone ? 'Comment & Mark Done' : 'Post comment') : null
-				)
-			)
+				label: item.linear ? (markDone ? 'Comment & Mark Done' : 'Post comment') : '',
+				busyLabel: 'Updating...',
+				onclick: submit
+			})
 		]
 	})
 }
@@ -6535,16 +6542,13 @@ function openCockpitMergeModal(item) {
 	let method = methods.includes(pr.defaultMethod) ? pr.defaultMethod : methods[0]
 	const childList = `#${(pr.stackChildNumbers || []).join(', #')}`
 	let rebaseChildren = !!pr.hasStackChildren
-	let busy = false
-	let error = ''
 
 	const approvalComments = (item.unreadUpdates || []).filter((u) => u.kind === 'approved-with-comment')
 	const methodLabels = { squash: 'Squash and merge', merge: 'Create merge commit', rebase: 'Rebase and merge' }
 
-	openCockpitDialog(`Merge #${pr.number}`, `${pr.repo} · ${item.title}`, ({ close, redraw }) => {
+	openCockpitDialog(`Merge #${pr.number}`, `${pr.repo} · ${item.title}`, ({ close, redraw, form, run, fail }) => {
 		const submit = async () => {
-			busy = true; error = ''; redraw()
-			try {
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/pr/merge', {
 					repo: pr.repo,
 					number: pr.number,
@@ -6552,20 +6556,12 @@ function openCockpitMergeModal(item) {
 					method,
 					rebaseChildren
 				})
-				if (res.queued) {
-					toast(`PR #${pr.number} added to merge queue`)
-				} else if (res.pending) {
-					toast(`GitHub is still merging #${pr.number}; Cockpit shows it once it lands`)
-				} else {
-					const rebases = res.childRebases || []
-					toast(rebases.length ? `Merged #${pr.number}. ${rebases.map(describeStackRebase).join(' ')}` : `Merged #${pr.number}`)
-					for (const r of rebases) if (r.conflict?.handedTo === 'new-thread' && r.conflict.threadLink) openExternalUrl(r.conflict.threadLink)
-				}
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				if (res.queued) return `PR #${pr.number} added to merge queue`
+				if (res.pending) return `GitHub is still merging #${pr.number}; Cockpit shows it once it lands`
+				const rebases = res.childRebases || []
+				for (const r of rebases) if (r.conflict?.handedTo === 'new-thread' && r.conflict.threadLink) openExternalUrl(r.conflict.threadLink)
+				return rebases.length ? `Merged #${pr.number}. ${rebases.map(describeStackRebase).join(' ')}` : `Merged #${pr.number}`
+			})
 		}
 
 		return [
@@ -6583,7 +6579,7 @@ function openCockpitMergeModal(item) {
 					...methods.map((m) => h('button', {
 						type: 'button',
 						class: method === m ? 'on' : '',
-						disabled: busy,
+						disabled: form.busy,
 						onclick: () => { method = m; redraw() }
 					}, methodLabels[m] || m))
 				),
@@ -6593,7 +6589,7 @@ function openCockpitMergeModal(item) {
 			),
 			pr.hasStackChildren ? h('div', { style: 'display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)' },
 				h('label', { style: 'display:flex;align-items:center;gap:8px;font-size:12.5px' },
-					h('input', { type: 'checkbox', checked: rebaseChildren, disabled: busy, onchange: (e) => { rebaseChildren = e.target.checked; redraw() } }),
+					h('input', { type: 'checkbox', checked: rebaseChildren, disabled: form.busy, onchange: (e) => { rebaseChildren = e.target.checked; redraw() } }),
 					`Rebase ${childList} onto the default branch once merged`
 				),
 				h('span', { class: 'subtle', style: 'font-size:11.5px' },
@@ -6601,14 +6597,12 @@ function openCockpitMergeModal(item) {
 						? 'Drops this PR\'s commits from the stack above it and force-pushes. A conflict pushes nothing and goes to a T3 thread.'
 						: `${childList} keeps this PR's commits and needs a rebase before it can merge.`)
 			) : null,
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:8px' },
-				extLink(pr.url, { class: 'btn sm' }, 'Open on GitHub') || h('span', {}),
-				h('div', { style: 'display:flex;gap:6px' },
-					h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-					h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? (rebaseChildren ? 'Merging & rebasing...' : 'Merging...') : `Merge #${pr.number}`)
-				)
-			)
+			...dialogFoot({ close, form }, {
+				left: extLink(pr.url, { class: 'btn sm' }, 'Open on GitHub') || h('span', {}),
+				label: `Merge #${pr.number}`,
+				busyLabel: rebaseChildren ? 'Merging & rebasing...' : 'Merging...',
+				onclick: submit
+			})
 		]
 	})
 }
@@ -6684,13 +6678,11 @@ function openCockpitLaunchModal(item, opts = {}) {
 	if (branchMode === 'stack' && !defaultStackPr) branchMode = 'auto'
 	let stackPrNum = defaultStackPr ? String(defaultStackPr.number) : ''
 	let prompt = ''
-	let busy = false
-	let error = ''
 
 	const dialogTitle = branchMode === 'stack' && defaultStackPr ? `Stack new PR on #${defaultStackPr.number}` : 'Start thread'
 	const linkedThread = pickBestCockpitThread(item)
 
-	openCockpitDialog(dialogTitle, item.title, ({ close, redraw }) => {
+	openCockpitDialog(dialogTitle, item.title, ({ close, redraw, form, run, fail }) => {
 		const chosenStackPr = openPrs.find((p) => String(p.number) === stackPrNum) || defaultStackPr
 		const primaryPr = openPrs[0] || item.prs?.[0] || null
 		const branchPreview = branchMode === 'stack' && chosenStackPr
@@ -6704,9 +6696,8 @@ function openCockpitLaunchModal(item, opts = {}) {
 						: 'Starts on a matching branch if found, otherwise creates a fresh branch from main.'
 
 		const submit = async () => {
-			if (!repo) { error = 'Choose a tracked local repository'; redraw(); return }
-			busy = true; error = ''; redraw()
-			try {
+			if (!repo) return fail('Choose a tracked local repository')
+			await run(async () => {
 				const targetPr = branchMode === 'stack' ? chosenStackPr : primaryPr
 				const res = await api('POST', '/api/cockpit/thread/start', {
 					mode,
@@ -6721,14 +6712,10 @@ function openCockpitLaunchModal(item, opts = {}) {
 						stackOnPrNumber: branchMode === 'stack' && chosenStackPr?.number ? chosenStackPr.number : undefined
 					} : {})
 				})
-				toast(mode === 'factory' ? 'Started Factory issue' : formatT3StartToast(res))
-				close()
 				if (res.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(res.factoryIssueId)}`)
 				else if (res.threadLink) openExternalUrl(res.threadLink)
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return mode === 'factory' ? 'Started Factory issue' : formatT3StartToast(res)
+			})
 		}
 
 		return [
@@ -6776,13 +6763,11 @@ function openCockpitLaunchModal(item, opts = {}) {
 					oninput: (e) => { prompt = e.target.value }
 				})
 			),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:6px' },
-				h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-				h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit },
-					busy ? 'Starting...' : mode === 'factory' ? 'Start Factory issue' : branchMode === 'stack' && chosenStackPr ? `Stack on #${chosenStackPr.number}` : 'Start T3 thread'
-				)
-			)
+			...dialogFoot({ close, form }, {
+				label: mode === 'factory' ? 'Start Factory issue' : branchMode === 'stack' && chosenStackPr ? `Stack on #${chosenStackPr.number}` : 'Start T3 thread',
+				busyLabel: 'Starting...',
+				onclick: submit
+			})
 		]
 	})
 }
@@ -6857,10 +6842,8 @@ function openCockpitFactoryModal(item) {
 	let entryPicked = false
 	let prPicked = false
 	let prompt = ''
-	let busy = false
-	let error = ''
 
-	openCockpitDialog('Start factory', item.title, ({ close, redraw }) => {
+	openCockpitDialog('Start factory', item.title, ({ close, redraw, form, run, fail }) => {
 		const thread = threads.find((t) => t.threadId === threadId) || threads[0]
 		const prs = cockpitHandoverPrs(item, thread)
 		const pr = prs.find((p) => p.url === prUrl) || null
@@ -6869,8 +6852,7 @@ function openCockpitFactoryModal(item) {
 
 		const submit = async () => {
 			const at = entry
-			busy = true; error = ''; redraw()
-			try {
+			await run(async () => {
 				const res = await api('POST', '/api/cockpit/thread/factory', {
 					threadId: thread.threadId,
 					entry: at,
@@ -6879,18 +6861,14 @@ function openCockpitFactoryModal(item) {
 					linearIdentifier: item.linear?.identifier || undefined,
 					prUrl: pr?.url || undefined
 				})
-				toast(res.reused ? 'This work already has a factory issue' : `Factory took the thread at ${at}`)
-				close()
 				if (res.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(res.factoryIssueId)}`)
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return res.reused ? 'This work already has a factory issue' : `Factory took the thread at ${at}`
+			})
 		}
 
 		const onEntryKey = (e) => {
 			const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
-			if (!step || busy) return
+			if (!step || form.busy) return
 			e.preventDefault()
 			const i = FACTORY_ENTRIES.findIndex((x) => x.id === entry)
 			pickEntry(FACTORY_ENTRIES[(i + step + FACTORY_ENTRIES.length) % FACTORY_ENTRIES.length].id)
@@ -6905,7 +6883,7 @@ function openCockpitFactoryModal(item) {
 				h('select', {
 					class: 'input',
 					'data-fk': 'thread',
-					disabled: busy,
+					disabled: form.busy,
 					value: threadId,
 					onchange: (e) => {
 						threadId = e.target.value
@@ -6932,7 +6910,7 @@ function openCockpitFactoryModal(item) {
 						'data-fk': `entry:${e.id}`,
 						'aria-checked': String(e.id === entry),
 						tabindex: e.id === entry ? '0' : '-1',
-						disabled: busy,
+						disabled: form.busy,
 						class: e.id === entry ? 'on' : '',
 						onclick: () => pickEntry(e.id)
 					}, e.label))
@@ -6946,7 +6924,7 @@ function openCockpitFactoryModal(item) {
 					'aria-label': 'PR',
 					'aria-describedby': 'ck-factory-pr-help',
 					'data-fk': 'pr',
-					disabled: busy,
+					disabled: form.busy,
 					value: prUrl,
 					onchange: (e) => { prUrl = e.target.value; prPicked = true; redraw() }
 				},
@@ -6963,17 +6941,13 @@ function openCockpitFactoryModal(item) {
 					class: 'input',
 					rows: 3,
 					'data-fk': 'guidance',
-					disabled: busy,
+					disabled: form.busy,
 					value: prompt,
 					placeholder: 'Anything the factory should know beyond the thread?',
 					oninput: (e) => { prompt = e.target.value }
 				})
 			),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:6px' },
-				h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-				h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? 'Starting...' : `Start at ${chosen.label.toLowerCase()}`)
-			)
+			...dialogFoot({ close, form }, { label: `Start at ${chosen.label.toLowerCase()}`, busyLabel: 'Starting...', onclick: submit })
 		]
 	}, { centered: true })
 }
@@ -6983,21 +6957,14 @@ function openCockpitSteerModal(item) {
 	if (!localThreads.length) return
 	let threadId = localThreads[0].threadId
 	let message = ''
-	let busy = false
-	let error = ''
 
-	openCockpitDialog('Steer local T3 thread', item.title, ({ close, redraw }) => {
+	openCockpitDialog('Steer local T3 thread', item.title, ({ close, redraw, form, run, fail }) => {
 		const submit = async () => {
-			if (!message.trim()) { error = 'Enter a message to send'; redraw(); return }
-			busy = true; error = ''; redraw()
-			try {
+			if (!message.trim()) return fail('Enter a message to send')
+			await run(async () => {
 				await api('POST', '/api/cockpit/thread/send', { threadId, message: message.trim() })
-				toast('Sent note to T3 thread')
-				close()
-				await loadCockpit({ force: true })
-			} catch (e) {
-				busy = false; error = e.message; redraw()
-			}
+				return 'Sent note to T3 thread'
+			})
 		}
 
 		return [
@@ -7011,11 +6978,7 @@ function openCockpitSteerModal(item) {
 				h('span', { class: 'lbl' }, 'Message'),
 				h('textarea', { class: 'input', rows: 3, value: message, placeholder: 'Send guidance for the thread next turn...', oninput: (e) => { message = e.target.value } })
 			),
-			error ? h('div', { class: 'error', role: 'alert' }, error) : null,
-			h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:6px' },
-				h('button', { type: 'button', class: 'btn sm', onclick: close }, 'Cancel'),
-				h('button', { type: 'button', class: 'btn primary sm', disabled: busy, onclick: submit }, busy ? 'Sending...' : 'Send')
-			)
+			...dialogFoot({ close, form }, { label: 'Send', busyLabel: 'Sending...', onclick: submit })
 		]
 	})
 }
@@ -10123,18 +10086,7 @@ function drawDone() {
 
 const planSheet = { el: null }
 function openPlanSheet(title, markdown) {
-	if (!planSheet.el) {
-		planSheet.el = h('dialog', { class: 'sheet wide no-foot', 'aria-label': 'Full plan', onclick: (e) => { if (e.target === planSheet.el) planSheet.el.close() }, tabindex: '-1', onclose: () => emptyAfterClose(planSheet.el) })
-		document.body.append(planSheet.el)
-	}
-	fill(planSheet.el,
-		h('div', { class: 'view-bar' },
-			h('strong', {}, title),
-			h('button', { type: 'button', class: 'btn sm', onclick: () => planSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
-		),
-		h('div', { class: 'sheet-body' }, h('div', { class: 'md' }, md(markdown)))
-	)
-	showSheet(planSheet.el)
+	openSheet(planSheet, { class: 'sheet wide no-foot', 'aria-label': 'Full plan' }, title, h('div', { class: 'sheet-body' }, h('div', { class: 'md' }, md(markdown))))
 }
 
 function pickedFor(d) {
@@ -10924,17 +10876,7 @@ const reviewSheet = { el: null, seq: 0 }
  * Shows an editable review summary, inline review comments (each removable before submit), and the PR's changed
  * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR. */
 function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {}) {
-	if (!reviewSheet.el) {
-		reviewSheet.el = h('dialog', {
-			class: 'sheet wide rv-sheet',
-			'aria-label': 'Review and submit',
-			onclick: (e) => { if (e.target === reviewSheet.el) reviewSheet.el.close() },
-			tabindex: '-1',
-			onclose: () => emptyAfterClose(reviewSheet.el)
-		})
-		document.body.append(reviewSheet.el)
-	}
-	const el = reviewSheet.el
+	const el = lazySheet(reviewSheet, { class: 'sheet wide rv-sheet', 'aria-label': 'Review and submit' })
 	const seq = ++reviewSheet.seq
 	const current = () => el.open && reviewSheet.seq === seq
 	const states = entries.map((entry) => ({
@@ -11173,7 +11115,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 				),
 				h('div', { class: 'row', style: 'gap:6px' },
 					out(st.entry.r.reviewUrl, 'On GitHub', 'github', 'btn sm'),
-					h('button', { type: 'button', class: 'btn sm', onclick: () => el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
+					closeButton(el)
 				)
 			),
 			tabBar
@@ -11701,7 +11643,7 @@ function showViewer() {
 				many ? h('button', { type: 'button', class: 'btn sm', onclick: step(-1), 'aria-label': 'Previous' }, icon('prev', 'sm')) : null,
 				many ? h('button', { type: 'button', class: 'btn sm', onclick: step(1), 'aria-label': 'Next' }, icon('next', 'sm')) : null,
 				out(new URL(item.url, location.href).href, 'Original', 'out'),
-				h('button', { type: 'button', class: 'btn sm', onclick: () => viewer.el.close() }, icon('close', 'sm'), 'Close')
+				closeButton(viewer.el, { esc: false })
 			)
 		),
 		stage,
@@ -12461,10 +12403,7 @@ function openSourceSheet(s) {
 	intake.form = s
 		? { id: s.id, kind: s.kind, repo: s.repo, name: s.name, merge: s.merge || '', ghRepo: s.github?.repo || '', label: (s.github || s.linear)?.label || '', team: s.linear?.team || '', project: s.linear?.project || '' }
 		: { kind: 'github', repo: (repoScope && v.repos.includes(repoScope) ? repoScope : v.repos[0]) || '', name: '', merge: '', ghRepo: '', label: '', team: '', project: '' }
-	if (!sourceSheet.el) {
-		sourceSheet.el = h('dialog', { class: 'sheet', 'aria-label': 'Source settings', onclick: (e) => { if (e.target === sourceSheet.el) sourceSheet.el.close() }, tabindex: '-1', onclose: () => { intake.form = null; emptyAfterClose(sourceSheet.el) } })
-		document.body.append(sourceSheet.el)
-	}
+	lazySheet(sourceSheet, { class: 'sheet', 'aria-label': 'Source settings' }, () => { intake.form = null })
 	drawSourceSheet()
 	if (!sourceSheet.el.open) showSheet(sourceSheet.el)
 }
@@ -12510,10 +12449,7 @@ function drawSourceSheet() {
 	}
 	const existing = d.id ? v.sources.find((s) => s.id === d.id) : null
 	fill(sourceSheet.el,
-		h('div', { class: 'view-bar' },
-			h('strong', {}, d.id ? 'Edit source' : 'Add source'),
-			h('button', { type: 'button', class: 'btn sm', onclick: () => sourceSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
-		),
+		viewBar(d.id ? 'Edit source' : 'Add source', sourceSheet.el),
 		h('div', { class: 'sheet-body' },
 			d.id ? null : h('div', { class: 'seg', role: 'tablist' },
 				...[['github', 'GitHub issues'], ['linear', 'Linear']].map(([kind, label]) => h('button', { type: 'button', role: 'tab', class: d.kind === kind ? 'on' : '', onclick: () => { d.kind = kind; drawSourceSheet() } }, label))
@@ -13606,19 +13542,8 @@ async function openNewSheet() {
 	if (newSheetOpening || newSheet.el?.open) return
 	newSheetOpening = true
 	try {
-		if (!newSheet.el) {
-			newSheet.el = h('dialog', { class: 'sheet no-foot', 'aria-label': 'New issue', onclick: (e) => { if (e.target === newSheet.el) newSheet.el.close() }, tabindex: '-1', onclose: () => emptyAfterClose(newSheet.el) })
-			document.body.append(newSheet.el)
-		}
 		const form = await buildNewIssueForm(() => newSheet.el.close())
-		fill(newSheet.el,
-			h('div', { class: 'view-bar' },
-				h('strong', {}, 'New issue'),
-				h('button', { type: 'button', class: 'btn sm', onclick: () => newSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
-			),
-			h('div', { class: 'sheet-body' }, form)
-		)
-		showSheet(newSheet.el)
+		openSheet(newSheet, { class: 'sheet no-foot', 'aria-label': 'New issue' }, 'New issue', h('div', { class: 'sheet-body' }, form))
 	} finally {
 		newSheetOpening = false
 	}
@@ -13644,20 +13569,16 @@ function openExternalUrl(url) {
 }
 function openCmdPalette(initialQuery = '') {
 	const seed = initialQuery
-	if (!cmdModal.el) {
-		cmdModal.el = h('dialog', {
-			class: 'modal cmd-modal',
-			'aria-label': 'Command palette',
-			onclick: (e) => { if (e.target === cmdModal.el) cmdModal.el.close() },
-			onclose: () => {
-				clearTimeout(cmdModal.timer)
-				cmdModal.seq++
-				cmdModal.loading = false
-				cmdModal.el.replaceChildren()
-			}
-		})
-		document.body.append(cmdModal.el)
-	}
+	lazyDialog(cmdModal, {
+		class: 'modal cmd-modal',
+		'aria-label': 'Command palette',
+		onclose: () => {
+			clearTimeout(cmdModal.timer)
+			cmdModal.seq++
+			cmdModal.loading = false
+			cmdModal.el.replaceChildren()
+		}
+	})
 	clearTimeout(cmdModal.timer)
 	cmdModal.seq++
 	cmdModal.query = seed
@@ -14009,19 +13930,13 @@ function openCmdPalette(initialQuery = '') {
 
 const shortcutsModal = { el: null }
 function openShortcuts() {
-	if (!shortcutsModal.el) {
-		shortcutsModal.el = h('dialog', { class: 'modal', 'aria-label': 'Keyboard shortcuts', onclick: (e) => { if (e.target === shortcutsModal.el) shortcutsModal.el.close() } })
-		document.body.append(shortcutsModal.el)
-	}
+	lazyDialog(shortcutsModal, { class: 'modal', 'aria-label': 'Keyboard shortcuts' })
 	const group = (title, rows) => h('div', { class: 'sc-group' },
 		h('h3', {}, title),
 		...rows.map(([desc, keys]) => h('div', { class: 'sc-row' }, h('span', {}, desc), h('span', { class: 'sc-keys' }, ...keys.map((k) => h('span', { class: 'kbd' }, k)))))
 	)
 	fill(shortcutsModal.el,
-		h('div', { class: 'view-bar' },
-			h('strong', {}, 'Keyboard shortcuts'),
-			h('button', { type: 'button', class: 'btn sm', onclick: () => shortcutsModal.el.close() }, icon('close', 'sm'), 'Close')
-		),
+		viewBar('Keyboard shortcuts', shortcutsModal.el, { esc: false }),
 		h('div', { class: 'sc-body' },
 			group('Global', [
 				['Search and commands', ['⌘', 'K']],
@@ -14353,18 +14268,8 @@ function startVisibleCockpitPolling() {
 
 const overviewSheet = { el: null }
 function openOverviewSheet(url) {
-	if (!overviewSheet.el) {
-		overviewSheet.el = h('dialog', { class: 'sheet no-foot', style: 'width:min(1040px,96vw)', 'aria-label': 'PR Overview', onclick: (e) => { if (e.target === overviewSheet.el) overviewSheet.el.close() }, tabindex: '-1', onclose: () => emptyAfterClose(overviewSheet.el) })
-		document.body.append(overviewSheet.el)
-	}
-	fill(overviewSheet.el,
-		h('div', { class: 'view-bar' },
-			h('strong', {}, 'PR Overview'),
-			h('button', { type: 'button', class: 'btn sm', onclick: () => overviewSheet.el.close() }, icon('close', 'sm'), 'Close', h('span', { class: 'kbd' }, 'Esc'))
-		),
-		h('iframe', { src: url, sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox', style: 'width:100%;flex:1;border:0;min-height:70vh;background:#fff' })
-	)
-	showSheet(overviewSheet.el)
+	openSheet(overviewSheet, { class: 'sheet no-foot', style: 'width:min(1040px,96vw)', 'aria-label': 'PR Overview' }, 'PR Overview',
+		h('iframe', { src: url, sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox', style: 'width:100%;flex:1;border:0;min-height:70vh;background:#fff' }))
 }
 
 if (EMBED) {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type FakeElement, type FakeNode, jsonResponse, loadPage } from './fixtures/page.ts'
+import { type FakeElement, FakeEvent, type FakeNode, jsonResponse, loadPage } from './fixtures/page.ts'
 
 type El = { tag: string; attrs: Record<string, string>; text: string; content: string; kids: El[] }
 
@@ -558,5 +558,37 @@ describe('Cockpit actions', () => {
 		expect(cockpitState.data.following).toEqual([followed])
 		expect(cockpitState.data.counts.following).toBe(1)
 		expect(page.toasts).toEqual(['GitHub answered 502'])
+	})
+
+	test('a dialog keeps the error of a failed submit, and a submit that works toasts, closes and reads the Cockpit again', async () => {
+		const page = loadPage()
+		page.window.location.hash = '#/'
+		page.window.drawCockpit = () => {}
+		const sent: unknown[] = []
+		let answer: () => Promise<unknown> = async () => { throw new Error('thread is gone') }
+		page.window.api = async (_method: string, _path: string, body: unknown) => { sent.push(body); return answer() }
+		const item = { key: 'k', title: 'Fix login', threads: [{ threadId: 'th-1', title: 'Login', isLocal: true }] }
+		page.window.openCockpitSteerModal(item)
+		const dialog = () => page.document.body.querySelector('dialog')!
+		const send = () => dialog().querySelectorAll('button').find((b) => b.textContent === 'Send')!
+		send().click()
+		expect(dialog().querySelector('.error')!.textContent).toBe('Enter a message to send')
+		expect(sent).toEqual([])
+
+		const text = dialog().querySelector('textarea')!
+		text.value = 'Rebase first'
+		text.dispatchEvent(new FakeEvent('input'))
+		send().click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(dialog().open).toBe(true)
+		expect(dialog().querySelector('.error')!.textContent).toBe('thread is gone')
+
+		answer = async () => ({})
+		send().click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(sent).toEqual([{ threadId: 'th-1', message: 'Rebase first' }, { threadId: 'th-1', message: 'Rebase first' }])
+		expect(dialog().open).toBe(false)
+		expect(page.toasts).toEqual(['Sent note to T3 thread'])
+		expect(page.fetches.some((u) => u.startsWith('/api/cockpit?'))).toBe(true)
 	})
 })
