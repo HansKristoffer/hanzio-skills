@@ -2675,12 +2675,15 @@ const ago = (ms) => {
 	if (s < 86400) return `${Math.round(s / 3600)}h ago`
 	return `${Math.round(s / 86400)}d ago`
 }
+/** A duration: <1m, 45m, 3h 25m, 1d 4h, and whole days from a week on. */
 const span = (ms) => {
 	const m = Math.max(0, Math.round(ms / 60000))
 	if (m < 1) return '<1m'
 	if (m < 60) return `${m}m`
-	if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`
-	return `${Math.round(m / 1440)}d`
+	const hours = Math.floor(m / 60)
+	if (hours < 24) return m % 60 ? `${hours}h ${m % 60}m` : `${hours}h`
+	const days = Math.floor(hours / 24)
+	return days >= 7 || !(hours % 24) ? `${days}d` : `${days}d ${hours % 24}h`
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const pad2 = (n) => (n < 10 ? `0${n}` : `${n}`)
@@ -2737,9 +2740,10 @@ const plain = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, x]
 const dotted = (...parts) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== '').flatMap((p, n) => (n ? [' · ', p] : [p]))
 const isUrl = (url) => !!url && /^https?:\/\//.test(url)
 const isThreadUrl = (url) => !!url && /^(https?:|t3:|t3-thread:)\/\//i.test(url)
-const extLink = (url, attrs, ...children) => (isUrl(url) ? h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener noreferrer' }, ...children) : null)
-const threadLink = (url, attrs, ...children) => (isThreadUrl(url) ? h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener noreferrer' }, ...children) : null)
-const safeLink = (url, label) => extLink(url, {}, label)
+/** A link that opens in a new tab. extLink and threadLink check the URL first and give null for one they refuse. */
+const newTabLink = (href, attrs, ...children) => h('a', { ...attrs, href, target: '_blank', rel: 'noopener noreferrer' }, ...children)
+const extLink = (url, attrs, ...children) => (isUrl(url) ? newTabLink(url, attrs, ...children) : null)
+const threadLink = (url, attrs, ...children) => (isThreadUrl(url) ? newTabLink(url, attrs, ...children) : null)
 const shortSha = (sha) => (sha ? sha.slice(0, 7) : '')
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -2751,7 +2755,7 @@ const repoChip = (repo) => h('span', { class: 'repo-chip', title: repo }, icon('
 const diffstat = (size) => size ? h('span', { class: 'diffstat', title: `${count(size.files, 'file')} changed` }, h('span', { class: 'add' }, `+${size.added}`), h('span', { class: 'del' }, `-${size.deleted}`)) : null
 const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'flabel' }, label), control, hint ? h('span', { class: 'fhint' }, hint) : null)
 const fold = (key, summary, ...body) => h('details', { open: opened.has(key), ontoggle: (e) => (e.target.open ? opened.add(key) : opened.delete(key)) }, h('summary', {}, summary), ...body)
-const out = (url, label, name, cls = 'btn sm', title) => (isUrl(url) ? h('a', { class: cls, href: url, target: '_blank', rel: 'noreferrer', title }, icon(name, 'sm'), label) : null)
+const out = (url, label, name, cls = 'btn sm', title) => extLink(url, { class: cls, title }, icon(name, 'sm'), label)
 
 // ---- Safe Markdown renderer (DOM nodes only, never innerHTML with user text) ----
 const MD_INLINE = /\\([\\`*_{}[\]()#+\-.!|>~])|(`+)([\s\S]+?)\2(?!`)|\*\*(?=\S)([\s\S]+?)\*\*|__(?=\S)([\s\S]+?)__(?!\w)|~~(?=\S)([\s\S]+?)~~|\*(?=[^\s*])([\s\S]*?[^\s\\])\*|(?<![\w\\])_(?=[^\s_])([\s\S]*?[^\s\\])_(?!\w)|\[([^\]]+)\]\((\S+?)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]])/g
@@ -2766,8 +2770,8 @@ function mdInline(text, inLink = false) {
 		else if (strong || strong2) res.push(h('strong', {}, mdInline(strong || strong2, inLink)))
 		else if (strike) res.push(h('s', {}, mdInline(strike, inLink)))
 		else if (em || em2) res.push(h('em', {}, mdInline(em || em2, inLink)))
-		else if (label) res.push(!inLink && isUrl(href) ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, mdInline(label, true)) : all)
-		else if (bare) res.push(inLink ? bare : safeLink(bare, bare))
+		else if (label) res.push(!inLink && isUrl(href) ? newTabLink(href, {}, mdInline(label, true)) : all)
+		else if (bare) res.push(inLink ? bare : extLink(bare, {}, bare))
 		last = m.index + all.length
 	}
 	if (last < text.length) res.push(text.slice(last))
@@ -3014,7 +3018,7 @@ function renderPrMentions(pr) {
 		...mentions.flatMap((m, i) => [
 			i ? ', ' : null,
 			isUrl(m.url)
-				? h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, m.id)
+				? newTabLink(m.url, { onclick: (e) => e.stopPropagation() }, m.id)
 				: m.id
 		])
 	)
@@ -3512,18 +3516,9 @@ function drawBreadcrumb(parts) {
 
 // ---- Dashboard pure helpers ----
 
+/** A Dashboard duration, '-' when there is none. */
 function formatDashDuration(ms) {
-	if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '-'
-	const totalMin = Math.round(ms / 60000)
-	if (totalMin < 1) return '<1m'
-	if (totalMin < 60) return `${totalMin}m`
-	const totalHours = Math.floor(totalMin / 60)
-	const remMin = totalMin % 60
-	if (totalHours < 24) return remMin >= 10 ? `${totalHours}h ${remMin}m` : `${totalHours}h`
-	const days = Math.floor(totalHours / 24)
-	const remHours = totalHours % 24
-	if (days >= 7 || remHours === 0) return `${days}d`
-	return `${days}d ${remHours}h`
+	return Number.isFinite(ms) && ms >= 0 ? span(ms) : '-'
 }
 
 function formatDashDelta(delta, days, opts = {}) {
@@ -5228,6 +5223,27 @@ const reviewPrefetchProps = (issueId, pr = null, includeIssue = false) => ({
 	onpointerdown: () => prefetchReviewIssue(issueId, pr, includeIssue)
 })
 
+/** Each PR's newest review round, by the PR URL in lower case. A round without a PR URL belongs to the issue's PR. */
+function latestReviewByPr(data) {
+	const latest = new Map()
+	for (const r of data.reviews || []) {
+		const key = (r.prUrl || data.issue.prUrl || '').toLowerCase()
+		if (key && !(latest.get(key)?.round > r.round)) latest.set(key, r)
+	}
+	return latest
+}
+
+/** The issue's open PRs whose newest round is a saved, unsubmitted review, as review drawer entries. An issue with no
+ * stack is a stack of its own PR. */
+function pendingReviewEntries(data) {
+	const latest = latestReviewByPr(data)
+	const stack = data.stack?.length ? data.stack : [{ url: data.issue.prUrl, number: prNumber(data.issue.prUrl), title: data.issue.title, state: 'open' }]
+	return stack.flatMap((s) => {
+		const r = s.url && s.state === 'open' ? latest.get(s.url.toLowerCase()) : null
+		return r?.state === 'pending' ? [{ r, name: s.number ? `#${s.number}` : 'PR', title: s.title || data.issue.title, number: s.number }] : []
+	})
+}
+
 async function openCockpitReviewSheet(factoryIssueId) {
 	if (openCockpitReviewSheet._busy) return
 	openCockpitReviewSheet._busy = true
@@ -5235,21 +5251,7 @@ async function openCockpitReviewSheet(factoryIssueId) {
 		prefetchReviewIssue(factoryIssueId, null, false)
 		const cached = readSlot(issueReadKey(factoryIssueId))
 		const data = cached.data && !cached.dirty ? cached.data : await fetchIssueData(factoryIssueId)
-		const reviews = data.reviews || []
-		const latestByPr = new Map()
-		for (const r of reviews) {
-			const key = (r.prUrl || data.issue.prUrl || '').toLowerCase()
-			if (!key) continue
-			const prev = latestByPr.get(key)
-			if (!prev || r.round >= prev.round) latestByPr.set(key, r)
-		}
-		const stack = Array.isArray(data.stack) && data.stack.length ? data.stack : [{ url: data.issue.prUrl, number: prNumber(data.issue.prUrl), title: data.issue.title, state: 'open' }]
-		const entries = stack
-			.map((s) => {
-				const r = s.url && s.state === 'open' ? latestByPr.get(s.url.toLowerCase()) : null
-				return r && r.state === 'pending' ? { r, name: s.number ? `#${s.number}` : 'PR', title: s.title || data.issue.title, number: s.number } : null
-			})
-			.filter(Boolean)
+		const entries = pendingReviewEntries(data)
 		if (!entries.length) {
 			navigateHash(`#/issue/${encodeURIComponent(factoryIssueId)}`)
 			return
@@ -5784,11 +5786,8 @@ async function quickStartCockpitT3(target, opts = {}) {
 function renderThreadButton({ threadUrl, threadLabel, threadRunning, onStartT3, startT3Label, startT3Busy, startT3BusyKey } = {}) {
 	if (threadUrl && isThreadUrl(threadUrl)) {
 		const tip = threadLabel ? `Open T3 thread (${threadLabel}${threadRunning ? ' · running' : ''})` : (threadRunning ? 'Open T3 thread (running)' : 'Open T3 thread')
-		return h('a', {
+		return newTabLink(threadUrl, {
 			class: 'btn quiet sm icon-only ck-ext-btn has-thread',
-			href: threadUrl,
-			target: '_blank',
-			rel: 'noopener noreferrer',
 			'data-tip': tip,
 			'aria-label': tip,
 			onclick: (e) => e.stopPropagation()
@@ -5830,7 +5829,7 @@ function renderReviewThreadChip(rev) {
 	const threadPr = (rev.prs || []).find((p) => isThreadUrl(p.threadLink))
 	if (threadPr) {
 		const tip = threadPr.threadRunning ? 'Open T3 thread (running)' : 'Open T3 thread'
-		return h('a', { class: 'chip ck-live-chip', href: threadPr.threadLink, target: '_blank', rel: 'noopener noreferrer', 'data-tip': tip, 'aria-label': tip, onclick: (e) => e.stopPropagation() },
+		return newTabLink(threadPr.threadLink, { class: 'chip ck-live-chip', 'data-tip': tip, 'aria-label': tip, onclick: (e) => e.stopPropagation() },
 			threadPr.threadRunning ? h('span', { class: 'd' }) : icon('thread', 'sm'), 'T3 thread')
 	}
 	const headRef = rev.prs?.[0]?.headRef
@@ -5968,7 +5967,7 @@ function renderWorkThreadChips(item, { allowStart = true, max = 2, labelMax = 0 
 	if (threads.length) {
 		return threads.map((l) => {
 			const label = labelMax && l.label.length > labelMax ? `${l.label.slice(0, labelMax - 1).trimEnd()}…` : l.label
-			return h('a', { class: 'chip ck-live-chip', href: l.url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': l.tip, 'aria-label': l.tip, onclick: (e) => e.stopPropagation() },
+			return newTabLink(l.url, { class: 'chip ck-live-chip', 'data-tip': l.tip, 'aria-label': l.tip, onclick: (e) => e.stopPropagation() },
 				l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), label)
 		})
 	}
@@ -6025,7 +6024,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		primary = h('button', { type: 'button', class: `btn${item.bucket === 'react' ? ' primary' : ''} sm`, 'data-primary-act': '1', onclick: () => openCockpitSteerModal(item) }, 'Steer')
 	} else if (item.bucket === 'pickup' && bestThread && isThreadUrl(bestThread.link)) {
 		primaryKind = 'open-thread'
-		primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
+		primary = newTabLink(bestThread.link, { class: 'btn sm', 'data-primary-act': '1' }, 'Open T3')
 	} else if (item.waitingOn) {
 		primaryKind = 'nudge'
 		primary = h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', onclick: () => copyText(formatCockpitNudge(item), 'Copied review nudge') }, icon('copy', 'sm'), 'Nudge')
@@ -6041,13 +6040,13 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	if (!primary) {
 		if (isUrl(item.prs[0]?.url)) {
 			primaryKind = 'open-pr'
-			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.prs[0].url, target: '_blank', rel: 'noopener noreferrer' }, 'View PR')
+			primary = newTabLink(item.prs[0].url, { class: 'btn sm', 'data-primary-act': '1' }, 'View PR')
 		} else if (isUrl(item.linear?.url)) {
 			primaryKind = 'open-linear'
-			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: item.linear.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open Linear')
+			primary = newTabLink(item.linear.url, { class: 'btn sm', 'data-primary-act': '1' }, 'Open Linear')
 		} else if (bestThread && isThreadUrl(bestThread.link)) {
 			primaryKind = 'open-thread'
-			primary = h('a', { class: 'btn sm', 'data-primary-act': '1', href: bestThread.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open T3')
+			primary = newTabLink(bestThread.link, { class: 'btn sm', 'data-primary-act': '1' }, 'Open T3')
 		}
 	}
 
@@ -6898,7 +6897,7 @@ function openCockpitFactoryModal(item) {
 			) : h('div', { class: 'subtle', style: 'font-size:12.5px' },
 				'Thread: ',
 				isThreadUrl(thread.link)
-					? h('a', { href: thread.link, target: '_blank', rel: 'noopener noreferrer', title: threadTip(thread) }, thread.title || thread.threadId)
+					? newTabLink(thread.link, { title: threadTip(thread) }, thread.title || thread.threadId)
 					: (thread.title || thread.threadId)
 			),
 			h('div', { class: 'field' },
@@ -7001,7 +7000,7 @@ function renderLinearId(identifier, url) {
 	if (!identifier) return null
 	const tip = `Open ${identifier} in Linear`
 	return isUrl(url)
-		? h('a', { class: 'ck-id-link', href: url, target: '_blank', rel: 'noopener noreferrer', 'data-tip': tip, onclick: (e) => e.stopPropagation() }, icon('linear', 'sm'), identifier)
+		? newTabLink(url, { class: 'ck-id-link', 'data-tip': tip, onclick: (e) => e.stopPropagation() }, icon('linear', 'sm'), identifier)
 		: h('span', { class: 'ck-id-txt' }, icon('linear', 'sm'), identifier)
 }
 
@@ -7051,7 +7050,7 @@ function renderCockpitSubhead({ label = '', dotColor = '', count = null, statusL
 function renderPrStack(prs, stackKey, { showRepo = false, compact = false, toggleCount = prs?.length || 0 } = {}) {
 	if (!prs || !prs.length) return null
 	const prLink = (p, attrs, ...children) => isUrl(p.url)
-		? h('a', { ...attrs, href: p.url, target: '_blank', rel: 'noopener noreferrer' }, ...children)
+		? newTabLink(p.url, attrs, ...children)
 		: h('span', { class: attrs.class, 'data-tip': attrs['data-tip'], 'aria-label': attrs['aria-label'] }, ...children)
 	if (prs.length === 1 && !(stackKey && toggleCount > 1)) {
 		const p = prs[0]
@@ -9166,15 +9165,12 @@ function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
 	const titleNode = primaryUrl
 		? primaryUrl.startsWith('#/')
 			? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: item.title }, displayTitle)
-			: h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, target: '_blank', rel: 'noopener noreferrer', title: item.title }, displayTitle)
+			: newTabLink(primaryUrl, { class: 'ck-title ck-su-title-link', title: item.title }, displayTitle)
 		: h('div', { class: 'ck-title', title: item.title }, displayTitle)
 
 	const threadChip = item.thread && safeThreadUrl
-		? h('a', {
+		? newTabLink(safeThreadUrl, {
 			class: 'chip ck-live-chip',
-			href: safeThreadUrl,
-			target: '_blank',
-			rel: 'noopener noreferrer',
 			'data-tip': `Open in T3 Code: ${item.thread.title} · ${item.thread.environmentLabel}${item.thread.running ? ' · running' : ''}`,
 			onclick: (e) => e.stopPropagation()
 		},
@@ -9248,10 +9244,10 @@ function renderStandupReviewGivenRow(rg, { showRepo = false } = {}) {
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title-line' },
 				safeRgUrl
-					? h('a', { class: 'ck-id-link', href: safeRgUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('github', 'sm'), `#${rg.number}`)
+					? newTabLink(safeRgUrl, { class: 'ck-id-link' }, icon('github', 'sm'), `#${rg.number}`)
 					: h('span', { class: 'ck-id-txt' }, icon('github', 'sm'), `#${rg.number}`),
 				safeRgUrl
-					? h('a', { class: 'ck-title ck-su-title-link', href: safeRgUrl, target: '_blank', rel: 'noopener noreferrer', title: rg.title }, rg.title)
+					? newTabLink(safeRgUrl, { class: 'ck-title ck-su-title-link', title: rg.title }, rg.title)
 					: h('div', { class: 'ck-title', title: rg.title }, rg.title)
 			),
 			metaParts.length ? h('div', { class: 'ck-meta' }, ...joinCockpitMeta(...metaParts)) : null
@@ -9272,7 +9268,7 @@ function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
 	const displayTitle = cleanCockpitTitle(rev.title, rev.linearId)
 	const titleNode = primaryUrl.startsWith('#/')
 		? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: rev.title }, displayTitle)
-		: h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, target: '_blank', rel: 'noopener noreferrer', title: rev.title }, displayTitle)
+		: newTabLink(primaryUrl, { class: 'ck-title ck-su-title-link', title: rev.title }, displayTitle)
 
 	const nextTone = pending ? 'ok' : rev.checksState === 'failing' ? 'bad' : rev.checksState === 'pending' ? 'warn' : rev.checksState === 'passing' ? 'ok' : 'idle'
 	const nextDot = pending ? 'var(--ok)' : rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : rev.checksState === 'passing' ? 'var(--ok)' : 'var(--fg-subtle)'
@@ -9308,10 +9304,10 @@ function renderStandupFollowRow(f) {
 		h('div', { class: 'ck-main' },
 			h('div', { class: 'ck-title-line' },
 				safeFollowUrl
-					? h('a', { class: 'ck-id-link', href: safeFollowUrl, target: '_blank', rel: 'noopener noreferrer' }, f.linkLabel)
+					? newTabLink(safeFollowUrl, { class: 'ck-id-link' }, f.linkLabel)
 					: h('span', { class: 'ck-id-txt' }, f.linkLabel),
 				safeFollowUrl
-					? h('a', { class: 'ck-title ck-su-title-link', href: safeFollowUrl, target: '_blank', rel: 'noopener noreferrer', title: f.title }, f.title)
+					? newTabLink(safeFollowUrl, { class: 'ck-title ck-su-title-link', title: f.title }, f.title)
 					: h('div', { class: 'ck-title', title: f.title }, f.title)
 			),
 			h('div', { class: 'ck-su-fact' }, f.headline, f.excerpt ? ` · "${clipStandupText(f.excerpt, 110)}"` : '')
@@ -10146,27 +10142,14 @@ function decisionWorkbench(data, pending, planRes) {
 				const fbNow = (drafts.get(fbKey) || '').trim()
 				const answers = openQuestions.map((d) => ({ decision: d.id, answer: answerValueOf(d) }))
 				if (openPlan) answers.push({ decision: openPlan.id, answer: reviseNow ? (fbNow ? `Change: ${fbNow}` : 'Change') : 'Approve' })
-				for (const b of box.querySelectorAll('button')) b.disabled = true
-				errorEl.textContent = ''
-				try {
-					const res = await api('POST', `/api/issues/${encodeURIComponent(issue.id)}/answers`, {
-						answers,
-						autoShip: !!openPlan && !reviseNow && !!autoShipDraft.get(issue.id)
-					})
-					for (const d of openQuestions) { selections.delete(d.id); drafts.delete(`custom:${d.id}`) }
-					drafts.delete(fbKey); planChangeOpen.delete(issue.id); autoShipDraft.delete(issue.id)
-					markIssueDirty(issue.id)
-					if (res.error) {
-						toast(`Saved, but not delivered: ${res.error}`)
-						await refreshBoard(); draw()
-						return
-					}
-					justSubmitted = { issueId: issue.id, label: openPlan ? (reviseNow ? 'Sent choices to revise the plan' : 'Plan approved, implementation starting') : 'Answers sent to thread' }
-					await refreshBoard(); draw()
-				} catch (e) {
-					errorEl.textContent = e.message
-					for (const b of box.querySelectorAll('button')) b.disabled = false
-				}
+				await sendAnswers(box, issue, { answers, autoShip: !!openPlan && !reviseNow && !!autoShipDraft.get(issue.id) }, {
+					errorEl,
+					clear: () => {
+						for (const d of openQuestions) { selections.delete(d.id); drafts.delete(`custom:${d.id}`) }
+						drafts.delete(fbKey); planChangeOpen.delete(issue.id); autoShipDraft.delete(issue.id)
+					},
+					label: () => openPlan ? (reviseNow ? 'Sent choices to revise the plan' : 'Plan approved, implementation starting') : 'Answers sent to thread'
+				})
 			}
 
 			const hasUnpicked = openQuestions.some((d) => !pickedFor(d))
@@ -10297,20 +10280,34 @@ function decisionWorkbench(data, pending, planRes) {
 	return cards
 }
 
+/** Sends answers from a decision card, its buttons disabled meanwhile; `clear` drops the card's drafts once saved. An
+ * answer saved but not delivered to the thread is toasted; either way the issue and board are read again. */
+async function sendAnswers(box, issue, body, { errorEl, clear, label }) {
+	const buttons = [...box.querySelectorAll('button')]
+	for (const b of buttons) b.disabled = true
+	errorEl.textContent = ''
+	try {
+		const res = await api('POST', `/api/issues/${encodeURIComponent(issue.id)}/answers`, body)
+		clear()
+		markIssueDirty(issue.id)
+		if (res.error) toast(`Saved, but not delivered: ${res.error}`)
+		else justSubmitted = { issueId: issue.id, label: label(res) }
+		await refreshBoard()
+		draw()
+	} catch (e) {
+		errorEl.textContent = e.message
+		for (const b of buttons) b.disabled = false
+	}
+}
+
 function singleDecisionCard(issue, d) {
 	const error = h('div', { class: 'error' })
 	const words = h('textarea', { rows: 1, placeholder: 'Or answer in your own words', 'aria-label': 'Your answer', 'data-draft': d.id, oninput: () => drafts.set(d.id, words.value), onkeydown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) sendOwn() } }, drafts.get(d.id) || '')
-	const send = async (answer) => {
-		for (const b of card.querySelectorAll('button')) b.disabled = true
-		try {
-			const res = await api('POST', `/api/issues/${encodeURIComponent(issue.id)}/answers`, { answers: [{ decision: d.id, answer }] })
-			drafts.delete(d.id)
-			if (res.error) { error.textContent = `Saved, but not delivered: ${res.error}`; for (const b of card.querySelectorAll('button')) b.disabled = false; return }
-			justSubmitted = { issueId: issue.id, label: 'Answer sent to thread' }
-			markIssueDirty(issue.id)
-			await refreshBoard(); draw()
-		} catch (e) { error.textContent = e.message; for (const b of card.querySelectorAll('button')) b.disabled = false }
-	}
+	const send = (answer) => sendAnswers(card, issue, { answers: [{ decision: d.id, answer }] }, {
+		errorEl: error,
+		clear: () => drafts.delete(d.id),
+		label: () => 'Answer sent to thread'
+	})
 	const sendOwn = () => words.value.trim() && send(words.value.trim())
 	const [ask, more] = splitQuestion(d.question)
 	const fixed = d.round !== null
@@ -10346,18 +10343,11 @@ function mergeDecisionCard(issue, d, blockingBefore = 0) {
 		const requesting = mergeChangeOpen.has(d.id)
 		const [ask, more] = splitQuestion(d.question)
 		const number = prNumber(issue.prUrl)
-		const send = async (answer) => {
-			for (const b of box.querySelectorAll('button')) b.disabled = true
-			error.textContent = ''
-			try {
-				const res = await api('POST', `/api/issues/${encodeURIComponent(issue.id)}/answers`, { answers: [{ decision: d.id, answer }] })
-				drafts.delete(noteKey); mergeChangeOpen.delete(d.id)
-				if (res.error) { error.textContent = `Saved, but not delivered: ${res.error}`; for (const b of box.querySelectorAll('button')) b.disabled = false; return }
-				justSubmitted = { issueId: issue.id, label: res.held ? 'Saved, waiting for the remaining blocking decision above' : answer === 'Merge' ? 'Merge approved, landing now' : 'Feedback sent to thread' }
-				markIssueDirty(issue.id)
-				await refreshBoard(); draw()
-			} catch (e) { error.textContent = e.message; for (const b of box.querySelectorAll('button')) b.disabled = false }
-		}
+		const send = (answer) => sendAnswers(box, issue, { answers: [{ decision: d.id, answer }] }, {
+			errorEl: error,
+			clear: () => { drafts.delete(noteKey); mergeChangeOpen.delete(d.id) },
+			label: (res) => res.held ? 'Saved, waiting for the remaining blocking decision above' : answer === 'Merge' ? 'Merge approved, landing now' : 'Feedback sent to thread'
+		})
 		const sendHold = () => {
 			const notes = (drafts.get(noteKey) || '').trim()
 			send(notes ? `Do not merge: ${notes}` : 'Do not merge')
@@ -10726,7 +10716,7 @@ function githubItemsCard(items) {
 						chip(item.state.toLowerCase().replaceAll('_', ' ')),
 						h('span', { class: 'mono subtle' }, where)
 					),
-					safeLink(item.url, 'Open on GitHub')
+					extLink(item.url, {}, 'Open on GitHub')
 				),
 				item.handledNote ? h('div', { class: 'muted', style: 'font-size:12.5px' }, `Factory: ${item.handledNote}`) : null,
 				item.needsAction || item.blocksMerge ? said : fold(`item:${item.id}`, `${count(said.length, 'comment')} by ${[...new Set(item.comments.map((c) => `@${c.author}`))].join(', ')}`, h('div', { class: 'stack', style: 'margin-top:8px;gap:10px' }, ...said))
@@ -11478,19 +11468,8 @@ function reviewView(data, status) {
 	const movedChip = (r) => r?.state === 'pending' && r.headSeen ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
 
 	if (stack) {
-		const latestByPr = new Map()
-		for (const r of data.reviews || []) {
-			const key = (r.prUrl || '').toLowerCase()
-			if (!key) continue
-			const prev = latestByPr.get(key)
-			if (!prev || r.round >= prev.round) latestByPr.set(key, r)
-		}
-		const pendingEntries = stack
-			.map((s) => {
-				const r = s.state === 'open' ? latestByPr.get(s.url.toLowerCase()) : null
-				return r?.state === 'pending' ? { r, name: `#${s.number}`, title: s.title, number: s.number } : null
-			})
-			.filter(Boolean)
+		const latestByPr = latestReviewByPr(data)
+		const pendingEntries = pendingReviewEntries(data)
 		if (i.state === 'open' && pendingEntries.length) prefetchReviewIssue(i.id, null, false)
 		// A stack's saved PRs can go in while the thread still reviews the rest.
 		const canSubmit = i.state === 'open'
@@ -11744,10 +11723,7 @@ async function probe(id) {
 function reviewPreviewTarget(data) {
 	const stack = Array.isArray(data.stack) && data.stack.length > 1 ? data.stack : null
 	const top = stack ? (stack.findLast((s) => s.state === 'open') || stack.at(-1)) : { url: data.issue.prUrl }
-	const key = (top.url || '').toLowerCase()
-	const latest = (data.reviews || [])
-		.filter((r) => (r.prUrl || data.issue.prUrl || '').toLowerCase() === key)
-		.reduce((a, r) => (!a || r.round >= a.round ? r : a), null)
+	const latest = latestReviewByPr(data).get((top.url || '').toLowerCase())
 	return {
 		head: latest ? latest.headSeen || latest.head : null,
 		note: stack ? `Starts the app on the top PR, #${top.number}, which holds every layer of the stack.` : null
@@ -11774,8 +11750,8 @@ function previewCard(i, preview, tryIt, prHead, idleNote = null) {
 		const idled = !!preview.stopsAt && Date.now() > preview.stopsAt
 		body = [
 			h('div', { class: 'row' },
-				...links.map((u, n) => h('a', {
-					class: `btn sm${n === 0 && !dead ? ' primary' : ''}`, href: u.url, target: '_blank', rel: 'noreferrer',
+				...links.map((u, n) => newTabLink(u.url, {
+					class: `btn sm${n === 0 && !dead ? ' primary' : ''}`,
 					title: seen?.get(u.url) === false ? 'Nothing answers here' : u.url
 				}, h('span', { class: `env-dot${seen?.get(u.url) === true ? ' ok' : seen?.get(u.url) === false ? ' dead' : ''}` }), `Open ${u.name}`)),
 				dead ? start('Start again') : live ? h('button', { type: 'button', class: 'btn quiet danger sm', onclick: ask('stop') }, 'Stop') : null
@@ -12070,8 +12046,8 @@ function renderIssueData(data, tab = 'overview') {
 		)
 	) : null
 
-	const overviewLinkBtn = data.overview ? h('a', {
-		class: 'btn sm', href: `/overview/${encodeURIComponent(i.id)}`, target: '_blank', rel: 'noreferrer',
+	const overviewLinkBtn = data.overview ? newTabLink(`/overview/${encodeURIComponent(i.id)}`, {
+		class: 'btn sm',
 		title: data.overview.stale ? `Written for ${shortSha(data.overview.head)}; PR moved since` : 'High-level PR overview page'
 	}, icon('doc', 'sm'), data.overview.stale ? 'PR Overview (older)' : 'PR Overview') : null
 
@@ -12497,7 +12473,7 @@ function intakeRow(source, item, showSource) {
 		}) : h('span', {}),
 		h('div', { class: 'in-ref', title: source.kind === 'github' ? 'GitHub issue' : 'Linear issue' }, icon(source.kind, 'sm'), h('span', {}, item.ref)),
 		h('div', { class: 'in-main' },
-			isUrl(item.url) ? h('a', { class: 'in-title', href: item.url, target: '_blank', rel: 'noreferrer', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
+			isUrl(item.url) ? newTabLink(item.url, { class: 'in-title', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
 			h('div', { class: 'in-meta' },
 				showSource ? chip(source.name) : null,
 				item.state && item.state !== 'open' ? h('span', {}, item.state) : null,
@@ -12553,7 +12529,7 @@ function reviewRow(project, item) {
 		h('span', {}),
 		h('div', { class: 'in-ref', title: 'GitHub pull request' }, icon('github', 'sm'), h('span', {}, `#${item.number}`)),
 		h('div', { class: 'in-main' },
-			isUrl(item.url) ? h('a', { class: 'in-title', href: item.url, target: '_blank', rel: 'noreferrer', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
+			isUrl(item.url) ? newTabLink(item.url, { class: 'in-title', 'data-row-open': '' }, item.title) : h('span', { class: 'in-title' }, item.title),
 			h('div', { class: 'in-meta' },
 				stackChip,
 				item.via === 'direct' ? chip('Asks you', 'warn') : chip(`Asks ${item.via.slice('team:'.length)}`),
@@ -13560,6 +13536,14 @@ async function drawNew() {
 
 // ---- Command Palette (⌘K) & Keyboard Shortcuts (?) ----
 
+/** The pages `g` then a key opens; the command palette and the shortcuts sheet list them. */
+const GO_TO = [
+	{ key: 'b', hash: '#/', label: 'Cockpit', icon: 'layers' },
+	{ key: 'd', hash: '#/dashboard', label: 'Dashboard', icon: 'dash' },
+	{ key: 'i', hash: '#/intake', label: 'Intake', icon: 'inbox' },
+	{ key: 'o', hash: '#/done', label: 'Done', icon: 'checkCircle' },
+	{ key: 's', hash: '#/settings', label: 'Settings', icon: 'settings' }
+]
 const cmdModal = { el: null, query: '', idx: 0, timer: null, seq: 0, remote: null, loading: false, lastRemoteQuery: '' }
 function openExternalUrl(url) {
 	if (!url || !isThreadUrl(url)) return
@@ -13811,10 +13795,7 @@ function openCmdPalette(initialQuery = '') {
 			{ ic: 'pr', label: 'Cockpit · Reviews', meta: '', run: runAndClose(() => { location.hash = '#/reviews' }) },
 			{ ic: 'doc', label: 'Cockpit · Standup', meta: '', run: runAndClose(() => { location.hash = '#/standup' }) },
 			{ ic: 'pr', label: 'Cockpit · Following', meta: '', run: runAndClose(() => { location.hash = '#/following' }) },
-			{ ic: 'dash', label: 'Go to Dashboard', meta: 'g d', run: runAndClose(() => { location.hash = '#/dashboard' }) },
-			{ ic: 'inbox', label: 'Go to Intake', meta: 'g i', run: runAndClose(() => { location.hash = '#/intake' }) },
-			{ ic: 'checkCircle', label: 'Go to Done', meta: 'g o', run: runAndClose(() => { location.hash = '#/done' }) },
-			{ ic: 'settings', label: 'Go to Settings', meta: 'g s', run: runAndClose(() => { location.hash = '#/settings' }) }
+			...GO_TO.slice(1).map((g) => ({ ic: g.icon, label: `Go to ${g.label}`, meta: `g ${g.key}`, run: runAndClose(() => { location.hash = g.hash }) }))
 		].filter((x) => match(x.label))
 		if (navItems.length) sections.push(['Navigation', navItems])
 
@@ -13945,13 +13926,7 @@ function openShortcuts() {
 				['Show shortcuts', ['?']],
 				['Submit decision or note', ['⌘', '↵']]
 			]),
-			group('Navigation', [
-				['Go to Dashboard', ['g', 'd']],
-				['Go to Board', ['g', 'b']],
-				['Go to Intake', ['g', 'i']],
-				['Go to Done', ['g', 'o']],
-				['Go to Settings', ['g', 's']]
-			]),
+			group('Navigation', GO_TO.map((g) => [`Go to ${g.label}`, ['g', g.key]])),
 			group('Lists (Cockpit, Board, Intake, Done)', [
 				['Next row', ['j']],
 				['Previous row', ['k']],
@@ -14334,12 +14309,8 @@ window.addEventListener('keydown', (e) => {
 
 	if (chord === 'g') {
 		clearTimeout(chordTimer); chord = null
-		const k = e.key.toLowerCase()
-		if (k === 'd') { e.preventDefault(); navigateHash('#/dashboard'); return }
-		if (k === 'b') { e.preventDefault(); navigateHash('#/'); return }
-		if (k === 'i') { e.preventDefault(); navigateHash('#/intake'); return }
-		if (k === 'o') { e.preventDefault(); navigateHash('#/done'); return }
-		if (k === 's') { e.preventDefault(); navigateHash('#/settings'); return }
+		const go = GO_TO.find((g) => g.key === e.key.toLowerCase())
+		if (go) { e.preventDefault(); navigateHash(go.hash); return }
 	}
 	if (e.key === 'g') {
 		chord = 'g'
