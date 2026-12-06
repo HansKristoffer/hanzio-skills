@@ -2,7 +2,7 @@
 // API key kept on this machine. A source lists open items, and starting one reads it again in full (its text
 // and comments), so the thread gets what the tracker holds now rather than what the page showed.
 import { randomBytes } from 'node:crypto'
-import { gh, ghGraphQl } from './gh.ts'
+import { gh, ghGraphQl, login } from './gh.ts'
 
 export const SOURCE_KINDS = ['github', 'linear'] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
@@ -218,11 +218,11 @@ async function githubRead(source: IntakeSource, key: string): Promise<FullItem> 
 }
 
 /** Who the service's `gh` is signed in as, or why it cannot read GitHub. */
-export async function githubViewer(): Promise<{ ok: true; login: string } | { ok: false; error: string }> {
-	const res = await gh(['api', 'user', '--jq', '.login'])
-	if (!res.ok) return { ok: false, error: res.err || res.out || 'gh is not signed in' }
-	return { ok: true, login: res.out }
-}
+export const githubViewer = (): Promise<{ ok: true; login: string } | { ok: false; error: string }> =>
+	login().then(
+		(login) => ({ ok: true, login }),
+		(error: Error) => ({ ok: false, error: error.message })
+	)
 
 // ---- Linear ----
 

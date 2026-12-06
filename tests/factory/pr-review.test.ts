@@ -282,7 +282,8 @@ test("the page's Read shows the pending review's summary, inline comments with i
 		prHead: NEXT,
 		prTitle: 'Fix scope picker'
 	})
-	expect(h.gh.calls().find((c) => c.args.includes('graphql'))?.args).toContain('id=PRR_11')
+	// The review is read by the node id REST gave.
+	expect(h.gh.calls().some((c) => c.args.includes('graphql') && c.args.includes('id=PRR_11'))).toBe(true)
 
 	h.gh.replies({ user: { out: 'another-login' } })
 	expect((await h.call('GET', `/api/issues/${THREAD}/review`)).body.error).toContain('saved by @factory-user')
@@ -400,10 +401,10 @@ test('the page Submit edits the summary body, removes checked inline comments, a
 	expect(done.body.submitted).toEqual([{ pr: PR, round: 1, submittedAs: 'APPROVED', url: `${PR}#pullrequestreview-11` }])
 	const delCalls = h.gh.calls().filter((c) => c.args.some((a) => a.includes('deletePullRequestReviewComment')))
 	expect(delCalls).toHaveLength(1)
-	expect(delCalls[0]!.args).toContain('id=PRRC_1')
+	expect(delCalls[0]!.args).toContain('c0=PRRC_1')
 	const eventCalls = ghCalls('repos/acme/api/pulls/7/reviews/11/events')
 	expect(eventCalls).toHaveLength(1)
-	expect(JSON.parse(eventCalls[0]!.stdin!)).toEqual({ event: 'APPROVE', body: 'Edited summary.' })
+	expect(eventCalls[0]!.args.slice(-4)).toEqual(['-f', 'event=APPROVE', '-f', 'body=Edited summary.'])
 	const row = h.server.db.query('select comments from pr_reviews where review_id = 11').get() as { comments: number }
 	expect(row.comments).toBe(2)
 })
@@ -445,7 +446,7 @@ test('Submit all accepts per-PR overrides for verdict, edited summary, and remov
 		[url(8), 'COMMENTED']
 	])
 	const ev7 = ghCalls('repos/acme/api/pulls/7/reviews/70/events')[0]!
-	expect(JSON.parse(ev7.stdin!)).toEqual({ event: 'APPROVE', body: 'Ship it after all.' })
+	expect(ev7.args.slice(-4)).toEqual(['-f', 'event=APPROVE', '-f', 'body=Ship it after all.'])
 	const ev8 = ghCalls('repos/acme/api/pulls/8/reviews/80/events')[0]!
 	expect(ev8.stdin).toBeNull()
 	expect(ev8.args.at(-1)).toBe('event=COMMENT')

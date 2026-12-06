@@ -132,7 +132,6 @@ export type DashboardT3Thread = {
 	createdAt: number
 	updatedAt: number
 	pullRequestCount: number
-	openPullRequestCount: number
 	pullRequests: { repository: string; number: number; url: string; state: string }[]
 }
 
@@ -904,7 +903,6 @@ export function fallbackSnapshotFromCockpit(input: {
 		createdAt: t.createdAt,
 		updatedAt: t.updatedAt,
 		pullRequestCount: t.pullRequests.length,
-		openPullRequestCount: t.pullRequests.filter((p) => p.state === 'open').length,
 		pullRequests: t.pullRequests.map((p) => ({ repository: p.repository, number: p.number, url: p.url, state: p.state }))
 	}))
 

@@ -1502,8 +1502,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					reviewDecision: liveReviewDecision,
 					mergeStateStatus: liveMergeState,
 					hasConflict: liveHasConflict,
-					isInMergeQueue: live.isInMergeQueue === true,
-					autoMergeEnabled: live.autoMergeRequest != null
+					isInMergeQueue: live.isInMergeQueue === true
 				}
 			: {
 					repo,
@@ -1525,7 +1524,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					mergeStateStatus: liveMergeState,
 					isInMergeQueue: live.isInMergeQueue === true,
 					viewerCanUpdateBranch: false,
-					autoMergeEnabled: live.autoMergeRequest != null,
 					deleteBranchOnMerge: false,
 					allowedMergeMethods: allowedMethods.length ? allowedMethods : [method],
 					defaultMergeMethod: method,

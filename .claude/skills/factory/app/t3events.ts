@@ -38,8 +38,9 @@ type Stored = {
 export type Settled = { threadId: string | null; parentThreadId: string | null; outcome: string; occurredAt: string }
 
 export type T3EventsState = 'off' | 'starting' | 'live' | 'retrying' | 'unsupported'
-export type T3EventsStatus = { state: T3EventsState; since: number; error: string | null; signedInUntil: number | null; lastEventAt: number | null }
-export type T3McpCallResult = { ok: true; data: unknown } | { ok: false; error: string; unsupported?: boolean }
+type T3EventsStatus = { state: T3EventsState; since: number; error: string | null; signedInUntil: number | null; lastEventAt: number | null }
+/** `data` is the tool's result: its structured content, or the JSON in its first text block. */
+export type T3McpCallResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: string; unsupported?: boolean }
 
 /** The reason in a tool's error result: its first text block, or that block's JSON `message`. */
 function toolErrorMessage(content: unknown): string | null {
@@ -54,6 +55,23 @@ function toolErrorMessage(content: unknown): string | null {
 		// Plain-text reason.
 	}
 	return text.slice(0, 300)
+}
+
+/** A tool's result as data: its structured content, else the JSON of its first text block that holds JSON. */
+function toolPayload(result: unknown): Record<string, unknown> {
+	if (!result || typeof result !== 'object') return {}
+	const r = result as { structuredContent?: unknown; content?: unknown }
+	if (r.structuredContent && typeof r.structuredContent === 'object') return r.structuredContent as Record<string, unknown>
+	for (const item of Array.isArray(r.content) ? r.content : []) {
+		if (item?.type !== 'text' || typeof item.text !== 'string') continue
+		try {
+			const parsed = JSON.parse(item.text)
+			if (parsed && typeof parsed === 'object') return parsed
+		} catch {
+			// Not JSON; try the next block.
+		}
+	}
+	return result as Record<string, unknown>
 }
 
 class Unauthorized extends Error {
@@ -204,34 +222,48 @@ export function createT3Events(options: T3EventsOptions) {
 		return stored
 	}
 
-	/** Holds one stream open until it ends, fails, or goes silent for three heartbeats. */
-	async function listen(stored: Stored, onLive: () => void) {
-		abort = new AbortController()
-		const controller = abort
-		const meta = {
-			'io.modelcontextprotocol/protocolVersion': VERSION,
-			'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } },
-			'io.modelcontextprotocol/clientInfo': { name: 'factory', version: '1' }
-		}
-		const res = await fetcher(`${stored.origin}/mcp`, {
+	/** One MCP request on the stateless protocol revision, which T3 Code requires for events. */
+	const mcpPost = (stored: Stored, method: string, name: string, params: Record<string, unknown>, capabilities: Record<string, unknown>, signal: AbortSignal) =>
+		fetcher(`${stored.origin}/mcp`, {
 			method: 'POST',
-			signal: controller.signal,
+			signal,
 			headers: {
 				authorization: `Bearer ${stored.token}`,
 				'content-type': 'application/json',
 				accept: 'application/json, text/event-stream',
 				'mcp-protocol-version': VERSION,
-				'mcp-method': 'events/stream',
-				'mcp-name': EVENT
+				'mcp-method': method,
+				'mcp-name': name
 			},
 			body: JSON.stringify({
 				jsonrpc: '2.0',
-				id: 1,
-				method: 'events/stream',
-				// Subagent threads too: a stage's child is one, and its turn ending is what wakes the issue's thread.
-				params: { name: EVENT, arguments: { includeSubagentChildren: true }, cursor: stored.cursor, heartbeatMs: HEARTBEAT_MS, _meta: meta }
+				id: ++mcpCallId,
+				method,
+				params: {
+					name,
+					...params,
+					_meta: {
+						'io.modelcontextprotocol/protocolVersion': VERSION,
+						'io.modelcontextprotocol/clientCapabilities': capabilities,
+						'io.modelcontextprotocol/clientInfo': { name: 'factory', version: '1' }
+					}
+				}
 			})
 		})
+
+	/** Holds one stream open until it ends, fails, or goes silent for three heartbeats. */
+	async function listen(stored: Stored, onLive: () => void) {
+		abort = new AbortController()
+		const controller = abort
+		// Subagent threads too: a stage's child is one, and its turn ending is what wakes the issue's thread.
+		const res = await mcpPost(
+			stored,
+			'events/stream',
+			EVENT,
+			{ arguments: { includeSubagentChildren: true }, cursor: stored.cursor, heartbeatMs: HEARTBEAT_MS },
+			{ extensions: { 'io.modelcontextprotocol/events': {} } },
+			controller.signal
+		)
 		if (res.status === 401 || res.status === 403) throw new Unauthorized(`T3 Code answered ${res.status} to the token`, stored.token)
 		if (!(res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')) {
 			const body = (await res.json().catch(() => ({}))) as { error?: { code?: number; message?: string } }
@@ -373,29 +405,7 @@ export function createT3Events(options: T3EventsOptions) {
 	}
 
 	async function invokeMcpTool(stored: Stored, name: string, args: Record<string, unknown>, timeoutMs: number): Promise<T3McpCallResult> {
-		const meta = {
-			'io.modelcontextprotocol/protocolVersion': VERSION,
-			'io.modelcontextprotocol/clientCapabilities': {},
-			'io.modelcontextprotocol/clientInfo': { name: 'factory', version: '1' }
-		}
-		const res = await fetcher(`${stored.origin}/mcp`, {
-			method: 'POST',
-			signal: AbortSignal.timeout(timeoutMs),
-			headers: {
-				authorization: `Bearer ${stored.token}`,
-				'content-type': 'application/json',
-				accept: 'application/json, text/event-stream',
-				'mcp-protocol-version': VERSION,
-				'mcp-method': 'tools/call',
-				'mcp-name': name
-			},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: ++mcpCallId,
-				method: 'tools/call',
-				params: { name, arguments: args, _meta: meta }
-			})
-		})
+		const res = await mcpPost(stored, 'tools/call', name, { arguments: args }, {}, AbortSignal.timeout(timeoutMs))
 		if (res.status === 401 || res.status === 403) throw new Unauthorized(`T3 Code answered ${res.status}`, stored.token)
 		if (res.status === 404) return { ok: false, error: `T3 Code at ${stored.origin} does not expose /mcp`, unsupported: true }
 		const json = (await res.json().catch(() => null)) as { result?: unknown; error?: { code?: number; message?: string } } | null
@@ -408,7 +418,7 @@ export function createT3Events(options: T3EventsOptions) {
 		// A tool that refuses its arguments still answers 200, with the reason as text and `isError` set.
 		const result = json.result as { isError?: unknown; content?: unknown } | undefined
 		if (result?.isError === true) return { ok: false, error: toolErrorMessage(result.content) ?? `T3 MCP ${name} failed` }
-		return { ok: true, data: json.result }
+		return { ok: true, data: toolPayload(json.result) }
 	}
 
 	/** Calls a read-only T3 MCP tool via the shared single-flight OAuth session; works even when start() was not called. */

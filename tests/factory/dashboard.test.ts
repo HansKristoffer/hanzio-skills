@@ -21,7 +21,6 @@ import {
 import { fakeLinearServer, LINEAR_MAX_COMPLEXITY, linearComplexity } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
-import { clearGhCache } from '../../.claude/skills/factory/app/gh.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
 
 const HOUR = 60 * 60 * 1000
@@ -859,11 +858,9 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		t3 = null
 		delete process.env.FACTORY_LINEAR_URL
 		delete process.env.FACTORY_T3_URL
-		clearGhCache()
 	})
 
 	test('GET /api/dashboard/stats and POST /api/dashboard/refresh fetch scoped GitHub, Linear, and T3 data and persist across restart', async () => {
-		clearGhCache()
 		const nowIso = new Date().toISOString()
 		const twoDaysAgoIso = new Date(Date.now() - 2 * DAY).toISOString()
 		const oneDayAgoIso = new Date(Date.now() - 1 * DAY).toISOString()

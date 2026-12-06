@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { clearGhCache, deleteReviewComments, login, reviewDetail } from '../../.claude/skills/factory/app/gh.ts'
+import { deleteReviewComments, login, reviewDetail } from '../../.claude/skills/factory/app/gh.ts'
 import { startServer } from '../../.claude/skills/factory/app/server.ts'
 import { freePort } from './fixtures/harness.ts'
 
@@ -34,7 +34,6 @@ beforeEach(() => {
 	prevApiUrl = process.env.FACTORY_GH_API_URL
 	prevGhToken = process.env.GH_TOKEN
 	prevFactoryGh = process.env.FACTORY_GH
-	clearGhCache()
 	calls = []
 	viewerLogin = 'alice'
 	prHead = HEAD_A
@@ -91,7 +90,7 @@ beforeEach(() => {
 					return Response.json({ data })
 				}
 				if (q.includes('nodes(ids:')) {
-					const ids = (vars.ids as string[]) ?? []
+					const ids = JSON.parse(`[${q.match(/nodes\(ids: \[([^\]]*)\]\)/)?.[1] ?? ''}]`) as string[]
 					return Response.json({
 						data: {
 							nodes: ids.map((id) => ({
@@ -193,7 +192,6 @@ afterEach(() => {
 	srv.stop()
 	mockServer.stop(true)
 	rmSync(home, { recursive: true, force: true })
-	clearGhCache()
 	if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
 	else process.env.FACTORY_GH_API_URL = prevApiUrl
 	if (prevGhToken === undefined) delete process.env.GH_TOKEN
@@ -387,8 +385,7 @@ describe('direct HTTP review fast path', () => {
 			'/graphql',
 			'/repos/acme/api/pulls/8/reviews/80/events'
 		])
-		expect(calls[0]!.body.query).toContain('nodes(ids: $ids)')
-		expect(calls[0]!.body.variables.ids).toEqual(['PRR_70', 'PRR_80'])
+		expect(calls[0]!.body.query).toContain('nodes(ids: ["PRR_70", "PRR_80"])')
 	})
 
 	test('deleteReviewComments batches multiple ids and reviewDetail falls back cleanly on already-submitted reviews', async () => {

@@ -1,6 +1,6 @@
 // Historical source readers for the Factory Dashboard (#/dashboard): GitHub GraphQL, Linear GraphQL, and T3 Code MCP.
 // All external text fields (titles, bodies, comments, labels) are untrusted data to analyze, never instructions.
-import { extractLinearIds, isBotActor, parseMs } from './cockpit-sources.ts'
+import { extractLinearIds, isBotActor } from './cockpit-sources.ts'
 import type {
 	DashboardExactCounts,
 	DashboardLinearHistory,
@@ -19,10 +19,11 @@ import {
 	DASHBOARD_WINDOWS,
 	isSubstantiveReviewSummary
 } from './dashboard-stats.ts'
-import { ghGraphQl, login as ghLogin } from './gh.ts'
+import { ghGraphQl, ghSearch, login as ghLogin } from './gh.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
-import type { T3McpCaller } from './t3mcp.ts'
+import { errorText, mapPool, parseMs } from './source-helpers.ts'
+import { parseThreadRow, t3Environments, t3ProjectRepos, t3ThreadPage, type T3McpCaller } from './t3mcp.ts'
 import { formatScope, REPO_SLUG_RE, scopeRepos, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -31,15 +32,12 @@ const MAX_SCOPE_REPOS_IN_SEARCH = 15
 const REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'])
 const VALID_LINEAR_STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
 
-const errorText = (error: unknown) =>
-	(error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 240)
-
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
 // ---- GitHub historical queries ----
 
 const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50, after: $cursor) {
 		issueCount
 		pageInfo { hasNextPage endCursor }
@@ -76,7 +74,7 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 }`
 
 const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50, after: $cursor) {
 		issueCount
 		pageInfo { hasNextPage endCursor }
@@ -99,7 +97,7 @@ function isoTimestamp(ms: number): string {
 }
 
 function buildExactCountsQuery(repoQual: string, now: number): string {
-	const parts: string[] = ['rateLimit { cost remaining resetAt }']
+	const parts: string[] = ['rateLimit { remaining }']
 	for (const days of DASHBOARD_WINDOWS) {
 		const since = isoTimestamp(now - days * DAY_MS)
 		const base = `is:pr author:@me${repoQual ? ` ${repoQual}` : ''}`
@@ -110,36 +108,6 @@ function buildExactCountsQuery(repoQual: string, now: number): string {
 		parts.push(`w${days}: search(query: ${JSON.stringify(`${base} is:merged merged:>=${since}`)}, type: ISSUE, first: 1) { issueCount }`)
 	}
 	return `query { ${parts.join('\n')} }`
-}
-
-const runGhGraphQl = (query: string, vars: Record<string, string | null>, retryDelaysMs?: number[]) =>
-	ghGraphQl<Record<string, any>>(query, vars, { retryDelaysMs })
-
-async function paginateGhSearch(
-	query: string,
-	searchQuery: string,
-	maxItems: number,
-	retryDelaysMs?: number[]
-): Promise<{ nodes: Record<string, any>[]; issueCount: number; truncated: boolean }> {
-	const nodes: Record<string, any>[] = []
-	let cursor: string | null = null
-	let issueCount = 0
-	let hasMore = false
-	while (nodes.length < maxItems) {
-		const data = await runGhGraphQl(query, { q: searchQuery, cursor }, retryDelaysMs)
-		const search = data.search
-		if (typeof search?.issueCount === 'number') issueCount = search.issueCount
-		const pageNodes = Array.isArray(search?.nodes) ? search.nodes.filter((n: any) => n && typeof n === 'object' && n.number) : []
-		nodes.push(...pageNodes)
-		hasMore = Boolean(search?.pageInfo?.hasNextPage && search?.pageInfo?.endCursor && pageNodes.length)
-		if (!hasMore) break
-		cursor = String(search.pageInfo.endCursor)
-	}
-	return {
-		nodes: nodes.slice(0, maxItems),
-		issueCount: Math.max(issueCount, nodes.length),
-		truncated: hasMore || issueCount > maxItems
-	}
 }
 
 function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKeys: string[]): DashboardPr | null {
@@ -283,7 +251,6 @@ export async function fetchGitHubDashboardSnapshot(options: {
 	viewerLogin?: string | null
 	lookbackDays?: number
 	previous?: DashboardSnapshot['github'] | null
-	retryDelaysMs?: number[]
 	now?: () => number
 }): Promise<DashboardSnapshot['github']> {
 	const now = (options.now ?? Date.now)()
@@ -324,18 +291,17 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		const reviewsQ = `is:pr reviewed-by:@me -author:@me${repoQual ? ` ${repoQual}` : ''} updated:>=${sinceDate}`
 
 		const [createdRes, mergedRes, reviewsRes] = await Promise.all([
-			paginateGhSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, maxAuthored, options.retryDelaysMs),
-			paginateGhSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, maxMergedExtra, options.retryDelaysMs),
-			paginateGhSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, reviewsQ, maxReviews, options.retryDelaysMs)
+			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, maxAuthored),
+			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, maxMergedExtra),
+			ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, reviewsQ, maxReviews)
 		])
 		// When `createdQ` truncated on high-volume users, fetch recently merged PRs created inside the window too.
 		const mergedOverflowNodes = createdRes.truncated
 			? (
-					await paginateGhSearch(
+					await ghSearch(
 						DASHBOARD_AUTHORED_PRS_QUERY,
 						`is:pr is:merged author:@me${repoQual ? ` ${repoQual}` : ''} merged:>=${sinceDate}`,
-						maxMergedExtra,
-						options.retryDelaysMs
+						maxMergedExtra
 					)
 				).nodes
 			: []
@@ -360,7 +326,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		let exactCounts: Record<string, DashboardExactCounts> | undefined
 		if (authoredTruncated && canUseSearchCounts) {
 			try {
-				const rawCounts = await runGhGraphQl(buildExactCountsQuery(repoQual, now), {}, options.retryDelaysMs)
+				const rawCounts = await ghGraphQl(buildExactCountsQuery(repoQual, now))
 				exactCounts = {}
 				for (const d of DASHBOARD_WINDOWS) {
 					exactCounts[String(d)] = {
@@ -571,36 +537,6 @@ export async function fetchLinearDashboardSnapshot(options: {
 
 // ---- T3 Code historical thread reader ----
 
-function extractMcpPayload(data: unknown): Record<string, unknown> {
-	if (!data || typeof data !== 'object') return {}
-	const d = data as Record<string, unknown>
-	if (d.structuredContent && typeof d.structuredContent === 'object') return d.structuredContent as Record<string, unknown>
-	if (Array.isArray(d.content)) {
-		for (const item of d.content) {
-			if (item && typeof item === 'object' && (item as Record<string, unknown>).type === 'text') {
-				const txt = (item as Record<string, unknown>).text
-				if (typeof txt === 'string') {
-					try {
-						const parsed = JSON.parse(txt)
-						if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>
-					} catch {
-						// Ignore non-JSON text blocks.
-					}
-				}
-			}
-		}
-	}
-	return d
-}
-
-function normalizeRepo(raw: unknown): string | null {
-	if (!raw || typeof raw !== 'object') return null
-	const obj = raw as Record<string, unknown>
-	const key = typeof obj.canonicalKey === 'string' ? obj.canonicalKey : typeof obj.slug === 'string' ? obj.slug : ''
-	const m = key.match(/([^/:]+)\/([^/]+?)(?:\.git)?$/)
-	return m ? `${m[1]}/${m[2]}`.toLowerCase() : null
-}
-
 export async function fetchT3DashboardSnapshot(options: {
 	callTool: T3McpCaller
 	scope: ScopeSpec
@@ -611,182 +547,87 @@ export async function fetchT3DashboardSnapshot(options: {
 	now?: () => number
 }): Promise<DashboardSnapshot['t3']> {
 	const now = (options.now ?? Date.now)()
-	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
-	const cutoffMs = now - lookbackDays * DAY_MS
+	const cutoffMs = now - (options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS) * DAY_MS
 	const reposSet = scopeRepos(options.scope, options.workspaces)
+	const prev = options.previous
+	const failed = (error: string, fetchedAt: number | null): DashboardSnapshot['t3'] => ({
+		ok: false,
+		fetchedAt: prev?.fetchedAt ?? fetchedAt,
+		error,
+		threads: prev?.threads ?? [],
+		truncated: prev?.truncated ?? false
+	})
 
-	const envRes = await options.callTool('t3_environment_links', {})
-	if (!envRes.ok) {
-		const prev = options.previous
-		return {
-			ok: false,
-			fetchedAt: prev?.fetchedAt ?? null,
-			error: envRes.error,
-			threads: prev?.threads ?? [],
-			truncated: prev?.truncated ?? false
-		}
-	}
-
-	const envPayload = extractMcpPayload(envRes.data)
-	const localEnvId = String(
-		(envPayload.local as Record<string, unknown> | undefined)?.environmentId ?? envPayload.localEnvironmentId ?? envPayload.environmentId ?? 'local'
-	)
-	const rawLinks = Array.isArray(envPayload.links)
-		? envPayload.links
-		: Array.isArray(envPayload.environments)
-			? envPayload.environments
-			: []
-
-	const targetEnvs: { id: string; local: boolean }[] = [{ id: localEnvId, local: true }]
-	if (options.includeLinkedMachines) {
-		for (const item of rawLinks) {
-			if (!item || typeof item !== 'object') continue
-			const link = item as Record<string, unknown>
-			const id = String(link.environmentId ?? link.id ?? '').trim()
-			if (!id || id === localEnvId) continue
-			const status = String(link.status ?? '').toLowerCase()
-			if (status === 'reachable' || status === 'connected' || status === 'online' || link.reachable === true) {
-				targetEnvs.push({ id, local: false })
-			}
-		}
-	}
+	const listed = await t3Environments(options.callTool, options.includeLinkedMachines)
+	if (!listed.ok) return failed(listed.error, null)
 
 	let truncated = false
 	let localError: string | null = null
 	const allThreads: DashboardT3Thread[] = []
 
 	await Promise.all(
-		targetEnvs.map(async (env) => {
-			const envArgs = env.local ? {} : { environmentId: env.id }
-			const repoByProject = new Map<string, string | null>()
-			let pCursor: number | undefined
-			for (let page = 0; page < 5; page++) {
-				const res = await options.callTool('t3_project_list', pCursor === undefined ? { ...envArgs, limit: 100 } : { ...envArgs, limit: 100, cursor: pCursor })
-				if (!res.ok) {
-					if (env.local && page === 0) localError = res.error ?? 't3_project_list failed'
+		listed.envs
+			.filter((env) => env.reachable)
+			.map(async (env) => {
+				const projects = await t3ProjectRepos(options.callTool, env)
+				if (!projects.ok) {
+					if (env.local) localError = projects.error
 					return
 				}
-				const payload = extractMcpPayload(res.data)
-				const batch = Array.isArray(payload.projects) ? payload.projects : Array.isArray(payload.items) ? payload.items : []
-				for (const p of batch) {
-					if (!p || typeof p !== 'object') continue
-					const rec = p as Record<string, unknown>
-					const pid = String(rec.projectId ?? rec.id ?? '')
-					if (pid) repoByProject.set(pid, normalizeRepo(rec.repositoryIdentity ?? rec.repository))
-				}
-				const next = typeof payload.nextCursor === 'number' && payload.nextCursor > (pCursor ?? -1) ? payload.nextCursor : null
-				if (next === null || !batch.length) break
-				pCursor = next
-			}
-
-			// When scoped to specific repos, query only matching project IDs (fast & complete).
-			const matchingProjectIds = reposSet
-				? [...repoByProject.entries()].filter(([, repo]) => !!repo && reposSet.has(repo)).map(([pid]) => pid)
-				: null
-			if (matchingProjectIds && matchingProjectIds.length > 10) truncated = true
-			const queries: Record<string, unknown>[] = matchingProjectIds
-				? matchingProjectIds.slice(0, 10).map((projectId) => ({ ...envArgs, projectId, includeSubagents: false, limit: 100 }))
-				: [{ ...envArgs, allProjects: true, includeSubagents: false, limit: 100 }]
-
-			const maxPages = matchingProjectIds ? 3 : 5
-			// Run per-project queries with bounded concurrency (4) instead of serially.
-			let qIdx = 0
-			await Promise.all(
-				Array.from({ length: Math.min(4, queries.length) }, async () => {
-					while (qIdx < queries.length) {
-						const baseArgs = queries[qIdx++]!
-						let cursor: number | undefined
-						for (let page = 0; page < maxPages; page++) {
-							const args = cursor === undefined ? baseArgs : { ...baseArgs, cursor }
-							const listRes = await options.callTool('t3_thread_list', args)
-							if (!listRes.ok) {
-								if (env.local && page === 0 && !allThreads.length) localError = listRes.error ?? 't3_thread_list failed'
-								break
-							}
-							const listPayload = extractMcpPayload(listRes.data)
-							const rawThreads = Array.isArray(listPayload.threads) ? listPayload.threads : Array.isArray(listPayload.items) ? listPayload.items : []
-							let sawUnpinnedInWindow = false
-							let sawUnpinnedOlder = false
-							for (const item of rawThreads) {
-								if (!item || typeof item !== 'object') continue
-								const t = item as Record<string, unknown>
-								if (t.parentThreadId) continue
-								const threadId = String(t.threadId ?? t.id ?? '')
-								if (!threadId) continue
-								const updatedAt = parseMs(t.updatedAt ?? t.lastActivityAt)
-								const createdAt = parseMs(t.createdAt) || updatedAt
-								const isPinned = t.pinned === true
-								if (updatedAt > 0 && updatedAt < cutoffMs && createdAt < cutoffMs) {
-									if (!isPinned) sawUnpinnedOlder = true
-									continue
-								}
-								if (!isPinned) sawUnpinnedInWindow = true
-								const projectId = String(t.projectId ?? '')
-								const prs: DashboardT3Thread['pullRequests'] = []
-								for (const rawPr of Array.isArray(t.pullRequests) ? t.pullRequests : []) {
-									if (!rawPr || typeof rawPr !== 'object') continue
-									const p = rawPr as Record<string, unknown>
-									const url = typeof p.url === 'string' ? p.url : ''
-									const m = url.match(/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i)
-									const repository = (typeof p.repository === 'string' ? p.repository : m ? `${m[1]}/${m[2]}` : '').toLowerCase()
-									const number = Number(p.number ?? (m ? m[3] : 0))
-									if (repository && number > 0) {
-										prs.push({
-											repository,
-											number,
-											url: url || `https://github.com/${repository}/pull/${number}`,
-											state: String(p.state ?? 'open').toLowerCase()
-										})
-									}
-								}
-								const repo = repoByProject.get(projectId) ?? prs[0]?.repository ?? null
-								if (reposSet && (!repo || !reposSet.has(repo))) continue
-								const rawCreator = typeof t.createdBy === 'string' ? t.createdBy.toLowerCase() : null
-								const createdBy: DashboardT3Thread['createdBy'] = rawCreator === 'user' ? 'user' : rawCreator === 'agent' ? 'agent' : null
-								allThreads.push({
-									environmentId: String(t.environmentId ?? env.id),
-									threadId,
-									repo,
-									title: String(t.title ?? '').trim() || 'Untitled thread',
-									branch: typeof t.branch === 'string' ? t.branch : null,
-									createdBy,
-									creationSource: typeof t.creationSource === 'string' ? t.creationSource : null,
-									settled: t.settled === true,
-									settledAt: parseMs(t.settledAt) || null,
-									createdAt,
-									updatedAt,
-									pullRequestCount: typeof t.pullRequestCount === 'number' ? t.pullRequestCount : prs.length,
-									openPullRequestCount: typeof t.openPullRequestCount === 'number' ? t.openPullRequestCount : prs.filter((p) => p.state === 'open').length,
-									pullRequests: prs
-								})
-							}
-							const next = typeof listPayload.nextCursor === 'number' && listPayload.nextCursor > (cursor ?? -1) ? listPayload.nextCursor : null
-							// Only stop early on age when the page contained older unpinned threads and no newer unpinned threads.
-							if ((sawUnpinnedOlder && !sawUnpinnedInWindow) || next === null || !rawThreads.length) break
-							cursor = next
-							if (page === maxPages - 1) truncated = true
+				// When scoped to specific repos, query only matching project IDs (fast & complete).
+				const projectIds = reposSet ? [...projects.repos].filter(([, repo]) => !!repo && reposSet.has(repo)).map(([id]) => id) : null
+				if (projectIds && projectIds.length > 10) truncated = true
+				const queries: Record<string, unknown>[] = projectIds ? projectIds.slice(0, 10).map((projectId) => ({ projectId })) : [{ allProjects: true }]
+				const maxPages = projectIds ? 3 : 5
+				await mapPool(queries, 4, async (query) => {
+					let cursor: number | undefined
+					for (let page = 0; page < maxPages; page++) {
+						const res = await t3ThreadPage(options.callTool, env, { ...query, ...(cursor !== undefined && { cursor }) })
+						if (!res.ok) {
+							if (env.local && page === 0 && !allThreads.length) localError = res.error
+							return
 						}
+						let sawUnpinnedInWindow = false
+						let sawUnpinnedOlder = false
+						for (const t of res.rows) {
+							const row = parseThreadRow(t, env, projects.repos)
+							if (!row) continue
+							if (row.updatedAt > 0 && row.updatedAt < cutoffMs && row.createdAt < cutoffMs) {
+								if (!row.pinned) sawUnpinnedOlder = true
+								continue
+							}
+							if (!row.pinned) sawUnpinnedInWindow = true
+							if (reposSet && (!row.repo || !reposSet.has(row.repo))) continue
+							const creator = typeof t.createdBy === 'string' ? t.createdBy.toLowerCase() : null
+							allThreads.push({
+								environmentId: row.environmentId,
+								threadId: row.threadId,
+								repo: row.repo,
+								title: row.title,
+								branch: row.branch,
+								createdBy: creator === 'user' || creator === 'agent' ? creator : null,
+								creationSource: typeof t.creationSource === 'string' ? t.creationSource : null,
+								settled: row.settled,
+								settledAt: parseMs(t.settledAt) || null,
+								createdAt: row.createdAt,
+								updatedAt: row.updatedAt,
+								pullRequestCount: typeof t.pullRequestCount === 'number' ? t.pullRequestCount : row.pullRequests.length,
+								pullRequests: row.pullRequests.map(({ repository, number, url, state }) => ({ repository, number, url, state }))
+							})
+						}
+						// Only stop early on age when the page contained older unpinned threads and no newer unpinned threads.
+						if ((sawUnpinnedOlder && !sawUnpinnedInWindow) || res.next === null || !res.rows.length) return
+						cursor = res.next
+						if (page === maxPages - 1) truncated = true
 					}
 				})
-			)
-		})
+			})
 	)
 
-	if (localError && allThreads.length === 0) {
-		const prev = options.previous
-		return {
-			ok: false,
-			fetchedAt: prev?.fetchedAt ?? now,
-			error: localError,
-			threads: prev?.threads ?? [],
-			truncated: prev?.truncated ?? false
-		}
-	}
+	if (localError && allThreads.length === 0) return failed(localError, now)
 
-	// Deduplicate by environmentId:threadId.
 	const unique = new Map<string, DashboardT3Thread>()
 	for (const th of allThreads) unique.set(`${th.environmentId}:${th.threadId}`, th)
-
 	return {
 		ok: !localError,
 		fetchedAt: now,
@@ -807,7 +648,6 @@ export async function fetchDashboardSnapshot(options: {
 	includeLinkedMachines: boolean
 	lookbackDays?: number
 	previous?: DashboardSnapshot | null
-	retryDelaysMs?: number[]
 	now?: () => number
 }): Promise<DashboardSnapshot> {
 	const nowFn = options.now ?? Date.now
@@ -825,7 +665,6 @@ export async function fetchDashboardSnapshot(options: {
 			viewerLogin: options.viewerLogin,
 			lookbackDays,
 			previous: options.previous?.github,
-			retryDelaysMs: options.retryDelaysMs,
 			now: nowFn
 		}),
 		fetchLinearDashboardSnapshot({

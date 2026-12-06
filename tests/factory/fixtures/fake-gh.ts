@@ -42,6 +42,7 @@ const keys: [string, boolean][] = [
 	['cockpit-follow-resolve', query.includes('issueOrPullRequest(')],
 	['cockpit-my-comments', query.includes('issueComments(')],
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
+	['review-nodes', !!detailIds && query.includes('on PullRequestReview')],
 	['cockpit-pr-details', !!detailIds],
 	['intake-issues', query.includes('issues(states: OPEN')],
 	['cockpit-rebase-check', query.includes('parent: pullRequest(')],
@@ -67,6 +68,7 @@ const keys: [string, boolean][] = [
 	['update-branch', method === 'PUT' && /\/pulls\/\d+\/update-branch$/.test(path)],
 	['pr-retarget', method === 'PATCH' && /\/pulls\/\d+$/.test(path)],
 	['review-comment-delete', query.includes('deletePullRequestReviewComment')],
+	['review-pr', query.includes('pending: reviews(')],
 	['review-detail', query.includes('on PullRequestReview')],
 	['review-state', query.includes('timelineItems(')],
 	['review-compare', path.includes('/compare/') && args.some((a) => a.includes('.commits[].parents | length'))],
@@ -118,7 +120,12 @@ const defaults: Record<string, unknown> = {
 	'cockpit-my-comments': { data: { rateLimit: { cost: 1, remaining: 4800 }, viewer: { issueComments: { nodes: [] } } } },
 	'cockpit-notifications': [],
 	'pr-files': [],
-	'review-comment-delete': { data: { deletePullRequestReviewComment: { pullRequestReview: { id: 'PRR_1' } } } },
+	'review-comment-delete': { data: { d0: { pullRequestReview: { id: 'PRR_1' } } } },
+	// A PR with more reviews than the pending-and-recent read holds: the review is found through REST
+	// (`review-by-id`, whose `node_id` names it) and read by node (`review-detail`).
+	'review-pr': { data: { repository: { pullRequest: { pending: { nodes: [] }, recent: { totalCount: 100, nodes: [] } } } } },
+	// A review node GitHub no longer has.
+	'review-detail': { data: { node: null } },
 	reply: { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${Date.now()}`, url: 'https://github.com/acme/api/pull/1#r' } } } }
 }
 
@@ -159,15 +166,30 @@ if (key === 'cockpit-follow-resolve' && !reply) {
 	console.log(JSON.stringify({ data }))
 	process.exit(0)
 }
+// Reviews read by node id in one query are each answered with the `review-detail` node.
+if (key === 'review-nodes' && !reply) {
+	const node = (replies['review-detail']?.out as { data?: { node?: unknown } } | undefined)?.data?.node ?? null
+	console.log(JSON.stringify({ data: { nodes: (JSON.parse(`[${detailIds![1]}]`) as string[]).map(() => node) } }))
+	process.exit(0)
+}
 if (key === 'cockpit-pr-details' && !reply) {
 	const wanted = JSON.parse(`[${detailIds![1]}]`) as string[]
 	const byId = new Map(openNodes().map((node) => [node.id as string, node]))
 	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, nodes: wanted.map((id) => byId.get(id) ?? null) } }))
 	process.exit(0)
 }
+// `gh api user` prints the user as JSON; a test gives just the login.
+// A compare a test gives as just its commits' parent counts is a branch ahead by those commits.
+const shaped = (out: unknown) =>
+	key === 'user' && typeof out === 'string' && !out.startsWith('{')
+		? { login: out }
+		: key === 'review-compare' && Array.isArray(out)
+			? { status: 'ahead', total_commits: out.length, parents: out }
+			: out
 if (reply) {
 	while (reply.gate && !existsSync(reply.gate)) await Bun.sleep(10)
-	if (reply.out !== undefined) console.log(typeof reply.out === 'string' ? reply.out : JSON.stringify(reply.out))
+	const out = shaped(reply.out)
+	if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
 	if (reply.err !== undefined) console.error(reply.err)
 	process.exit(reply.code ?? 0)
 }
@@ -175,6 +197,6 @@ if (key === 'rules' && pr && pr.rules === null) {
 	console.error('HTTP 403: Upgrade to GitHub Pro')
 	process.exit(1)
 }
-const answer = fromPr[key]?.() ?? defaults[key]
+const answer = shaped(fromPr[key]?.() ?? defaults[key])
 if (answer !== undefined) console.log(typeof answer === 'string' ? answer : JSON.stringify(answer))
 process.exit(0)
