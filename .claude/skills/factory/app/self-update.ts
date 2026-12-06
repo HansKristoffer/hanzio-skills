@@ -4,20 +4,18 @@
 // - On `/` and `/health`, runs `agentgate skills update factory` in the background,
 //   debounced to at most once a minute, ignoring failures silently.
 // Dev checkouts have no `.agentgate-rev`, so neither self-update nor self-restart runs there.
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { APP_DIR, DEFAULT_PORT, SERVER_ENV_KEYS, SKILL_DIR, hasSystemdAsync, shAsync } from './env.ts'
+import { join } from 'node:path'
+import { APP_DIR, SKILL_DIR, codeVersion, hasSystemd, serverEnv, shAsync, systemdRun } from './env.ts'
 
 export const REV_FILE = '.agentgate-rev'
-export const DEFAULT_REV_CHECK_MS = 5_000
-export const DEFAULT_UPDATE_DEBOUNCE_MS = 60_000
-export const DEFAULT_UPDATE_TIMEOUT_MS = 30_000
-export const DEFAULT_RELOAD_TIMEOUT_MS = 30_000
-export const DEFAULT_RELOAD_BACKOFF_MS = 15_000
-export const DEFAULT_MAX_RELOAD_BACKOFF_MS = 5 * 60_000
-
-const RELOAD_ENV_KEYS = SERVER_ENV_KEYS.filter((key) => key !== 'FACTORY_VERSION')
+const DEFAULT_REV_CHECK_MS = 5_000
+const DEFAULT_UPDATE_DEBOUNCE_MS = 60_000
+const DEFAULT_UPDATE_TIMEOUT_MS = 30_000
+const DEFAULT_RELOAD_TIMEOUT_MS = 30_000
+const DEFAULT_RELOAD_BACKOFF_MS = 15_000
+const DEFAULT_MAX_RELOAD_BACKOFF_MS = 5 * 60_000
 
 export type SelfUpdateOptions = {
 	home: string
@@ -156,24 +154,6 @@ export async function spawnTimed(
 	})
 }
 
-const defaultFactoryHome = (baseEnv: NodeJS.ProcessEnv = process.env) =>
-	resolve(join(baseEnv.XDG_DATA_HOME || join(baseEnv.HOME || homedir(), '.local', 'share'), 'factory'))
-
-/** Builds the reload helper's environment so `cli.ts` uses the installed unit when running on default home/port. */
-export function buildReloadEnv(home: string, port: number, baseEnv: NodeJS.ProcessEnv = process.env) {
-	const env: Record<string, string> = {}
-	for (const [key, value] of Object.entries(baseEnv)) {
-		if (value !== undefined && key !== 'FACTORY_VERSION') env[key] = value
-	}
-	env.FACTORY_PORT = String(port)
-	if (resolve(home) === defaultFactoryHome(baseEnv) && port === DEFAULT_PORT) {
-		delete env.FACTORY_HOME
-	} else {
-		env.FACTORY_HOME = home
-	}
-	return env
-}
-
 const stableCwd = (home: string) => (existsSync(home) ? home : homedir())
 
 async function defaultRunUpdate(home: string, bin: string, timeoutMs: number): Promise<void> {
@@ -184,48 +164,29 @@ async function defaultRunUpdate(home: string, bin: string, timeoutMs: number): P
 	})
 }
 
-async function defaultRunReload(home: string, port: number, appDir: string, timeoutMs: number): Promise<boolean> {
-	const cwd = stableCwd(home)
-	const env = buildReloadEnv(home, port)
-	const cliPath = join(appDir, 'cli.ts')
-	if (await hasSystemdAsync()) {
-		// Run the reloader in its own transient unit so stopping this server's cgroup never kills the reloader mid-restart.
-		const unit = `factory-reload-${port}-${Date.now()}-${process.pid}`
-		const setenv = RELOAD_ENV_KEYS.filter((key) => env[key]).map((key) => `--setenv=${key}=${env[key]}`)
-		const result = await spawnTimed(
-			[
-				'systemd-run',
-				'--user',
-				'--quiet',
-				'--collect',
-				'--wait',
-				`--unit=${unit}`,
-				`--working-directory=${cwd}`,
-				...setenv,
-				'--',
-				process.execPath,
-				cliPath,
-				'board'
-			],
-			{
-				cwd,
-				env,
-				timeoutMs,
-				detached: true,
-				onTimeout: () => {
-					void shAsync(['systemctl', '--user', 'stop', unit]).catch(() => {})
-				}
-			}
-		)
+/** Runs `cli.ts board`, whose version check shuts this server down and starts one on the new code, unless the code
+ * is the one this server started on (only files outside app/ changed). The CLI runs in a unit of its own, so stopping
+ * this server's cgroup never kills it mid-restart, and without FACTORY_VERSION, so it computes the new code's version. */
+async function defaultRunReload(o: { home: string; port: number; appDir: string; startedOn: string; timeoutMs: number }): Promise<boolean> {
+	if (codeVersion(o.appDir) === o.startedOn) return true
+	const cwd = stableCwd(o.home)
+	const env: Record<string, string> = { ...serverEnv(o.port), FACTORY_HOME: o.home }
+	delete env.FACTORY_VERSION
+	const command = [process.execPath, join(o.appDir, 'cli.ts'), 'board']
+	if (hasSystemd()) {
+		const unit = `factory-reload-${o.port}-${Date.now()}-${process.pid}`
+		const run = systemdRun({ unit, command, env, log: join(o.home, 'server.log'), cwd, wait: true })
+		const result = await spawnTimed(run.args, {
+			cwd,
+			timeoutMs: o.timeoutMs,
+			detached: true,
+			onTimeout: () => void shAsync(['systemctl', '--user', 'stop', unit])
+		})
+		rmSync(run.envFile, { force: true })
 		return result.ok
 	}
-	const result = await spawnTimed([process.execPath, cliPath, 'board'], {
-		cwd,
-		env,
-		timeoutMs,
-		detached: true
-	})
-	return result.ok
+	const { FACTORY_VERSION: _inherited, ...inherited } = process.env
+	return (await spawnTimed(command, { cwd, env: { ...inherited, ...env }, timeoutMs: o.timeoutMs, detached: true })).ok
 }
 
 export function createSelfUpdater(options: SelfUpdateOptions): SelfUpdater {
@@ -240,7 +201,8 @@ export function createSelfUpdater(options: SelfUpdateOptions): SelfUpdater {
 	const now = options.now ?? (() => Date.now())
 	const findAgentgate = options.resolveAgentgate ?? (() => resolveAgentgate())
 	const runUpdate = options.runUpdate ?? (({ bin, timeoutMs }) => defaultRunUpdate(options.home, bin, timeoutMs))
-	const runReload = options.runReload ?? (({ timeoutMs }) => defaultRunReload(options.home, options.port, appDir, timeoutMs))
+	const startedOn = codeVersion(appDir)
+	const runReload = options.runReload ?? (({ timeoutMs }) => defaultRunReload({ home: options.home, port: options.port, appDir, startedOn, timeoutMs }))
 
 	const startupRev = readRev(skillDir)
 	const enabled = startupRev !== null
@@ -267,8 +229,7 @@ export function createSelfUpdater(options: SelfUpdateOptions): SelfUpdater {
 			}
 			if (stopped) return
 			if (ok) {
-				// The reload command succeeded without shutting down this server (for example,
-				// only non-app files like SKILL.md changed so appVersion() stayed identical).
+				// Still running: the code under app/ did not change, so there was nothing to restart onto.
 				currentRev = targetRev
 				reloadFailures = 0
 				nextReloadAt = 0
