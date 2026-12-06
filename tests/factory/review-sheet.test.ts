@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type FakeElement, FakeEvent, loadPage, type Page } from './fixtures/page.ts'
+import { type FakeElement, FakeEvent, jsonResponse, loadPage, type Page } from './fixtures/page.ts'
 
 const pr = (n: number) => `https://github.com/acme/api/pull/${n}`
 const entry = (n: number, reviewId: number) => ({
@@ -153,19 +153,27 @@ describe('cockpit Submit review', () => {
 		const opened: { issue: unknown; entries: unknown[]; opts: Record<string, unknown> }[] = []
 		const navigated: string[] = []
 		const draws: number[] = []
-		const page = loadPage()
+		const issue = { data }
+		// Cockpit reads wait until the test answers them.
+		const cockpitReads: { init?: Record<string, any>; answer: (body: unknown) => void }[] = []
+		const page = loadPage({
+			fetch: async (url, init) => {
+				if (url.startsWith('/api/issues/')) return jsonResponse(issue.data)
+				if (url.startsWith('/api/cockpit?')) return new Promise((resolve) => cockpitReads.push({ init, answer: (body) => resolve(jsonResponse(body, { etag: 'W/"read"' })) }))
+				return new Promise(() => {})
+			}
+		})
 		page.window.location.hash = '#/'
 		const w = page.window
-		w.api = async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted } : data)
+		w.api = async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted } : null)
 		w.navigateHash = (href: string) => navigated.push(href)
 		w.scheduleCockpitRefetch = () => {}
-		w.openReviewSheet = (issue: unknown, entries: unknown[], opts: Record<string, unknown>) => opened.push({ issue, entries, opts })
+		w.openReviewSheet = (issueArg: unknown, entries: unknown[], opts: Record<string, unknown>) => opened.push({ issue: issueArg, entries, opts })
 		w.drawCockpit = () => draws.push(1)
 		w.drawSidebar = () => {}
 		const cockpitState = page.run('cockpitState')
-		cockpitState.data = { reviewQueue }
-		cockpitState.etag = 'W/"before"'
-		return { open: w.openCockpitReviewSheet as (id: string) => Promise<void>, opened, toasts: page.toasts, navigated, draws, cockpitState, page }
+		cockpitState.data = { reviewQueue, counts: {} }
+		return { open: w.openCockpitReviewSheet as (id: string) => Promise<void>, opened, toasts: page.toasts, navigated, draws, cockpitState, page, cockpitReads }
 	}
 
 	test('opens the drawer for a single-PR issue with a pending review', async () => {
@@ -190,6 +198,13 @@ describe('cockpit Submit review', () => {
 			{ submitted: [{ pr: pr(1) }], reviewQueue: [row('rev:stack', 'i_1', [1, 2]), other] }
 		)
 		await c.open('i_1')
+		const firstRead = c.page.window.loadCockpit({ force: true })
+		c.cockpitReads[0]!.answer(structuredClone(c.cockpitState.data))
+		await firstRead
+		c.draws.length = 0
+		const before = structuredClone(c.cockpitState.data)
+		const readBeforeSubmit = c.page.window.loadCockpit({ force: true })
+		expect(c.cockpitReads[1]!.init?.headers?.['if-none-match']).toBe('W/"read"')
 		const submit = c.opened[0]!.opts.submit as (payload: unknown) => Promise<{ ok: boolean }>
 		expect((await submit({ event: 'recommended', all: true })).ok).toBe(true)
 		const shown = () => (c.cockpitState.data.reviewQueue as { key: string; prs: { number: number }[] }[]).map((r) => [r.key, r.prs.map((p) => p.number)])
@@ -197,12 +212,19 @@ describe('cockpit Submit review', () => {
 			['rev:stack', [2]],
 			['rev:other', [9]]
 		])
-		// The next read skips the ETag, and reads that started before the submit are dropped when they answer.
-		expect(c.cockpitState.etag).toBe('')
-		expect(c.page.run('cockpitShownSeq')).toBe(1)
 		expect(c.draws).toHaveLength(1)
+		// A read that started before the submit is dropped when it answers, and the next read asks for the whole view.
+		c.cockpitReads[1]!.answer(before)
+		await readBeforeSubmit
+		expect(shown()).toEqual([
+			['rev:stack', [2]],
+			['rev:other', [9]]
+		])
+		expect(c.draws).toHaveLength(1)
+		void c.page.window.loadCockpit({ force: true })
+		expect(c.cockpitReads[2]!.init?.headers?.['if-none-match']).toBeUndefined()
 
-		c.page.window.api = async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted: [{ pr: pr(2) }] } : { issue: { id: 'i_1', title: 'Stack', prUrl: pr(1) }, stack, reviews })
+		c.page.window.api = async (method: string, path: string) => (method === 'POST' && path.endsWith('/review/submit') ? { submitted: [{ pr: pr(2) }] } : null)
 		await c.open('i_1')
 		expect((await (c.opened[1]!.opts.submit as (payload: unknown) => Promise<{ ok: boolean }>)({})).ok).toBe(true)
 		expect(shown()).toEqual([['rev:other', [9]]])

@@ -474,7 +474,7 @@ describe('page.html embedded SSE transport', () => {
 
 		// Extract only the connection/state section from page.html so tests execute the real code.
 		const section = html.slice(start, end)
-		const notifySlice = section.slice(0, section.indexOf('let lastBoardJson ='))
+		const notifySlice = section.slice(0, section.indexOf('/** Reads the board and says whether it changed.'))
 		const varsSlice = section.slice(section.indexOf('let sseTimer'), section.indexOf('async function flushLiveUpdate'))
 		const connectSlice = section.slice(section.indexOf('function connectLongPoll()'))
 

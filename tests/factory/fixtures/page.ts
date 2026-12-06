@@ -454,6 +454,8 @@ export type PageOptions = {
 	search?: string
 	/** localStorage before boot, such as `{ 'factory-repo-scope': 'acme/app' }`. */
 	storage?: Record<string, string>
+	/** sessionStorage before boot, such as another page's `window.sessionStorage.map` (a reload in the same tab). */
+	session?: Map<string, string>
 	/** Answers the page's fetches. Default: never answers. */
 	fetch?: (url: string, init?: Record<string, unknown>) => Promise<unknown>
 	/** Extra globals set before the script runs. */
@@ -513,7 +515,7 @@ export function loadPage(opts: PageOptions = {}): Page {
 		history: { replaceState() {}, pushState() {}, back() {} },
 		navigator: { clipboard: { writeText: async () => {} }, platform: 'Linux', userAgent: 'page-test', connection: null },
 		localStorage: new FakeStorage(opts.storage),
-		sessionStorage: new FakeStorage(),
+		sessionStorage: new FakeStorage(Object.fromEntries(opts.session ?? [])),
 		matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 		getComputedStyle: () => ({ getPropertyValue: () => '' }),
 		CSS: { escape: (s: string) => String(s).replace(/["\\]/g, '\\$&'), supports: () => true },

@@ -15,35 +15,29 @@
 		var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
 		if (dark) document.documentElement.classList.add('dark');
 		if (!embed && localStorage.getItem('factory-sidebar-collapsed') === 'true') document.documentElement.dataset.sb = 'collapsed';
-		// Start fetching initial data before CSS and main script finish parsing.
-		var boot = window.__boot = { board: fetch('/api/board') };
+		// Start the first page's reads before CSS and the main script parse. The main script's load() takes each by URL.
+		var boot = window.__boot = {};
+		var get = function (url) { boot[url] = fetch(url); };
+		get('/api/board');
 		var hp = location.hash.replace(/^#\/?/, '').split('/');
 		var startPref = !location.hash ? (localStorage.getItem('factory-start-page') || 'cockpit') : '';
 		var initHead = hp[0] || (startPref === 'dashboard' ? 'dashboard' : startPref === 'board' ? 'board' : 'cockpit');
-		var savedScope = localStorage.getItem('factory-repo-scope') || '';
-		var tz = '';
-		try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+		var scope = encodeURIComponent(localStorage.getItem('factory-repo-scope') || '');
+		var tz = 'UTC';
+		try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) {}
+		tz = encodeURIComponent(tz);
 		if (initHead === 'cockpit' || initHead === 'reviews' || initHead === 'standup' || initHead === 'following') {
-			var qScope = '?scope=' + encodeURIComponent(savedScope) + (tz ? '&tz=' + encodeURIComponent(tz) : '');
-			boot.cockpit = { scope: savedScope, p: fetch('/api/cockpit' + qScope) };
-			if (initHead === 'standup') {
-				boot.standup = { scope: savedScope, window: 'auto', p: fetch('/api/cockpit/standup' + qScope + '&window=auto') };
-			}
+			get('/api/cockpit?scope=' + scope + '&tz=' + tz);
+			if (initHead === 'standup') get('/api/cockpit/standup?scope=' + scope + '&window=auto&tz=' + tz);
 		} else if (initHead === 'dashboard') {
-			var savedDays = Number(localStorage.getItem('factory-dash-days') || '14');
-			if (savedDays !== 7 && savedDays !== 14 && savedDays !== 30 && savedDays !== 90) savedDays = 14;
-			boot.dashboard = {
-				scope: savedScope,
-				days: savedDays,
-				p: fetch('/api/dashboard/stats?scope=' + encodeURIComponent(savedScope) + '&days=' + savedDays)
-			};
+			var days = Number(localStorage.getItem('factory-dash-days') || '14');
+			get('/api/dashboard/stats?scope=' + scope + '&days=' + ([7, 14, 30, 90].indexOf(days) >= 0 ? days : 14));
 		} else if (initHead === 'issue' && hp[1]) {
-			var bid = decodeURIComponent(hp[1]);
-			boot.issue = { id: bid, p: fetch('/api/issues/' + encodeURIComponent(bid)) };
+			get('/api/issues/' + encodeURIComponent(decodeURIComponent(hp[1])));
 		} else if (initHead === 'settings') {
-			boot.settings = [fetch('/api/settings'), fetch('/api/mcp'), fetch('/api/webhook')];
+			get('/api/settings'); get('/api/mcp'); get('/api/webhook'); get('/api/workspaces');
 		} else if (initHead === 'intake') {
-			boot.intake = fetch('/api/intake');
+			get('/api/intake');
 		}
 	} catch (e) {}
 })();
@@ -2334,54 +2328,103 @@ let board = { issues: [], done: [], repos: [], workspaces: [], open: 0, needsYou
 let workspacesMeta = { workspaces: [], config: null, repos: [], linearTeams: [] }
 let wsEditorId = null
 let wsDraft = null
-const issueCache = new Map() // id -> { data, dirty, at }
-const issueInflight = new Map() // id -> Promise<data>
-const ISSUE_CACHE_MAX = 80
-const settingsCache = { data: null, mcpInfo: null, webhookInfo: null, dirty: true, at: 0 }
-let settingsInflight = null
+const settingsCache = { data: null, mcpInfo: null, webhookInfo: null, dirty: true }
+
+// ---- Reads ----
+// What the page last read from each JSON route, by key: the answer, its ETag and numbered reads. Answers are also kept
+// in sessionStorage for five minutes, so a reload or an iframe remount paints from them at once.
+const reads = new Map()
+const READS_MAX = 100
+const SESS_PREFIX = 'factory-read:v3:'
 const SESS_MAX_AGE_MS = 5 * 60 * 1000
-const readSess = (k) => {
-	try {
-		const raw = sessionStorage.getItem(k)
-		if (!raw) return null
-		const parsed = JSON.parse(raw)
-		if (!parsed || typeof parsed.at !== 'number' || Date.now() - parsed.at > SESS_MAX_AGE_MS) return null
-		return parsed
-	} catch { return null }
-}
-const writeSess = (k, value) => {
-	try { sessionStorage.setItem(k, JSON.stringify({ at: Date.now(), value })) } catch {}
-}
-const pendingSessWrites = new Map()
-let sessWriteScheduled = false
-const scheduleSessionWrite = (k, value) => {
-	pendingSessWrites.set(k, value)
-	if (sessWriteScheduled) return
-	sessWriteScheduled = true
-	const flush = () => {
-		sessWriteScheduled = false
-		const entries = [...pendingSessWrites.entries()]
-		pendingSessWrites.clear()
-		for (const [key, val] of entries) writeSess(key, val)
+
+/** The read `key`, from sessionStorage the first time this page asks for it. A copy from sessionStorage is dirty. */
+function readSlot(key) {
+	let r = reads.get(key)
+	if (r) {
+		reads.delete(key)
+		reads.set(key, r)
+		return r
 	}
-	if (typeof requestIdleCallback === 'function') requestIdleCallback(flush, { timeout: 600 })
-	else setTimeout(flush, 80)
-}
-const pruneExpiredSessionCaches = () => {
+	r = { url: '', data: null, etag: '', dirty: false, seq: 0, shown: 0, inflight: null, inflightUrl: '' }
 	try {
-		const now = Date.now()
-		const stale = []
-		for (let i = 0; i < sessionStorage.length; i++) {
-			const k = sessionStorage.key(i)
-			if (!k || !k.startsWith('factory-')) continue
-			try {
-				const parsed = JSON.parse(sessionStorage.getItem(k) || '')
-				if (parsed && typeof parsed.at === 'number' && now - parsed.at > SESS_MAX_AGE_MS) stale.push(k)
-			} catch {
-				stale.push(k)
+		const saved = JSON.parse(sessionStorage.getItem(SESS_PREFIX + key) || 'null')
+		if (saved && Date.now() - saved.at < SESS_MAX_AGE_MS) Object.assign(r, { url: saved.url, etag: saved.etag, data: saved.data, dirty: true })
+	} catch {}
+	reads.set(key, r)
+	if (reads.size > READS_MAX) reads.delete(reads.keys().next().value)
+	return r
+}
+
+/** GETs `url` into the read `key` and resolves to its data. The <head> script's fetch of the same URL is used once;
+ * otherwise the held ETag is sent, and a 304 or an unchanged ETag keeps the held data, the same object. The answer to
+ * a read that started before the held data was read or set locally is dropped. Calls for one URL share a request
+ * unless `force`. `session: false` keeps the answer out of sessionStorage. */
+function load(key, url, { force = false, session = true } = {}) {
+	const r = readSlot(key)
+	if (!force && r.inflight && r.inflightUrl === url) return r.inflight
+	const seq = ++r.seq
+	const boot = window.__boot?.[url]
+	if (boot) delete window.__boot[url]
+	const etag = r.url === url && r.data !== null ? r.etag : ''
+	const req = (async () => {
+		const res = await (boot || fetch(url, etag ? { headers: { 'if-none-match': etag } } : undefined))
+		if (seq < r.shown) return r.data
+		if (res.status !== 304) {
+			const nextEtag = res.headers.get('etag') || ''
+			const data = await readJsonResponse(res)
+			if (seq < r.shown) return r.data
+			if (r.url !== url || !nextEtag || nextEtag !== r.etag) {
+				Object.assign(r, { url, etag: nextEtag, data })
+				if (session) scheduleSessionWrite(key, r)
 			}
 		}
-		for (const k of stale) sessionStorage.removeItem(k)
+		r.shown = seq
+		r.dirty = false
+		return r.data
+	})()
+	r.inflight = req
+	r.inflightUrl = url
+	req.catch(() => {}).finally(() => { if (r.inflight === req) r.inflight = null })
+	return req
+}
+
+/** Shows the page's own edit in the read `key` at once. Answers to reads already started are dropped, and the next
+ * read sends no ETag, so the server's next answer replaces the edit. */
+function setLocal(key, data) {
+	const r = readSlot(key)
+	Object.assign(r, { data, etag: '', shown: ++r.seq })
+}
+
+function markReadsDirty(prefix) {
+	for (const [key, r] of reads) if (key.startsWith(prefix)) r.dirty = true
+}
+
+const pendingSessWrites = new Map()
+function scheduleSessionWrite(key, r) {
+	if (!pendingSessWrites.size) {
+		if (typeof requestIdleCallback === 'function') requestIdleCallback(flushSessionWrites, { timeout: 600 })
+		else setTimeout(flushSessionWrites, 80)
+	}
+	pendingSessWrites.set(key, r)
+}
+function flushSessionWrites() {
+	const at = Date.now()
+	for (const [key, r] of pendingSessWrites) {
+		try { sessionStorage.setItem(SESS_PREFIX + key, JSON.stringify({ at, url: r.url, etag: r.etag, data: r.data })) } catch {}
+	}
+	pendingSessWrites.clear()
+}
+/** Drops expired reads and the page's older session keys from sessionStorage. */
+function pruneSessionReads() {
+	try {
+		for (let i = sessionStorage.length - 1; i >= 0; i--) {
+			const k = sessionStorage.key(i)
+			if (!k?.startsWith('factory-')) continue
+			let fresh = false
+			try { fresh = k.startsWith(SESS_PREFIX) && Date.now() - JSON.parse(sessionStorage.getItem(k)).at < SESS_MAX_AGE_MS } catch {}
+			if (!fresh) sessionStorage.removeItem(k)
+		}
 	} catch {}
 }
 let loaded = false
@@ -2414,10 +2457,8 @@ let dashDays = (() => {
 })()
 const dashState = {
 	data: null,
-	scope: '',
+	scope: null, // the scope and days `data` answers; null until the first draw
 	days: 14,
-	etag: '',
-	loading: false,
 	manualSyncing: false,
 	error: null,
 	flowFilter: 'all', // 'all' | 'assigned' | 'ideas'
@@ -2426,27 +2467,20 @@ const dashState = {
 	autoTriggeredFor: new Map(), // scope -> timestamp
 	rev: 0
 }
-let dashInflight = null
-let dashInflightKey = ''
 let dashRefetchTimer = null
 let settingsScope = 'global'
 const cockpitState = {
-	data: null, scope: '', etag: '', contentKey: '', loading: false, manualSyncing: false, error: null,
-	fetchedAt: 0, coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
+	data: null, scope: '', manualSyncing: false, error: null,
+	coldTriggered: false, staleTriggeredAt: 0, outboundGithubAt: 0, inboxOpen: false, agOpen: false, openMenuKey: '',
 	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
 const cockpitReviewFilter = { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' }
-const cockpitStandup = { data: null, scope: '', window: 'auto', filter: '', progressedExpanded: false, etag: '', loading: false, error: null, digestBusy: false, rev: 0 }
-let cockpitInflight = null
+const cockpitStandup = { data: null, scope: '', window: 'auto', filter: '', progressedExpanded: false, error: null, digestBusy: false, rev: 0 }
 let cockpitRefetchTimer = null
 let cockpitPollTimer = null
 let cockpitLastReloadAt = 0
-/** Each Cockpit read is numbered when it starts. A read that started before the data the page shows is dropped when it
- * answers, so a slow read cannot put back rows a later read or a submit took out. */
-let cockpitReadSeq = 0
-let cockpitShownSeq = 0
 let cockpitNowShell = null
 let cockpitReviewsShell = null
 const WRAPUP_COLLAPSED_LIMIT = 5
@@ -3781,74 +3815,33 @@ function dashSourceNotice(data) {
 
 // ---- Page: Dashboard (#/dashboard) ----
 
-function dashCacheKey(scope = repoScope, days = dashDays) {
-	return `factory-dash-cache-v2:${scope || ''}:${days}`
+function dashReadKey(scope, days) {
+	return `dash:${scope}:${days}`
 }
 
-async function fetchDashboardStats(opts = {}) {
+/** Reads the Dashboard for the current scope and range, and asks the server for a background sync of history that is
+ * cold or more than 5 minutes old, once a minute at most per scope. */
+async function fetchDashboardStats({ force = false } = {}) {
 	const scope = repoScope || ''
 	const days = dashDays
-	const reqKey = `${scope}\0${days}`
-	if (dashInflight && dashInflightKey === reqKey && !opts.ignoreEtag) return dashInflight
-	const url = `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}`
-	const scopeChanged = dashState.scope !== scope || dashState.days !== days
-	if (scopeChanged) dashState.etag = ''
-
-	const run = (async () => {
-		dashState.loading = true
-		try {
-			const boot = window.__boot?.dashboard
-			let res
-			if (boot && boot.scope === scope && boot.days === days) {
-				delete window.__boot.dashboard
-				res = await boot.p
-			} else {
-				const headers = dashState.etag && !opts.ignoreEtag ? { 'if-none-match': dashState.etag } : {}
-				res = await fetch(url, { headers })
-			}
-			if (res.status === 304) {
-				dashState.loading = false
-				return dashState.data
-			}
-			if (!res.ok) throw new Error(`HTTP ${res.status}`)
-			const data = await res.json()
-			// Ignore stale responses if the user switched scope or range while the request was in flight.
-			if ((repoScope || '') !== scope || dashDays !== days) return dashState.data
-			dashState.etag = res.headers.get('etag') || ''
-			dashState.data = data
-			dashState.scope = scope
-			dashState.days = days
-			dashState.error = null
-			dashState.rev++
-			scheduleSessionWrite(dashCacheKey(scope, days), data)
-
-			// Trigger background historical sync automatically if cold or older than 5 minutes.
-			const newestFetch = Math.max(
-				data.sources?.github?.fetchedAt || 0,
-				data.sources?.linear?.fetchedAt || 0,
-				data.sources?.t3?.fetchedAt || 0
-			)
-			const lastAuto = dashState.autoTriggeredFor.get(scope) || 0
-			const staleHistory = !data.warm || !newestFetch || Date.now() - newestFetch > 5 * 60_000
-			if (staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
-				dashState.autoTriggeredFor.set(scope, Date.now())
-				api('POST', '/api/dashboard/refresh', { scope, async: true, auto: true }).catch(() => {})
-			}
-			return data
-		} catch (e) {
-			dashState.error = e.message || String(e)
-			return dashState.data
-		} finally {
-			dashState.loading = false
-			if (dashInflight === run) {
-				dashInflight = null
-				dashInflightKey = ''
-			}
+	const current = () => (repoScope || '') === scope && dashDays === days
+	try {
+		const data = await load(dashReadKey(scope, days), `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}`, { force })
+		if (!current() || (data === dashState.data && !dashState.error)) return
+		Object.assign(dashState, { data, scope, days, error: null })
+		dashState.rev++
+		const newestFetch = Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0, data.sources.t3.fetchedAt || 0)
+		const lastAuto = dashState.autoTriggeredFor.get(scope) || 0
+		const staleHistory = !data.warm || !newestFetch || Date.now() - newestFetch > 5 * 60_000
+		if (staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
+			dashState.autoTriggeredFor.set(scope, Date.now())
+			api('POST', '/api/dashboard/refresh', { scope, async: true, auto: true }).catch(() => {})
 		}
-	})()
-	dashInflight = run
-	dashInflightKey = reqKey
-	return run
+	} catch (e) {
+		if (!current()) return
+		dashState.error = e.message
+		dashState.rev++
+	}
 }
 
 function scheduleDashboardRefetch(delayMs = 150) {
@@ -3868,9 +3861,9 @@ async function triggerDashboardRefresh() {
 	drawDashboard()
 	try {
 		await api('POST', '/api/dashboard/refresh', { scope, force: true })
-		await fetchDashboardStats({ ignoreEtag: true })
+		await fetchDashboardStats({ force: true })
 	} catch (e) {
-		toast(`Refresh failed: ${e.message || e}`, 'bad')
+		toast(`Refresh failed: ${e.message}`)
 	} finally {
 		dashState.manualSyncing = false
 		dashState.rev++
@@ -4863,38 +4856,37 @@ async function drawDashboard() {
 	const scope = repoScope || ''
 	drawBreadcrumb(repoScope ? [{ label: 'Dashboard', href: '#/dashboard', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
 
-	// Paint immediately from session cache when switching scopes or time windows.
-	if (!dashState.data || dashState.scope !== scope || dashState.days !== dashDays) {
-		const cached = readSess(dashCacheKey(scope, dashDays))
-		if (cached?.value) {
-			dashState.data = cached.value
-			dashState.scope = scope
-			dashState.days = dashDays
-			dashState.rev++
-		}
-		const wantKey = `${scope}\0${dashDays}`
-		if (!dashInflight || dashInflightKey !== wantKey) {
-			fetchDashboardStats().then(() => {
-				if (route().page === 'dashboard') drawDashboard()
-			})
-		}
+	// A scope or range switch paints at once from what this tab read before, then reads again.
+	const read = readSlot(dashReadKey(scope, dashDays))
+	if (dashState.scope !== scope || dashState.days !== dashDays) {
+		Object.assign(dashState, { data: read.data, scope, days: dashDays, error: null })
+		dashState.rev++
+	}
+	if ((!read.data || read.dirty) && !read.inflight && !dashState.error) {
+		fetchDashboardStats().then(() => { if (route().page === 'dashboard') drawDashboard() })
 	}
 
 	const data = dashState.data
-	if (!data || dashState.scope !== scope || dashState.days !== dashDays) {
+	if (!data) {
+		const retry = () => {
+			dashState.error = null
+			drawDashboard()
+		}
 		render(h('div', { class: 'page-enter' },
 			h('div', { class: 'page-head' },
 				h('div', {},
 					h('h1', {}, 'Dashboard'),
-					h('p', { class: 'sub' }, repoScope ? `Loading statistics for ${scopeLabel(repoScope)}` : 'Loading delivery and review statistics')
+					h('p', { class: 'sub' }, dashState.error ? 'Could not read the statistics' : repoScope ? `Loading statistics for ${scopeLabel(repoScope)}` : 'Loading delivery and review statistics')
 				)
 			),
-			h('div', { class: 'stat-strip' }, ...Array.from({ length: 5 }, () =>
-				h('div', { class: 'stat-tile' },
-					h('span', { class: 'stat-lbl' }, 'Loading'),
-					h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val subtle' }, '-'))
-				)
-			))
+			dashState.error
+				? h('div', { class: 'notice bad', role: 'alert' }, dashState.error, ' ', h('button', { type: 'button', class: 'btn sm', onclick: retry }, 'Try again'))
+				: h('div', { class: 'stat-strip' }, ...Array.from({ length: 5 }, () =>
+					h('div', { class: 'stat-tile' },
+						h('span', { class: 'stat-lbl' }, 'Loading'),
+						h('span', { class: 'stat-val-row' }, h('span', { class: 'stat-val subtle' }, '-'))
+					)
+				))
 		))
 		return
 	}
@@ -5073,8 +5065,17 @@ function queueRow(i) {
 
 // ---- Cockpit view (Now / Reviews / Standup lenses) ----
 
-function cockpitCacheKey(scope = repoScope) {
-	return `factory-cache-cockpit:${scope || '__all__'}`
+function cockpitReadKey(scope = repoScope || '') {
+	return `cockpit:${scope}`
+}
+
+/** Shows the page's own change to the Cockpit at once (see setLocal). */
+function setCockpitData(next) {
+	cockpitState.data = next
+	setLocal(cockpitReadKey(cockpitState.scope), next)
+	cockpitState.rev++
+	if (route().page === 'cockpit') drawCockpit({ live: true })
+	drawSidebar()
 }
 
 function cockpitLensSwitcher(active) {
@@ -5178,88 +5179,43 @@ function cockpitOldestSourceAgeMs(data) {
 
 async function loadCockpit({ force = false, live = false } = {}) {
 	const scope = repoScope || ''
-	if (!force && cockpitInflight && cockpitState.scope === scope) return cockpitInflight
 	clearTimeout(cockpitRefetchTimer)
-	const tz = browserTimezone()
-	const url = `/api/cockpit?scope=${encodeURIComponent(scope)}&tz=${encodeURIComponent(tz)}`
-	if (cockpitState.scope !== scope) {
-		cockpitState.etag = ''
-		cockpitState.contentKey = ''
+	const url = `/api/cockpit?scope=${encodeURIComponent(scope)}&tz=${encodeURIComponent(browserTimezone())}`
+	let data
+	try {
+		data = await load(cockpitReadKey(scope), url, { force })
+	} catch (e) {
+		cockpitState.error = e.message
+		if (route().page === 'cockpit') drawCockpit()
+		return null
 	}
-	cockpitState.loading = true
-	cockpitState.scope = scope
-	const sendEtag = cockpitState.etag && cockpitState.scope === scope && cockpitState.data ? cockpitState.etag : ''
-	const seq = ++cockpitReadSeq
-	const req = (async () => {
-		try {
-			let res
-			if (!force && window.__boot?.cockpit && window.__boot.cockpit.scope === scope) {
-				const p = window.__boot.cockpit.p
-				window.__boot.cockpit = null
-				res = await p
-			} else {
-				const headers = sendEtag ? { 'if-none-match': sendEtag } : undefined
-				res = await fetch(url, headers ? { headers } : undefined)
-			}
-			if (seq < cockpitShownSeq) return cockpitState.data
-			if (res.status === 304 && cockpitState.data) {
-				cockpitState.error = null
-				cockpitState.fetchedAt = Date.now()
-				cockpitLastReloadAt = Date.now()
-				if (route().page === 'cockpit') syncCockpitSnapshotTimes(cockpitState.data)
-				return cockpitState.data
-			}
-			const nextEtag = res.headers?.get?.('etag') || ''
-			const data = await readJsonResponse(res)
-			if (seq < cockpitShownSeq) return cockpitState.data
-			cockpitShownSeq = seq
-			const prevKey = cockpitState.contentKey
-			const nextKey = cockpitContentSignature(data)
-			const unchanged = !!cockpitState.data && cockpitState.scope === scope && prevKey === nextKey
-			cockpitState.data = data
-			cockpitState.etag = nextEtag
-			cockpitState.contentKey = nextKey
-			cockpitState.error = null
-			cockpitState.fetchedAt = Date.now()
-			cockpitLastReloadAt = Date.now()
-			if (Array.isArray(data.workspaces) && data.workspaces.length) board.workspaces = data.workspaces
-			if (!unchanged) {
-				cockpitState.rev++
-				if (!data.cold) scheduleSessionWrite(cockpitCacheKey(scope), data)
-			}
-			if (data.cold && !cockpitState.coldTriggered) {
-				cockpitState.coldTriggered = true
-				api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
-			} else if (!data.cold && !data.refreshing) {
-				if (cockpitOldestSourceAgeMs(data) >= COCKPIT_POLL_MS && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
-					cockpitState.staleTriggeredAt = Date.now()
-					void triggerCockpitRefresh({ auto: true })
-				}
-			}
-			if (route().page === 'cockpit') {
-				if (unchanged && main.firstElementChild && (main.firstElementChild === cockpitNowShell?.root || main.firstElementChild === cockpitReviewsShell?.root)) {
-					syncCockpitSnapshotTimes(data)
-				} else {
-					drawCockpit({ live })
-				}
-			}
-			if (!unchanged) drawSidebar()
-			return data
-		} catch (e) {
-			cockpitState.error = e.message
-			if (route().page === 'cockpit') drawCockpit()
-			return null
-		} finally {
-			cockpitState.loading = false
-		}
-	})()
-	cockpitInflight = req
-	req.finally(() => { if (cockpitInflight === req) cockpitInflight = null })
-	return req
+	cockpitLastReloadAt = Date.now()
+	if ((repoScope || '') !== scope) return data
+	cockpitState.error = null
+	const changed = data !== cockpitState.data || cockpitState.scope !== scope
+	if (changed) {
+		cockpitState.data = data
+		cockpitState.scope = scope
+		cockpitState.rev++
+		if (data.workspaces?.length) board.workspaces = data.workspaces
+	}
+	if (data.cold && !cockpitState.coldTriggered) {
+		cockpitState.coldTriggered = true
+		api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
+	} else if (!data.cold && !data.refreshing && cockpitOldestSourceAgeMs(data) >= COCKPIT_POLL_MS && Date.now() - cockpitState.staleTriggeredAt > 30_000) {
+		cockpitState.staleTriggeredAt = Date.now()
+		void triggerCockpitRefresh({ auto: true })
+	}
+	if (route().page === 'cockpit') {
+		if (changed) drawCockpit({ live })
+		else syncCockpitSnapshotTimes(data)
+	}
+	if (changed) drawSidebar()
+	return data
 }
 
 function scheduleCockpitRefetch(delayMs = 150) {
-	if (Date.now() - cockpitLastReloadAt < 220 && cockpitInflight) return
+	if (Date.now() - cockpitLastReloadAt < 220 && readSlot(cockpitReadKey()).inflight) return
 	clearTimeout(cockpitRefetchTimer)
 	cockpitRefetchTimer = setTimeout(() => {
 		const r = route()
@@ -5315,9 +5271,8 @@ async function openCockpitReviewSheet(factoryIssueId) {
 	openCockpitReviewSheet._busy = true
 	try {
 		prefetchReviewIssue(factoryIssueId, null, false)
-		const cached = issueCache.get(factoryIssueId)
-		const data = cached && !cached.dirty ? cached.data : await api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
-		if (!cached || cached.dirty) storeIssueCache(factoryIssueId, data)
+		const cached = readSlot(issueReadKey(factoryIssueId))
+		const data = cached.data && !cached.dirty ? cached.data : await fetchIssueData(factoryIssueId)
 		const reviews = data.reviews || []
 		const latestByPr = new Map()
 		for (const r of reviews) {
@@ -5372,8 +5327,7 @@ function recomputeReviewCounts(d) {
 }
 
 /** Takes the PRs a submit just reviewed out of the shown review rows, at once: GitHub drops the review request on any
- * submitted review, and the service's next read says the same. A row with no PR left goes. Reads that started before
- * this are dropped when they answer, and the next read skips the ETag, so the server's view replaces this one. */
+ * submitted review, and the service's next read says the same. A row with no PR left goes. */
 function dropSubmittedReviews(factoryIssueId, prUrls) {
 	const data = cockpitState.data
 	if (!data?.reviewQueue || !prUrls.length) return
@@ -5389,15 +5343,9 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 		else if (prs.length) reviewQueue.push({ ...r, prs })
 	}
 	if (reviewQueue.length === data.reviewQueue.length && reviewQueue.every((r, i) => r === data.reviewQueue[i])) return
-	const next = { ...data, ...(data.counts ? { counts: { ...data.counts } } : {}), reviewQueue }
+	const next = { ...data, counts: { ...data.counts }, reviewQueue }
 	recomputeReviewCounts(next)
-	cockpitState.data = next
-	cockpitState.contentKey = cockpitContentSignature(cockpitState.data)
-	cockpitState.etag = ''
-	cockpitState.rev++
-	cockpitShownSeq = ++cockpitReadSeq
-	if (route().page === 'cockpit') drawCockpit({ live: true })
-	drawSidebar()
+	setCockpitData(next)
 }
 
 const cockpitDialog = { el: null, gen: 0 }
@@ -5488,26 +5436,10 @@ function applyOptimisticCockpit(mutator) {
 		reviewQueue: (prev.reviewQueue || []).map((r) => ({ ...r }))
 	}
 	mutator(next)
-	cockpitState.data = next
-	cockpitState.etag = ''
-	cockpitState.contentKey = cockpitContentSignature(next)
-	cockpitState.rev++
-	cockpitShownSeq = ++cockpitReadSeq
-	if (route().page === 'cockpit') drawCockpit()
-	drawSidebar()
+	setCockpitData(next)
 	return () => {
-		if (cockpitState.data !== next) {
-			cockpitState.etag = ''
-			void loadCockpit({ force: true })
-			return
-		}
-		cockpitState.data = prev
-		cockpitState.etag = ''
-		cockpitState.contentKey = cockpitContentSignature(prev)
-		cockpitState.rev++
-		cockpitShownSeq = ++cockpitReadSeq
-		if (route().page === 'cockpit') drawCockpit()
-		drawSidebar()
+		if (cockpitState.data === next) setCockpitData(prev)
+		else void loadCockpit({ force: true })
 	}
 }
 
@@ -6536,17 +6468,15 @@ async function finishNoteEdit(edit, { removeIfEmpty = false } = {}) {
 	// Optimistically render the saved note on frame 0; rollback cleanly if the write fails.
 	target.note = saved
 	if (target.issue && currentIssueData?.issue.id === target.issue) currentIssueData.note = saved
-	cockpitState.etag = ''
-	cockpitState.contentKey = ''
-	cockpitShownSeq = ++cockpitReadSeq
-	cockpitStandup.etag = ''
+	if (cockpitState.data) setLocal(cockpitReadKey(cockpitState.scope), cockpitState.data)
+	if (cockpitStandup.data) setLocal(standupReadKey(cockpitStandup.scope, cockpitStandup.window), cockpitStandup.data)
 	cockpitStandup.rev++
 	if (noteEdit === edit) noteEdit = null
 	redrawNoteHost(edit.id, saved)
 	try {
 		const where = target.issue ? { issue: target.issue } : { aliases: target.aliases?.length ? target.aliases : [target.key] }
 		await api('POST', '/api/cockpit/note', { ...where, body: text })
-		for (const entry of issueCache.values()) entry.dirty = true
+		markReadsDirty('issue:')
 		toast(text ? 'Note saved' : 'Note removed')
 		cockpitLastReloadAt = Date.now()
 		if (opts?.onSaved) await opts.onSaved()
@@ -9290,62 +9220,33 @@ function formatStandupCopy(standup) {
 	return lines.join('\n')
 }
 
-function cockpitStandupCacheKey(scope = repoScope, win = cockpitStandup.window || 'auto') {
-	return `factory-cache-standup:v2:${scope || '__all__'}:${win}`
+function standupReadKey(scope = repoScope || '', win = cockpitStandup.window) {
+	return `standup:${scope}:${win}`
 }
 
-let standupReqSeq = 0
 async function loadCockpitStandup({ force = false } = {}) {
 	const scope = repoScope || ''
-	const win = cockpitStandup.window || 'auto'
-	if (!force && cockpitStandup.loading && cockpitStandup.scope === scope && cockpitStandup.loadingWin === win) return
-	const seq = ++standupReqSeq
-	if (cockpitStandup.scope !== scope || cockpitStandup.dataWin !== win) {
-		cockpitStandup.etag = ''
-		if (cockpitStandup.scope !== scope) cockpitStandup.data = null
-	}
-	cockpitStandup.loading = true
-	cockpitStandup.loadingWin = win
-	cockpitStandup.scope = scope
-	const sendEtag = cockpitStandup.etag && cockpitStandup.data && cockpitStandup.dataWin === win ? cockpitStandup.etag : ''
+	const win = cockpitStandup.window
+	const current = () => (repoScope || '') === scope && cockpitStandup.window === win
+	const url = `/api/cockpit/standup?scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&tz=${encodeURIComponent(browserTimezone())}`
 	try {
-		const tz = browserTimezone()
-		const url = `/api/cockpit/standup?scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&tz=${encodeURIComponent(tz)}`
-		let res
-		if (!force && window.__boot?.standup && window.__boot.standup.scope === scope && window.__boot.standup.window === win) {
-			const p = window.__boot.standup.p
-			window.__boot.standup = null
-			res = await p
-		} else {
-			res = await fetch(url, sendEtag ? { headers: { 'if-none-match': sendEtag } } : undefined)
-		}
-		if (seq !== standupReqSeq) return
-		if (res.status === 304 && cockpitStandup.data) {
-			cockpitStandup.error = null
-			return
-		}
-		const nextEtag = res.headers?.get?.('etag') || ''
-		const data = await readJsonResponse(res)
-		if (seq !== standupReqSeq) return
-		cockpitStandup.data = data
-		cockpitStandup.dataWin = win
-		cockpitStandup.etag = nextEtag
+		const data = await load(standupReadKey(scope, win), url, { force })
+		if (!current()) return
 		cockpitStandup.error = null
-		cockpitStandup.rev++
-		if (!data.cold) scheduleSessionWrite(cockpitStandupCacheKey(scope, win), data)
+		if (data !== cockpitStandup.data || cockpitStandup.scope !== scope) {
+			cockpitStandup.data = data
+			cockpitStandup.scope = scope
+			cockpitStandup.rev++
+		}
 		if (data.cold && !cockpitState.coldTriggered) {
 			cockpitState.coldTriggered = true
 			api('POST', '/api/cockpit/refresh', { async: true }).catch(() => {})
 		}
 	} catch (e) {
-		if (seq !== standupReqSeq) return
+		if (!current()) return
 		cockpitStandup.error = e.message
-	} finally {
-		if (seq === standupReqSeq) {
-			cockpitStandup.loading = false
-			if (route().page === 'cockpit' && route().lens === 'standup') renderStandupView()
-		}
 	}
+	if (route().page === 'cockpit' && route().lens === 'standup') renderStandupView()
 }
 
 async function refreshStandupDigest() {
@@ -9654,7 +9555,6 @@ function renderStandupView() {
 	}
 	const setWin = (w) => {
 		cockpitStandup.window = w
-		cockpitStandup.etag = ''
 		cockpitStandup.progressedExpanded = false
 		void loadCockpitStandup({ force: true })
 	}
@@ -9956,15 +9856,13 @@ function renderStandupView() {
 }
 
 function drawCockpitStandup() {
-	if (!cockpitStandup.data || cockpitStandup.scope !== (repoScope || '')) {
-		const cached = readSess(cockpitStandupCacheKey(repoScope || '', cockpitStandup.window || 'auto'))
-		if (cached?.value?.sections && !cockpitStandup.data) {
-			cockpitStandup.data = cached.value
-			cockpitStandup.scope = repoScope || ''
-			cockpitStandup.rev++
-		}
-		void loadCockpitStandup()
+	const read = readSlot(standupReadKey())
+	if ((cockpitStandup.scope !== (repoScope || '') || !cockpitStandup.data) && read.data) {
+		cockpitStandup.data = read.data
+		cockpitStandup.scope = repoScope || ''
+		cockpitStandup.rev++
 	}
+	if ((!read.data || read.dirty) && !read.inflight) void loadCockpitStandup()
 	renderStandupView()
 }
 
@@ -9984,24 +9882,22 @@ function drawCockpit({ live = false } = {}) {
 	const lens = r.lens || 'now'
 	drawBreadcrumb(repoScope ? [{ label: 'Cockpit', href: '#/', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
 
-	// Hydrate from sessionStorage for current scope if not loaded yet.
-	if (!cockpitState.data || cockpitState.scope !== (repoScope || '')) {
-		const cached = readSess(cockpitCacheKey(repoScope || ''))
-		if (cached?.value) {
-			cockpitState.data = cached.value
-			cockpitState.scope = repoScope || ''
-			cockpitState.contentKey = cockpitContentSignature(cached.value)
-			cockpitState.rev++
-		}
-		void loadCockpit()
-		if (!cockpitState.data) {
-			return render(h('div', { class: 'page-enter' },
-				h('div', { class: 'page-head' },
-					h('div', {}, h('h1', {}, 'Cockpit'), h('p', { class: 'sub' }, 'Loading workspace overview...')),
-					cockpitLensSwitcher(lens)
-				)
-			))
-		}
+	// A scope switch paints at once from what this tab read before; until then the last scope's rows stay.
+	const read = readSlot(cockpitReadKey())
+	if ((cockpitState.scope !== (repoScope || '') || !cockpitState.data) && read.data) {
+		cockpitState.data = read.data
+		cockpitState.scope = repoScope || ''
+		cockpitState.rev++
+	}
+	if ((!read.data || read.dirty) && !read.inflight && !cockpitState.error) void loadCockpit()
+	if (!cockpitState.data) {
+		return render(h('div', { class: 'page-enter' },
+			h('div', { class: 'page-head' },
+				h('div', {}, h('h1', {}, 'Cockpit'), h('p', { class: 'sub' }, cockpitState.error ? 'Could not read the Cockpit' : 'Loading workspace overview...')),
+				cockpitLensSwitcher(lens)
+			),
+			cockpitState.error ? h('div', { class: 'notice bad', role: 'alert' }, cockpitState.error, ' ', h('button', { type: 'button', class: 'btn sm', onclick: () => { cockpitState.error = null; drawCockpit() } }, 'Try again')) : null
+		))
 	}
 
 	const data = cockpitState.data
@@ -10224,7 +10120,7 @@ function drawDone() {
 		clearTimeout(doneWarmTimer)
 		const ids = rows.slice(0, 10).map((i) => i.id)
 		doneWarmTimer = setTimeout(() => {
-			if (route().page === 'done') prefetchIssuesBatch(ids)
+			if (route().page === 'done') ids.forEach(prefetchIssue)
 		}, 180)
 	}
 	const cachedView = getCachedView('done', doneSig())
@@ -11755,7 +11651,7 @@ function reviewView(data, status) {
 	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
 		multi,
 		submit: submitFromSheet,
-		onReload: () => issueCache.get(i.id)?.data || null
+		onReload: () => readSlot(issueReadKey(i.id)).data
 	})
 	const submitBtn = (entry) => control(h('button', {
 		type: 'button',
@@ -12121,83 +12017,24 @@ function dropButton(issue) {
 	return btn
 }
 
+function issueReadKey(id) {
+	return `issue:${id}`
+}
+
 function markIssueDirty(id) {
-	const entry = issueCache.get(id)
-	if (entry) entry.dirty = true
+	const r = reads.get(issueReadKey(id))
+	if (r) r.dirty = true
 }
 
-function storeIssueCache(id, data) {
-	data._seq = ++issueDataSeq
-	issueCache.delete(id)
-	issueCache.set(id, { data, dirty: false, at: Date.now() })
-	while (issueCache.size > ISSUE_CACHE_MAX) {
-		const oldest = issueCache.keys().next().value
-		issueCache.delete(oldest)
-	}
-}
-
-const issueFetchSeq = new Map()
 function fetchIssueData(id, { force = false } = {}) {
-	if (!force && issueInflight.has(id)) return issueInflight.get(id)
-	const seq = (issueFetchSeq.get(id) || 0) + 1
-	issueFetchSeq.set(id, seq)
-	let rawReq
-	if (!force && window.__boot?.issue && window.__boot.issue.id === id) {
-		const p = window.__boot.issue.p
-		window.__boot.issue = null
-		rawReq = p.then(readJsonResponse)
-	} else {
-		rawReq = api('GET', `/api/issues/${encodeURIComponent(id)}`)
-	}
-	const req = rawReq.then((data) => {
-		if (issueFetchSeq.get(id) === seq) storeIssueCache(id, data)
-		return issueCache.get(id)?.data || data
-	})
-	issueInflight.set(id, req)
-	req.then(
-		() => { if (issueInflight.get(id) === req) issueInflight.delete(id) },
-		() => { if (issueInflight.get(id) === req) issueInflight.delete(id) }
-	)
-	return req
+	return load(issueReadKey(id), `/api/issues/${encodeURIComponent(id)}`, { force, session: false })
 }
 
 function prefetchIssue(id) {
 	if (!id) return
-	const cached = issueCache.get(id)
-	if ((cached && !cached.dirty) || issueInflight.has(id)) return
+	const r = readSlot(issueReadKey(id))
+	if ((r.data && !r.dirty) || r.inflight) return
 	fetchIssueData(id).catch(() => {})
-}
-
-function prefetchIssuesBatch(ids) {
-	const todo = []
-	for (const id of ids) {
-		if (!id || todo.includes(id)) continue
-		const cached = issueCache.get(id)
-		if ((cached && !cached.dirty) || issueInflight.has(id)) continue
-		todo.push(id)
-		if (todo.length >= 16) break
-	}
-	if (!todo.length) return
-	if (todo.length === 1) return prefetchIssue(todo[0])
-	const batchReq = api('GET', `/api/issues/batch?ids=${todo.map(encodeURIComponent).join(',')}`)
-		.then((res) => {
-			const map = res.issues || {}
-			for (const id of todo) {
-				if (map[id]) storeIssueCache(id, map[id])
-			}
-			return map
-		})
-	for (const id of todo) {
-		const perId = batchReq.then((map) => {
-			if (map[id]) return map[id]
-			throw new Error('issue not found')
-		})
-		issueInflight.set(id, perId)
-		perId.then(
-			() => { if (issueInflight.get(id) === perId) issueInflight.delete(id) },
-			() => { if (issueInflight.get(id) === perId) issueInflight.delete(id) }
-		)
-	}
 }
 
 function boardSummaryOf(id) {
@@ -12491,8 +12328,8 @@ function renderIssueData(data, tab = 'overview') {
 }
 
 async function drawIssue(id, tab = 'overview', { force = false } = {}) {
-	const cached = issueCache.get(id)
-	if (cached) {
+	const cached = readSlot(issueReadKey(id))
+	if (cached.data) {
 		renderIssueData(cached.data, tab)
 		if (!cached.dirty && !force) return
 		try {
@@ -12520,9 +12357,7 @@ const intake = {
 	ver: 0,
 	view: null,
 	fetchedAt: 0,
-	viewInflight: null,
 	lists: new Map(),
-	itemsInflight: new Map(),
 	filter: { source: '', show: 'new', label: '', state: '', assignee: '', query: '' },
 	selected: new Set(), // keys: `${source.id}\n${item.key}`
 	batchBusy: false,
@@ -12539,52 +12374,50 @@ const intake = {
 }
 const sourceSheet = { el: null }
 
-function persistIntakeSess() {
-	if (!intake.view || intake.view.error) return
-	const lists = {}
-	for (const [id, st] of intake.lists.entries()) {
-		if (!st.loading && !st.error && st.items) lists[id] = { items: st.items, readAt: st.readAt }
+const intakeViewFresh = () => intake.view && !intake.view.error && Date.now() - intake.fetchedAt < INTAKE_TTL_MS
+
+/** Paints Intake from what this tab read before a reload, until the view is read again. */
+function hydrateIntake() {
+	const view = readSlot('intake').data
+	if (intake.view || !view) return
+	intake.view = view
+	for (const source of view.sources) {
+		const res = readSlot(`intake:${source.id}`).data
+		if (res) intake.lists.set(source.id, { loading: false, error: null, items: res.items, readAt: res.readAt })
 	}
-	scheduleSessionWrite('factory-cache-intake', { view: intake.view, fetchedAt: intake.fetchedAt, lists })
+	intake.ver++
+}
+
+/** Reads each source's items again once they are older than INTAKE_TTL_MS, or now with `force`. Says whether any read started. */
+function refreshStaleSources(force = false) {
+	let started = false
+	for (const source of intake.view.sources) {
+		const st = intake.lists.get(source.id)
+		if (force || !st || (!st.loading && Date.now() - (st.readAt || 0) >= INTAKE_TTL_MS)) {
+			started = true
+			loadItems(source.id, force)
+		}
+	}
+	return started
 }
 
 async function loadIntake(force = false) {
-	const fresh = !force && intake.view && !intake.view.error && Date.now() - intake.fetchedAt < INTAKE_TTL_MS
-	let fetchedView = false
-	if (!fresh) {
-		fetchedView = true
-		if (!force && intake.viewInflight) {
-			await intake.viewInflight
-		} else {
-			let rawReq
-			if (!force && window.__boot?.intake) {
-				const p = window.__boot.intake
-				window.__boot.intake = null
-				rawReq = p.then(readJsonResponse)
-			} else {
-				rawReq = api('GET', force ? '/api/intake?refresh=1' : '/api/intake')
-			}
-			const req = rawReq
-				.then((v) => { intake.view = v; intake.fetchedAt = Date.now(); intake.ver++; persistIntakeSess() })
-				.catch((e) => { intake.view = { error: e.message, sources: [], repos: [] }; intake.ver++ })
-			intake.viewInflight = req
-			try { await req } finally { if (intake.viewInflight === req) intake.viewInflight = null }
+	const fetchedView = force || !intakeViewFresh()
+	if (fetchedView) {
+		try {
+			intake.view = await load('intake', force ? '/api/intake?refresh=1' : '/api/intake', { force })
+			intake.fetchedAt = Date.now()
+		} catch (e) {
+			intake.view = { error: e.message, sources: [], repos: [] }
 		}
+		intake.ver++
+		loadReviews(force)
 	}
-	if (fetchedView) loadReviews(force)
 	const ids = new Set(intake.view.sources.map((s) => s.id))
 	for (const id of intake.lists.keys()) if (!ids.has(id)) intake.lists.delete(id)
 	if (intake.filter.source && !ids.has(intake.filter.source)) intake.filter.source = ''
 	syncIntakeFromBoard()
-	const now = Date.now()
-	let startedAny = false
-	for (const source of intake.view.sources) {
-		const st = intake.lists.get(source.id)
-		if (force || !st || (!st.loading && now - (st.readAt || 0) >= INTAKE_TTL_MS)) {
-			startedAny = true
-			loadItems(source.id, force)
-		}
-	}
+	const startedAny = refreshStaleSources(force)
 	// Avoid double-rendering Intake when draw() just painted fresh cached data.
 	if (route().page === 'intake' && (fetchedView || !startedAny)) drawIntake()
 	if (sourceSheet.el?.open && intake.form) drawSourceSheet()
@@ -12661,24 +12494,18 @@ async function skipReview(project, item, skip) {
 }
 
 async function loadItems(id, force = false) {
-	if (!force && intake.itemsInflight.has(id)) return intake.itemsInflight.get(id)
 	const before = intake.lists.get(id)
 	intake.lists.set(id, { ...(before || { items: [] }), loading: true, error: null })
 	intake.ver++
 	if (route().page === 'intake') drawIntake()
-	const req = api('GET', `/api/intake/sources/${encodeURIComponent(id)}/items${force ? '?refresh=1' : ''}`)
-		.then((res) => {
-			intake.lists.set(id, { loading: false, error: null, items: res.items, readAt: res.readAt })
-			for (const item of res.items) intake.notes.delete(item.url)
-			intake.ver++
-			persistIntakeSess()
-		})
-		.catch((e) => {
-			intake.lists.set(id, { ...(before || { items: [] }), loading: false, error: e.message })
-			intake.ver++
-		})
-	intake.itemsInflight.set(id, req)
-	try { await req } finally { if (intake.itemsInflight.get(id) === req) intake.itemsInflight.delete(id) }
+	try {
+		const res = await load(`intake:${id}`, `/api/intake/sources/${encodeURIComponent(id)}/items${force ? '?refresh=1' : ''}`, { force })
+		intake.lists.set(id, { loading: false, error: null, items: res.items, readAt: res.readAt })
+		for (const item of res.items) intake.notes.delete(item.url)
+	} catch (e) {
+		intake.lists.set(id, { ...(before || { items: [] }), loading: false, error: e.message })
+	}
+	intake.ver++
 	if (route().page === 'intake') drawIntake()
 }
 
@@ -13385,60 +13212,38 @@ function projectSettings(scope, name, repo) {
 	]
 }
 
+/** Marks the Cockpit, Standup and Dashboard reads stale, so each reads again when it next draws. */
 function invalidateCockpitAndDash() {
-	cockpitState.etag = ''
-	cockpitState.fetchedAt = 0
-	cockpitStandup.etag = ''
-	dashState.etag = ''
+	for (const prefix of ['cockpit:', 'standup:', 'dash:']) markReadsDirty(prefix)
 }
 
-function fetchSettingsData({ force = false } = {}) {
-	if (!force && settingsInflight) return settingsInflight
-	let rawReqs
-	if (!force && window.__boot?.settings) {
-		const [p1, p2, p3] = window.__boot.settings
-		window.__boot.settings = null
-		rawReqs = [p1.then(readJsonResponse), p2.then(readJsonResponse).catch(() => null), p3.then(readJsonResponse).catch(() => null), api('GET', '/api/workspaces').catch(() => null)]
-	} else {
-		rawReqs = [api('GET', '/api/settings'), api('GET', '/api/mcp').catch(() => null), api('GET', '/api/webhook').catch(() => null), api('GET', '/api/workspaces').catch(() => null)]
+/** Reads Settings with what its page shows beside them. MCP, webhook and workspace info are optional: the page shows
+ * Settings without them when their read fails. */
+async function fetchSettingsData({ force = false } = {}) {
+	const optional = (key, url) => load(key, url, { force }).catch(() => null)
+	const [data, mcpInfo, webhookInfo, wsData] = await Promise.all([
+		load('settings', '/api/settings', { force }),
+		optional('mcp', '/api/mcp'),
+		optional('webhook', '/api/webhook'),
+		optional('workspaces', '/api/workspaces')
+	])
+	Object.assign(settingsCache, { data, mcpInfo, webhookInfo, dirty: false })
+	if (wsData) {
+		workspacesMeta = wsData
+		board.workspaces = wsData.workspaces || []
 	}
-	const req = Promise.all(rawReqs).then(([data, mcpInfo, webhookInfo, wsData]) => {
-		settingsCache.data = data
-		settingsCache.mcpInfo = mcpInfo
-		settingsCache.webhookInfo = webhookInfo
-		if (wsData) {
-			workspacesMeta = wsData
-			board.workspaces = wsData.workspaces || []
-		}
-		settingsCache.dirty = false
-		settingsCache.at = Date.now()
-		scheduleSessionWrite('factory-cache-settings', { data, mcpInfo, webhookInfo, workspacesMeta })
-		drawSidebar()
-		return settingsCache
-	})
-	settingsInflight = req
-	req.then(
-		() => { if (settingsInflight === req) settingsInflight = null },
-		() => { if (settingsInflight === req) settingsInflight = null }
-	)
-	return req
+	drawSidebar()
+	return settingsCache
 }
 
 function prefetchSettings() {
-	if ((settingsCache.data && !settingsCache.dirty) || settingsInflight) return
+	if (settingsCache.data && !settingsCache.dirty) return
 	fetchSettingsData().catch(() => {})
 }
 
 function prefetchIntake() {
-	if (intake.view && !intake.view.error && Date.now() - intake.fetchedAt < INTAKE_TTL_MS) {
-		const now = Date.now()
-		for (const source of intake.view.sources) {
-			const st = intake.lists.get(source.id)
-			if (!st || (!st.loading && now - (st.readAt || 0) >= INTAKE_TTL_MS)) loadItems(source.id, false)
-		}
-		return
-	}
-	loadIntake(false)
+	if (intakeViewFresh()) refreshStaleSources()
+	else loadIntake(false)
 }
 
 function browserTimezone() {
@@ -14395,37 +14200,14 @@ function notifyHostState() {
 	})
 }
 
-let lastBoardJson = ''
-let boardEtag = ''
-let boardFetchSeq = 0
+/** Reads the board and says whether it changed. A failed read keeps the board shown. */
 async function refreshBoard() {
-	const seq = ++boardFetchSeq
 	let next
-	let resEtag = ''
-	try {
-		if (window.__boot?.board) {
-			const p = window.__boot.board
-			window.__boot.board = null
-			const res = await p
-			resEtag = res.headers?.get?.('etag') || ''
-			next = await readJsonResponse(res)
-		} else {
-			const headers = boardEtag ? { 'if-none-match': boardEtag } : {}
-			const res = await fetch('/api/board', { headers })
-			if (res.status === 304) return false
-			resEtag = res.headers.get('etag') || ''
-			next = await readJsonResponse(res)
-		}
-	} catch { return false }
-	if (seq < boardFetchSeq) return false
-	if (resEtag) boardEtag = resEtag
-	const nextJson = JSON.stringify(next)
-	const changed = !loaded || nextJson !== lastBoardJson
+	try { next = await load('board', '/api/board') } catch { return false }
+	const changed = !loaded || next !== board
 	board = next
-	lastBoardJson = nextJson
 	loaded = true
 	if (changed) {
-		scheduleSessionWrite('factory-cache-board', board)
 		boardVersion++
 		drawSidebar()
 		syncCockpitLensCounts()
@@ -14446,18 +14228,15 @@ async function draw() {
 	if (page === 'settings') return drawSettings()
 	if (page === 'new') return drawNew()
 	if (page === 'intake') {
-		if (intake.view && !intake.view.error && Date.now() - intake.fetchedAt < INTAKE_TTL_MS) {
-			syncIntakeFromBoard()
+		hydrateIntake()
+		if (!intakeViewFresh()) {
 			drawIntake()
-			const now = Date.now()
-			for (const source of intake.view.sources) {
-				const st = intake.lists.get(source.id)
-				if (!st || (!st.loading && now - (st.readAt || 0) >= INTAKE_TTL_MS)) loadItems(source.id, false)
-			}
-			return
+			return loadIntake(false)
 		}
+		syncIntakeFromBoard()
 		drawIntake()
-		return loadIntake(false)
+		refreshStaleSources()
+		return
 	}
 	if (page === 'done') return drawDone()
 	drawBoard()
@@ -14465,7 +14244,7 @@ async function draw() {
 
 function invalidateAllCaches() {
 	viewCache.clear()
-	for (const entry of issueCache.values()) entry.dirty = true
+	markReadsDirty('issue:')
 	settingsCache.dirty = true
 }
 
@@ -14474,7 +14253,7 @@ function invalidateForEvent(ev) {
 		ssePendingGlobal = true
 		if (!ev || ev.kind === 'settings' || ev.kind === 'webhook' || ev.kind === 'global') settingsCache.dirty = true
 		if (!ev || ev.kind === 'intake') intake.fetchedAt = 0
-		if (!ev || ev.kind === 'global') for (const entry of issueCache.values()) entry.dirty = true
+		if (!ev || ev.kind === 'global') markReadsDirty('issue:')
 		return
 	}
 	ssePendingIssues.add(ev.issue)
@@ -15000,51 +14779,32 @@ document.addEventListener('pointerdown', hideHoverTip, { passive: true })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHoverTip() })
 window.addEventListener('scroll', hideHoverTip, { passive: true, capture: true })
 
-// Hydrate Board, Settings, and Intake from sessionStorage so F5 reloads and iframe remounts paint on frame 1.
-function hydrateSessionCaches() {
-	const bc = readSess('factory-cache-board')
-	if (bc?.value?.issues) {
-		board = bc.value
-		lastBoardJson = JSON.stringify(board)
+// A reload or an iframe remount paints from what this tab read before (see Reads). Standup, Dashboard and Intake
+// take theirs when they draw.
+function hydrateFromSession() {
+	const savedBoard = readSlot('board').data
+	if (savedBoard) {
+		board = savedBoard
 		loaded = true
 		boardVersion++
 	}
-	const sc = readSess('factory-cache-settings')
-	if (sc?.value?.data) {
-		settingsCache.data = sc.value.data
-		settingsCache.mcpInfo = sc.value.mcpInfo ?? null
-		settingsCache.webhookInfo = sc.value.webhookInfo ?? null
-		if (sc.value.workspacesMeta) {
-			workspacesMeta = sc.value.workspacesMeta
-			if (!board.workspaces?.length && workspacesMeta.workspaces?.length) board.workspaces = workspacesMeta.workspaces
+	const settings = readSlot('settings').data
+	if (settings) {
+		Object.assign(settingsCache, { data: settings, mcpInfo: readSlot('mcp').data, webhookInfo: readSlot('webhook').data })
+		const ws = readSlot('workspaces').data
+		if (ws) {
+			workspacesMeta = ws
+			if (!board.workspaces?.length) board.workspaces = ws.workspaces || []
 		}
-		settingsCache.at = sc.at
-		settingsCache.dirty = Date.now() - sc.at > 30_000
 	}
-	const ic = readSess('factory-cache-intake')
-	if (ic?.value?.view) {
-		intake.view = ic.value.view
-		intake.fetchedAt = ic.value.fetchedAt || ic.at
-		for (const [id, st] of Object.entries(ic.value.lists || {})) {
-			intake.lists.set(id, { loading: false, error: null, items: st.items || [], readAt: st.readAt || ic.at })
-		}
-		intake.ver++
-	}
-	const ck = readSess(cockpitCacheKey(repoScope || ''))
-	if (ck?.value?.buckets) {
-		cockpitState.data = ck.value
+	const cockpit = readSlot(cockpitReadKey()).data
+	if (cockpit) {
+		cockpitState.data = cockpit
 		cockpitState.scope = repoScope || ''
-		cockpitState.contentKey = cockpitContentSignature(ck.value)
 		cockpitState.rev++
 	}
-	const cs = readSess(cockpitStandupCacheKey(repoScope || '', cockpitStandup.window || 'auto'))
-	if (cs?.value?.window) {
-		cockpitStandup.data = cs.value
-		cockpitStandup.scope = repoScope || ''
-		cockpitStandup.rev++
-	}
 }
-hydrateSessionCaches()
+hydrateFromSession()
 
 // Background warm-up after first paint in two phases: priority issues + Settings + Intake first,
 // then remaining open issues staggered after initial user navigation settles.
@@ -15057,14 +14817,14 @@ function warmApp() {
 		...board.issues.filter((i) => !i.needsYou)
 	].slice(0, 16).map((i) => i.id)
 	const runPhase1 = () => {
-		pruneExpiredSessionCaches()
+		pruneSessionReads()
 		prefetchSettings()
 		prefetchIntake()
-		prefetchIssuesBatch(openIds.slice(0, 4))
+		openIds.slice(0, 4).forEach(prefetchIssue)
 		if (openIds.length > 4) {
 			setTimeout(() => {
-				if (typeof requestIdleCallback === 'function') requestIdleCallback(() => prefetchIssuesBatch(openIds.slice(4)), { timeout: 400 })
-				else prefetchIssuesBatch(openIds.slice(4))
+				if (typeof requestIdleCallback === 'function') requestIdleCallback(() => openIds.slice(4).forEach(prefetchIssue), { timeout: 400 })
+				else openIds.slice(4).forEach(prefetchIssue)
 			}, 450)
 		}
 	}
