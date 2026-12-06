@@ -251,7 +251,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 	const search = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } })
 
 	function start(s: ReturnType<typeof stackScenario>) {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		h.projects([{ id: 'proj-api', title: 'api', root: s.work }])
 		t3 = fakeT3Server({
 			onTool(name) {

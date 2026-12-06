@@ -179,12 +179,9 @@ beforeEach(() => {
 	srv = startServer({
 		home,
 		port,
-		webhookEveryMs: 0,
-		nudgeEveryMs: 0,
-		reconcileEveryMs: 0,
+		timers: false,
 		t3Events: false,
 		selfUpdate: false,
-		cockpitPollTickMs: 0,
 		reviewCacheTtlMs: 15_000
 	})
 })
@@ -314,12 +311,9 @@ describe('direct HTTP review fast path', () => {
 		srv = startServer({
 			home,
 			port,
-			webhookEveryMs: 0,
-			nudgeEveryMs: 0,
-			reconcileEveryMs: 0,
-			t3Events: false,
+			timers: false,
+		t3Events: false,
 			selfUpdate: false,
-			cockpitPollTickMs: 0,
 			reviewCacheTtlMs: 30
 		})
 		seedReviewIssue('i_swr', [7])

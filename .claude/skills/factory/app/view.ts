@@ -67,17 +67,6 @@ export type PublicRound = {
 	endedAt: number | null
 }
 
-export type StreamEvent = {
-	id: number
-	issue: string | null
-	kind: string
-	open: number
-	needsYou: number
-	needsByRepo: Record<string, number>
-	title?: string
-	summary?: string
-}
-
 export type WaitingInfo = {
 	on: string
 	note: string | null

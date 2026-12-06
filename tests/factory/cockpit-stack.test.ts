@@ -350,7 +350,7 @@ describe('cockpit stacked PR joins and thread/start branch strategies', () => {
 	})
 
 	test('POST /api/cockpit/thread/start reuses existing thread, starts on PR branch, falls back to main, and stacks on parent PR', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
 		runGit(repo.work, ['config', 'user.email', 'test@example.com'])
 		runGit(repo.work, ['config', 'user.name', 'Test User'])

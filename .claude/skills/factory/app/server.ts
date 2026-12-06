@@ -61,7 +61,6 @@ import {
 	type PreviewUrl
 } from './evidence.ts'
 import {
-	configRefFingerprint,
 	defaultRef,
 	fetchDefault,
 	freeBranch,
@@ -113,7 +112,6 @@ import {
 } from './gh.ts'
 import {
 	commentText,
-	githubViewer,
 	IntakeError,
 	itemComments,
 	LINEAR_ISSUE_URL,
@@ -153,7 +151,8 @@ import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow
 import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
-import { deriveBrief, deriveStatus, publicEvent, publicRound, type ReviewStatus, type StreamEvent } from './view.ts'
+import { deriveBrief, deriveStatus, publicEvent, publicRound, type ReviewStatus } from './view.ts'
+import { createChanges } from './changes.ts'
 import { createSelfUpdater, type SelfUpdateOptions } from './self-update.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
 
@@ -164,33 +163,26 @@ export type ServerOptions = {
 	tailnet?: Tailnet | null
 	/** Look for the tailnet again every minute while it is not up. */
 	retryTailnet?: boolean
-	/** How often webhook posts that are due are sent again; 0 turns it off. */
-	webhookEveryMs?: number
-	/** How often the quiet-issue check runs; 0 turns it off. */
-	nudgeEveryMs?: number
-	/** How often waiting issues' PRs are read again; 0 turns it off. */
-	reconcileEveryMs?: number
+	/** false runs no periodic work: the webhook retries, the quiet and PR sweeps, the Cockpit's ticks, the daily cleanup. */
+	timers?: false
 	/** Listen to T3 Code's events for turns that end. Default: on, unless FACTORY_T3_EVENTS=0. */
 	t3Events?: boolean
 	/** How long after a turn ends its issue is checked, so a parent T3 Code wakes is seen working by then. */
 	settleGraceMs?: number
 	/** Self-update and `.agentgate-rev` reload settings; false turns both off. */
 	selfUpdate?: Omit<SelfUpdateOptions, 'home' | 'port'> | false
-	/** Override cockpit refresh cooldowns (ms), snooze/morning timers, settle debounce, digest settings path, and Agentgate fetcher for tests. */
+	/** Override cockpit refresh cooldowns (ms), settle debounce, digest settings path, and Agentgate fetcher for tests. */
 	cockpitAutoCooldownMs?: number
 	cockpitManualCooldownMs?: number
 	cockpitSettleDebounceMs?: number
-	cockpitSnoozeTickMs?: number
-	cockpitMorningTickMs?: number
-	/** How often the server checks whether GitHub and Linear are due a Cockpit refresh; 0 turns the check off. */
-	cockpitPollTickMs?: number
 	/** Override how old Cockpit sources must be before MCP tools auto-sync them (ms, default COCKPIT_POLL_MS). */
 	cockpitMcpStaleMs?: number
 	cockpitDigestSettingsPath?: string
 	/** Fresh TTL (ms) for server-side review detail caching/prefetching; 0 disables it (default in FACTORY_GH tests). */
 	reviewCacheTtlMs?: number
 	agentgateFetcher?: AgentgateFetch
-	onShutdown?: () => void
+	/** Runs once POST /api/shutdown has stopped the service: the CLI exits the process. */
+	onShutdown: () => void
 }
 
 const OUTCOMES = ['shipped', 'reviewed', 'not-a-bug', 'duplicate', 'already-fixed', 'dropped']
@@ -423,56 +415,18 @@ export function startServer(options: ServerOptions) {
 	const encoder = new TextEncoder()
 	const pageAssets = preparePageAssets(pageRaw, version, encoder)
 	const acceptsGzip = (req: Request) => /\bgzip\b/i.test(req.headers.get('accept-encoding') ?? '')
-	const totalChangesStmt = db.query('select total_changes() as n')
-	const dbWriteSeq = () => (totalChangesStmt.get() as { n: number }).n
-	type HttpJsonCache = { key: string; at: number; etag: string; json: string; gzip: Uint8Array | null }
-	const makeHttpJsonCache = (key: string, value: unknown): HttpJsonCache => {
-		const json = JSON.stringify(value)
-		const etag = `W/"${createHash('sha1').update(json).digest('base64url').slice(0, 16)}"`
-		const gzip = json.length >= 1024 ? Bun.gzipSync(encoder.encode(json), { level: json.length >= 8192 ? 4 : 1 }) : null
-		return { key, at: Date.now(), etag, json, gzip }
-	}
-	let boardHttpCache: HttpJsonCache | null = null
-	let settingsHttpCache: HttpJsonCache | null = null
-	const historyHttpCache = new Map<number, HttpJsonCache>()
-	const issueHttpCache = new Map<string, HttpJsonCache>()
-	const HTTP_CACHE_TTL_MS = 15_000
-	const jsonResponse = (req: Request, value: unknown, status = 200) => {
-		const raw = JSON.stringify(value)
-		if (raw.length >= 1024 && acceptsGzip(req)) {
-			return new Response(Bun.gzipSync(encoder.encode(raw), { level: raw.length >= 8192 ? 4 : 1 }), {
-				status,
-				headers: { 'content-type': 'application/json; charset=utf-8', 'content-encoding': 'gzip', vary: 'accept-encoding' }
-			})
-		}
-		return new Response(raw, { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
-	}
-	const cachedJsonResponse = (req: Request, entry: { etag: string; json: string; gzip: Uint8Array | null }) => {
-		if (etagMatches(req.headers.get('if-none-match'), entry.etag)) {
-			return new Response(null, {
-				status: 304,
-				headers: { etag: entry.etag, 'cache-control': 'no-cache', vary: 'accept-encoding' }
-			})
-		}
-		if (entry.gzip && acceptsGzip(req)) {
-			return new Response(entry.gzip, {
-				headers: {
-					'content-type': 'application/json; charset=utf-8',
-					'content-encoding': 'gzip',
-					etag: entry.etag,
-					'cache-control': 'no-cache',
-					vary: 'accept-encoding'
-				}
-			})
-		}
-		return new Response(entry.json, {
-			headers: {
-				'content-type': 'application/json; charset=utf-8',
-				etag: entry.etag,
-				'cache-control': 'no-cache',
-				vary: 'accept-encoding'
-			}
-		})
+	/** Every body the service answers with: an ETag, hashed from the body unless given, that a matching
+	 * If-None-Match turns into a 304, and gzip when the client takes it. */
+	const respond = (
+		req: Request,
+		body: string,
+		{ type = 'application/json; charset=utf-8', cache = 'no-cache', etag = `W/"${Bun.hash(body).toString(36)}"`, gzip }: { type?: string; cache?: string; etag?: string; gzip?: Uint8Array | null } = {}
+	) => {
+		const headers: Record<string, string> = { etag, 'cache-control': cache, vary: 'accept-encoding' }
+		if (etagMatches(req.headers.get('if-none-match'), etag)) return new Response(null, { status: 304, headers })
+		headers['content-type'] = type
+		if (!acceptsGzip(req) || body.length < 1024) return new Response(body, { headers })
+		return new Response(gzip ?? Bun.gzipSync(encoder.encode(body), { level: 4 }), { headers: { ...headers, 'content-encoding': 'gzip' } })
 	}
 	const groupBy = <T>(rows: T[], keyOf: (row: T) => string) => {
 		const map = new Map<string, T[]>()
@@ -487,20 +441,12 @@ export function startServer(options: ServerOptions) {
 		}
 		return map
 	}
-	const clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
-	/** Each MCP call that waits for a change, woken by `emit`. */
-	const waiters = new Set<(issue: string | null) => void>()
 	const servers: Server<undefined>[] = []
 	const starting = new Set<string>()
 	const hosts = new Set([`127.0.0.1:${options.port}`, `localhost:${options.port}`])
 	let tailnet: Tailnet | null = null
-	let sseSeq = 0
 	let factoryRev = 0
-	const recentChanges: StreamEvent[] = []
-	const changeWaiters = new Set<() => void>()
-	const cockpitChangeWaiters = new Set<() => void>()
-	/** Each MCP events stream, woken when a timeline entry or a notice may have been added. */
-	const feedListeners = new Set<() => void>()
+	const changes = createChanges()
 	const webhook = createWebhook(db)
 	const selfUpdater =
 		options.selfUpdate === false
@@ -513,6 +459,9 @@ export function startServer(options: ServerOptions) {
 	// ---- reads ----
 
 	const getIssue = (id: string) => db.query('select * from issues where id = $id').get({ id }) as IssueRow | null
+	const issueOr404 = (id: string) => getIssue(id) ?? fail(404, `no issue ${id}`)
+	/** The issue while it is open; a closed one is refused, with `why` said after its state. */
+	const openOnly = (issue: IssueRow, why = '') => (issue.state === 'open' ? issue : fail(409, `issue ${issue.id} is ${issue.state}${why}`))
 	const runsOf = (id: string) =>
 		db.query('select * from runs where issue_id = $id order by started_at, rowid').all({ id }) as RunRow[]
 	const decisionsOf = (id: string) =>
@@ -1094,159 +1043,12 @@ export function startServer(options: ServerOptions) {
 
 	// ---- writes ----
 
-	function liveCounts() {
-		const open = db.query(`select * from issues where state = 'open'`).all() as IssueRow[]
-		if (!open.length) return { open: 0, needsYou: 0, needsByRepo: {} as Record<string, number> }
-		const waitingIds = new Set(
-			(
-				db
-					.query(
-						`select distinct d.issue_id from decisions d join issues i on i.id = d.issue_id
-						where i.state = 'open' and ((d.answer is null and d.superseded_by is null) or (d.answered_via = 'page' and d.delivery != 'sent'))`
-					)
-					.all() as { issue_id: string }[]
-			).map((r) => r.issue_id)
-		)
-		const flaggedIds = new Set(
-			(
-				db
-					.query(
-						`select distinct s.issue_id from sends s join issues i on i.id = s.issue_id
-						where i.state = 'open' and s.arrived_at is null and s.flagged_at is not null`
-					)
-					.all() as { issue_id: string }[]
-			).map((r) => r.issue_id)
-		)
-		const hasOpenReviews = open.some((i) => i.pipeline === 'review' && !i.round_started_at)
-		const prReviewsBy = hasOpenReviews
-			? groupBy(
-					db
-						.query(
-							`select r.* from pr_reviews r join issues i on i.id = r.issue_id
-							where i.state = 'open' and i.pipeline = 'review' order by r.created_at, r.round, r.rowid`
-						)
-						.all() as PrReviewRow[],
-					(r) => r.issue_id
-				)
-			: new Map<string, PrReviewRow[]>()
-		const needsByRepo: Record<string, number> = {}
-		let needs = 0
-		for (const i of open) {
-			const isWaiting =
-				waitingIds.has(i.id) ||
-				i.nudges >= MAX_NUDGES ||
-				gone(i) ||
-				i.pr_pokes >= MAX_POKES ||
-				flaggedIds.has(i.id) ||
-				reviewAsks(i, prReviewsBy.get(i.id) ?? [])
-			if (!isWaiting) continue
-			needs++
-			needsByRepo[i.repo] = (needsByRepo[i.repo] ?? 0) + 1
-		}
-		return { open: open.length, needsYou: needs, needsByRepo }
-	}
-
-	function wakeFeed() {
-		for (const wake of [...feedListeners]) {
-			try {
-				wake()
-			} catch {
-				feedListeners.delete(wake)
-			}
-		}
-	}
-
-	function emit(issue: string | null, meta: { kind?: string; summary?: string } = {}) {
+	function emit(issue: string | null, kind = issue ? 'update' : 'global') {
 		factoryRev++
-		for (const wake of [...waiters]) {
-			try {
-				wake(issue)
-			} catch {
-				waiters.delete(wake)
-			}
-		}
-		wakeFeed()
-		const seq = ++sseSeq
-		const counts = liveCounts()
-		const row = issue ? getIssue(issue) : null
-		const payload: StreamEvent = {
-			id: seq,
-			issue,
-			kind: meta.kind ?? (issue ? 'update' : 'global'),
-			open: counts.open,
-			needsYou: counts.needsYou,
-			needsByRepo: counts.needsByRepo,
-			...(row?.title && { title: row.title }),
-			...(meta.summary && { summary: meta.summary.slice(0, 240) })
-		}
-		recentChanges.push(payload)
-		if (recentChanges.length > 200) recentChanges.splice(0, recentChanges.length - 200)
-		for (const wake of [...changeWaiters]) {
-			try {
-				wake()
-			} catch {
-				changeWaiters.delete(wake)
-			}
-		}
-		if (!clients.size) return
-		const chunk = encoder.encode(`id: ${seq}\nevent: change\ndata: ${JSON.stringify(payload)}\n\n`)
-		for (const client of clients) {
-			try {
-				client.enqueue(chunk)
-			} catch {
-				clients.delete(client)
-			}
-		}
+		changes.publish({ channel: 'factory', issue, kind })
 	}
 
-	let cockpitSeq = 0
-	/** Broadcasts a cockpit-only SSE event without touching sseSeq, MCP waiters, feedListeners, board/dashboard caches. */
-	function emitCockpit() {
-		const seq = ++cockpitSeq
-		for (const wake of [...cockpitChangeWaiters]) {
-			try {
-				wake()
-			} catch {
-				cockpitChangeWaiters.delete(wake)
-			}
-		}
-		if (!clients.size) return
-		const chunk = encoder.encode(`id: c${seq}\nevent: cockpit\ndata: ${JSON.stringify({ seq, generatedAt: Date.now() })}\n\n`)
-		for (const client of clients) {
-			try {
-				client.enqueue(chunk)
-			} catch {
-				clients.delete(client)
-			}
-		}
-	}
-
-	/** Long-poll change feed for embedded or relayed clients that cannot stream SSE. */
-	function waitChanges(after: number, waitSeconds: number, signal?: AbortSignal, cockpitAfter: number | null = null) {
-		const isRestarted = () => after > sseSeq || (cockpitAfter !== null && cockpitAfter > cockpitSeq)
-		const snapshot = () => {
-			const restarted = isRestarted()
-			const events = restarted ? [] : recentChanges.filter((e) => e.id > after)
-			const reset = restarted || (after > 0 && recentChanges.length > 0 && recentChanges[0]!.id > after + 1)
-			return { seq: sseSeq, cockpitSeq, events, ...(reset && { reset: true }) }
-		}
-		const waitMs = Math.min(Math.max(waitSeconds, 0), 25) * 1000
-		const hasCockpitUpdate = cockpitAfter !== null && cockpitSeq > cockpitAfter
-		if (isRestarted() || sseSeq > after || hasCockpitUpdate || waitMs === 0 || signal?.aborted) return Promise.resolve(snapshot())
-		return new Promise<ReturnType<typeof snapshot>>((resolve) => {
-			const done = () => {
-				clearTimeout(timer)
-				changeWaiters.delete(done)
-				cockpitChangeWaiters.delete(done)
-				signal?.removeEventListener('abort', done)
-				resolve(snapshot())
-			}
-			const timer = setTimeout(done, waitMs)
-			changeWaiters.add(done)
-			if (cockpitAfter !== null) cockpitChangeWaiters.add(done)
-			signal?.addEventListener('abort', done, { once: true })
-		})
-	}
+	const emitCockpit = () => changes.publish({ channel: 'cockpit' })
 
 	function insertEvent(issueId: string, kind: string, message: string, runId: string | null = null, now = Date.now()) {
 		db.query('insert into events (issue_id, run_id, at, kind, text) values ($issueId, $runId, $now, $kind, $text)').run({
@@ -1261,7 +1063,7 @@ export function startServer(options: ServerOptions) {
 
 	function addEvent(issueId: string, kind: string, message: string, runId: string | null = null) {
 		insertEvent(issueId, kind, message, runId)
-		emit(issueId, { kind, summary: message })
+		emit(issueId, kind)
 	}
 
 	/** An event the service itself notes: unlike `addEvent`, it is no sign of life from the thread, so it keeps
@@ -1273,7 +1075,7 @@ export function startServer(options: ServerOptions) {
 			kind,
 			text: message.slice(0, MAX_EVENT)
 		})
-		wakeFeed()
+		changes.publish({ channel: 'feed' })
 	}
 
 	/** Keeps the notice for MCP event clients and posts it to the webhook when it takes this event. Neither failing
@@ -1308,7 +1110,7 @@ export function startServer(options: ServerOptions) {
 				now,
 				payload: JSON.stringify({ event, at: now, ...payload })
 			})
-			wakeFeed()
+			changes.publish({ channel: 'feed' })
 			webhook.enqueue(event, issueId, payload, now)
 		} catch (error) {
 			console.error(`factory: webhook: ${(error as Error).message}`)
@@ -1414,10 +1216,7 @@ export function startServer(options: ServerOptions) {
 			return (db.query(`select coalesce(max(id), 0) as n from ${table}`).get() as { n: number }).n
 		},
 		prunedThrough: (name) => prunedThrough(db, name === 'issue.update' ? 'events' : 'notices'),
-		onChange(wake) {
-			feedListeners.add(wake)
-			return () => feedListeners.delete(wake)
-		}
+		onChange: (wake) => changes.subscribe((change) => change.channel !== 'cockpit' && change.channel !== 'closed' && wake())
 	}
 
 	/** Any report or run by the thread says it is working again, so it no longer waits on others, and whatever the
@@ -1444,12 +1243,11 @@ export function startServer(options: ServerOptions) {
 	const thread = (req: Request) =>
 		req.headers.get('x-factory-thread') || fail(400, 'run this inside a T3 Code thread: T3CODE_THREAD_ID is not set')
 
-	function openIssueOf(req: Request) {
+	const issueOfThread = (req: Request) => {
 		const id = thread(req)
-		const issue = getIssue(id) ?? fail(404, `no factory issue for thread ${id}; run factory start first`)
-		if (issue.state !== 'open') fail(409, `issue ${id} is ${issue.state}`)
-		return issue
+		return getIssue(id) ?? fail(404, `no factory issue for thread ${id}; run factory start first`)
 	}
+	const openIssueOf = (req: Request) => openOnly(issueOfThread(req))
 
 	/** The issue whose captures a call may change: the caller's own, or the one whose stage the caller runs. A
 	 * stage's child is known from `--run <id>` or from its first report on its run. */
@@ -1959,8 +1757,10 @@ export function startServer(options: ServerOptions) {
 		}
 		const head = text(body.head, 'head', { max: 64 }) ?? null
 		const settings = parseResolved(issue).settings
-		const rawFallback = body.fallback
-		const onFallback = rawFallback === true || (typeof rawFallback === 'number' && Number.isInteger(rawFallback) && rawFallback >= 1)
+		if (body.fallback !== undefined && typeof body.fallback !== 'boolean') {
+			fail(400, `fallback: ${JSON.stringify(body.fallback)} is not true or false; the service picks the next fallback that has not failed on this issue`)
+		}
+		const onFallback = body.fallback === true
 		if (onFallback && stage === 'land') fail(400, 'fallback: land runs in the orchestrator, which has no fallback')
 		const priorRuns = runsOf(issue.id)
 		let chosen = stage === 'land' ? null : stageTarget(settings, stage, false)
@@ -1977,19 +1777,12 @@ export function startServer(options: ServerOptions) {
 			if (!chain.length) {
 				fail(400, `fallback: the settings name no fallback for ${stage} (stages.${stage}.fallback). Ask a blocked decision instead.`)
 			}
-			if (typeof rawFallback === 'number') {
-				chosen = chain[rawFallback - 1] ?? null
-				if (!chosen) {
-					fail(400, `fallback: ${stage} has only ${chain.length} fallback target${chain.length === 1 ? '' : 's'}`)
-				}
-			} else {
-				const failed = failedTargets(priorRuns)
-				// Step past any fallback target whose latest non-superseded run on this issue failed.
-				chosen = chain.find((candidate) => !failed.has(`${candidate.provider}/${candidate.model}`)) ?? null
-				if (!chosen) {
-					const names = chain.map((t) => `${t.provider}/${t.model}`).join(', ')
-					fail(400, `fallback: every fallback for ${stage} (${names}) has already failed on this issue. Ask a blocked decision instead.`)
-				}
+			const failed = failedTargets(priorRuns)
+			// Step past any fallback target whose latest non-superseded run on this issue failed.
+			chosen = chain.find((candidate) => !failed.has(`${candidate.provider}/${candidate.model}`)) ?? null
+			if (!chosen) {
+				const names = chain.map((t) => `${t.provider}/${t.model}`).join(', ')
+				fail(400, `fallback: every fallback for ${stage} (${names}) has already failed on this issue. Ask a blocked decision instead.`)
 			}
 		}
 		clearWaiting(issue.id)
@@ -2055,8 +1848,7 @@ export function startServer(options: ServerOptions) {
 	function runReport(req: Request, runId: string, body: Record<string, unknown>) {
 		const caller = thread(req)
 		const run = (db.query('select * from runs where id = $id').get({ id: runId }) as RunRow | null) ?? fail(404, `no run ${runId}`)
-		const issue = getIssue(run.issue_id)!
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+		const issue = openOnly(getIssue(run.issue_id)!)
 		const own = caller === issue.id
 		if (!own && run.thread_id && run.thread_id !== caller) {
 			fail(403, `run ${runId} belongs to another thread; report with your own run id`)
@@ -2101,7 +1893,7 @@ export function startServer(options: ServerOptions) {
 				endRun(run, body.done ? 'done' : 'failed', message)
 				insertEvent(issue.id, 'run', eventMsg, runId)
 			})()
-			emit(issue.id, { kind: 'run', summary: eventMsg })
+			emit(issue.id, 'run')
 			if (openedPr) notify('pr', issue.id, `Opened ${openedPr}`)
 			return findings.length ? { ok: true, findings } : { ok: true }
 		}
@@ -2350,15 +2142,14 @@ export function startServer(options: ServerOptions) {
 			acceptWithMerge(decision, answer, 'thread', null, emitted)
 			planFollowsAnswers(issue.id, 'thread', undefined, null, emitted)
 		})()
-		for (const ev of emitted) emit(issue.id, { kind: ev.kind, summary: ev.text })
+		for (const ev of emitted) emit(issue.id, ev.kind)
 		await deliver(issue.id)
 		return { ok: true }
 	}
 
 	/** Answers one or more decisions on an issue atomically (from the page, native app, or MCP server). */
 	async function pageAnswers(issueId: string, body: Record<string, unknown>, from: 'page' | 'mcp' = 'page') {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+		const issue = openOnly(issueOr404(issueId))
 		if (!Array.isArray(body.answers) || !body.answers.length) fail(400, 'answers: give at least one { decision, answer }')
 		const autoShip = body.autoShip === true
 		if (autoShip && effectiveMerge(issue) === 'never') fail(400, 'autoShip: merge is never for this issue')
@@ -2417,23 +2208,19 @@ export function startServer(options: ServerOptions) {
 				}
 			}
 		})()
-		for (const ev of emitted) emit(issue.id, { kind: ev.kind, summary: ev.text })
+		for (const ev of emitted) emit(issue.id, ev.kind)
 		const delivered = await deliver(issue.id)
 		return { ok: true, autoShip: enabledAutoShip || !!getIssue(issue.id)!.auto_ship, ...delivered }
 	}
 
-	/** Sends a direct note from the factory page to an open issue's thread. */
-	async function pageMessage(issueId: string, body: Record<string, unknown>) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}, and its thread no longer works on it`)
+	/** Sends the user's note, from the factory page or through the MCP server, to an open issue's thread. */
+	async function pageMessage(issueId: string, body: Record<string, unknown>, from: 'page' | 'mcp' = 'page') {
+		const issue = openOnly(issueOr404(issueId), ', and its thread no longer works on it')
 		const message = text(body.message, 'message', { required: true, max: MAX_EVENT })!
 		if (!(await threadShow(issue.id))) fail(409, "T3 Code cannot find this issue's thread")
-		await sendTo(
-			issue.id,
-			'note',
-			`Factory: the user sent this from the factory page. Run factory status first, then take it into account where it bears on the work:\n\n${message}`
-		)
-		addEvent(issue.id, 'note', `Note from the page: ${message}`)
+		const via = from === 'mcp' ? "through the factory's MCP server" : 'from the factory page'
+		await sendTo(issue.id, 'note', `Factory: the user sent this ${via}. Run factory status first, then take it into account where it bears on the work:\n\n${message}`)
+		addEvent(issue.id, 'note', `${from === 'mcp' ? 'Message from the MCP' : 'Note from the page'}: ${message}`)
 		return { ok: true, sent: true }
 	}
 
@@ -2451,7 +2238,7 @@ export function startServer(options: ServerOptions) {
 		if (!res.ok) fail(502, `gh could not read ${cleanUrl}: ${res.err || res.out}`)
 		const parsed = JSON.parse(res.out) as { title?: string; body?: string; url?: string; state?: string; number?: number; author?: { login: string } }
 		// New issue offers to review a PR someone else opened, and to take over one of the user's own.
-		const viewer = kind === 'pull' ? await cachedGithubViewer() : null
+		const viewer = kind === 'pull' ? await githubViewer() : null
 		const author = parsed.author?.login ?? null
 		const repo = `${owner}/${name}`.toLowerCase()
 		const number = Number(parsed.number ?? num)
@@ -2470,7 +2257,7 @@ export function startServer(options: ServerOptions) {
 
 	/** A Linear issue names no repository; an intake source for its team does, when only one repository has one. */
 	async function fetchLinearItem(url: string) {
-		const item = await viaIntake(() => readLinearUrl(url, linearKey()))
+		const item = await readLinearUrl(url, linearKey())
 		const repos = new Set(intakeSources().filter((s) => s.kind === 'linear' && s.linear?.team === item.team).map((s) => s.repo))
 		return {
 			kind: 'issue',
@@ -2513,8 +2300,7 @@ export function startServer(options: ServerOptions) {
 
 	/** Closes an open issue from outside its thread, and tells the thread when T3 still has it. */
 	async function dropIssue(issueId: string, body: Record<string, unknown>) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+		const issue = openOnly(issueOr404(issueId))
 		const reason = text(body.reason, 'reason', { max: MAX_EVENT }) ?? 'Dropped from the factory page'
 		for (const run of runsOf(issue.id).filter((r) => r.state === 'running')) endRun(run, 'failed', 'Ended when the issue was dropped')
 		db.query(
@@ -2696,13 +2482,7 @@ export function startServer(options: ServerOptions) {
 
 	function createWorkspace(raw: unknown) {
 		const list = loadWorkspaces()
-		let created: Workspace
-		try {
-			created = validateNewWorkspace(raw, list)
-		} catch (error) {
-			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
-			throw error
-		}
+		const created = validateNewWorkspace(raw, list)
 		saveWorkspaces([...list, created])
 		emitCockpit()
 		return Response.json(created, { status: 201 })
@@ -2712,13 +2492,7 @@ export function startServer(options: ServerOptions) {
 		const list = loadWorkspaces()
 		const idx = list.findIndex((w) => w.id === id)
 		if (idx < 0) fail(404, `workspace ${id} not found`)
-		let updated: Workspace
-		try {
-			updated = validateWorkspacePatch(raw, list[idx]!, list)
-		} catch (error) {
-			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
-			throw error
-		}
+		const updated = validateWorkspacePatch(raw, list[idx]!, list)
 		const next = [...list]
 		next[idx] = updated
 		saveWorkspaces(next)
@@ -2737,13 +2511,7 @@ export function startServer(options: ServerOptions) {
 
 	function updateCockpitConfig(raw: unknown) {
 		const current = loadCockpitConfig()
-		let updated: CockpitConfig
-		try {
-			updated = validateCockpitConfigPatch(raw, current)
-		} catch (error) {
-			if (error instanceof WorkspaceValidationError) return fail(400, error.message)
-			throw error
-		}
+		const updated = validateCockpitConfigPatch(raw, current)
 		saveCockpitConfig(updated)
 		emitCockpit()
 		return updated
@@ -2983,13 +2751,13 @@ export function startServer(options: ServerOptions) {
 		if (by === 'thread' && issue.state === 'open') addEvent(issue.id, 'note', line)
 		else {
 			serviceEvent(issue.id, 'note', line)
-			emit(issue.id, { kind: 'note', summary: line })
+			emit(issue.id, 'note')
 		}
 		return out
 	}
 
-	async function settingsView(preloadedRoots?: Map<string, string>) {
-		const roots = preloadedRoots ?? (await checkoutsAsync())
+	async function settingsView() {
+		const roots = await checkoutsAsync()
 		const entries = await Promise.all(
 			[...roots].map(async ([repo, root]) => {
 				const { branch, config } = await readConfigSnapshotAsync(root)
@@ -3046,7 +2814,7 @@ export function startServer(options: ServerOptions) {
 		})()
 		// The Intake page reads a project whose intake changed again, rather than show the old teams' requests.
 		if (scope.startsWith('repo:')) reviewReads.delete(scope.slice('repo:'.length).toLowerCase())
-		emit(null, { kind: 'settings' })
+		emit(null, 'settings')
 		return { ok: true, ...(store && { store }) }
 	}
 
@@ -3422,46 +3190,23 @@ export function startServer(options: ServerOptions) {
 	const intakeSources = () => readScope<IntakeSource[]>('intake:sources') ?? []
 	const linearKey = () => readScope<LinearConnection>('intake:linear')?.key ?? null
 	const intakeSource = (id: string) => intakeSources().find((s) => s.id === id) ?? fail(404, `no intake source ${id}`)
-	/** The intake module throws its own error, with the status the page should see. */
-	const viaIntake = async <T>(work: () => Promise<T>): Promise<T> => {
-		try {
-			return await work()
-		} catch (error) {
-			if (error instanceof IntakeError) fail(error.status, error.message)
-			throw error
-		}
-	}
 
-	const GH_VIEWER_OK_MS = 5 * 60 * 1000
-	const GH_VIEWER_ERR_MS = 10_000
 	const SOURCE_ITEMS_CACHE_MS = 60_000
-	let ghViewerCache: { at: number; value: Awaited<ReturnType<typeof githubViewer>> } | null = null
-	let ghViewerInflight: Promise<Awaited<ReturnType<typeof githubViewer>>> | null = null
-	let sourceItemsEpoch = 0
-	const sourceItemsCache = new Map<string, { at: number; items: IntakeItem[]; readAt: number }>()
-	const sourceItemsInflight = new Map<string, Promise<{ items: IntakeItem[]; readAt: number }>>()
+	/** Each source's last list, read again after a minute or on Refresh. */
+	const sourceItemsCache = new Map<string, { items: IntakeItem[]; readAt: number }>()
 
-	async function cachedGithubViewer(refresh = false) {
-		const ttl = ghViewerCache?.value.ok ? GH_VIEWER_OK_MS : GH_VIEWER_ERR_MS
-		if (!refresh && ghViewerCache && Date.now() - ghViewerCache.at < ttl) return ghViewerCache.value
-		if (!refresh && ghViewerInflight) return ghViewerInflight
-		const pending = githubViewer().then((value) => {
-			ghViewerCache = { at: Date.now(), value }
-			return value
-		})
-		ghViewerInflight = pending
-		try {
-			return await pending
-		} finally {
-			if (ghViewerInflight === pending) ghViewerInflight = null
-		}
-	}
+	/** Who the service's `gh` is signed in as, or why it cannot read GitHub. */
+	const githubViewer = () =>
+		login().then(
+			(name) => ({ ok: true as const, login: name }),
+			(error: Error) => ({ ok: false as const, error: error.message })
+		)
 
 	/** The connections and the sources, never the Linear key: the page is open to the whole tailnet. */
-	async function intakeView(refresh = false) {
+	async function intakeView() {
 		const conn = readScope<LinearConnection>('intake:linear')
 		return {
-			github: await cachedGithubViewer(refresh),
+			github: await githubViewer(),
 			linear: conn ? { connected: true, name: conn.name, organization: conn.organization, connectedAt: conn.connectedAt } : { connected: false },
 			sources: intakeSources(),
 			repos: [...checkouts().keys()]
@@ -3471,11 +3216,10 @@ export function startServer(options: ServerOptions) {
 	async function connectLinear(body: Record<string, unknown>) {
 		const key = text(body.apiKey, 'apiKey', { required: true, max: 500 })!.trim()
 		if (/\s/.test(key)) fail(400, 'apiKey: an API key has no spaces')
-		const who = await viaIntake(() => linearViewer(key))
+		const who = await linearViewer(key)
 		writeScope('intake:linear', { key, ...who, connectedAt: Date.now() } satisfies LinearConnection)
-		sourceItemsEpoch++
 		sourceItemsCache.clear()
-		emit(null, { kind: 'intake' })
+		emit(null, 'intake')
 		return { ok: true, ...who }
 	}
 
@@ -3490,9 +3234,8 @@ export function startServer(options: ServerOptions) {
 		}
 		if (before && source.kind !== before.kind) fail(400, 'kind: a source keeps its kind; add a new source instead')
 		writeScope('intake:sources', before ? sources.map((s) => (s.id === before.id ? source : s)) : [...sources, source])
-		sourceItemsEpoch++
 		sourceItemsCache.delete(source.id)
-		emit(null, { kind: 'intake' })
+		emit(null, 'intake')
 		return { ok: true, source }
 	}
 
@@ -3500,9 +3243,15 @@ export function startServer(options: ServerOptions) {
 		const sources = intakeSources()
 		if (!sources.some((s) => s.id === id)) fail(404, `no intake source ${id}`)
 		writeScope('intake:sources', sources.filter((s) => s.id !== id))
-		sourceItemsEpoch++
 		sourceItemsCache.delete(id)
-		emit(null, { kind: 'intake' })
+		emit(null, 'intake')
+		return { ok: true }
+	}
+
+	function disconnectLinear() {
+		writeScope('intake:linear', null)
+		sourceItemsCache.clear()
+		emit(null, 'intake')
 		return { ok: true }
 	}
 
@@ -3524,29 +3273,10 @@ export function startServer(options: ServerOptions) {
 
 	async function sourceItems(id: string, refresh = false) {
 		const source = intakeSource(id)
-		const cached = sourceItemsCache.get(source.id)
-		let entry: { items: IntakeItem[]; readAt: number }
-		if (!refresh && cached && Date.now() - cached.at < SOURCE_ITEMS_CACHE_MS) {
-			entry = cached
-		} else {
-			let pending = !refresh ? sourceItemsInflight.get(source.id) : undefined
-			let own = false
-			if (!pending) {
-				own = true
-				const epoch = sourceItemsEpoch
-				pending = viaIntake(() => listItems(source, linearKey())).then((items) => {
-					const now = Date.now()
-					const fresh = { at: now, items, readAt: now }
-					if (epoch === sourceItemsEpoch) sourceItemsCache.set(source.id, fresh)
-					return fresh
-				})
-				sourceItemsInflight.set(source.id, pending)
-			}
-			try {
-				entry = await pending
-			} finally {
-				if (own && sourceItemsInflight.get(source.id) === pending) sourceItemsInflight.delete(source.id)
-			}
+		let entry = sourceItemsCache.get(source.id)
+		if (refresh || !entry || Date.now() - entry.readAt >= SOURCE_ITEMS_CACHE_MS) {
+			entry = { items: await listItems(source, linearKey()), readAt: Date.now() }
+			sourceItemsCache.set(source.id, entry)
 		}
 		const states = factoryStatesForRepo(source.repo)
 		return { source: source.id, items: entry.items.map((item) => ({ ...item, factory: states.get(item.url) ?? null })), readAt: entry.readAt }
@@ -3556,7 +3286,7 @@ export function startServer(options: ServerOptions) {
 	async function startFromSource(id: string, body: Record<string, unknown>) {
 		const source = intakeSource(id)
 		const key = text(body.item, 'item', { required: true, max: 100 })!
-		const item = await viaIntake(() => readItem(source, key, linearKey()))
+		const item = await readItem(source, key, linearKey())
 		return newThread(
 			{ repo: source.repo, title: item.title.slice(0, 300), body: item.body, source: item.url, merge: source.merge, again: body.again === true },
 			false
@@ -3685,7 +3415,7 @@ export function startServer(options: ServerOptions) {
 				const items = await readReviews(repo, intake, me)
 				if (items) await autoStart(repo, intake, items, me)
 			}
-			emit(null, { kind: 'intake' })
+			emit(null, 'intake')
 		})().finally(() => {
 			reviewPoll = null
 		})
@@ -3745,7 +3475,7 @@ export function startServer(options: ServerOptions) {
 
 		if (skip) db.query('insert into review_skips (repo, pr, at) values ($repo, $pr, $at) on conflict (repo, pr) do update set at = $at').run({ repo, pr, at: Date.now() })
 		else db.query('delete from review_skips where repo = $repo and pr = $pr').run({ repo, pr })
-		emit(null, { kind: 'intake' })
+		emit(null, 'intake')
 		return { ok: true }
 	}
 
@@ -4795,7 +4525,7 @@ export function startServer(options: ServerOptions) {
 	 * login, which must be the one that saved it. Serves fresh cached entries immediately, returns warm stale entries
 	 * with `stale: true` while kicking off a background revalidation, and deduplicates in-flight reads. */
 	async function pageReviewDetail(issueId: string, pr: string | null, opts: { fresh?: boolean; revalidate?: boolean } = {}) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
+		const issue = issueOr404(issueId)
 		const { url, reviewId, round } = pendingRoundRow(issue, pr ?? undefined)
 		const key = reviewCacheKey(issue.id, url, reviewId)
 		if (reviewCacheTtlMs > 0 && !opts.fresh) {
@@ -4846,8 +4576,7 @@ export function startServer(options: ServerOptions) {
 	 * Optional `body` and `removeComments` (or per-review `overrides` keyed by reviewId) edit the summary and remove
 	 * inline comments from the pending review right before submitting. */
 	async function pageReviewSubmit(issueId: string, body: Record<string, unknown>) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+		const issue = openOnly(issueOr404(issueId))
 		const event = oneOf(body.event, ['approve', 'request-changes', 'comment', 'recommended'] as const, 'event')
 		if (body.all === true && body.pr !== undefined) fail(400, 'give either pr or all, not both')
 		if (body.all === true && (body.body !== undefined || body.removeComments !== undefined)) {
@@ -5047,7 +4776,7 @@ export function startServer(options: ServerOptions) {
 
 	/** The Issue page's Check GitHub: reads pending rounds and checks for merges, closes, new commits, and re-requests now. */
 	function reviewCheck(id: string) {
-		const issue = getIssue(id) ?? fail(404, `no issue ${id}`)
+		const issue = issueOr404(id)
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		const inflight = reviewCheckInflight.get(issue.id)
 		if (inflight) return inflight
@@ -5597,8 +5326,7 @@ export function startServer(options: ServerOptions) {
 	/** The page's ask. The thread starts and stops the dev environment, since it has the checkout, the
 	 * project's environment and an agent to fix what does not start; the service only passes the ask on. */
 	async function pagePreview(issueId: string, body: Record<string, unknown>) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
-		if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}, and its thread no longer works on it`)
+		const issue = openOnly(issueOr404(issueId), ', and its thread no longer works on it')
 		const action = oneOf(body.action, ['start', 'stop'] as const, 'action')
 		const before = previewOf(issue)
 		const asking = action === 'start' ? 'requested' : 'stopping'
@@ -5619,7 +5347,7 @@ export function startServer(options: ServerOptions) {
 
 	/** Whether each URL of a running dev environment answers, so the page never offers a dead link as live. */
 	async function probePreview(issueId: string) {
-		const issue = getIssue(issueId) ?? fail(404, `no issue ${issueId}`)
+		const issue = issueOr404(issueId)
 		const preview = previewOf(issue)
 		if (preview?.state !== 'up') return { urls: [] }
 		const urls = await Promise.all(
@@ -5718,7 +5446,7 @@ export function startServer(options: ServerOptions) {
 
 	/** An issue as its page shows it; `lastEvents` keeps only that many of the newest events. */
 	function issueDetail(id: string, lastEvents?: number) {
-		const issue = getIssue(id) ?? fail(404, `no issue ${id}`)
+		const issue = issueOr404(id)
 		return buildIssueDetail(
 			issue,
 			{
@@ -5798,7 +5526,7 @@ export function startServer(options: ServerOptions) {
 		const before = webhook.config()
 		if (body.url === null) {
 			webhook.set(null)
-			emit(null, { kind: 'webhook' })
+			emit(null, 'webhook')
 			return { ok: true, webhook: null }
 		}
 		let next: ReturnType<typeof parseWebhook>
@@ -5808,7 +5536,7 @@ export function startServer(options: ServerOptions) {
 			return fail(400, (error as Error).message)
 		}
 		webhook.set(next)
-		emit(null, { kind: 'webhook' })
+		emit(null, 'webhook')
 		return {
 			ok: true,
 			...webhook.view(0),
@@ -5830,7 +5558,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function info() {
-		const counts = liveCounts()
+		const counts = board()
 		const local = `http://127.0.0.1:${options.port}/mcp`
 		const remote = tailnet ? `http://${tailnet.name ?? tailnet.ip}:${options.port}/mcp` : null
 		return {
@@ -6194,15 +5922,7 @@ export function startServer(options: ServerOptions) {
 			return previewState(id)
 		},
 		deliver: async (given) => deliveryOf(await deliver(resolveIssue(given))),
-		message: async (given, rawMessage) => {
-			const message = text(rawMessage, 'message', { required: true, max: MAX_EVENT })!
-			const issue = getIssue(resolveIssue(given))!
-			if (issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}, and its thread no longer works on it`)
-			if (!(await threadShow(issue.id))) fail(409, "T3 Code cannot find this issue's thread")
-			await sendTo(issue.id, 'note', `Factory: the user sent this through the factory's MCP server. Run factory status first, then take it into account where it bears on the work:\n\n${message}`)
-			addEvent(issue.id, 'note', `Message from the MCP: ${message}`)
-			return { ok: true, sent: true }
-		},
+		message: (given, message) => pageMessage(resolveIssue(given), { message }, 'mcp'),
 		readThread: async (given, count) => {
 			const issue = getIssue(resolveIssue(given))!
 			const state = await threadShow(issue.id, count)
@@ -6222,36 +5942,35 @@ export function startServer(options: ServerOptions) {
 			const newest = () => (db.query('select coalesce(max(id), 0) as n from events').get() as { n: number }).n
 			const from = since ?? newest()
 			// The timeline since the cursor: what happened, in which issue, so the next call can be the right one.
-			const changes = () => {
+			const timeline = () => {
 				const rows = db
 					.query(`select e.*, i.title from events e join issues i on i.id = e.issue_id where e.id > $from and ($id is null or e.issue_id = $id) order by e.id limit $limit`)
 					.all({ from, id, limit: limit + 1 }) as (EventRow & { title: string })[]
 				const page = rows.slice(0, limit)
-				const short = (text: string) => (text.length <= 300 ? text : `${text.slice(0, text.lastIndexOf(' ', 300) > 200 ? text.lastIndexOf(' ', 300) : 300)}… [cut]`)
 				return {
 					changed: page.length > 0,
 					// The last change returned: passing it back as since resumes right after it.
 					cursor: page.at(-1)?.id ?? from,
 					more: rows.length > limit,
 					issues: Object.fromEntries(page.map((e) => [e.issue_id, e.title])),
-					changes: page.map((e) => ({ id: e.id, issue: e.issue_id, kind: e.kind, text: short(e.text), at: e.at }))
+					changes: page.map((e) => ({ id: e.id, issue: e.issue_id, kind: e.kind, text: cut(e.text), at: e.at }))
 				}
 			}
-			const ready = changes()
+			const ready = timeline()
 			if (ready.changed) return Promise.resolve(ready)
 			return new Promise((done) => {
 				const timer = setTimeout(() => {
-					waiters.delete(wake)
+					unsubscribe()
 					done({ changed: false, timedOut: true, cursor: from })
 				}, seconds * 1000)
-				const wake = (issue: string | null) => {
-					if (id && issue !== id) return
+				const unsubscribe = changes.subscribe((change) => {
+					if (change.channel === 'closed') return done({ changed: false, timedOut: true, cursor: from })
+					if (change.channel !== 'factory' || (id && change.issue !== id)) return
 					clearTimeout(timer)
-					waiters.delete(wake)
+					unsubscribe()
 					// The change can be one with no timeline entry, such as the settings or a dev environment.
-					done({ ...changes(), changed: true, ...(issue === null && { settingsChanged: true }) })
-				}
-				waiters.add(wake)
+					done({ ...timeline(), changed: true, ...(change.issue === null && { settingsChanged: true }) })
+				})
 			})
 		},
 		settings: async (repo) => {
@@ -6376,198 +6095,111 @@ export function startServer(options: ServerOptions) {
 
 	// ---- HTTP ----
 
-	async function route(req: Request, url: URL, loopback: boolean): Promise<unknown> {
-		const parts = url.pathname.split('/').filter(Boolean)
-		const local = () => loopback || fail(403, 'this route is for the CLI on this machine only')
-		const body = async () => {
-			try {
-				const parsed = await req.json()
-				return (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
-			} catch {
-				return fail(400, 'the body must be JSON')
-			}
-		}
-		const method = req.method
+	type Ctx = {
+		req: Request
+		url: URL
+		/** The `:id` (or `*`) part of the path, decoded. */
+		id: string
+		loopback: boolean
+		/** The JSON body as an object; anything else reads as {}. */
+		body: () => Promise<Record<string, unknown>>
+		/** The JSON body as it is. */
+		raw: () => Promise<unknown>
+		query: (name: string) => string | null
+	}
+	type Handler = (ctx: Ctx) => unknown
 
-		if (method === 'GET' && url.pathname === '/health') {
+	/** The CLI's routes answer this machine only. */
+	const local =
+		(handler: Handler): Handler =>
+		(ctx) =>
+			ctx.loopback ? handler(ctx) : fail(403, 'this route is for the CLI on this machine only')
+
+	/** A CLI call on the calling thread's issue: its open issue, or (`any`) a closed one too. */
+	const cli = (fn: (issue: IssueRow, input: Record<string, unknown>, req: Request) => unknown, lookup: 'open' | 'any' = 'open'): Handler =>
+		local(async ({ req, body }) => {
+			const input = await body()
+			return fn(lookup === 'any' ? issueOfThread(req) : openIssueOf(req), input, req)
+		})
+
+	const routes: Record<string, Handler> = {
+		'GET /health': () => {
 			selfUpdater?.onOpen()
-			return {
-				ok: true,
-				version,
-				appDir: APP_DIR,
-				pid: process.pid,
-				port: options.port,
-				tailnet: tailnet ? { ip: tailnet.ip, name: tailnet.name ?? null } : null
+			return { ok: true, version, appDir: APP_DIR, pid: process.pid, port: options.port, tailnet: tailnet ? { ip: tailnet.ip, name: tailnet.name ?? null } : null }
+		},
+		'GET /api/board': () => board(),
+		'GET /api/changes': ({ req, query }) => {
+			const number = (name: string, what: string, fallback: number | null) => {
+				const raw = query(name)
+				if (raw === null) return fallback
+				const n = Number(raw)
+				return Number.isFinite(n) && n >= 0 ? n : fail(400, `${name}: ${raw} is not ${what}`)
 			}
-		}
-		if (method === 'GET' && url.pathname === '/api/board') {
-			const now = Date.now()
-			const homeKey = process.env.T3CODE_HOME ?? ''
-			const key = `${factoryRev}:${dbWriteSeq()}:${homeKey}:${projectListCache?.at ?? 0}`
-			if (!boardHttpCache || boardHttpCache.key !== key || now - boardHttpCache.at > HTTP_CACHE_TTL_MS) {
-				boardHttpCache = makeHttpJsonCache(key, board())
-			}
-			return cachedJsonResponse(req, boardHttpCache)
-		}
-		if (method === 'GET' && url.pathname === '/api/changes') {
-			const after = Number(url.searchParams.get('after') ?? 0)
-			const wait = Number(url.searchParams.get('wait') ?? 0)
-			const rawCockpitAfter = url.searchParams.get('cockpitAfter')
-			const cockpitAfter = rawCockpitAfter === null ? null : Number(rawCockpitAfter)
-			if (!Number.isFinite(after) || after < 0) fail(400, `after: ${url.searchParams.get('after')} is not a sequence number`)
-			if (!Number.isFinite(wait) || wait < 0) fail(400, `wait: ${url.searchParams.get('wait')} is not a number of seconds`)
-			if (cockpitAfter !== null && (!Number.isFinite(cockpitAfter) || cockpitAfter < 0)) {
-				fail(400, `cockpitAfter: ${rawCockpitAfter} is not a sequence number`)
-			}
-			return waitChanges(after, wait, req.signal, cockpitAfter)
-		}
-		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[2] === 'batch' && parts.length === 3) {
-			const ids = [...new Set((url.searchParams.get('ids') ?? '').split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 20)
-			return issueDetailBatch(ids)
-		}
-		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[2] && parts.length === 3) {
-			const id = decodeSegment(parts[2])
-			const now = Date.now()
-			const key = `${factoryRev}:${cockpitSeq}:${dbWriteSeq()}`
-			let hit = issueHttpCache.get(id)
-			if (!hit || hit.key !== key || now - hit.at > HTTP_CACHE_TTL_MS) {
-				hit = makeHttpJsonCache(key, issueDetail(id))
-				issueHttpCache.delete(id)
-				issueHttpCache.set(id, hit)
-				while (issueHttpCache.size > 32) {
-					const oldest = issueHttpCache.keys().next().value
-					if (oldest !== undefined) issueHttpCache.delete(oldest)
-				}
-			}
-			return cachedJsonResponse(req, hit)
-		}
-		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'preview' && parts[2] && parts.length === 4) {
-			return probePreview(decodeSegment(parts[2]))
-		}
-		if (method === 'GET' && url.pathname === '/api/settings') {
-			const now = Date.now()
-			const homeKey = process.env.T3CODE_HOME ?? ''
-			const roots = await checkoutsAsync()
-			const refFp = [...roots.values()].map(configRefFingerprint).join('|')
-			const key = `${factoryRev}:${dbWriteSeq()}:${homeKey}:${projectListCache?.at ?? 0}:${refFp}`
-			if (!settingsHttpCache || settingsHttpCache.key !== key || now - settingsHttpCache.at > HTTP_CACHE_TTL_MS) {
-				settingsHttpCache = makeHttpJsonCache(key, await settingsView(roots))
-			}
-			return cachedJsonResponse(req, settingsHttpCache)
-		}
-		if (method === 'GET' && url.pathname === '/api/history') {
-			const days = Number(url.searchParams.get('days') ?? 7)
-			if (!Number.isFinite(days) || days <= 0) fail(400, `days: ${url.searchParams.get('days')} is not a number of days`)
-			const now = Date.now()
-			const key = `${factoryRev}:${dbWriteSeq()}`
-			let hit = historyHttpCache.get(days)
-			if (!hit || hit.key !== key || now - hit.at > HTTP_CACHE_TTL_MS) {
-				hit = makeHttpJsonCache(key, history(days))
-				historyHttpCache.delete(days)
-				historyHttpCache.set(days, hit)
-				while (historyHttpCache.size > 8) {
-					const oldest = historyHttpCache.keys().next().value
-					if (oldest !== undefined) historyHttpCache.delete(oldest)
-				}
-			}
-			return cachedJsonResponse(req, hit)
-		}
+			const after = number('after', 'a sequence number', 0)!
+			const wait = number('wait', 'a number of seconds', 0)!
+			return changes.poll(after, wait, req.signal, number('cockpitAfter', 'a sequence number', null))
+		},
+		'GET /api/issues/batch': ({ query }) => issueDetailBatch([...new Set((query('ids') ?? '').split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 20)),
+		'GET /api/issues/:id': ({ id }) => issueDetail(id),
+		'GET /api/issues/:id/preview': ({ id }) => probePreview(id),
+		'GET /api/settings': () => settingsView(),
+		'GET /api/history': ({ query }) => {
+			const days = Number(query('days') ?? 7)
+			if (!Number.isFinite(days) || days <= 0) fail(400, `days: ${query('days')} is not a number of days`)
+			return history(days)
+		},
 
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts[2] === 'pr' && parts.length === 4) {
-			local()
+		'POST /api/issue/pr/snapshot': cli((issue, input) => {
+			if (!input.raw || typeof input.raw !== 'object') fail(400, 'raw: give what gh read')
+			storeSnapshot(issue, input.raw as RawPr, 'thread')
+			return syncResult(issue)
+		}),
+		'POST /api/issue/pr/plan': cli(prPlan),
+		'POST /api/issue/pr/written': cli(prWritten),
+		'POST /api/issue/review/status': cli((issue) => reviewStatus(issue), 'any'),
+		'POST /api/issue/review/saved': cli(reviewSaved),
+		'POST /api/issue/review/submit': cli((issue, input) => {
+			const event = GH_EVENTS[oneOf(input.event, ['approve', 'request-changes', 'comment'] as const, 'event')]
+			if (input.all === true) return { items: pendingRoundsAll(issue, input.login).map((r) => ({ ...r, event })) }
+			const { url, reviewId } = pendingRound(issue, input.login, input.pr)
+			return { url, reviewId, event }
+		}),
+		'POST /api/issue/review/discard': cli((issue, input) => {
+			const { url, reviewId } = pendingRound(issue, input.login, input.pr)
+			return { url, reviewId }
+		}),
+		'POST /api/issue/review/written': cli(reviewWritten),
+		'POST /api/issue/review/discarded': cli(reviewDiscarded),
+		'POST /api/issue/start': local(async ({ req, body }) => issueStart(req, await body())),
+		// A closed issue still answers `status`, and still hears that its dev environment was stopped.
+		'POST /api/issue/status': cli((issue, input) => issueStatus(issue, { compact: input.full !== true }), 'any'),
+		// Without `text` it reads the note; an empty `text` removes it.
+		'POST /api/issue/note': cli((issue, input) => (input.text === undefined ? { note: cockpit.noteForFactoryIssue(issue.id) } : setIssueNote(issue, input.text, 'thread')), 'any'),
+		'POST /api/issue/evidence': local(async ({ req, body }) => {
 			const input = await body()
-			const issue = openIssueOf(req)
-			switch (parts[3]) {
-				case 'snapshot':
-					if (!input.raw || typeof input.raw !== 'object') fail(400, 'raw: give what gh read')
-					storeSnapshot(issue, input.raw as RawPr, 'thread')
-					return syncResult(issue)
-				case 'plan':
-					return prPlan(issue, input)
-				case 'written':
-					return prWritten(issue, input)
-			}
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts[2] === 'review' && parts.length === 4) {
-			local()
-			const input = await body()
-			if (parts[3] === 'status') return reviewStatus(getIssue(thread(req)) ?? fail(404, `no factory issue for thread ${thread(req)}; run factory start first`))
-			const issue = openIssueOf(req)
-			switch (parts[3]) {
-				case 'saved':
-					return reviewSaved(issue, input)
-				case 'submit': {
-					const event = oneOf(input.event, ['approve', 'request-changes', 'comment'] as const, 'event')
-					const ghEvent = GH_EVENTS[event]
-					if (input.all === true) {
-						return { items: pendingRoundsAll(issue, input.login).map((r) => ({ ...r, event: ghEvent })) }
-					}
-					const { url, reviewId } = pendingRound(issue, input.login, input.pr)
-					return { url, reviewId, event: ghEvent }
-				}
-				case 'discard': {
-					const { url, reviewId } = pendingRound(issue, input.login, input.pr)
-					return { url, reviewId }
-				}
-				case 'written':
-					return reviewWritten(issue, input)
-				case 'discarded':
-					return reviewDiscarded(issue, input)
-			}
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issue' && parts.length === 3) {
-			local()
-			const input = await body()
-			if (parts[2] === 'start') return issueStart(req, input)
-			// A closed issue still answers `status`, and still hears that its dev environment was stopped.
-			const anyState = parts[2] === 'status' || parts[2] === 'note' || (parts[2] === 'preview' && input.state === 'down')
-			const issue = anyState
-				? (getIssue(thread(req)) ?? fail(404, `no factory issue for thread ${thread(req)}; run factory start first`))
-				: parts[2] === 'evidence'
-					? evidenceIssueOf(req, input.action, input.run)
-					: openIssueOf(req)
-			switch (parts[2]) {
-				case 'status':
-					return issueStatus(issue, { compact: input.full !== true })
-				case 'note':
-					// Without `text` it reads the note; an empty `text` removes it.
-					if (input.text === undefined) return { note: cockpit.noteForFactoryIssue(issue.id) }
-					return setIssueNote(issue, input.text, 'thread')
-				case 'evidence':
-					return issueEvidence(issue, input)
-				case 'preview':
-					return issuePreview(issue, input)
-				case 'overview':
-					return issueOverview(issue, input)
-				case 'update':
-					return issueUpdate(issue, input)
-				case 'run':
-					return issueRun(req, issue, input)
-				case 'report':
-					if (input.done || input.failed) fail(400, '--done and --failed need --run')
-					clearWaiting(issue.id)
-					addEvent(issue.id, 'report', text(input.text, 'text', { required: true, max: MAX_EVENT })!)
-					return { ok: true }
-				case 'finding':
-					return issueFinding(issue, input)
-				case 'wait':
-					return issueWait(issue, input)
-				case 'risk':
-					return issueRisk(issue, input)
-				case 'ask':
-					return issueAsk(issue, input)
-				case 'answer':
-					return issueAnswer(issue, input)
-				case 'close':
-					return issueClose(issue, input)
-			}
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'runs' && parts[3] === 'report' && parts[2] && parts.length === 4) {
-			local()
-			return runReport(req, decodeSegment(parts[2]), await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/settings/resolve') {
-			local()
+			return issueEvidence(evidenceIssueOf(req, input.action, input.run), input)
+		}),
+		'POST /api/issue/preview': cli((issue, input) => {
+			if (input.state !== 'down' && issue.state !== 'open') fail(409, `issue ${issue.id} is ${issue.state}`)
+			return issuePreview(issue, input)
+		}, 'any'),
+		'POST /api/issue/overview': cli(issueOverview),
+		'POST /api/issue/update': cli(issueUpdate),
+		'POST /api/issue/run': cli((issue, input, req) => issueRun(req, issue, input)),
+		'POST /api/issue/report': cli((issue, input) => {
+			if (input.done || input.failed) fail(400, '--done and --failed need --run')
+			clearWaiting(issue.id)
+			addEvent(issue.id, 'report', text(input.text, 'text', { required: true, max: MAX_EVENT })!)
+			return { ok: true }
+		}),
+		'POST /api/issue/finding': cli(issueFinding),
+		'POST /api/issue/wait': cli(issueWait),
+		'POST /api/issue/risk': cli(issueRisk),
+		'POST /api/issue/ask': cli(issueAsk),
+		'POST /api/issue/answer': cli(issueAnswer),
+		'POST /api/issue/close': cli(issueClose),
+		'POST /api/runs/:id/report': local(async ({ req, id, body }) => runReport(req, id, await body())),
+		'POST /api/settings/resolve': local(async ({ body }) => {
 			const info = repoInfo(text((await body()).cwd, 'cwd', { required: true })!)
 			const { config, store, resolved } = resolveFor(info.root, info.repo, true)
 			return {
@@ -6578,234 +6210,148 @@ export function startServer(options: ServerOptions) {
 				...(config.error && { configError: config.error }),
 				...(config.offline && { offline: 'git fetch failed; read the default branch as it is' })
 			}
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'answers' && parts[2] && parts.length === 4) {
-			return pageAnswers(decodeSegment(parts[2]), await body())
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'message' && parts[2] && parts.length === 4) {
-			return pageMessage(decodeSegment(parts[2]), await body())
-		}
-		if (method === 'GET' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[2] && parts.length === 4) {
-			return pageReviewDetail(decodeSegment(parts[2]), url.searchParams.get('pr'), {
-				fresh: url.searchParams.get('fresh') === '1',
-				revalidate: url.searchParams.get('revalidate') === '1'
-			})
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'prefetch' && parts[2] && parts.length === 5) {
+		}),
+		'POST /api/shutdown': local(() => {
+			void shutdown().then(options.onShutdown)
+			return { ok: true }
+		}),
+
+		'POST /api/issues/:id/answers': async ({ id, body }) => pageAnswers(id, await body()),
+		'POST /api/issues/:id/message': async ({ id, body }) => pageMessage(id, await body()),
+		'POST /api/issues/:id/drop': async ({ id, body }) => dropIssue(id, await body()),
+		'POST /api/issues/:id/preview': async ({ id, body }) => pagePreview(id, await body()),
+		'POST /api/issues/:id/deliver': ({ id }) => deliver(issueOr404(id).id),
+		'GET /api/issues/:id/review': ({ id, query }) => pageReviewDetail(id, query('pr'), { fresh: query('fresh') === '1', revalidate: query('revalidate') === '1' }),
+		'POST /api/issues/:id/review/prefetch': async ({ id, body }) => {
 			const input = await body()
-			const prArg = typeof input.pr === 'string' ? input.pr : null
-			return prefetchReviewIssue(decodeSegment(parts[2]), prArg)
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'submit' && parts[2] && parts.length === 5) {
-			return pageReviewSubmit(decodeSegment(parts[2]), await body())
-		}
+			return prefetchReviewIssue(id, typeof input.pr === 'string' ? input.pr : null)
+		},
+		'POST /api/issues/:id/review/submit': async ({ id, body }) => pageReviewSubmit(id, await body()),
 		// Under /api/issues/, not the CLI's /api/issue/, so agentgate's proxy can let the embedded page reach it.
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'review' && parts[4] === 'check' && parts[2] && parts.length === 5) {
-			return reviewCheck(decodeSegment(parts[2]))
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'drop' && parts[2] && parts.length === 4) {
-			return dropIssue(decodeSegment(parts[2]), await body())
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'preview' && parts[2] && parts.length === 4) {
-			return pagePreview(decodeSegment(parts[2]), await body())
-		}
-		if (method === 'POST' && parts[0] === 'api' && parts[1] === 'issues' && parts[3] === 'deliver' && parts[2] && parts.length === 4) {
-			const decodedId = decodeSegment(parts[2])
-			const issue = getIssue(decodedId) ?? fail(404, `no issue ${decodedId}`)
-			return deliver(issue.id)
-		}
-		if (parts[0] === 'api' && parts[1] === 'intake') {
-			const id = parts[3] ? decodeSegment(parts[3]) : null
-			const refresh = url.searchParams.get('refresh') === '1'
-			if (method === 'GET' && parts.length === 2) return intakeView(refresh)
-			if (method === 'GET' && url.pathname === '/api/intake/reviews') return reviewsView(refresh)
-			if (method === 'POST' && url.pathname === '/api/intake/reviews/start') {
-				const input = await body()
-				const repoKey = typeof input.repo === 'string' ? input.repo.toLowerCase() : ''
-				const item = reviewReads.get(repoKey)?.items.find((i) => i.url === input.pr)
-				const out = await newThread(
-					{
-						repo: input.repo,
-						pr: input.pr,
-						body: input.stack === true ? undefined : stackNote(item?.stack),
-						review: true,
-						stack: input.stack === true,
-						again: input.again === true
-					},
-					false
-				)
-				emitCockpit()
-				return out
-			}
-			if (method === 'POST' && url.pathname === '/api/intake/reviews/skip') {
-				const out = skipReview(await body())
-				emitCockpit()
-				return out
-			}
-			if (method === 'PUT' && url.pathname === '/api/intake/linear') return connectLinear(await body())
-			if (method === 'DELETE' && url.pathname === '/api/intake/linear') {
-				writeScope('intake:linear', null)
-				sourceItemsEpoch++
-				sourceItemsCache.clear()
-				emit(null, { kind: 'intake' })
-				return { ok: true }
-			}
-			if (method === 'GET' && url.pathname === '/api/intake/linear/teams') {
-				const key = linearKey() ?? fail(409, 'Linear is not connected')
-				return { teams: await viaIntake(() => linearTeams(key)) }
-			}
-			if (parts[2] === 'sources') {
-				if (method === 'POST' && parts.length === 3) return saveSource(null, await body())
-				if (method === 'PUT' && id && parts.length === 4) return saveSource(id, await body())
-				if (method === 'DELETE' && id && parts.length === 4) return removeSource(id)
-				if (method === 'GET' && id && parts[4] === 'items' && parts.length === 5) return sourceItems(id, refresh)
-				if (method === 'POST' && id && parts[4] === 'start' && parts.length === 5) return startFromSource(id, await body())
-			}
-		}
-		if (method === 'POST' && url.pathname === '/api/source/fetch') return fetchSourceItem(await body())
-		if (method === 'PUT' && url.pathname.startsWith('/api/settings/')) {
-			// The scope can hold a slash, as in repo:acme/api, so it is the whole rest of the path.
-			const scope = decodeSegment(url.pathname.slice('/api/settings/'.length))
-			return putSettings(scope, await req.json().catch(() => fail(400, 'the body must be JSON')))
-		}
-		if (url.pathname === '/api/workspaces') {
-			if (method === 'GET') return workspacesView()
-			if (method === 'POST') return createWorkspace(await req.json().catch(() => fail(400, 'the body must be JSON')))
-		}
-		if (url.pathname.startsWith('/api/workspaces/')) {
-			const wsId = decodeSegment(url.pathname.slice('/api/workspaces/'.length))
-			if (!wsId.includes('/')) {
-				if (method === 'PUT') return updateWorkspace(wsId, await req.json().catch(() => fail(400, 'the body must be JSON')))
-				if (method === 'DELETE') return deleteWorkspace(wsId)
-			}
-		}
-		if (method === 'PUT' && url.pathname === '/api/cockpit/config') {
-			return updateCockpitConfig(await req.json().catch(() => fail(400, 'the body must be JSON')))
-		}
-		if (method === 'GET' && url.pathname === '/api/cockpit') {
-			return cachedJsonResponse(req, cockpit.viewCached(url.searchParams.get('scope')))
-		}
-		if (method === 'GET' && url.pathname === '/api/cockpit/search') {
-			return cockpit.search(url.searchParams.get('q'), url.searchParams.get('scope'))
-		}
-		if (method === 'GET' && url.pathname === '/api/cockpit/standup') {
-			return cachedJsonResponse(
-				req,
-				cockpit.standupViewCached(
-					url.searchParams.get('scope'),
-					url.searchParams.get('window'),
-					url.searchParams.get('tz')
-				)
+		'POST /api/issues/:id/review/check': ({ id }) => reviewCheck(id),
+
+		'GET /api/intake': () => intakeView(),
+		'GET /api/intake/reviews': ({ query }) => reviewsView(query('refresh') === '1'),
+		'POST /api/intake/reviews/start': async ({ body }) => {
+			const input = await body()
+			const item = reviewReads.get(typeof input.repo === 'string' ? input.repo.toLowerCase() : '')?.items.find((i) => i.url === input.pr)
+			const out = await newThread(
+				{ repo: input.repo, pr: input.pr, body: input.stack === true ? undefined : stackNote(item?.stack), review: true, stack: input.stack === true, again: input.again === true },
+				false
 			)
-		}
-		if (method === 'GET' && url.pathname === '/api/dashboard/stats') {
-			return cachedJsonResponse(
-				req,
-				cockpit.dashboardStatsCached(url.searchParams.get('scope'), url.searchParams.get('days'))
-			)
-		}
-		if (method === 'POST' && url.pathname === '/api/dashboard/refresh') {
+			emitCockpit()
+			return out
+		},
+		'POST /api/intake/reviews/skip': async ({ body }) => {
+			const out = skipReview(await body())
+			emitCockpit()
+			return out
+		},
+		'PUT /api/intake/linear': async ({ body }) => connectLinear(await body()),
+		'DELETE /api/intake/linear': () => disconnectLinear(),
+		'GET /api/intake/linear/teams': async () => ({ teams: await linearTeams(linearKey() ?? fail(409, 'Linear is not connected')) }),
+		'POST /api/intake/sources': async ({ body }) => saveSource(null, await body()),
+		'PUT /api/intake/sources/:id': async ({ id, body }) => saveSource(id, await body()),
+		'DELETE /api/intake/sources/:id': ({ id }) => removeSource(id),
+		'GET /api/intake/sources/:id/items': ({ id, query }) => sourceItems(id, query('refresh') === '1'),
+		'POST /api/intake/sources/:id/start': async ({ id, body }) => startFromSource(id, await body()),
+		'POST /api/source/fetch': async ({ body }) => fetchSourceItem(await body()),
+		// The scope can hold a slash, as in repo:acme/api, so it is the whole rest of the path.
+		'PUT /api/settings/*': async ({ id, raw }) => putSettings(id, await raw()),
+		'GET /api/workspaces': () => workspacesView(),
+		'POST /api/workspaces': async ({ raw }) => createWorkspace(await raw()),
+		'PUT /api/workspaces/:id': async ({ id, raw }) => updateWorkspace(id, await raw()),
+		'DELETE /api/workspaces/:id': ({ id }) => deleteWorkspace(id),
+
+		'PUT /api/cockpit/config': async ({ raw }) => updateCockpitConfig(await raw()),
+		'GET /api/cockpit': ({ req, query }) => cached(req, cockpit.viewCached(query('scope'))),
+		'GET /api/cockpit/search': ({ query }) => cockpit.search(query('q'), query('scope')),
+		'GET /api/cockpit/standup': ({ req, query }) => cached(req, cockpit.standupViewCached(query('scope'), query('window'), query('tz'))),
+		'GET /api/dashboard/stats': ({ req, query }) => cached(req, cockpit.dashboardStatsCached(query('scope'), query('days'))),
+		'POST /api/dashboard/refresh': async ({ body }) => {
 			const b = await body()
-			return cockpit.refreshDashboard({
-				scope: typeof b.scope === 'string' ? b.scope : null,
-				async: b.async === true,
-				auto: b.auto === true,
-				force: b.force === true
-			})
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/refresh') {
+			return cockpit.refreshDashboard({ scope: typeof b.scope === 'string' ? b.scope : null, async: b.async === true, auto: b.auto === true, force: b.force === true })
+		},
+		'POST /api/cockpit/refresh': async ({ body }) => {
 			const b = await body()
-			let sources: CockpitSourceName[] | undefined
-			if (b.sources !== undefined) {
-				if (!Array.isArray(b.sources)) fail(400, 'sources must be an array')
-				sources = b.sources.map((s) => oneOf(s, COCKPIT_SOURCES, 'sources'))
-			}
+			if (b.sources !== undefined && !Array.isArray(b.sources)) fail(400, 'sources must be an array')
 			return cockpit.refresh({
-				sources,
+				sources: (b.sources as unknown[] | undefined)?.map((s) => oneOf(s, COCKPIT_SOURCES, 'sources')),
 				async: b.async === true,
 				auto: b.auto === true,
 				force: b.force === true,
 				localOnly: b.localOnly === true
 			})
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/linear/create') {
-			return cockpit.linearCreate(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/linear/link') {
-			return cockpit.linearLink(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/linear/wrapup') {
-			return cockpit.linearWrapup(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/inbox/ack') {
-			return cockpit.inboxAck(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/follow/seen') {
-			return cockpit.followSeen(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/follow') {
-			return cockpit.followLink(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/unfollow') {
-			return cockpit.unfollow(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/snooze') {
-			return cockpit.snooze(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/unsnooze') {
-			return cockpit.unsnooze(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/note') {
+		},
+		'POST /api/cockpit/note': async ({ body }) => {
 			const b = await body()
 			if (typeof b.issue !== 'string' || !b.issue.trim()) return cockpit.setNote(b)
-			return setIssueNote(getIssue(b.issue.trim()) ?? fail(404, `no issue ${b.issue.trim()}`), b.body, 'you')
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/pr/merge') {
-			return cockpit.prMerge(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/pr/update-branch') {
-			return cockpit.prUpdateBranch(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/pr/rebase') {
-			return cockpit.prRebase(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/thread/start') {
-			return cockpit.threadStart(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/thread/factory') {
-			return cockpit.threadFactory(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/thread/send') {
-			return cockpit.threadSend(await body())
-		}
-		if (method === 'POST' && url.pathname === '/api/cockpit/digest/refresh') {
+			return setIssueNote(issueOr404(b.issue.trim()), b.body, 'you')
+		},
+		'POST /api/cockpit/digest/refresh': async ({ body }) => {
 			const b = await body()
-			return cockpit.refreshDigest({
-				scope: typeof b.scope === 'string' ? b.scope : undefined,
-				force: b.force === true
-			})
+			return cockpit.refreshDigest({ scope: typeof b.scope === 'string' ? b.scope : undefined, force: b.force === true })
+		},
+		...Object.fromEntries(
+			(
+				[
+					['linear/create', cockpit.linearCreate],
+					['linear/link', cockpit.linearLink],
+					['linear/wrapup', cockpit.linearWrapup],
+					['inbox/ack', cockpit.inboxAck],
+					['follow/seen', cockpit.followSeen],
+					['follow', cockpit.followLink],
+					['unfollow', cockpit.unfollow],
+					['snooze', cockpit.snooze],
+					['unsnooze', cockpit.unsnooze],
+					['pr/merge', cockpit.prMerge],
+					['pr/update-branch', cockpit.prUpdateBranch],
+					['pr/rebase', cockpit.prRebase],
+					['thread/start', cockpit.threadStart],
+					['thread/factory', cockpit.threadFactory],
+					['thread/send', cockpit.threadSend]
+				] as [string, (body: Record<string, unknown>) => unknown][]
+			).map(([path, fn]): [string, Handler] => [`POST /api/cockpit/${path}`, async ({ body }) => fn(await body())])
+		),
+
+		'POST /api/threads': async ({ body, loopback }) => newThread(await body(), loopback),
+		'GET /api/mcp': () => info(),
+		'GET /api/webhook': () => webhook.view()
+	}
+
+	/** The Cockpit's views come with their own ETag, which leaves out when they were built. */
+	const cached = (req: Request, view: { json: string; etag: string; gzip: Uint8Array | null }) => respond(req, view.json, { etag: view.etag, gzip: view.gzip })
+
+	/** The handler for a path: the exact one, else one with `:id` for a segment, or `*` for the rest of the path. */
+	function routeOf(method: string, pathname: string): { handler: Handler; id: string } | null {
+		const exact = routes[`${method} ${pathname}`]
+		if (exact) return { handler: exact, id: '' }
+		const parts = pathname.split('/')
+		for (let i = 3; i < parts.length; i++) {
+			if (!parts[i]) return null
+			const byId = routes[`${method} ${[...parts.slice(0, i), ':id', ...parts.slice(i + 1)].join('/')}`]
+			if (byId) return { handler: byId, id: decodeSegment(parts[i]!) }
+			const rest = routes[`${method} ${parts.slice(0, i).join('/')}/*`]
+			if (rest) return { handler: rest, id: decodeSegment(parts.slice(i).join('/')) }
 		}
-		if (method === 'POST' && url.pathname === '/api/threads') return newThread(await body(), loopback)
-		if (method === 'GET' && url.pathname === '/api/mcp') return info()
-		if (method === 'GET' && url.pathname === '/api/webhook') return webhook.view()
-		if (method === 'PUT' && url.pathname === '/api/webhook') return setWebhook(await body(), loopback)
-		if (method === 'POST' && url.pathname === '/api/webhook/test') return testWebhook()
-		if (method === 'POST' && url.pathname === '/api/shutdown') {
-			local()
-			const finishShutdown = () => {
-				stop()
-				;(options.onShutdown ?? (() => process.exit(0)))()
-			}
-			// Drain in-flight GitHub review submissions (up to 5s) before shutting down so self-restart never interrupts a write mid-commit.
-			const startedAt = Date.now()
-			const waitDrain = () => {
-				if (pageSubmits.size === 0 || Date.now() - startedAt >= 5000) finishShutdown()
-				else setTimeout(waitDrain, 50)
-			}
-			setTimeout(waitDrain, 10)
-			return { ok: true }
-		}
-		return fail(404, `no route ${method} ${url.pathname}`)
+		return null
+	}
+
+	function route(req: Request, url: URL, loopback: boolean) {
+		const found = routeOf(req.method, url.pathname) ?? fail(404, `no route ${req.method} ${url.pathname}`)
+		const raw = () => req.json().catch(() => fail(400, 'the body must be JSON'))
+		return found.handler({
+			req,
+			url,
+			id: found.id,
+			loopback,
+			raw,
+			body: async () => {
+				const parsed = await raw()
+				return (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
+			},
+			query: (name) => url.searchParams.get(name)
+		})
 	}
 
 	const shutdownAbort = new AbortController()
@@ -6819,75 +6365,36 @@ export function startServer(options: ServerOptions) {
 		if (req.method === 'GET' && url.pathname === '/') {
 			selfUpdater?.onOpen()
 			const embedded = url.searchParams.get('embed') === '1'
-			const etag = embedded ? pageAssets.fullEtag : pageAssets.splitEtag
-			const gzip = embedded ? pageAssets.fullGzip : pageAssets.splitGzip
-			const body = embedded ? pageAssets.full : pageAssets.split
-			if (etagMatches(req.headers.get('if-none-match'), etag)) {
-				return new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-cache', vary: 'accept-encoding' } })
-			}
-			if (acceptsGzip(req)) {
-				return new Response(gzip, {
-					headers: {
-						'content-type': 'text/html; charset=utf-8',
-						'content-encoding': 'gzip',
-						vary: 'accept-encoding',
-						etag,
-						'cache-control': 'no-cache'
-					}
-				})
-			}
-			return new Response(body, {
-				headers: { 'content-type': 'text/html; charset=utf-8', vary: 'accept-encoding', etag, 'cache-control': 'no-cache' }
-			})
+			const page = embedded
+				? { body: pageAssets.full, etag: pageAssets.fullEtag, gzip: pageAssets.fullGzip }
+				: { body: pageAssets.split, etag: pageAssets.splitEtag, gzip: pageAssets.splitGzip }
+			return respond(req, page.body, { type: 'text/html; charset=utf-8', etag: page.etag, gzip: page.gzip })
 		}
 		if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
 			const asset = pageAssets.assets.get(url.pathname)
 			if (!asset) return new Response('Not found', { status: 404 })
-			if (etagMatches(req.headers.get('if-none-match'), asset.etag)) {
-				return new Response(null, {
-					status: 304,
-					headers: { etag: asset.etag, 'cache-control': 'public, max-age=31536000, immutable', vary: 'accept-encoding' }
-				})
-			}
-			if (acceptsGzip(req)) {
-				return new Response(asset.gzip, {
-					headers: {
-						'content-type': asset.contentType,
-						'content-encoding': 'gzip',
-						vary: 'accept-encoding',
-						etag: asset.etag,
-						'cache-control': 'public, max-age=31536000, immutable'
-					}
-				})
-			}
-			return new Response(asset.body, {
-				headers: {
-					'content-type': asset.contentType,
-					vary: 'accept-encoding',
-					etag: asset.etag,
-					'cache-control': 'public, max-age=31536000, immutable'
-				}
+			return respond(req, asset.body, { type: asset.contentType, etag: asset.etag, gzip: asset.gzip, cache: 'public, max-age=31536000, immutable' })
+		}
+		if (req.method === 'GET' && url.pathname === '/api/stream') {
+			// A page loaded before live updates moved to the /api/changes long-poll still opens this stream: it carries
+			// the same changes, as that page reads them, until the page is reloaded.
+			server.timeout(req, 0)
+			let unsubscribe = () => {}
+			const stream = new ReadableStream<Uint8Array>({
+				start(c) {
+					c.enqueue(encoder.encode(': connected\n\n'))
+					unsubscribe = changes.subscribe((change) => {
+						if (change.channel === 'closed') return c.close()
+						if (change.channel === 'feed') return
+						c.enqueue(encoder.encode(change.channel === 'factory' ? `event: change\ndata: ${JSON.stringify(change)}\n\n` : 'event: cockpit\ndata: {}\n\n'))
+					})
+				},
+				cancel: () => unsubscribe()
 			})
+			return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } })
 		}
 		if (req.method === 'GET' && url.pathname.startsWith('/evidence/')) return serveEvidence(url.pathname)
 		if (req.method === 'GET' && url.pathname.startsWith('/overview/')) return serveOverview(url.pathname)
-		if (req.method === 'GET' && url.pathname === '/api/stream') {
-			server.timeout(req, 0)
-			let controller: ReadableStreamDefaultController<Uint8Array>
-			const stream = new ReadableStream<Uint8Array>({
-				start(c) {
-					controller = c
-					clients.add(c)
-					c.enqueue(encoder.encode(': connected\n\n'))
-				},
-				cancel() {
-					clients.delete(controller)
-				}
-			})
-			return new Response(stream, {
-				headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }
-			})
-		}
 		if (req.method !== 'GET') {
 			const origin = req.headers.get('origin')
 			if (origin) {
@@ -6916,10 +6423,10 @@ export function startServer(options: ServerOptions) {
 		if (req.method === 'GET' && url.pathname === '/api/changes') server.timeout(req, 0)
 		try {
 			const out = await route(req, url, loopback)
-			return out instanceof Response ? out : jsonResponse(req, out)
+			return out instanceof Response ? out : respond(req, JSON.stringify(out))
 		} catch (error) {
-			if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status })
-			return Response.json({ error: (error as Error).message }, { status: 500 })
+			const status = error instanceof HttpError || error instanceof IntakeError ? error.status : error instanceof WorkspaceValidationError ? 400 : 500
+			return Response.json({ error: (error as Error).message }, { status })
 		}
 	}
 
@@ -6966,7 +6473,7 @@ export function startServer(options: ServerOptions) {
 
 	/** A turn ended: refresh cockpit local T3 threads (debounced) before checking Factory issues. */
 	function onSettled(turn: Settled) {
-		cockpit.onThreadSettled(turn.threadId, clients.size > 0)
+		cockpit.onThreadSettled(turn.threadId, changes.watching())
 		const id = issueOfTurn(turn)
 		if (!id) return
 		clearTimeout(settleTimers.get(id))
@@ -7000,18 +6507,7 @@ export function startServer(options: ServerOptions) {
 	}
 	if (options.tailnet) addTailnet(options.tailnet)
 
-	const timers: Timer[] = [
-		setInterval(() => {
-			const ping = encoder.encode(': ping\n\n')
-			for (const client of clients) {
-				try {
-					client.enqueue(ping)
-				} catch {
-					clients.delete(client)
-				}
-			}
-		}, 20_000)
-	]
+	const timers: Timer[] = []
 	if (options.retryTailnet) {
 		let checkingTailnet = false
 		timers.push(
@@ -7029,32 +6525,32 @@ export function startServer(options: ServerOptions) {
 			}, 60_000)
 		)
 	}
-	const nudgeEvery = options.nudgeEveryMs ?? 5 * 60 * 1000
-	if (nudgeEvery > 0) timers.push(setInterval(() => void checkQuiet().catch(() => {}), nudgeEvery))
-	const reconcileEvery = options.reconcileEveryMs ?? 10 * 60 * 1000
-	if (reconcileEvery > 0) timers.push(setInterval(() => void reconcile().catch(() => {}), reconcileEvery))
-	if (reconcileEvery > 0) timers.push(setInterval(() => void checkSources().catch(() => {}), reconcileEvery))
-	if (reconcileEvery > 0) timers.push(setInterval(() => void checkReviewRequests().catch(() => {}), reconcileEvery))
-	const webhookEvery = options.webhookEveryMs ?? 30 * 1000
-	if (webhookEvery > 0) timers.push(setInterval(() => void webhook.flush().catch(() => {}), webhookEvery))
-	const snoozeTickEvery = options.cockpitSnoozeTickMs ?? 60 * 1000
-	if (snoozeTickEvery > 0) timers.push(setInterval(() => cockpit.latchSnoozeWakes(), snoozeTickEvery))
-	const morningTickEvery = options.cockpitMorningTickMs ?? 60 * 1000
-	if (morningTickEvery > 0) timers.push(setInterval(() => void cockpit.checkMorningDigest().catch(() => {}), morningTickEvery))
-	const cockpitPollEvery = options.cockpitPollTickMs ?? 30 * 1000
-	if (cockpitPollEvery > 0) timers.push(setInterval(() => void cockpit.pollSources().catch(() => {}), cockpitPollEvery))
-	const maintenanceTimer = setInterval(() => {
-		try {
+	if (options.timers !== false) {
+		const every = (ms: number, work: () => unknown) => timers.push(setInterval(() => void Promise.resolve(work()).catch(() => {}), ms))
+		every(5 * 60 * 1000, () => checkQuiet())
+		every(10 * 60 * 1000, () => Promise.allSettled([reconcile(), checkSources(), checkReviewRequests()]))
+		every(30 * 1000, () => webhook.flush())
+		every(60 * 1000, () => cockpit.latchSnoozeWakes())
+		every(60 * 1000, () => cockpit.checkMorningDigest())
+		every(30 * 1000, () => cockpit.pollSources())
+		every(24 * 60 * 60 * 1000, () => {
 			pruneOld(db)
 			sweepEvidence()
 			sweepOverviews()
 			sweepItems()
-		} catch {}
-	}, 24 * 60 * 60 * 1000)
-	maintenanceTimer.unref?.()
-	timers.push(maintenanceTimer)
+		})
+	}
 	// Posts that were due while the service was down.
 	void webhook.flush().catch(() => {})
+
+	/** Stops the service once the review submissions to GitHub in flight end (5 seconds at the most), so a restart
+	 * never cuts a write short. */
+	async function shutdown() {
+		const until = Date.now() + 5000
+		do await Bun.sleep(10)
+		while (pageSubmits.size && Date.now() < until)
+		stop()
+	}
 
 	function stop() {
 		shutdownAbort.abort()
@@ -7064,39 +6560,14 @@ export function startServer(options: ServerOptions) {
 		for (const timer of settleTimers.values()) clearTimeout(timer)
 		settleTimers.clear()
 		cockpit.stop()
-		for (const wake of [...waiters]) {
-			try {
-				wake(null)
-			} catch {}
-		}
-		waiters.clear()
-		for (const wake of [...changeWaiters]) {
-			try {
-				wake()
-			} catch {}
-		}
-		changeWaiters.clear()
-		for (const wake of [...cockpitChangeWaiters]) {
-			try {
-				wake()
-			} catch {}
-		}
-		cockpitChangeWaiters.clear()
-		feedListeners.clear()
-		for (const client of clients) {
-			try {
-				client.close()
-			} catch {
-				// Already closed.
-			}
-		}
-		clients.clear()
+		changes.close()
 		for (const server of servers) server.stop(true)
 		db.close()
 	}
 
 	return {
 		stop,
+		shutdown,
 		checkQuiet,
 		reconcile,
 		checkSources,

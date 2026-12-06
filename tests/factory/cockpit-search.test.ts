@@ -43,7 +43,7 @@ describe('GET /api/cockpit/search live Linear + GitHub search', () => {
 		})
 		process.env.FACTORY_LINEAR_URL = lin.url
 
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 		const wsRes = await h.call('POST', '/api/workspaces', {
 			name: 'Core Platform',
@@ -119,7 +119,7 @@ describe('GET /api/cockpit/search live Linear + GitHub search', () => {
 	})
 
 	test('returns connected: false for Linear when no API key is configured while still searching GitHub', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		h.gh.replies({
 			'cockpit-live-search': {
 				out: {

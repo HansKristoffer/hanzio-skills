@@ -51,10 +51,10 @@ function receiver() {
 }
 
 beforeEach(async () => {
-	h = setup({ webhookEveryMs: 0 })
+	h = setup()
 	work = scratchRepo(h.dir).work
 	hook = receiver()
-	await h.call('PUT', '/api/webhook', { url: hook.url })
+	await h.tool('set_webhook', { url: hook.url })
 })
 afterEach(() => {
 	hook.stop()
@@ -88,8 +88,8 @@ const NOT_FOUND = { code: 1, err: 'gh: Not Found (HTTP 404)' }
 const OPEN_PR = { out: { data: { repository: { pullRequest: { state: 'OPEN', headRefOid: HEAD, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } }
 const roundRow = () =>
 	h.server.db.query('select round, state, submitted_as, submitted_at from pr_reviews order by round desc limit 1').get() as Record<string, unknown>
-/** The Needs you count the page's live stream carries, as of the latest change. */
-const liveNeeds = async () => (await h.call('GET', '/api/changes?after=0')).body.events.at(-1).needsYou
+/** The board's Needs you count. */
+const liveNeeds = async () => (await h.call('GET', '/api/board')).body.needsYou
 const ghCalls = (path: string) => h.gh.calls().filter((c) => c.args.includes(path))
 
 const saved = (head: string, how: string[], thread = THREAD) =>

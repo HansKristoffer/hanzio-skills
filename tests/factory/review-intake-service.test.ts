@@ -15,7 +15,7 @@ let h: Harness
 let repo: ReturnType<typeof scratchRepo>
 
 beforeEach(() => {
-	h = setup({ webhookEveryMs: 0 })
+	h = setup()
 	repo = scratchRepo(h.dir)
 	// A T3 Code project on the checkout, and no factory issue in it yet.
 	h.projects([{ id: 'p1', title: 'api', root: repo.work }])

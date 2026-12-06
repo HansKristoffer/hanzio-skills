@@ -646,7 +646,7 @@ describe('cockpit standup: GET /api/cockpit/standup is read-only and supports au
 		process.env.FACTORY_LINEAR_URL = lin.url
 		process.env.FACTORY_T3_URL = t3.url
 
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 		h.gh.replies({
 			user: { out: 'person-0' },

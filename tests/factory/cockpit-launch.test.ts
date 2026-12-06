@@ -205,7 +205,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 	}
 
 	test('pr/merge validates guards (403 non-viewer / Factory-held, 400 method, 409 stale SHA & partial approval) and handles immediate merge vs merge queue', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
 		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
 		setupBaseFixtures({ workDir: repo.work })
@@ -444,7 +444,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 	})
 
 	test('pr/update-branch, thread/start (untrusted-data framing), and local vs remote thread/send', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
 		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
 		setupBaseFixtures({ workDir: repo.work, includeRemoteThread: true })
@@ -520,7 +520,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 	})
 
 	test('thread/factory hands a local thread to the factory at its entry stage, once, and never a remote one', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
 		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
 		setupBaseFixtures({ workDir: repo.work, includeRemoteThread: true })
@@ -579,7 +579,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 	})
 
 	test('a handed-over issue keeps its title and source through factory start --pr, and one thread, PR or item gets one issue', async () => {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
 		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
 		setupBaseFixtures({ workDir: repo.work })
