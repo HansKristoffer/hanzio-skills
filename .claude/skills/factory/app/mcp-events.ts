@@ -43,8 +43,9 @@ export type EventFeed<F = any> = {
 	head: (name: string) => number
 	/** Rows at or below this id may have been deleted, so a cursor below it may have missed some. */
 	prunedThrough: (name: string) => number
-	/** Calls `wake` when something may have been added; returns the call that stops it. */
-	onChange: (wake: () => void) => () => void
+	/** Calls `wake` when something may have been added, with the issue it was added to (null for none); returns the
+	 * call that stops it. */
+	onChange: (wake: (issue: string | null) => void) => () => void
 }
 
 const NEXT_POLL_MS = 30_000
@@ -118,7 +119,7 @@ export function pollEvents(feed: EventFeed, params: Json | undefined) {
  * heartbeat carrying the cursor whenever a heartbeat interval passes in silence. It ends when the client closes
  * the request. Throws an EventError before any stream exists, which the caller answers as a JSON-RPC error.
  */
-export function streamEvents(feed: EventFeed, requestId: unknown, params: Json | undefined, signal?: AbortSignal) {
+export function streamEvents(feed: EventFeed, requestId: unknown, params: Json | undefined, signal: AbortSignal) {
 	const { type, filter } = subscription(feed, params)
 	const start = startAt(feed, type.name, params?.cursor, params?.maxAgeMs)
 	const heartbeatMs = clamp(params?.heartbeatMs, HEARTBEAT.default, HEARTBEAT.min, HEARTBEAT.max)
@@ -139,7 +140,7 @@ export function streamEvents(feed: EventFeed, requestId: unknown, params: Json |
 		timer = undefined
 		stopListening()
 		stopListening = () => {}
-		signal?.removeEventListener('abort', onAbort)
+		signal.removeEventListener('abort', onAbort)
 		try {
 			streamController?.close()
 		} catch {
@@ -151,7 +152,7 @@ export function streamEvents(feed: EventFeed, requestId: unknown, params: Json |
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
 			streamController = controller
-			if (signal?.aborted) {
+			if (signal.aborted) {
 				close()
 				return
 			}
@@ -193,19 +194,13 @@ export function streamEvents(feed: EventFeed, requestId: unknown, params: Json |
 				notBefore = null
 			}
 
-			const initialHead = feed.head(type.name)
-			const initial = feed.read(type.name, filter, after, 100, notBefore)
-			if (!send('notifications/events/active', { cursor: String(after), truncated: start.truncated || initial.aged, heartbeatMs })) return
-			for (const row of initial.rows) {
-				if (!send('notifications/events/event', { ...occurrence(type, row), cursor: String(row.id) })) return
-			}
-			after = initial.rows.at(-1)?.id ?? after
-			notBefore = null
-			if (initial.more) flush()
-			else after = Math.max(after, initialHead)
+			// A read of no rows says whether maxAgeMs left any out, which `active` reports before the first event.
+			const { aged } = feed.read(type.name, filter, after, 0, notBefore)
+			if (!send('notifications/events/active', { cursor: String(after), truncated: start.truncated || aged, heartbeatMs })) return
+			flush()
 			if (!closed) {
 				stopListening = feed.onChange(flush)
-				signal?.addEventListener('abort', onAbort, { once: true })
+				signal.addEventListener('abort', onAbort, { once: true })
 			}
 		},
 		cancel() {

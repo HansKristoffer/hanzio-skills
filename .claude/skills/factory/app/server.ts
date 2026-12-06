@@ -487,8 +487,6 @@ export function startServer(options: ServerOptions) {
 		return map
 	}
 	const clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
-	/** Each MCP call that waits for a change, woken by `emit`. */
-	const waiters = new Set<(issue: string | null) => void>()
 	const servers: Server<undefined>[] = []
 	const starting = new Set<string>()
 	const hosts = new Set([`127.0.0.1:${options.port}`, `localhost:${options.port}`])
@@ -499,7 +497,7 @@ export function startServer(options: ServerOptions) {
 	const changeWaiters = new Set<() => void>()
 	const cockpitChangeWaiters = new Set<() => void>()
 	/** Each MCP events stream, woken when a timeline entry or a notice may have been added. */
-	const feedListeners = new Set<() => void>()
+	const feedListeners = new Set<(issue: string | null) => void>()
 	const webhook = createWebhook(db)
 	const selfUpdater =
 		options.selfUpdate === false
@@ -1145,10 +1143,10 @@ export function startServer(options: ServerOptions) {
 		return { open: open.length, needsYou: needs, needsByRepo }
 	}
 
-	function wakeFeed() {
+	function wakeFeed(issue: string | null) {
 		for (const wake of [...feedListeners]) {
 			try {
-				wake()
+				wake(issue)
 			} catch {
 				feedListeners.delete(wake)
 			}
@@ -1157,14 +1155,7 @@ export function startServer(options: ServerOptions) {
 
 	function emit(issue: string | null, meta: { kind?: string; summary?: string } = {}) {
 		factoryRev++
-		for (const wake of [...waiters]) {
-			try {
-				wake(issue)
-			} catch {
-				waiters.delete(wake)
-			}
-		}
-		wakeFeed()
+		wakeFeed(issue)
 		const seq = ++sseSeq
 		const counts = liveCounts()
 		const row = issue ? getIssue(issue) : null
@@ -1272,7 +1263,7 @@ export function startServer(options: ServerOptions) {
 			kind,
 			text: message.slice(0, MAX_EVENT)
 		})
-		wakeFeed()
+		wakeFeed(issueId)
 	}
 
 	/** Keeps the notice for MCP event clients and posts it to the webhook when it takes this event. Neither failing
@@ -1307,7 +1298,7 @@ export function startServer(options: ServerOptions) {
 				now,
 				payload: JSON.stringify({ event, at: now, ...payload })
 			})
-			wakeFeed()
+			wakeFeed(issueId)
 			webhook.enqueue(event, issueId, payload, now)
 		} catch (error) {
 			console.error(`factory: webhook: ${(error as Error).message}`)
@@ -6216,43 +6207,7 @@ export function startServer(options: ServerOptions) {
 				messages: state.messages.map((m) => ({ role: m.role, text: m.text.length > 4000 ? `${m.text.slice(0, 4000)}\n[cut: ${m.text.length - 4000} more characters]` : m.text }))
 			}
 		},
-		waitForUpdate: (given, seconds, since, limit) => {
-			const id = given ? resolveIssue(given) : null
-			const newest = () => (db.query('select coalesce(max(id), 0) as n from events').get() as { n: number }).n
-			const from = since ?? newest()
-			// The timeline since the cursor: what happened, in which issue, so the next call can be the right one.
-			const changes = () => {
-				const rows = db
-					.query(`select e.*, i.title from events e join issues i on i.id = e.issue_id where e.id > $from and ($id is null or e.issue_id = $id) order by e.id limit $limit`)
-					.all({ from, id, limit: limit + 1 }) as (EventRow & { title: string })[]
-				const page = rows.slice(0, limit)
-				const short = (text: string) => (text.length <= 300 ? text : `${text.slice(0, text.lastIndexOf(' ', 300) > 200 ? text.lastIndexOf(' ', 300) : 300)}… [cut]`)
-				return {
-					changed: page.length > 0,
-					// The last change returned: passing it back as since resumes right after it.
-					cursor: page.at(-1)?.id ?? from,
-					more: rows.length > limit,
-					issues: Object.fromEntries(page.map((e) => [e.issue_id, e.title])),
-					changes: page.map((e) => ({ id: e.id, issue: e.issue_id, kind: e.kind, text: short(e.text), at: e.at }))
-				}
-			}
-			const ready = changes()
-			if (ready.changed) return Promise.resolve(ready)
-			return new Promise((done) => {
-				const timer = setTimeout(() => {
-					waiters.delete(wake)
-					done({ changed: false, timedOut: true, cursor: from })
-				}, seconds * 1000)
-				const wake = (issue: string | null) => {
-					if (id && issue !== id) return
-					clearTimeout(timer)
-					waiters.delete(wake)
-					// The change can be one with no timeline entry, such as the settings or a dev environment.
-					done({ ...changes(), changed: true, ...(issue === null && { settingsChanged: true }) })
-				}
-				waiters.add(wake)
-			})
-		},
+		events: eventFeed,
 		settings: async (repo) => {
 			const view = await settingsView()
 			const only = repo?.toLowerCase()
@@ -7063,12 +7018,6 @@ export function startServer(options: ServerOptions) {
 		for (const timer of settleTimers.values()) clearTimeout(timer)
 		settleTimers.clear()
 		cockpit.stop()
-		for (const wake of [...waiters]) {
-			try {
-				wake(null)
-			} catch {}
-		}
-		waiters.clear()
 		for (const wake of [...changeWaiters]) {
 			try {
 				wake()

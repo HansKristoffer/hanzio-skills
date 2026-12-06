@@ -8,13 +8,13 @@ import { readJsonSetting, writeJsonSetting } from './db.ts'
 
 /** What the webhook can be told. `decision` and `stuck` are the ones a person has to act on. `follow` is news on a
  * thread he takes part in but does not own (a Cockpit follow), and has no issue. */
-export const WEBHOOK_EVENTS = ['decision', 'question', 'stuck', 'started', 'pr', 'closed', 'follow', 'test'] as const
+const WEBHOOK_EVENTS = ['decision', 'question', 'stuck', 'started', 'pr', 'closed', 'follow', 'test'] as const
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
-export const DEFAULT_EVENTS: WebhookEvent[] = ['decision', 'stuck']
+const DEFAULT_EVENTS: WebhookEvent[] = ['decision', 'stuck']
 
 /** `events` is `['*']` for every event, including any added later. `headers` are sent with every post, such as
  * the `Authorization` a receiver asks for. Their values are secrets, kept like `secret` and never shown. */
-export type WebhookConfig = {
+type WebhookConfig = {
 	url: string
 	events: (WebhookEvent | '*')[]
 	secret: string
@@ -24,7 +24,7 @@ export type WebhookConfig = {
 	allowLoopback?: boolean
 }
 
-export type DeliveryRow = {
+type DeliveryRow = {
 	id: string
 	event: string
 	issue_id: string | null
@@ -41,7 +41,7 @@ export type DeliveryRow = {
 export const SIGNATURE_HEADER = 'x-factory-signature-256'
 /** Waits between tries: the first try is at once, the last about four hours after the event. */
 const BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000, 3 * 60 * 60_000]
-export const MAX_ATTEMPTS = BACKOFF_MS.length + 1
+const MAX_ATTEMPTS = BACKOFF_MS.length + 1
 const TIMEOUT_MS = 10_000
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000
 const SCOPE = 'webhook'
@@ -54,10 +54,9 @@ const MAX_HEADERS = 20
 const MAX_HEADER_VALUE = 8000
 
 export const sign = (secret: string, body: string) => `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
-export const newSecret = () => randomBytes(32).toString('hex')
+const newSecret = () => randomBytes(32).toString('hex')
 
-export type ParseWebhookOptions = {
-	now?: number
+type ParseWebhookOptions = {
 	/** Whether the caller is on loopback; remote callers cannot register loopback webhook targets. */
 	loopback?: boolean
 	/** Host[:port] values served by this factory instance; webhooks may never target the service itself. */
@@ -125,10 +124,9 @@ async function assertDeliveryTargetSafe(url: string, allowLoopback: boolean) {
 export function parseWebhook(
 	input: Record<string, unknown>,
 	before: WebhookConfig | null,
-	nowOrOpts: number | ParseWebhookOptions = Date.now()
+	opts: ParseWebhookOptions = {}
 ): WebhookConfig {
-	const opts: ParseWebhookOptions = typeof nowOrOpts === 'number' ? { now: nowOrOpts } : nowOrOpts
-	const now = opts.now ?? Date.now()
+	const now = Date.now()
 	const problems: string[] = []
 	const url = input.url ?? before?.url
 	if (typeof url !== 'string' || !url) problems.push('url is required')
@@ -207,7 +205,7 @@ function parseHeaders(input: unknown, problems: string[]) {
 }
 
 /** A header value as it may be shown: its scheme, such as `Bearer`, and nothing of the secret. */
-export const maskHeader = (value: string) => {
+const maskHeader = (value: string) => {
 	const scheme = /^([A-Za-z][\w-]*) +\S/.exec(value)
 	return scheme ? `${scheme[1]} ***` : '***'
 }
@@ -259,7 +257,7 @@ async function readBoundedText(res: Response, maxBytes = MAX_ERROR_BODY_BYTES) {
 	return new TextDecoder().decode(buf)
 }
 
-export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.fetch) {
+export function createWebhook(db: Database) {
 	let flushing: Promise<void> | null = null
 
 	const config = () => readJsonSetting<WebhookConfig>(db, SCOPE)
@@ -290,10 +288,8 @@ export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.f
 		let status: number | null = null
 		let error: string | null = null
 		try {
-			// Verify resolved IP at delivery time when using real fetch so DNS rebinding cannot hit metadata or loopback.
-			if (fetcher === globalThis.fetch) {
-				await assertDeliveryTargetSafe(hook.url, hook.allowLoopback !== false)
-			}
+			// The resolved address is checked again at delivery, so DNS rebinding cannot reach metadata or loopback.
+			await assertDeliveryTargetSafe(hook.url, hook.allowLoopback !== false)
 			// The extra headers go first, so they can replace the user agent but none of the headers the post
 			// and its signature need. Headers.set matches names without regard to case.
 			const headers = new Headers({ 'user-agent': 'factory-webhook' })
@@ -302,7 +298,7 @@ export function createWebhook(db: Database, fetcher: typeof fetch = globalThis.f
 			headers.set('x-factory-event', row.event)
 			headers.set('x-factory-delivery', row.id)
 			headers.set(SIGNATURE_HEADER, sign(hook.secret, row.payload))
-			const res = await fetcher(hook.url, {
+			const res = await fetch(hook.url, {
 				method: 'POST',
 				headers,
 				body: row.payload,
