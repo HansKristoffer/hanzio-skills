@@ -19,6 +19,7 @@ import {
 	type MergeReadiness
 } from './cockpit-sources.ts'
 import { buildStackGraph } from './review-intake.ts'
+import { isLongLivedBranch } from './source-helpers.ts'
 import type { T3CockpitSnapshot, T3ThreadSummary } from './t3mcp.ts'
 import { isValidTimezone, scopeRepos, workspaceForScope, type FollowPushMode, type ScopeSpec, type Workspace } from './workspaces.ts'
 
@@ -41,8 +42,85 @@ export type ReactReason =
 	| 'missing-linear'
 	| 'post-merge-wrapup'
 
-/** Reasons a running thread or Factory stage cannot settle on its own, so they stay in React now. */
-const NEEDS_YOU_WHILE_RUNNING: ReadonlySet<ReactReason> = new Set(['ready-to-merge', 'factory-decision', 'factory-review-submit', 'factory-stuck', 't3-pending-request'])
+type ReactNowReason = Exclude<ReactReason, 'post-merge-wrapup'>
+
+/** What a row's React now reason needs, picked from to fill in its next step. */
+type ReasonContext = {
+	openPrs: CockpitPr[]
+	isStack: boolean
+	factory: CockpitFactoryIssue | null
+	mergeReadyPr: WorkItem['mergeReadyPr']
+	updateBranchPr: WorkItem['updateBranchPr']
+	rebasePr: WorkItem['rebasePr']
+	partialPr: CockpitPr | null
+}
+
+/** Standup's Next for a reason, with the row's own next step under it when that says more. */
+const standupNext = (next: string) => ({ next, sub: (item: WorkItem) => (item.nextStep !== next ? item.nextStep : null) })
+const standupDecision = { next: 'Needs decision', sub: (item: WorkItem) => item.factoryActionLabel || 'Open Factory' }
+
+/**
+ * Each React now reason, in the order a row picks its top one by: the row takes that reason's priority, tone and next
+ * step. `needsYou`: a running thread or factory stage cannot settle it, so the row stays in React now while one runs.
+ * `blocks`: Standup lists the row as blocked. `standup`: Standup's Next for it.
+ */
+const REASONS: Record<
+	ReactNowReason,
+	{ priority: number; tone: WorkTone; next: (c: ReasonContext) => string; needsYou?: true; blocks?: true; standup?: { next: string; sub: (item: WorkItem) => string | null } }
+> = {
+	'ready-to-merge': {
+		priority: 1000,
+		tone: 'ok',
+		needsYou: true,
+		next: ({ mergeReadyPr: pr }) =>
+			pr!.factoryMergeHeld ? `Review Factory merge gate for #${pr!.number}` : pr!.isInMergeQueue ? `Queued in merge queue (#${pr!.number})` : `Merge #${pr!.number}`
+	},
+	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
+	'factory-review-submit': { priority: 900, tone: 'warn', needsYou: true, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
+	'needs-rebase': { priority: 870, tone: 'warn', next: (c) => `Rebase #${c.rebasePr!.number} onto ${c.rebasePr!.onto}` },
+	'changes-requested': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('Changes requested'),
+		next: (c) => (c.isStack ? `Address changes on #${c.openPrs.find((p) => p.changesRequestedBy.length > 0)!.number}` : 'Address requested changes')
+	},
+	'merge-conflict': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('Merge conflict'),
+		next: (c) => (c.isStack ? `Resolve conflict on #${c.openPrs.find((p) => p.hasConflict)!.number}` : 'Resolve merge conflict')
+	},
+	'ci-failing': {
+		priority: 850,
+		tone: 'bad',
+		blocks: true,
+		standup: standupNext('CI failing'),
+		next: (c) => (c.isStack ? `Fix CI on #${c.openPrs.find((p) => p.checksState === 'failing')!.number}` : 'Fix failing CI')
+	},
+	'needs-branch-update': { priority: 800, tone: 'warn', next: (c) => `Update branch on #${c.updateBranchPr!.number} to merge` },
+	'approval-with-comment': {
+		priority: 760,
+		tone: 'ok',
+		next: (c) => (c.partialPr ? `Read approval comment (${c.partialPr.approvedBy.length} approved · more required)` : 'Read approval comment')
+	},
+	'approval-dismissed': { priority: 740, tone: 'warn', blocks: true, next: () => 'Re-request dismissed approval' },
+	'unresolved-comments': { priority: 740, tone: 'warn', blocks: true, next: () => 'Reply to review comments' },
+	't3-pending-request': {
+		priority: 720,
+		tone: 'warn',
+		needsYou: true,
+		blocks: true,
+		standup: { next: 'Needs input', sub: () => 'Answer T3 thread' },
+		next: () => 'Answer pending T3 thread request'
+	},
+	'missing-linear': { priority: 680, tone: 'warn', next: () => 'Create or link Linear issue' },
+	'factory-stuck': { priority: 650, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Check Factory issue' }
+}
+
+/** A row's React now reasons in `REASONS` order: the first is the one it is there for. */
+const reactNowReasons = (reasons: ReactReason[]) => (Object.keys(REASONS) as ReactNowReason[]).filter((r) => reasons.includes(r))
 
 export type CockpitInboxItem = {
 	id: string
@@ -102,7 +180,7 @@ export type StackPrPill = {
 	size: PrSize | null
 	/** Linear issues the PR body names that its work item doesn't own. */
 	mentions: LinearMention[]
-	/** Timestamps carried for Standup windowing; optional for backward compatibility with older snapshots/tests. */
+	/** The PR's times, on a work item's pills; the review queue's pills leave them out. */
 	createdAt?: number
 	updatedAt?: number
 	mergedAt?: number | null
@@ -110,23 +188,23 @@ export type StackPrPill = {
 
 export type LinearMention = { id: string; url: string | null }
 
-function linearUrlFor(id: string, byId: Map<string, string> | undefined, orgSlug: string | null | undefined): string | null {
-	return byId?.get(id.toUpperCase()) ?? (orgSlug ? `https://linear.app/${encodeURIComponent(orgSlug)}/issue/${id}` : null)
+function linearUrlFor(id: string, byId: Map<string, string>, orgSlug: string | null): string | null {
+	return byId.get(id.toUpperCase()) ?? (orgSlug ? `https://linear.app/${encodeURIComponent(orgSlug)}/issue/${id}` : null)
 }
 
 export type SnoozePreset = '2h' | 'tomorrow' | 'next-week' | 'until-activity'
 
 export type WakeSnapshot = {
+	/** By PR alias. One of his open PRs has the merge fields; a PR asking for his review has its head instead. */
 	github?: {
 		prs: Record<
 			string,
 			{
-				state: string
-				mergeReadiness: MergeReadiness
-				failingChecks: string[]
 				approvedBy: string[]
-				changesRequestedBy: string[]
-				latestHumanCommentAt: number | null
+				mergeReadiness?: MergeReadiness
+				failingChecks?: string[]
+				changesRequestedBy?: string[]
+				latestHumanCommentAt?: number | null
 				headOid?: string
 			}
 		>
@@ -226,8 +304,8 @@ export function matchNoteForAliases(aliases: string[], notesByAlias: Map<string,
 	return matched ? { body: matched.body, updatedAt: matched.updatedAt, updatedBy: matched.updatedBy } : null
 }
 
-export function notesByAliasOf(notes: StoredNoteRecord[] | undefined): Map<string, StoredNoteRecord> {
-	return new Map((notes ?? []).map((n) => [n.aliasKey, n]))
+export function notesByAliasOf(notes: StoredNoteRecord[]): Map<string, StoredNoteRecord> {
+	return new Map(notes.map((n) => [n.aliasKey, n]))
 }
 
 export type WorkItemDigest = {
@@ -354,6 +432,7 @@ export type AgentgateHealth = {
 	checkedAt: number
 	version: string | null
 	alerts: AgentgateAlert[]
+	/** Always empty: the agentgate this reads sends no provider quotas at the top level. Kept for MCP readers. */
 	providers: { provider: string; activeExhausted: boolean; lowestRemainingPct: number | null; resetsAt: number | null }[]
 }
 
@@ -468,11 +547,14 @@ const WOKE_BADGE_TTL_MS = 24 * 60 * 60 * 1000
 const OVERDUE_WAIT_MS = 24 * 60 * 60 * 1000
 
 export const prAliasOf = (repo: string, number: number) => `pr:${repo.toLowerCase()}#${number}`
+/** The alias of a GitHub PR link, or null for any other link. */
+export function prAliasOfUrl(url: string): string | null {
+	const m = url.match(/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i)
+	return m ? prAliasOf(m[1]!, Number(m[2])) : null
+}
 export const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
 
 /** Long-lived integration/release branches that are never treated as a dead stacked-PR parent branch. */
-const LONG_LIVED_BRANCH_RE = /^(main|master|develop|development|dev|staging|stage|production|prod|release\/.+)$/i
-export const isLongLivedBranch = (branch: string | null | undefined) => !!branch && LONG_LIVED_BRANCH_RE.test(branch.trim())
 
 /** The latest merged PR for each `repo:headRef`, the key a stacked PR's base names. */
 export function mergedByHeadOf(merged: CockpitPr[]): Map<string, CockpitPr> {
@@ -804,13 +886,13 @@ export type BuildReviewQueueInput = {
 	reviewHits: CockpitReviewSearchHit[]
 	scopeReposSet: Set<string> | null
 	workspaceLinearTeams: string[]
-	allLinearTeamKeys: string[]
+	teamKeys: string[]
 	factoryIssues: CockpitFactoryIssue[]
 	reviewSkips: Set<string> // `repo#number`
 	snoozesByAlias: Map<string, StoredSnoozeRecord>
-	notesByAlias?: Map<string, StoredNoteRecord>
-	linearUrlById?: Map<string, string>
-	linearOrgSlug?: string | null
+	notesByAlias: Map<string, StoredNoteRecord>
+	linearUrlById: Map<string, string>
+	linearOrgSlug: string | null
 	now: number
 }
 
@@ -818,7 +900,7 @@ export type BuildReviewQueueInput = {
 export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQueueItem[] {
 	const scoped = input.reviewHits.filter((h) => !input.scopeReposSet || input.scopeReposSet.has(h.repo.toLowerCase()))
 	const ownTeams = new Set(input.workspaceLinearTeams.map((k) => k.toUpperCase()))
-	const allKeys = [...new Set([...input.allLinearTeamKeys, ...input.workspaceLinearTeams])]
+	const allKeys = [...new Set([...input.teamKeys, ...input.workspaceLinearTeams])]
 
 	// Index Factory review issues by PR URL.
 	const factoryByPrUrl = new Map<string, CockpitFactoryIssue>()
@@ -839,17 +921,10 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 
 	const out: CockpitReviewQueueItem[] = []
 	for (const [repo, hits] of byRepo) {
+		// The graph is a forest (its cycles are broken), so each PR is in the chain of exactly one root.
 		const { sorted, parentOf, walkBottomUp } = buildStackGraph(hits)
-		const visited = new Set<number>()
-		const roots = sorted.filter((h) => !parentOf.has(h.number))
-		const allRoots = [...roots, ...sorted.filter((h) => parentOf.has(h.number))]
-
-		for (const root of allRoots) {
-			if (visited.has(root.number)) continue
-			const chain = walkBottomUp(root).filter((h) => !visited.has(h.number))
-			for (const h of chain) visited.add(h.number)
-			if (!chain.length) continue
-
+		for (const root of sorted.filter((h) => !parentOf.has(h.number))) {
+			const chain = walkBottomUp(root)
 			const bottom = chain[0]!
 			const aliases = chain.map((h) => prAliasOf(repo, h.number))
 			const fi = chain.map((h) => factoryByPrUrl.get(prUrlKey(h.url))).find(Boolean) ?? null
@@ -950,7 +1025,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				skipped,
 				snooze,
 				wokeFromSnooze,
-				note: input.notesByAlias ? matchNoteForAliases(aliases, input.notesByAlias) : null
+				note: matchNoteForAliases(aliases, input.notesByAlias)
 			})
 		}
 	}
@@ -1186,16 +1261,19 @@ export type JoinWorkItemsInput = {
 	unconfiguredReviewRepos: string[]
 	ackedIds: Set<string>
 	snoozes: StoredSnoozeRecord[]
-	previousPrs?: Map<string, CockpitPr>
-	digests?: Map<string, WorkItemDigest>
-	notes?: StoredNoteRecord[]
+	/** The open PRs of `github`, indexed with `indexOpenPrs`. */
+	openPrs: OpenPrIndex
+	/** The last open PRs GitHub gave a merge state for, by alias. */
+	previousPrs: Map<string, CockpitPr>
+	digests: Map<string, WorkItemDigest>
+	notes: StoredNoteRecord[]
 	/** The rows of `cockpit_follows`; muted ones are left out of the page. */
-	follows?: StoredFollowRecord[]
+	follows: StoredFollowRecord[]
 	agentgate: AgentgateHealth | null
 	digestEnabled: boolean
 	cold: boolean
 	refreshing: boolean
-	now?: number
+	now: number
 }
 
 function linearNotifKind(type: string): CockpitInboxItem['kind'] {
@@ -1206,132 +1284,106 @@ function linearNotifKind(type: string): CockpitInboxItem['kind'] {
 	return 'linear-comment'
 }
 
-function primaryLinearIdOf(prs: CockpitPr[], attachedLinearIds: string[], knownKeys: string[]): string | null {
-	for (const p of prs) {
-		const fromTitle = extractLinearIds(p.title, knownKeys)
-		if (fromTitle.length) return fromTitle[0]!
+/** The Linear issue a stack names: the first one a PR title names, else a branch, else one Linear attaches a PR to. */
+function stackLinearIdOf(prs: CockpitPr[], attachedLinearIds: string[], knownKeys: string[]): string | null {
+	return (
+		prs.map((p) => extractLinearIds(p.title, knownKeys)[0]).find(Boolean) ??
+		prs.map((p) => extractLinearIds(p.headRef, knownKeys)[0]).find(Boolean) ??
+		attachedLinearIds.slice().sort()[0] ??
+		null
+	)
+}
+
+/** The Linear issue a PR belongs to: the first one its title names, else its branch, else one Linear attaches it to. */
+export function prLinearId(p: CockpitPr, attachedLinearIds: string[], knownKeys: string[]): string | null {
+	return stackLinearIdOf([p], [], knownKeys) ?? p.linearIds[0] ?? attachedLinearIds.slice().sort()[0] ?? null
+}
+
+export const isOpenLinear = (issue: Pick<CockpitLinearIssue, 'stateType'>) => issue.stateType !== 'completed' && issue.stateType !== 'canceled'
+
+/** The Linear team keys an id in a PR title or branch may start with: Linear's teams and every workspace's. */
+export function knownTeamKeys(linear: LinearCockpitSnapshot | null, workspaces: Workspace[]): string[] {
+	return [...new Set([...(linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
+}
+
+/** A repository needs an approval to merge unless the workspace listing it says otherwise. */
+export const requireReviewToMergeIn = (repo: string, workspaces: Workspace[]) => workspaces.find((w) => w.repos.includes(repo))?.requireReviewToMerge ?? true
+
+/** Every open PR with its stack and merge readiness, worked out once per GitHub snapshot. */
+export type OpenPrIndex = {
+	/** By alias: the PR with the Linear ids its title, branch and body name, and its merge readiness. */
+	prs: Map<string, CockpitPr>
+	/** By alias: the open PR it is stacked on. */
+	parentOf: Map<string, CockpitPr>
+	/** By alias: the numbers of the open PRs stacked directly on it, oldest first. */
+	childrenOf: Map<string, number[]>
+	/** Each stack bottom-up, a PR before the ones stacked on it. */
+	stacks: CockpitPr[][]
+}
+
+export function indexOpenPrs(
+	github: GitHubCockpitSnapshot | null,
+	opts: { workspaces: Workspace[]; teamKeys: string[]; previousPrs: Map<string, CockpitPr> }
+): OpenPrIndex {
+	const index: OpenPrIndex = { prs: new Map(), parentOf: new Map(), childrenOf: new Map(), stacks: [] }
+	const mergedByHead = mergedByHeadOf(github?.mergedPrs ?? [])
+	const byRepo = new Map<string, CockpitPr[]>()
+	for (const p of github?.openPrs ?? []) byRepo.set(p.repo, [...(byRepo.get(p.repo) ?? []), p])
+	const keys = opts.teamKeys
+	for (const [repo, repoPrs] of byRepo) {
+		const requireReviewToMerge = requireReviewToMergeIn(repo, opts.workspaces)
+		// A long-lived branch (develop -> main) is never a stack parent: the graph does not see it as a PR's head.
+		const { sorted, parentOf, walkBottomUp } = buildStackGraph(
+			repoPrs.map((pr) => ({ number: pr.number, createdAt: pr.createdAt, baseRef: pr.baseRef, headRef: isLongLivedBranch(pr.headRef) ? undefined : pr.headRef, pr }))
+		)
+		const enriched = new Map<number, CockpitPr>()
+		for (const { pr: p } of sorted) {
+			const hasOpenStackParent = parentOf.has(p.number)
+			// Read again with every known team key, in case GitHub was read before Linear's teams were known.
+			const linearIds = keys.length ? extractLinearIds(`${p.title} ${p.headRef}`, keys) : p.linearIds
+			const mentionedLinearIds = keys.length ? extractLinearIds(p.bodyExcerpt, keys).filter((id) => !linearIds.includes(id)) : p.mentionedLinearIds
+			const mb = mergedBaseOf(p, mergedByHead, { hasOpenStackParent })
+			const readiness = computeMergeReadiness(p, {
+				hasOpenStackParent,
+				requireReviewToMerge,
+				mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(p, mb, mergedByHead) } : null,
+				previousPr: opts.previousPrs.get(prAliasOf(repo, p.number)) ?? null
+			})
+			enriched.set(p.number, { ...p, linearIds, mentionedLinearIds, mergeReadiness: readiness.readiness, mergeWarning: readiness.warning, mergeBlockedReason: readiness.blockedReason })
+		}
+		for (const node of sorted) {
+			const alias = prAliasOf(repo, node.number)
+			index.prs.set(alias, enriched.get(node.number)!)
+			const parent = parentOf.get(node.number)
+			if (!parent) {
+				index.stacks.push(walkBottomUp(node).map((n) => enriched.get(n.number)!))
+				continue
+			}
+			const parentAlias = prAliasOf(repo, parent.number)
+			index.parentOf.set(alias, enriched.get(parent.number)!)
+			index.childrenOf.set(parentAlias, [...(index.childrenOf.get(parentAlias) ?? []), node.number])
+		}
 	}
-	for (const p of prs) {
-		const fromBranch = extractLinearIds(p.headRef, knownKeys)
-		if (fromBranch.length) return fromBranch[0]!
-	}
-	if (attachedLinearIds.length) return attachedLinearIds.slice().sort()[0]!
-	return null
+	return index
 }
 
 /** Pure Work Item join across GitHub PR stacks, Linear issues, T3 threads, and Factory issues. */
 export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
-	const now = input.now ?? Date.now()
+	const now = input.now
 	const activeWs = workspaceForScope(input.scope, input.workspaces)
 	const scopeReposSet = scopeRepos(input.scope, input.workspaces)
 	const workspaceLinearTeams = activeWs?.linearTeams ?? []
-	const allLinearTeamKeys = [...new Set([...(input.linear?.teams.map((t) => t.key) ?? []), ...workspaceLinearTeams])]
+	const teamKeys = knownTeamKeys(input.linear, input.workspaces)
 	const requireLinearOnPr = activeWs?.requireLinearOnPr === true
-	const requireReviewToMerge = activeWs ? activeWs.requireReviewToMerge : true
+	const { parentOf: openParentOf, childrenOf: openChildrenOf } = input.openPrs
 
-	const snoozesByAlias = new Map<string, StoredSnoozeRecord>()
-	for (const s of input.snoozes) snoozesByAlias.set(s.aliasKey, s)
+	const snoozesByAlias = new Map(input.snoozes.map((s) => [s.aliasKey, s]))
 	const notesByAlias = notesByAliasOf(input.notes)
 
-	// Step 1: Scope & enrich open/merged PRs per repo with stack graph + exact mergeReadiness.
-	const rawOpen = (input.github?.openPrs ?? []).filter((p) => !scopeReposSet || scopeReposSet.has(p.repo))
-	const rawMerged = (input.github?.mergedPrs ?? []).filter((p) => !scopeReposSet || scopeReposSet.has(p.repo))
+	const inScope = (repo: string) => !scopeReposSet || scopeReposSet.has(repo)
+	const stacks = input.openPrs.stacks.filter((stack) => inScope(stack[0]!.repo))
+	const rawMerged = (input.github?.mergedPrs ?? []).filter((p) => inScope(p.repo))
 	const mergedByHead = mergedByHeadOf(rawMerged)
-
-	const openByRepo = new Map<string, CockpitPr[]>()
-	for (const p of rawOpen) {
-		const list = openByRepo.get(p.repo) ?? []
-		list.push(p)
-		openByRepo.set(p.repo, list)
-	}
-
-	type PrStackGroup = {
-		id: string
-		repo: string
-		prs: CockpitPr[] // bottom-up open PRs + related merged PRs
-		parentOf: Map<number, CockpitPr>
-		childrenOf: Map<number, number[]>
-	}
-
-	const enrichedOpenByUrl = new Map<string, CockpitPr>()
-	const stackGroups: PrStackGroup[] = []
-
-	for (const [repo, repoPrs] of openByRepo) {
-		const { sorted, parentOf: rawParentOf } = buildStackGraph(repoPrs)
-		// Never treat a long-lived integration/release branch (e.g. develop -> main) as a stacked-PR parent.
-		const parentOf = new Map<number, CockpitPr>()
-		const childrenOf = new Map<number, number[]>()
-		for (const p of sorted) {
-			const parent = rawParentOf.get(p.number)
-			if (parent && !isLongLivedBranch(parent.headRef)) {
-				parentOf.set(p.number, parent)
-				const kids = childrenOf.get(parent.number) ?? []
-				kids.push(p.number)
-				childrenOf.set(parent.number, kids)
-			}
-		}
-
-		// Re-extract linearIds using ALL Linear team keys (in case GitHub ran before Linear teams were known) + compute mergeReadiness.
-		const enrichedByNum = new Map<number, CockpitPr>()
-		for (const p of sorted) {
-			const linearIds = allLinearTeamKeys.length ? extractLinearIds(`${p.title} ${p.headRef}`, allLinearTeamKeys) : p.linearIds
-			const idSet = new Set(linearIds)
-			const mentionedLinearIds = allLinearTeamKeys.length
-				? extractLinearIds(p.bodyExcerpt, allLinearTeamKeys).filter((id) => !idSet.has(id))
-				: p.mentionedLinearIds
-			const prevPr = input.previousPrs?.get(prAliasOf(repo, p.number)) ?? null
-			const hasParent = parentOf.has(p.number)
-			const mb = mergedBaseOf(p, mergedByHead, { hasOpenStackParent: hasParent })
-			const readiness = computeMergeReadiness(p, {
-				hasOpenStackParent: hasParent,
-				requireReviewToMerge,
-				mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(p, mb, mergedByHead) } : null,
-				previousPr: prevPr
-			})
-			const enriched: CockpitPr = {
-				...p,
-				linearIds,
-				mentionedLinearIds,
-				mergeReadiness: readiness.readiness,
-				mergeWarning: readiness.warning,
-				mergeBlockedReason: readiness.blockedReason
-			}
-			enrichedByNum.set(p.number, enriched)
-			enrichedOpenByUrl.set(prUrlKey(p.url), enriched)
-		}
-
-		const visited = new Set<number>()
-		const roots = sorted.filter((p) => !parentOf.has(p.number))
-		const orderedRoots = [...roots, ...sorted.filter((p) => parentOf.has(p.number))]
-		const walkChain = (root: CockpitPr): CockpitPr[] => {
-			const ordered: CockpitPr[] = []
-			const queue: CockpitPr[] = [root]
-			const seen = new Set<number>([root.number])
-			while (queue.length) {
-				const cur = queue.shift()!
-				ordered.push(cur)
-				for (const num of childrenOf.get(cur.number) ?? []) {
-					if (seen.has(num)) continue
-					seen.add(num)
-					const child = enrichedByNum.get(num)
-					if (child) queue.push(child)
-				}
-			}
-			return ordered
-		}
-		for (const root of orderedRoots) {
-			if (visited.has(root.number)) continue
-			const chain = walkChain(enrichedByNum.get(root.number)!).filter((p) => !visited.has(p.number))
-			for (const p of chain) visited.add(p.number)
-			stackGroups.push({
-				id: `pr:${repo}#${chain[0]!.number}`,
-				repo,
-				prs: chain,
-				parentOf,
-				childrenOf
-			})
-		}
-	}
 
 	// Index Linear issues by identifier and by attached PR URL.
 	const linearById = new Map<string, CockpitLinearIssue>()
@@ -1382,32 +1434,27 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// is not one piece of work. Each PR joins the Linear issue its own title, branch or attachment names, so a stack that
 	// moves from one issue to the next shows each issue's PRs on that issue's row. A PR naming none stays with the PR
 	// below it, or with the issue the rest of the stack names.
-	const hasOpenStackParent = new Set<string>()
-	const openParentOf = new Map<string, CockpitPr>()
 	const prStackId = new Map<string, string>()
-	for (const group of stackGroups) {
+	for (const stack of stacks) {
+		const repo = stack[0]!.repo
+		const stackKey = prAliasOf(repo, stack[0]!.number)
 		const attachedOf = (p: CockpitPr) => (linearByPrUrl.get(prUrlKey(p.url)) ?? []).map((li) => li.identifier)
-		const stackId = primaryLinearIdOf(group.prs, group.prs.flatMap(attachedOf), allLinearTeamKeys)
+		const stackId = stackLinearIdOf(stack, stack.flatMap(attachedOf), teamKeys)
 		const idOf = new Map<number, string | null>()
-		for (const p of group.prs) {
+		for (const p of stack) {
 			const pAlias = prAliasOf(p.repo, p.number)
-			prStackId.set(pAlias, group.id)
-			const parent = group.parentOf.get(p.number)
-			if (parent) {
-				hasOpenStackParent.add(pAlias)
-				openParentOf.set(pAlias, group.prs.find((x) => x.number === parent.number) ?? parent)
-			}
-			const ownId = primaryLinearIdOf([p], attachedOf(p), allLinearTeamKeys)
-			const primaryId = ownId ?? (parent && idOf.get(parent.number)) ?? stackId
+			prStackId.set(pAlias, stackKey)
+			const parent = openParentOf.get(pAlias)
+			const primaryId = prLinearId(p, attachedOf(p), teamKeys) ?? (parent && idOf.get(parent.number)) ?? stackId
 			idOf.set(p.number, primaryId)
 
 			const linearIssue = primaryId ? (linearById.get(primaryId.toUpperCase()) ?? null) : null
-			const clusterKey = linearIssue ? `linear:${linearIssue.identifier}` : primaryId ? `linear:${primaryId}` : group.id
+			const clusterKey = linearIssue ? `linear:${linearIssue.identifier}` : primaryId ? `linear:${primaryId}` : stackKey
 			let c = clusters.get(clusterKey)
 			if (!c) {
 				c = {
 					key: clusterKey,
-					repo: group.repo,
+					repo,
 					linear: linearIssue,
 					extraLinearIds: new Set(),
 					prs: [],
@@ -1417,12 +1464,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				}
 				clusters.set(clusterKey, c)
 			}
-			if (!c.repo) c.repo = group.repo
+			if (!c.repo) c.repo = repo
 			if (!c.prs.some((x) => x.repo === p.repo && x.number === p.number)) c.prs.push(p)
 			clusterByPrUrl.set(prUrlKey(p.url), c)
 			if (p.headRef) clusterByBranch.set(`${p.repo}:${p.headRef}`, c)
-			const kids = group.childrenOf.get(p.number) ?? []
-			if (kids.length) c.stackChildren.set(prAliasOf(p.repo, p.number), kids)
+			const kids = openChildrenOf.get(pAlias) ?? []
+			if (kids.length) c.stackChildren.set(pAlias, kids)
 			for (const id of [...p.linearIds, ...attachedOf(p)]) {
 				if (id !== primaryId) c.extraLinearIds.add(id)
 			}
@@ -1431,10 +1478,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 	// Attach recently merged PRs (72h) to matching Linear cluster or create a wrap-up cluster.
 	for (const rawM of rawMerged) {
-		const linearIds = allLinearTeamKeys.length ? extractLinearIds(`${rawM.title} ${rawM.headRef}`, allLinearTeamKeys) : rawM.linearIds
+		const linearIds = teamKeys.length ? extractLinearIds(`${rawM.title} ${rawM.headRef}`, teamKeys) : rawM.linearIds
 		const m: CockpitPr = { ...rawM, linearIds }
 		const attached = linearByPrUrl.get(prUrlKey(m.url)) ?? []
-		const primaryId = primaryLinearIdOf([m], attached.map((a) => a.identifier), allLinearTeamKeys)
+		const primaryId = prLinearId(m, attached.map((a) => a.identifier), teamKeys)
 		const linearIssue = primaryId ? (linearById.get(primaryId.toUpperCase()) ?? null) : null
 		const clusterKey = linearIssue ? `linear:${linearIssue.identifier}` : primaryId ? `linear:${primaryId}` : prAliasOf(m.repo, m.number)
 		let c = clusters.get(clusterKey)
@@ -1459,7 +1506,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// Add remaining assigned-to-me open Linear issues in workspace team scope (when workspace specifies linearTeams).
 	const scopeRepo = input.scope.kind === 'repo' ? input.scope.repo : null
 	for (const issue of input.linear?.issues ?? []) {
-		if (!issue.assignedToMe || issue.stateType === 'completed' || issue.stateType === 'canceled') continue
+		if (!issue.assignedToMe || !isOpenLinear(issue)) continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(issue.teamKey.toUpperCase())) continue
 		if (scopeRepo && !issue.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${scopeRepo}/`))) {
 			// Single-repo scope only includes Linear issues linked to PRs in that repo.
@@ -1476,7 +1523,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let c: Cluster | undefined
 		if (fi.prUrl) c = clusterByPrUrl.get(prUrlKey(fi.prUrl))
 		if (!c) {
-			const ids = extractLinearIds(fi.title, allLinearTeamKeys)
+			const ids = extractLinearIds(fi.title, teamKeys)
 			if (ids[0]) c = clusters.get(`linear:${ids[0]}`)
 		}
 		if (!c) {
@@ -1540,7 +1587,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			if (hit) targets.add(hit)
 		}
 		// The issue a thread names in its title or branch is its own, even when its linked PRs are follow-ups on other rows.
-		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''}`, allLinearTeamKeys)
+		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''}`, teamKeys)
 		if (titleIds[0]) {
 			const hit = clusters.get(`linear:${titleIds[0]}`)
 			if (hit) targets.add(hit)
@@ -1639,9 +1686,16 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 	}
 
-	// Step 2: Build canonical Inbox (GitHub for PR review updates, Linear for IssueNotification updates).
+	// Step 2: Build canonical Inbox (GitHub for PR review updates, Linear for IssueNotification updates). An acked item
+	// is left out, so every item listed is unread.
 	const inbox: CockpitInboxItem[] = []
 	const inboxByClusterKey = new Map<string, CockpitInboxItem[]>()
+	const addInbox = (item: Omit<CockpitInboxItem, 'read'>) => {
+		if (input.ackedIds.has(item.id)) return
+		const unread = { ...item, read: false }
+		inbox.push(unread)
+		if (item.workItemKey) inboxByClusterKey.set(item.workItemKey, [...(inboxByClusterKey.get(item.workItemKey) ?? []), unread])
+	}
 
 	for (const c of clusters.values()) {
 		for (const p of c.prs) {
@@ -1649,10 +1703,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const pAlias = prAliasOf(p.repo, p.number)
 			// A tag in a conversation comment on his own PR, acked through cockpit_acks like a review comment.
 			for (const m of p.mentionComments ?? []) {
-				const id = `gh-cmt:${m.id}`
-				if (input.ackedIds.has(id)) continue
-				const item: CockpitInboxItem = {
-					id,
+				addInbox({
+					id: `gh-cmt:${m.id}`,
 					source: 'github',
 					kind: 'pr-mention',
 					workItemKey: c.key,
@@ -1662,19 +1714,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					excerpt: m.excerpt,
 					url: m.url || p.url,
 					at: m.at,
-					read: false,
 					linearNotificationId: null
-				}
-				inbox.push(item)
-				const list = inboxByClusterKey.get(c.key) ?? []
-				list.push(item)
-				inboxByClusterKey.set(c.key, list)
+				})
 			}
 			for (const ac of p.approvalComments) {
-				const id = `gh-rev:${ac.id}`
 				const isApproved = p.approvedBy.some((a) => a.login.toLowerCase() === ac.login.toLowerCase())
-				const item: CockpitInboxItem = {
-					id,
+				addInbox({
+					id: `gh-rev:${ac.id}`,
 					source: 'github',
 					kind: isApproved ? 'approved-with-comment' : 'pr-comment',
 					workItemKey: c.key,
@@ -1684,43 +1730,26 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					excerpt: ac.excerpt,
 					url: ac.url || p.url,
 					at: ac.at,
-					read: input.ackedIds.has(id),
 					linearNotificationId: null
-				}
-				if (!item.read) {
-					inbox.push(item)
-					const list = inboxByClusterKey.get(c.key) ?? []
-					list.push(item)
-					inboxByClusterKey.set(c.key, list)
-				}
+				})
 			}
 		}
 	}
 
 	for (const n of input.linear?.notifications ?? []) {
-		const id = `lin-notif:${n.id}`
-		if (input.ackedIds.has(id)) continue
-		const workKey = n.issueIdentifier && clusters.has(`linear:${n.issueIdentifier}`) ? `linear:${n.issueIdentifier}` : null
-		const item: CockpitInboxItem = {
-			id,
+		addInbox({
+			id: `lin-notif:${n.id}`,
 			source: 'linear',
 			kind: linearNotifKind(n.type),
-			workItemKey: workKey,
+			workItemKey: n.issueIdentifier && clusters.has(`linear:${n.issueIdentifier}`) ? `linear:${n.issueIdentifier}` : null,
 			prAlias: null,
 			who: n.who,
 			title: n.issueIdentifier ? `${n.who} on ${n.issueIdentifier}` : `${n.who} in Linear`,
 			excerpt: n.excerpt,
 			url: n.url,
 			at: n.createdAt,
-			read: false,
 			linearNotificationId: n.id
-		}
-		inbox.push(item)
-		if (workKey) {
-			const list = inboxByClusterKey.get(workKey) ?? []
-			list.push(item)
-			inboxByClusterKey.set(workKey, list)
-		}
+		})
 	}
 	inbox.sort((a, b) => b.at - a.at)
 
@@ -1753,7 +1782,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (bottom.baseRef === bottom.defaultBranch || !bottom.baseRef) {
 			// GitHub moves a PR onto the default branch once its base merges. The snapshot before still names the old base;
 			// without one, a PR of the same issue that merged while this one was open is the base it sat on.
-			const prevBase = input.previousPrs?.get(alias)?.baseRef
+			const prevBase = input.previousPrs.get(alias)?.baseRef
 			const viaPrev = prevBase && prevBase !== bottom.baseRef && !isLongLivedBranch(prevBase) ? mergedByHead.get(`${bottom.repo}:${prevBase}`) : undefined
 			if (viaPrev) return of(viaPrev)
 			const sameIssue = [...c.prs, ...(c.splitFrom ? (clusters.get(c.splitFrom)?.prs ?? []) : [])]
@@ -1771,14 +1800,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	const aliasesByCluster = rowAliasesOf(clusters)
 	const liveRowKeys = new Set(clusters.keys())
 	const snoozeAliasesByGroup = aliasesByGroupOf(input.snoozes)
-	const noteAliasesByGroup = aliasesByGroupOf(input.notes ?? [])
+	const noteAliasesByGroup = aliasesByGroupOf(input.notes)
 
 	for (const c of clusters.values()) {
 		// A row can hold PRs from more than one stack; stacks with an unblocked root in this row come first while staying contiguous.
 		const openPrs = c.prs.filter((p) => p.state === 'open')
 		const unblockedStacks = new Set(
 			openPrs
-				.filter((p) => !hasOpenStackParent.has(prAliasOf(p.repo, p.number)))
+				.filter((p) => !openParentOf.has(prAliasOf(p.repo, p.number)))
 				.map((p) => prStackId.get(prAliasOf(p.repo, p.number)))
 		)
 		const stackBlocked = (p: CockpitPr) => (unblockedStacks.has(prStackId.get(prAliasOf(p.repo, p.number))) ? 0 : 1)
@@ -1826,7 +1855,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const staleBase = openPrs.find((p) => p.mergeReadiness === 'needs-rebase') ?? null
 		const rebaseTarget = staleBase ?? (openPrs[0] && !openPrs[0].isDraft && openPrs[0].hasConflict && stackedOn?.state === 'merged' ? openPrs[0] : null)
 		const rebaseParent = staleBase
-			? mergedBaseOf(staleBase, mergedByHead, { hasOpenStackParent: hasOpenStackParent.has(prAliasOf(staleBase.repo, staleBase.number)) })
+			? mergedBaseOf(staleBase, mergedByHead, { hasOpenStackParent: openParentOf.has(prAliasOf(staleBase.repo, staleBase.number)) })
 			: rebaseTarget && stackedOn
 				? rawMerged.find((m) => m.repo === stackedOn.repo && m.number === stackedOn.number) ?? null
 				: null
@@ -1858,7 +1887,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const wrapupAcked = uniqueAliases.some((a) => input.ackedIds.has(`wrapup:${a}`))
 		const latestMerged = mergedPrs.reduce<CockpitPr | null>((best, p) => (!best || (p.mergedAt ?? 0) > (best.mergedAt ?? 0) ? p : best), null)
 		const needsWrapUp: WorkItem['needsWrapUp'] =
-			!openPrs.length && latestMerged && !wrapupAcked && (!c.linear || (c.linear.stateType !== 'completed' && c.linear.stateType !== 'canceled'))
+			!openPrs.length && latestMerged && !wrapupAcked && (!c.linear || isOpenLinear(c.linear))
 				? {
 						mergedAt: latestMerged.mergedAt ?? latestMerged.updatedAt,
 						linearState: c.linear?.stateName ?? null,
@@ -1869,8 +1898,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		// Skip purely completed/merged items that do not need wrap-up and have no active thread/Factory issue.
 		const hasRunningThread = c.threads.some((t) => t.running || t.pendingBackgroundTasks > 0 || t.blockedOnThreadWait)
 		const hasPendingThreadInput = c.threads.some((t) => (t.pendingRequestCount ?? 0) > 0)
-		const hasOpenAssignedLinear =
-			!!c.linear && c.linear.assignedToMe && c.linear.stateType !== 'completed' && c.linear.stateType !== 'canceled'
+		const hasOpenAssignedLinear = !!c.linear && c.linear.assignedToMe && isOpenLinear(c.linear)
 		if (!openPrs.length && !needsWrapUp && !c.factory && !hasRunningThread && !hasPendingThreadInput && !hasOpenAssignedLinear) {
 			const hasUnsettledThread = c.threads.some((t) => !t.settled || t.snoozed)
 			if (!hasUnsettledThread) continue
@@ -1937,64 +1965,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let priorityScore = 10
 		let nextStep = 'Pick up'
 
-		const reactOnlyReasons = reasons.filter((r) => r !== 'post-merge-wrapup')
+		const [top] = reactNowReasons(reasons)
 		const isRunning = hasRunningThread || !!c.factory?.running
 		const runningStep = c.factory?.running ? `Factory running (${c.factory.stage})` : hasRunningThread ? 'T3 thread running' : 'CI checks running'
-		if (reactOnlyReasons.length > 0) {
+		if (top) {
 			bucket = 'react'
-			if (mergeReadyPr) {
-				tone = 'ok'
-				priorityScore = 1000
-				nextStep = mergeReadyPr.factoryMergeHeld
-					? `Review Factory merge gate for #${mergeReadyPr.number}`
-					: mergeReadyPr.isInMergeQueue
-						? `Queued in merge queue (#${mergeReadyPr.number})`
-						: `Merge #${mergeReadyPr.number}`
-			} else if (reasons.includes('factory-decision') || reasons.includes('factory-review-submit')) {
-				tone = 'warn'
-				priorityScore = 900
-				nextStep = c.factory?.actionLabel || 'Answer Factory decision'
-			} else if (rebasePr) {
-				tone = 'warn'
-				priorityScore = 870
-				nextStep = `Rebase #${rebasePr.number} onto ${rebasePr.onto}`
-			} else if (reasons.includes('changes-requested') || reasons.includes('ci-failing') || reasons.includes('merge-conflict')) {
-				tone = 'bad'
-				priorityScore = 850
-				const isStack = c.prs.length > 1
-				const changesPr = openPrs.find((p) => p.changesRequestedBy.length > 0)
-				const conflictPr = openPrs.find((p) => p.hasConflict)
-				const failPr = openPrs.find((p) => p.checksState === 'failing')
-				nextStep = changesPr
-					? (isStack ? `Address changes on #${changesPr.number}` : 'Address requested changes')
-					: conflictPr
-						? (isStack ? `Resolve conflict on #${conflictPr.number}` : 'Resolve merge conflict')
-						: (isStack && failPr ? `Fix CI on #${failPr.number}` : 'Fix failing CI')
-			} else if (reasons.includes('needs-branch-update')) {
-				tone = 'warn'
-				priorityScore = 800
-				nextStep = `Update branch on #${updateBranchPr!.number} to merge`
-			} else if (reasons.includes('approval-with-comment')) {
-				tone = 'ok'
-				priorityScore = 760
-				nextStep = partialPr ? `Read approval comment (${partialPr.approvedBy.length} approved · more required)` : 'Read approval comment'
-			} else if (reasons.includes('approval-dismissed') || reasons.includes('unresolved-comments')) {
-				tone = 'warn'
-				priorityScore = 740
-				nextStep = reasons.includes('approval-dismissed') ? 'Re-request dismissed approval' : 'Reply to review comments'
-			} else if (reasons.includes('t3-pending-request')) {
-				tone = 'warn'
-				priorityScore = 720
-				nextStep = 'Answer pending T3 thread request'
-			} else if (reasons.includes('missing-linear')) {
-				tone = 'warn'
-				priorityScore = 680
-				nextStep = 'Create or link Linear issue'
-			} else {
-				tone = 'warn'
-				priorityScore = 650
-				nextStep = c.factory?.actionLabel || 'Check Factory issue'
-			}
+			tone = REASONS[top].tone
+			priorityScore = REASONS[top].priority
+			nextStep = REASONS[top].next({ openPrs, isStack: c.prs.length > 1, factory: c.factory, mergeReadyPr, updateBranchPr, rebasePr, partialPr })
 		} else if (needsWrapUp) {
 			bucket = 'wrapup'
 			tone = 'ok'
@@ -2022,7 +2000,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 
 		// While an agent is on it, a conflict or failing CI is its job; only reasons it cannot settle keep the item in React now.
-		if (bucket === 'react' && isRunning && !reactOnlyReasons.some((r) => NEEDS_YOU_WHILE_RUNNING.has(r))) {
+		if (bucket === 'react' && isRunning && !reactNowReasons(reasons).some((r) => REASONS[r].needsYou)) {
 			bucket = 'motion'
 			tone = 'live'
 			priorityScore = 500
@@ -2039,9 +2017,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		)
 		const movedSinceMs = updatedAt > 0 ? Math.max(0, now - updatedAt) : 0
 
-		const digest = input.digests
-			? (uniqueAliases.map((a) => input.digests!.get(a)).find(Boolean) ?? null)
-			: null
+		const digest = uniqueAliases.map((a) => input.digests.get(a)).find(Boolean) ?? null
 
 		const { active: snooze, woke: wokeFromSnooze } = matchSnoozeForAliases(
 			matchableAliases(c.key, uniqueAliases, snoozesByAlias, snoozeAliasesByGroup, liveRowKeys),
@@ -2074,7 +2050,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			prs: [
 				...openPrs.map((p, idx) => {
 					// Only a stack's root (no open parent) in the first position is the row's head PR.
-					const hasParent = hasOpenStackParent.has(prAliasOf(p.repo, p.number))
+					const hasParent = openParentOf.has(prAliasOf(p.repo, p.number))
 					const isHead = idx === 0 && !hasParent
 					return toPrPill(p, isHead, c.threads, mergedByHead, mentionsOf(p), hasParent)
 				}),
@@ -2107,7 +2083,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			stackedOn,
 			splitRows: (c.splitRows ?? []).map((r) => {
 				const threads = clusters.get(r.rowKey)?.threads ?? []
-				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedByHead, mentionsOf(p), hasOpenStackParent.has(prAliasOf(p.repo, p.number)))) }
+				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedByHead, mentionsOf(p), openParentOf.has(prAliasOf(p.repo, p.number)))) }
 			}),
 			updatedAt,
 			movedSinceMs
@@ -2139,7 +2115,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		reviewHits: input.github?.reviewHits ?? [],
 		scopeReposSet,
 		workspaceLinearTeams,
-		allLinearTeamKeys,
+		teamKeys,
 		factoryIssues: input.factoryIssues,
 		reviewSkips: input.reviewSkips,
 		snoozesByAlias,
@@ -2164,13 +2140,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// Linear issue backing his open PRs) is owned by the row, whatever the scope.
 	const ownedLinearIds = new Set<string>()
 	for (const i of input.linear?.issues ?? []) {
-		if (i.assignedToMe && i.stateType !== 'completed' && i.stateType !== 'canceled') {
-			ownedLinearIds.add(`linear:${i.identifier.toUpperCase()}`)
-		}
+		if (i.assignedToMe && isOpenLinear(i)) ownedLinearIds.add(`linear:${i.identifier.toUpperCase()}`)
 	}
 	for (const p of input.github?.openPrs ?? []) {
-		const attached = (linearByPrUrl.get(prUrlKey(p.url)) ?? []).map((li) => li.identifier)
-		const id = primaryLinearIdOf([p], attached, allLinearTeamKeys) ?? p.linearIds[0] ?? null
+		const id = prLinearId(p, (linearByPrUrl.get(prUrlKey(p.url)) ?? []).map((li) => li.identifier), teamKeys)
 		if (id) ownedLinearIds.add(`linear:${id.toUpperCase()}`)
 	}
 	const ownedAliases = new Set<string>([
@@ -2180,7 +2153,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	])
 	const followedThreads = [...(input.github?.followed ?? []), ...(input.linear?.followed ?? [])]
 	const following = buildFollowing({
-		follows: input.follows ?? [],
+		follows: input.follows,
 		threads: followedThreads,
 		ownedAliases,
 		viewer: input.github?.login ?? null,
@@ -2388,163 +2361,78 @@ export function resolveSnoozePreset(
 	return { untilAt, label: 'Next Monday 09:00' }
 }
 
-/** Enriches all open PRs across repos with stack-graph-aware mergeReadiness so wake snapshots match Cockpit views. */
-export function computeEnrichedOpenPrs(
-	github: GitHubCockpitSnapshot | null,
-	workspaces: Workspace[],
-	previousPrs?: Map<string, CockpitPr>
-): Map<string, CockpitPr> {
-	const out = new Map<string, CockpitPr>()
-	if (!github?.openPrs.length) return out
-	const mergedByHead = mergedByHeadOf(github.mergedPrs)
-
-	const byRepo = new Map<string, CockpitPr[]>()
-	for (const p of github.openPrs) {
-		const list = byRepo.get(p.repo) ?? []
-		list.push(p)
-		byRepo.set(p.repo, list)
-	}
-	for (const [repo, repoPrs] of byRepo) {
-		const ws = workspaces.find((w) => w.repos.includes(repo))
-		const requireReviewToMerge = ws ? ws.requireReviewToMerge : true
-		const { sorted, parentOf: rawParentOf } = buildStackGraph(repoPrs)
-		for (const p of sorted) {
-			const alias = prAliasOf(repo, p.number)
-			const parent = rawParentOf.get(p.number)
-			const hasParent = !!parent && !isLongLivedBranch(parent.headRef)
-			const mb = mergedBaseOf(p, mergedByHead, { hasOpenStackParent: hasParent })
-			const readiness = computeMergeReadiness(p, {
-				hasOpenStackParent: hasParent,
-				requireReviewToMerge,
-				mergedBase: mb ? { number: mb.number, onto: rebaseTargetBranchOf(p, mb, mergedByHead) } : null,
-				previousPr: previousPrs?.get(alias) ?? null
-			})
-			out.set(alias, {
-				...p,
-				mergeReadiness: readiness.readiness,
-				mergeWarning: readiness.warning,
-				mergeBlockedReason: readiness.blockedReason
-			})
-		}
-	}
-	return out
-}
-
 export type WakeEvaluationContext = {
 	github: GitHubCockpitSnapshot | null
 	linear: LinearCockpitSnapshot | null
 	t3: T3CockpitSnapshot | null
 	factoryIssues: CockpitFactoryIssue[]
-	enrichedOpenPrs?: Map<string, CockpitPr>
+	/** `OpenPrIndex.prs`: the open PRs with their merge readiness, by alias. */
+	openPrs: Map<string, CockpitPr>
+}
+
+/** What the sources say about one snoozed piece of work, read the same way when it is snoozed and when it may wake. */
+function wakeSourcesOf(aliases: ReadonlySet<string>, ctx: WakeEvaluationContext) {
+	const linearId = [...aliases].find((a) => a.startsWith('linear:'))?.slice('linear:'.length).toUpperCase()
+	const threads = (ctx.t3?.threads ?? []).filter((t) => aliases.has(`thread:${t.environmentId}:${t.threadId}`))
+	const knownPending = threads.filter((t) => t.pendingRequestCount !== null)
+	const factory = ctx.factoryIssues.filter(
+		(fi) => aliases.has(`factory:${fi.id}`) || [fi.prUrl, ...fi.prStackUrls].some((u) => !!u && aliases.has(prAliasOfUrl(u) ?? ''))
+	)
+	return {
+		linearIssue: linearId ? (ctx.linear?.issues.find((i) => i.identifier.toUpperCase() === linearId) ?? null) : null,
+		threads,
+		latestRunRequestedAt: Math.max(0, ...threads.map((t) => t.latestRunRequestedAt ?? 0)) || null,
+		/** Undefined when no thread's count is known (a read capped before it got to them). */
+		pendingRequestCount: knownPending.length ? knownPending.reduce((sum, t) => sum + (t.pendingRequestCount ?? 0), 0) : undefined,
+		factory: factory.length
+			? {
+					openDecisionIds: [...new Set(factory.flatMap((f) => f.openDecisionIds))].sort(),
+					pendingReviewRoundIds: [...new Set(factory.flatMap((f) => f.pendingReviewRoundIds))].sort()
+				}
+			: null
+	}
 }
 
 /** Captures a structured WakeSnapshot across currently fresh sources only for rising-edge wake comparison. */
 export function buildWakeSnapshot(aliases: string[], ctx: WakeEvaluationContext): WakeSnapshot {
 	const snap: WakeSnapshot = {}
 	const aliasSet = new Set(aliases)
+	const found = wakeSourcesOf(aliasSet, ctx)
 
 	if (ctx.github?.ok && ctx.github.fetchedAt !== null) {
 		const prs: NonNullable<WakeSnapshot['github']>['prs'] = {}
-		const openByAlias = ctx.enrichedOpenPrs ?? new Map(ctx.github.openPrs.map((p) => [prAliasOf(p.repo, p.number), p]))
-		const mergedByAlias = new Map(ctx.github.mergedPrs.map((p) => [prAliasOf(p.repo, p.number), p]))
 		const reviewByAlias = new Map(ctx.github.reviewHits.map((r) => [prAliasOf(r.repo, r.number), r]))
-
 		for (const alias of aliasSet) {
-			if (!alias.startsWith('pr:')) continue
-			const open = openByAlias.get(alias)
+			const open = ctx.openPrs.get(alias)
+			const rev = open ? undefined : reviewByAlias.get(alias)
 			if (open) {
 				prs[alias] = {
-					state: open.state,
 					mergeReadiness: open.mergeReadiness,
 					failingChecks: [...open.failingChecks].sort(),
 					approvedBy: open.approvedBy.map((a) => a.login.toLowerCase()).sort(),
 					changesRequestedBy: open.changesRequestedBy.map((c) => c.toLowerCase()).sort(),
 					latestHumanCommentAt: open.latestHumanComment?.at ?? null
 				}
-				continue
-			}
-			const merged = mergedByAlias.get(alias)
-			if (merged) {
-				prs[alias] = {
-					state: 'merged',
-					mergeReadiness: 'blocked',
-					failingChecks: [],
-					approvedBy: [],
-					changesRequestedBy: [],
-					latestHumanCommentAt: null
-				}
-				continue
-			}
-			const rev = reviewByAlias.get(alias)
-			if (rev) {
-				prs[alias] = {
-					state: 'open',
-					mergeReadiness: 'blocked',
-					failingChecks: rev.checksState === 'failing' ? ['ci'] : [],
-					approvedBy: rev.humanApprovals.map((l) => l.toLowerCase()).sort(),
-					changesRequestedBy: [],
-					latestHumanCommentAt: null,
-					headOid: rev.headOid
-				}
+			} else if (rev) {
+				prs[alias] = { approvedBy: rev.humanApprovals.map((l) => l.toLowerCase()).sort(), headOid: rev.headOid }
 			}
 		}
 		if (Object.keys(prs).length > 0) snap.github = { prs }
 	}
 
-	if (ctx.linear?.ok && ctx.linear.connected && ctx.linear.fetchedAt !== null) {
-		const linearAlias = [...aliasSet].find((a) => a.startsWith('linear:'))
-		if (linearAlias) {
-			const id = linearAlias.slice('linear:'.length).toUpperCase()
-			const issue = ctx.linear.issues.find((i) => i.identifier.toUpperCase() === id)
-			if (issue) {
-				snap.linear = {
-					stateType: issue.stateType,
-					openBlockers: issue.blockedBy.map((b) => b.identifier.toUpperCase()).sort()
-				}
-			}
+	if (ctx.linear?.ok && ctx.linear.connected && ctx.linear.fetchedAt !== null && found.linearIssue) {
+		snap.linear = { stateType: found.linearIssue.stateType, openBlockers: found.linearIssue.blockedBy.map((b) => b.identifier.toUpperCase()).sort() }
+	}
+
+	if (ctx.t3?.ok && ctx.t3.fetchedAt !== null && found.threads.length) {
+		snap.t3 = {
+			latestRunRequestedAt: found.latestRunRequestedAt,
+			...(found.pendingRequestCount !== undefined && { pendingRequestCount: found.pendingRequestCount })
 		}
 	}
 
-	if (ctx.t3?.ok && ctx.t3.fetchedAt !== null) {
-		const matchedThreads = ctx.t3.threads.filter((t) => aliasSet.has(`thread:${t.environmentId}:${t.threadId}`))
-		if (matchedThreads.length > 0) {
-			const latestRunRequestedAt = matchedThreads.reduce<number | null>((best, t) => {
-				if (t.latestRunRequestedAt === null) return best
-				return best === null || t.latestRunRequestedAt > best ? t.latestRunRequestedAt : best
-			}, null)
-			const knownPending = matchedThreads.filter((t) => t.pendingRequestCount !== null)
-			snap.t3 = {
-				latestRunRequestedAt,
-				...(knownPending.length > 0
-					? { pendingRequestCount: knownPending.reduce((sum, t) => sum + (t.pendingRequestCount ?? 0), 0) }
-					: {})
-			}
-		}
-	}
-
-	const matchedFactory = ctx.factoryIssues.filter((fi) => {
-		if (aliasSet.has(`factory:${fi.id}`)) return true
-		const urls = [fi.prUrl, ...fi.prStackUrls].filter((u): u is string => !!u)
-		return urls.some((u) => {
-			const m = u.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i)
-			return m ? aliasSet.has(prAliasOf(m[1]!, Number(m[2]!))) : false
-		})
-	})
-	if (matchedFactory.length > 0) {
-		snap.factory = {
-			openDecisionIds: [...new Set(matchedFactory.flatMap((f) => f.openDecisionIds))].sort(),
-			pendingReviewRoundIds: [...new Set(matchedFactory.flatMap((f) => f.pendingReviewRoundIds))].sort()
-		}
-	}
-
+	if (found.factory) snap.factory = found.factory
 	return snap
-}
-
-function ownLinearIdOfPr(p: CockpitPr, attachedByUrl: Map<string, string[]>, knownKeys: string[]): string | null {
-	const fromPr = primaryLinearIdOf([p], [], knownKeys) ?? p.linearIds[0] ?? null
-	if (fromPr) return fromPr
-	const [first] = [...(attachedByUrl.get(prUrlKey(p.url)) ?? [])].sort()
-	return first ?? null
 }
 
 function newPrForSnooze(
@@ -2552,20 +2440,20 @@ function newPrForSnooze(
 	aliasSet: ReadonlySet<string>,
 	linearIds: ReadonlySet<string>,
 	openPrs: CockpitPr[],
-	attachedByUrl: Map<string, string[]>,
+	attachedOf: (p: CockpitPr) => string[],
 	knownKeys: string[]
 ): CockpitPr | null {
 	// Only open PRs that still belong to this snooze's work can act as stack bases for children.
 	const heads = new Map<string, string | null>()
 	for (const p of openPrs) {
 		if (!aliasSet.has(prAliasOf(p.repo, p.number)) || !p.headRef) continue
-		const baseId = ownLinearIdOfPr(p, attachedByUrl, knownKeys)
+		const baseId = prLinearId(p, attachedOf(p), knownKeys)
 		if (linearIds.size > 0 && baseId && !linearIds.has(baseId.toUpperCase())) continue
 		heads.set(`${p.repo}:${p.headRef}`, baseId)
 	}
 	for (const p of openPrs) {
 		if (p.createdAt <= snoozedAt || aliasSet.has(prAliasOf(p.repo, p.number))) continue
-		const ownId = ownLinearIdOfPr(p, attachedByUrl, knownKeys)
+		const ownId = prLinearId(p, attachedOf(p), knownKeys)
 		if (ownId) {
 			if (linearIds.size > 0) {
 				if (linearIds.has(ownId.toUpperCase())) return p
@@ -2584,7 +2472,7 @@ function newPrForSnooze(
 export function evaluateSnoozeWakes(
 	snoozes: StoredSnoozeRecord[],
 	ctx: WakeEvaluationContext,
-	now = Date.now()
+	now: number
 ): { groupId: string; reason: string; wokeAt: number }[] {
 	const groups = new Map<string, { rec: StoredSnoozeRecord; aliases: string[] }>()
 	for (const s of snoozes) {
@@ -2598,8 +2486,7 @@ export function evaluateSnoozeWakes(
 	const linearFresh = !!ctx.linear?.ok && ctx.linear.connected && ctx.linear.fetchedAt !== null
 	const t3Fresh = !!ctx.t3?.ok && ctx.t3.fetchedAt !== null
 
-	const openByAlias = ctx.enrichedOpenPrs ?? new Map((ctx.github?.openPrs ?? []).map((p) => [prAliasOf(p.repo, p.number), p]))
-	const openPrList = [...openByAlias.values()]
+	const openPrList = [...ctx.openPrs.values()]
 	const reviewByAlias = new Map((ctx.github?.reviewHits ?? []).map((r) => [prAliasOf(r.repo, r.number), r]))
 
 	const attachedByUrl = new Map<string, string[]>()
@@ -2617,11 +2504,9 @@ export function evaluateSnoozeWakes(
 		}
 	}
 	for (const p of openPrList) {
-		for (const id of p.linearIds) {
-			const team = id.split('-')[0]
-			if (team) baseTeamKeys.add(team)
-		}
+		for (const id of p.linearIds) baseTeamKeys.add(id.split('-')[0]!)
 	}
+	const attachedOf = (p: CockpitPr) => attachedByUrl.get(prUrlKey(p.url)) ?? []
 
 	const wakes: { groupId: string; reason: string; wokeAt: number }[] = []
 
@@ -2634,18 +2519,19 @@ export function evaluateSnoozeWakes(
 
 		const stored = rec.wakeSnapshot
 		const aliasSet = new Set(aliases)
+		const found = wakeSourcesOf(aliasSet, ctx)
 		const linearIds = new Set(aliases.filter((a) => a.startsWith('linear:')).map((a) => a.slice('linear:'.length).toUpperCase()))
-		const knownKeys = [...new Set([...baseTeamKeys, ...[...linearIds].map((id) => id.split('-')[0]!).filter(Boolean)])]
+		const knownKeys = [...new Set([...baseTeamKeys, ...[...linearIds].map((id) => id.split('-')[0]!)])]
 		let reason: string | null = null
 
 		// 1. GitHub rising-edge checks (only when fresh on both sides).
-		if (!reason && githubFresh && stored.github) {
+		if (githubFresh && stored.github) {
 			for (const [prAlias, prev] of Object.entries(stored.github.prs)) {
 				if (!aliasSet.has(prAlias)) continue
-				const open = openByAlias.get(prAlias)
+				const open = ctx.openPrs.get(prAlias)
 				if (open) {
 					if (linearIds.size > 0) {
-						const ownId = ownLinearIdOfPr(open, attachedByUrl, knownKeys)
+						const ownId = prLinearId(open, attachedOf(open), knownKeys)
 						if (ownId && !linearIds.has(ownId.toUpperCase())) continue
 					}
 					const num = open.number
@@ -2661,7 +2547,7 @@ export function evaluateSnoozeWakes(
 							reason = `New review from ${newApprover.login}`
 							break
 						}
-						const prevChanges = new Set(prev.changesRequestedBy.map((x) => x.toLowerCase()))
+						const prevChanges = new Set((prev.changesRequestedBy ?? []).map((x) => x.toLowerCase()))
 						const newChangeReq = open.changesRequestedBy.find((c) => !prevChanges.has(c.toLowerCase()))
 						if (newChangeReq) {
 							reason = `New review from ${newChangeReq}`
@@ -2669,8 +2555,7 @@ export function evaluateSnoozeWakes(
 						}
 					}
 					const prevFailing = new Set(prev.failingChecks)
-					const newFail = open.failingChecks.find((c) => !prevFailing.has(c))
-					if (newFail) {
+					if (open.failingChecks.some((c) => !prevFailing.has(c))) {
 						reason = `CI failed on #${num}`
 						break
 					}
@@ -2699,70 +2584,34 @@ export function evaluateSnoozeWakes(
 		// 1b. A PR opened for the snoozed work since the snooze: its own primary Linear issue matches this snooze,
 		// or it names no Linear issue and stacks on one of this snooze's PRs.
 		if (!reason && githubFresh) {
-			const newPr = newPrForSnooze(rec.snoozedAt, aliasSet, linearIds, openPrList, attachedByUrl, knownKeys)
+			const newPr = newPrForSnooze(rec.snoozedAt, aliasSet, linearIds, openPrList, attachedOf, knownKeys)
 			if (newPr) reason = `New PR #${newPr.number}`
 		}
 
 		// 2. Linear rising-edge checks (only when fresh on both sides).
-		if (!reason && linearFresh && stored.linear) {
-			const linearAlias = aliases.find((a) => a.startsWith('linear:'))
-			const id = linearAlias?.slice('linear:'.length).toUpperCase()
-			const issue = id ? ctx.linear!.issues.find((i) => i.identifier.toUpperCase() === id) : undefined
-			if (issue) {
-				const currentBlockers = new Set(issue.blockedBy.map((b) => b.identifier.toUpperCase()))
-				const cleared = stored.linear.openBlockers.find((b) => !currentBlockers.has(b.toUpperCase()))
-				if (cleared) {
-					reason = `Blocker ${cleared} done`
-				} else if (issue.stateType !== stored.linear.stateType) {
-					reason = `Linear moved to ${issue.stateName}`
-				}
-			}
+		if (!reason && linearFresh && stored.linear && found.linearIssue) {
+			const currentBlockers = new Set(found.linearIssue.blockedBy.map((b) => b.identifier.toUpperCase()))
+			const cleared = stored.linear.openBlockers.find((b) => !currentBlockers.has(b.toUpperCase()))
+			if (cleared) reason = `Blocker ${cleared} done`
+			else if (found.linearIssue.stateType !== stored.linear.stateType) reason = `Linear moved to ${found.linearIssue.stateName}`
 		}
 
-		// 3. T3 rising-edge checks (skipping omitted/null pendingRequestCount).
+		// 3. T3 rising-edge checks (skipping counts that were not known on either side).
 		if (!reason && t3Fresh && stored.t3) {
-			const aliasSet = new Set(aliases)
-			const threads = ctx.t3!.threads.filter((t) => aliasSet.has(`thread:${t.environmentId}:${t.threadId}`))
-			if (threads.length > 0) {
-				if (stored.t3.pendingRequestCount !== undefined) {
-					const knownPending = threads.filter((t) => t.pendingRequestCount !== null)
-					if (knownPending.length > 0) {
-						const curPending = knownPending.reduce((sum, t) => sum + (t.pendingRequestCount ?? 0), 0)
-						if (curPending > stored.t3.pendingRequestCount && curPending > 0) {
-							reason = 'T3 thread needs input'
-						}
-					}
-				}
-				if (!reason) {
-					const curLatest = threads.reduce<number | null>((best, t) => {
-						if (t.latestRunRequestedAt === null) return best
-						return best === null || t.latestRunRequestedAt > best ? t.latestRunRequestedAt : best
-					}, null)
-					if (curLatest !== null && curLatest > (stored.t3.latestRunRequestedAt ?? 0)) {
-						reason = 'T3 turn finished'
-					}
-				}
+			const pendingBefore = stored.t3.pendingRequestCount
+			if (pendingBefore !== undefined && found.pendingRequestCount !== undefined && found.pendingRequestCount > Math.max(pendingBefore, 0)) {
+				reason = 'T3 thread needs input'
+			} else if (found.latestRunRequestedAt !== null && found.latestRunRequestedAt > (stored.t3.latestRunRequestedAt ?? 0)) {
+				reason = 'T3 turn finished'
 			}
 		}
 
 		// 4. Factory rising-edge checks.
-		if (!reason && stored.factory) {
-			const aliasSet = new Set(aliases)
-			const matchedFactory = ctx.factoryIssues.filter((fi) => {
-				if (aliasSet.has(`factory:${fi.id}`)) return true
-				const urls = [fi.prUrl, ...fi.prStackUrls].filter((u): u is string => !!u)
-				return urls.some((u) => {
-					const m = u.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i)
-					return m ? aliasSet.has(prAliasOf(m[1]!, Number(m[2]!))) : false
-				})
-			})
+		if (!reason && stored.factory && found.factory) {
 			const prevDecs = new Set(stored.factory.openDecisionIds)
 			const prevRounds = new Set(stored.factory.pendingReviewRoundIds)
-			if (matchedFactory.some((f) => f.openDecisionIds.some((d) => !prevDecs.has(d)))) {
-				reason = 'Factory needs decision'
-			} else if (matchedFactory.some((f) => f.pendingReviewRoundIds.some((r) => !prevRounds.has(r)))) {
-				reason = 'Review ready to submit'
-			}
+			if (found.factory.openDecisionIds.some((d) => !prevDecs.has(d))) reason = 'Factory needs decision'
+			else if (found.factory.pendingReviewRoundIds.some((r) => !prevRounds.has(r))) reason = 'Review ready to submit'
 		}
 
 		if (reason) wakes.push({ groupId, reason, wokeAt: now })
@@ -2806,24 +2655,6 @@ export type StandupItem = {
 	note: WorkItemNote | null
 }
 
-export type StandupDirectReview = {
-	key: string
-	repo: string
-	author: string
-	title: string
-	linearId: string | null
-	linearUrl: string | null
-	prs: StackPrPill[]
-	additions: number
-	deletions: number
-	changedFiles: number
-	checksState: CockpitPr['checksState']
-	humanApprovals: string[]
-	oldestCreatedAt: number
-	factoryIssueId: string | null
-	factoryReviewState: 'pending' | 'running' | 'waiting' | null
-}
-
 export type StandupFollowItem = {
 	alias: string
 	title: string
@@ -2841,7 +2672,7 @@ export type StandupSections = {
 	progressed: StandupItem[]
 	reviewed: CockpitReviewGiven[]
 	upNextWork: StandupItem[]
-	directReviews: StandupDirectReview[]
+	directReviews: CockpitReviewQueueItem[]
 	follows: StandupFollowItem[]
 	carriedOver: StandupItem[]
 	scratchThreads: StandupItem[]
@@ -2903,7 +2734,7 @@ function standupStateOf(item: WorkItem): StandupItem['stateLabel'] {
 	if (!openPrs.length && mergedPrs.length) return 'Merged'
 	if (openPrs.some((p) => p.state !== 'draft')) return 'In review'
 	if (openPrs.some((p) => p.state === 'draft')) return 'Draft PR'
-	if (item.linear?.stateType === 'completed' || item.linear?.stateType === 'canceled') return 'Closed'
+	if (item.linear && !isOpenLinear(item.linear)) return 'Closed'
 	return 'No PR yet'
 }
 
@@ -2979,17 +2810,6 @@ function isUnstartedBacklogItem(item: WorkItem): boolean {
 	)
 }
 
-const STANDUP_BLOCKER_REASONS: ReadonlySet<ReactReason> = new Set([
-	'changes-requested',
-	'ci-failing',
-	'merge-conflict',
-	'approval-dismissed',
-	'unresolved-comments',
-	'factory-decision',
-	'factory-stuck',
-	't3-pending-request'
-])
-
 export type BuildStandupInput = {
 	cockpit: CockpitResponse
 	github: GitHubCockpitSnapshot | null
@@ -2999,20 +2819,20 @@ export type BuildStandupInput = {
 	tz?: string | null
 	aiHeadline?: string | null
 	/** For work that is only in the window as a merged PR or completed ticket, which the Cockpit join no longer lists. */
-	notes?: StoredNoteRecord[]
-	now?: number
+	notes: StoredNoteRecord[]
+	now: number
 }
 
 export function buildStandup(input: BuildStandupInput): StandupResponse {
-	const now = input.now ?? input.cockpit.generatedAt ?? Date.now()
+	const now = input.now
 	const activeWs = workspaceForScope(input.cockpit.scope, input.cockpit.workspaces)
 	const tz = activeWs?.standupTimezone ?? input.tz ?? 'UTC'
 	const window = resolveStandupWindow(input.windowMode ?? 'auto', now, tz)
 	const scopeReposSet = scopeRepos(input.cockpit.scope, input.cockpit.workspaces)
 	const wsTeamSet = new Set((activeWs?.linearTeams ?? []).map((k) => k.toUpperCase()))
 
-	const viewerName = input.linear?.viewer ?? input.cockpit.sources.linear.viewer ?? null
-	const githubLogin = input.github?.login ?? input.cockpit.sources.github.login ?? null
+	const viewerName = input.cockpit.sources.linear.viewer
+	const githubLogin = input.cockpit.sources.github.login
 	const ownAssignedLinearIds = new Set(
 		(input.linear?.issues ?? []).filter((i) => i.assignedToMe).map((i) => i.identifier.toUpperCase())
 	)
@@ -3051,15 +2871,39 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		if (item.linear) seenLinearIds.add(item.linear.identifier.toUpperCase())
 	}
 	const linearById = new Map((input.linear?.issues ?? []).map((i) => [i.identifier.toUpperCase(), i]))
-	const linearByPrUrl = new Map<string, CockpitLinearIssue>()
+	const attachedByPrUrl = new Map<string, string[]>()
 	for (const issue of input.linear?.issues ?? []) {
-		for (const u of issue.linkedPrUrls) {
-			const k = prUrlKey(u)
-			if (!linearByPrUrl.has(k)) linearByPrUrl.set(k, issue)
-		}
+		for (const u of issue.linkedPrUrls) attachedByPrUrl.set(prUrlKey(u), [...(attachedByPrUrl.get(prUrlKey(u)) ?? []), issue.identifier])
 	}
-	const allTeamKeys = [...new Set([...(input.linear?.teams.map((t) => t.key) ?? []), ...(activeWs?.linearTeams ?? [])])]
+	const teamKeys = knownTeamKeys(input.linear, input.cockpit.workspaces)
 	const notesByAlias = notesByAliasOf(input.notes)
+	/** Work only in the window as a merged PR or a completed ticket, which the Cockpit no longer lists. */
+	const doneItem = (w: Pick<WorkItem, 'key' | 'aliases' | 'repo' | 'title' | 'priorityScore' | 'nextStep' | 'linear' | 'prs' | 'updatedAt'>): WorkItem => ({
+		...w,
+		kind: 'work',
+		bucket: 'done',
+		tone: 'ok',
+		reasons: [],
+		waitingOn: null,
+		missingLinear: null,
+		needsWrapUp: null,
+		snooze: null,
+		wokeFromSnooze: null,
+		unreadUpdates: [],
+		mergeReadyPr: null,
+		updateBranchPr: null,
+		rebasePr: null,
+		threads: [],
+		factoryIssueId: null,
+		factoryPipeline: null,
+		factoryStage: null,
+		factoryActionLabel: null,
+		digest: null,
+		note: matchNoteForAliases(w.aliases, notesByAlias),
+		stackedOn: null,
+		splitRows: [],
+		movedSinceMs: Math.max(0, now - w.updatedAt)
+	})
 
 	// Group standalone merged-and-done PRs by their Linear ticket so a merged stack becomes one Shipped item.
 	const mergedDoneGroups = new Map<string, { repo: string; linear: CockpitLinearIssue | null; prs: CockpitPr[]; mergedAt: number }>()
@@ -3070,8 +2914,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		const alias = prAliasOf(mp.repo, mp.number)
 		if (seenPrAliases.has(alias)) continue
 		seenPrAliases.add(alias)
-		const idFromPr = mp.linearIds[0] ?? extractLinearIds(`${mp.title} ${mp.headRef}`, allTeamKeys)[0] ?? null
-		const lin = (idFromPr ? linearById.get(idFromPr.toUpperCase()) : null) ?? linearByPrUrl.get(prUrlKey(mp.url)) ?? null
+		const linearId = prLinearId(mp, attachedByPrUrl.get(prUrlKey(mp.url)) ?? [], teamKeys)
+		const lin = linearId ? (linearById.get(linearId.toUpperCase()) ?? null) : null
 		const alreadyActiveLinear = lin ? seenLinearIds.has(lin.identifier.toUpperCase()) : false
 		const groupKey = lin && !alreadyActiveLinear ? `linear:${lin.identifier}` : alias
 		const existing = mergedDoneGroups.get(groupKey)
@@ -3085,44 +2929,19 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	for (const [groupKey, grp] of mergedDoneGroups) {
 		if (grp.linear) seenLinearIds.add(grp.linear.identifier.toUpperCase())
 		grp.prs.sort((a, b) => a.number - b.number)
-		const mergedAliases = [
-			...(grp.linear ? [`linear:${grp.linear.identifier}`] : []),
-			...grp.prs.map((p) => prAliasOf(p.repo, p.number))
-		]
-		candidates.push({
-			key: groupKey,
-			aliases: mergedAliases,
-			kind: 'work',
-			repo: grp.repo,
-			title: grp.linear?.title || grp.prs[0]!.title,
-			bucket: 'done',
-			tone: 'ok',
-			priorityScore: 550,
-			reasons: [],
-			nextStep: 'Merged',
-			waitingOn: null,
-			missingLinear: null,
-			needsWrapUp: null,
-			snooze: null,
-			wokeFromSnooze: null,
-			unreadUpdates: [],
-			mergeReadyPr: null,
-			updateBranchPr: null,
-			rebasePr: null,
-			linear: grp.linear,
-			prs: grp.prs.map((mp) => toPrPill(mp, false)),
-			threads: [],
-			factoryIssueId: null,
-			factoryPipeline: null,
-			factoryStage: null,
-			factoryActionLabel: null,
-			digest: null,
-			note: matchNoteForAliases(mergedAliases, notesByAlias),
-			stackedOn: null,
-			splitRows: [],
-			updatedAt: grp.mergedAt,
-			movedSinceMs: Math.max(0, now - grp.mergedAt)
-		})
+		candidates.push(
+			doneItem({
+				key: groupKey,
+				aliases: [...(grp.linear ? [`linear:${grp.linear.identifier}`] : []), ...grp.prs.map((p) => prAliasOf(p.repo, p.number))],
+				repo: grp.repo,
+				title: grp.linear?.title || grp.prs[0]!.title,
+				priorityScore: 550,
+				nextStep: 'Merged',
+				linear: grp.linear,
+				prs: grp.prs.map((mp) => toPrPill(mp, false)),
+				updatedAt: grp.mergedAt
+			})
+		)
 	}
 
 	// Ensure PR-less Linear issues completed inside the window also appear under Shipped.
@@ -3137,41 +2956,9 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		const doneAt = lin.completedAt ?? lin.updatedAt
 		if (!doneAt || doneAt < window.startAt) continue
 		seenLinearIds.add(lin.identifier.toUpperCase())
-		const aliases = [`linear:${lin.identifier}`]
-		candidates.push({
-			key: `linear:${lin.identifier}`,
-			aliases,
-			kind: 'work',
-			repo: null,
-			title: lin.title,
-			bucket: 'done',
-			tone: 'ok',
-			priorityScore: 540,
-			reasons: [],
-			nextStep: 'Completed',
-			waitingOn: null,
-			missingLinear: null,
-			needsWrapUp: null,
-			snooze: null,
-			wokeFromSnooze: null,
-			unreadUpdates: [],
-			mergeReadyPr: null,
-			updateBranchPr: null,
-			rebasePr: null,
-			linear: lin,
-			prs: [],
-			threads: [],
-			factoryIssueId: null,
-			factoryPipeline: null,
-			factoryStage: null,
-			factoryActionLabel: null,
-			digest: null,
-			note: matchNoteForAliases(aliases, notesByAlias),
-			stackedOn: null,
-			splitRows: [],
-			updatedAt: doneAt,
-			movedSinceMs: Math.max(0, now - doneAt)
-		})
+		candidates.push(
+			doneItem({ key: `linear:${lin.identifier}`, aliases: [`linear:${lin.identifier}`], repo: null, title: lin.title, priorityScore: 540, nextStep: 'Completed', linear: lin, prs: [], updatedAt: doneAt })
+		)
 	}
 
 	const analyzeItem = (item: WorkItem) => {
@@ -3250,52 +3037,24 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		for (const p of item.prs) {
 			if (p.state !== 'merged') continue
 			const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-			const mAt = raw?.mergedAt ?? raw?.updatedAt ?? p.mergedAt ?? p.updatedAt ?? item.updatedAt
+			const mAt = raw ? (raw.mergedAt ?? raw.updatedAt) : item.updatedAt
 			if (mAt >= window.startAt) {
 				mergedInWindowNums.push(p.number)
 				if (mAt > latestMergedAt) latestMergedAt = mAt
 			}
 		}
 
-		const openedInWindow: { number: number; isDraft: boolean; at: number }[] = []
-		for (const p of openPrs) {
-			const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-			const cAt = raw?.createdAt ?? p.createdAt ?? 0
-			if (cAt >= window.startAt) openedInWindow.push({ number: p.number, isDraft: p.state === 'draft', at: cAt })
-		}
-		openedInWindow.sort((a, b) => b.at - a.at)
-
-		const approvedInWindow: { number: number; login: string; at: number }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open') continue
-			for (const a of rp.approvedBy) {
-				if (a.at >= window.startAt) approvedInWindow.push({ number: rp.number, login: a.login, at: a.at })
-			}
-		}
-		approvedInWindow.sort((a, b) => b.at - a.at)
-
-		const pushedInWindow: { number: number; at: number; headline: string }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open' || !rp.lastCommit?.committedAt) continue
-			if (rp.lastCommit.committedAt >= window.startAt) {
-				pushedInWindow.push({ number: rp.number, at: rp.lastCommit.committedAt, headline: rp.lastCommit.headline })
-			}
-		}
-		pushedInWindow.sort((a, b) => b.at - a.at)
-
-		const humanCommentsInWindow: { number: number; who: string; excerpt: string; at: number }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open' || !rp.latestHumanComment) continue
-			if (rp.latestHumanComment.at >= window.startAt) {
-				humanCommentsInWindow.push({
-					number: rp.number,
-					who: rp.latestHumanComment.who,
-					excerpt: rp.latestHumanComment.excerpt,
-					at: rp.latestHumanComment.at
-				})
-			}
-		}
-		humanCommentsInWindow.sort((a, b) => b.at - a.at)
+		/** What happened on the item's open PRs inside the window, newest first. */
+		const inWindow = <T extends { at: number }>(pick: (rp: CockpitPr) => (T | null | undefined)[]) =>
+			rawPrs
+				.filter((rp) => rp.state === 'open')
+				.flatMap(pick)
+				.filter((x): x is T => !!x && x.at >= window.startAt)
+				.sort((a, b) => b.at - a.at)
+		const openedInWindow = inWindow((rp) => [{ number: rp.number, isDraft: rp.isDraft, at: rp.createdAt }])
+		const approvedInWindow = inWindow((rp) => rp.approvedBy.map((a) => ({ number: rp.number, login: a.login, at: a.at })))
+		const pushedInWindow = inWindow((rp) => [rp.lastCommit?.committedAt ? { number: rp.number, at: rp.lastCommit.committedAt, headline: rp.lastCommit.headline } : null])
+		const humanCommentsInWindow = inWindow((rp) => [rp.latestHumanComment && { number: rp.number, ...rp.latestHumanComment }])
 
 		const linearCompletedAt =
 			item.linear?.stateType === 'completed' ? (item.linear.completedAt ?? item.linear.updatedAt) : 0
@@ -3303,13 +3062,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 
 		const runningThread = item.threads.find((t) => t.running) ?? null
 		const threadActAt = rawThreadActivityAt(item)
-		const prUpdatedAt = Math.max(
-			0,
-			...item.prs.map((p) => {
-				const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-				return raw?.updatedAt ?? p.updatedAt ?? 0
-			})
-		)
+		const prUpdatedAt = Math.max(0, ...rawPrs.map((rp) => rp.updatedAt))
 		const effectiveActivityAt = isScratchThreadItem(item)
 			? threadActAt || item.updatedAt
 			: Math.max(
@@ -3416,6 +3169,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		}
 
 		// Concise factual Next + NextSub for the right column.
+		const rules = reactNowReasons(item.reasons).map((r) => REASONS[r])
+		const standupReason = rules.find((r) => r.standup)?.standup
 		let next: string | null = item.digest?.nextHint ?? null
 		let nextSub: string | null = null
 		if (stateLabel === 'Merged' && !item.needsWrapUp) {
@@ -3427,21 +3182,9 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		} else if (item.mergeReadyPr) {
 			next = item.mergeReadyPr.isInMergeQueue ? 'In merge queue' : item.mergeReadyPr.factoryMergeHeld ? 'Merge gate' : 'Ready to merge'
 			nextSub = `Merge #${item.mergeReadyPr.number}`
-		} else if (item.reasons.includes('changes-requested')) {
-			next = 'Changes requested'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('ci-failing')) {
-			next = 'CI failing'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('merge-conflict')) {
-			next = 'Merge conflict'
-			nextSub = item.nextStep !== next ? item.nextStep : null
-		} else if (item.reasons.includes('factory-decision') || item.reasons.includes('factory-stuck')) {
-			next = 'Needs decision'
-			nextSub = item.factoryActionLabel || 'Open Factory'
-		} else if (item.reasons.includes('t3-pending-request')) {
-			next = 'Needs input'
-			nextSub = 'Answer T3 thread'
+		} else if (standupReason) {
+			next = standupReason.next
+			nextSub = standupReason.sub(item)
 		} else if (item.needsWrapUp) {
 			next = 'Wrap up'
 			nextSub = item.linear ? `Linear still ${item.linear.stateName}` : 'Notify stakeholders'
@@ -3465,12 +3208,10 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			nextSub = item.waitingOn?.who?.length ? item.waitingOn.who.join(', ') : null
 		}
 
-		const hasBlockerReason = item.reasons.some((r) => STANDUP_BLOCKER_REASONS.has(r))
-		const isBlocked = asks.length > 0 || hasBlockerReason
-		const tone: WorkTone =
-			hasBlockerReason && (item.reasons.includes('changes-requested') || item.reasons.includes('ci-failing') || item.reasons.includes('merge-conflict'))
-				? 'bad'
-				: isBlocked
+		const isBlocked = asks.length > 0 || rules.some((r) => r.blocks)
+		const tone: WorkTone = rules.some((r) => r.tone === 'bad')
+			? 'bad'
+			: isBlocked
 					? 'warn'
 					: mergedInWindowNums.length > 0 || linearCompletedInWindow || !!item.mergeReadyPr
 						? 'ok'
@@ -3530,111 +3271,49 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	const analyzed = candidates.map(analyzeItem)
 
 	// Partition every piece of work into exactly ONE standup beat (zero duplication).
-	const blocked: StandupItem[] = []
-	const shipped: StandupItem[] = []
-	const progressed: StandupItem[] = []
-	const upNextWork: StandupItem[] = []
-	const carriedOver: StandupItem[] = []
-	const scratchThreads: StandupItem[] = []
-
-	let mergedPrsTotal = 0
-	let mergeReadyTotal = 0
-	const activePrAliases = new Set<string>()
-	const registerPrs = (s: StandupItem) => {
-		for (const p of s.prs) activePrAliases.add(prAliasOf(p.repo, p.number))
-	}
-
-	const blockedEntries: typeof analyzed = []
-	const shippedEntries: typeof analyzed = []
-	const progressedEntries: typeof analyzed = []
-	const upNextEntries: typeof analyzed = []
-	const carriedEntries: typeof analyzed = []
-	const scratchEntries: typeof analyzed = []
-
-	for (const entry of analyzed) {
-		mergedPrsTotal += entry.mergedInWindowCount
-		if (entry.item.mergeReadyPr) mergeReadyTotal++
-
-		if (entry.isBlocked) {
-			blockedEntries.push(entry)
-		} else if (entry.isScratch) {
-			scratchEntries.push(entry)
-		} else if (entry.isUnstartedBacklog) {
-			// Unstarted backlog tickets stay out of Standup unless the window is completely quiet (handled below).
-			continue
-		} else if (entry.isShipped) {
-			shippedEntries.push(entry)
-		} else if (
-			(entry.standupItem.stateLabel === 'Merged' && !entry.item.needsWrapUp) ||
-			entry.standupItem.stateLabel === 'Closed'
-		) {
-			// Already merged/completed before this window with no wrap-up left: omit from Carried over.
-			continue
-		} else if (entry.isSelfBlockedNoPr) {
-			// An In Progress ticket waiting on your own prerequisite with no PR/agent yet belongs in Up next, not Done.
-			upNextEntries.push(entry)
-		} else if (entry.standupItem.movedInWindow) {
-			progressedEntries.push(entry)
-		} else if (
-			entry.item.mergeReadyPr ||
-			entry.item.needsWrapUp ||
-			entry.item.reasons.includes('factory-review-submit') ||
-			entry.item.reasons.includes('needs-branch-update') ||
-			entry.item.reasons.includes('needs-rebase') ||
-			entry.item.reasons.includes('missing-linear') ||
+	type Entry = (typeof analyzed)[number]
+	const beatOf = (entry: Entry): 'blocked' | 'scratch' | 'shipped' | 'upNext' | 'progressed' | 'carried' | null => {
+		if (entry.isBlocked) return 'blocked'
+		if (entry.isScratch) return 'scratch'
+		// Unstarted backlog tickets stay out of Standup unless the window is completely quiet (handled below).
+		if (entry.isUnstartedBacklog) return null
+		if (entry.isShipped) return 'shipped'
+		// Already merged/completed before this window with no wrap-up left: omit from Carried over.
+		if ((entry.standupItem.stateLabel === 'Merged' && !entry.item.needsWrapUp) || entry.standupItem.stateLabel === 'Closed') return null
+		// An In Progress ticket waiting on your own prerequisite with no PR/agent yet belongs in Up next, not Done.
+		if (entry.isSelfBlockedNoPr) return 'upNext'
+		if (entry.standupItem.movedInWindow) return 'progressed'
+		const { item } = entry
+		if (
+			item.mergeReadyPr ||
+			item.needsWrapUp ||
+			item.reasons.some((r) => r === 'factory-review-submit' || r === 'needs-branch-update' || r === 'needs-rebase' || r === 'missing-linear') ||
 			entry.standupItem.ownPrerequisites.length > 0 ||
-			(entry.item.linear?.stateType === 'started' && !entry.item.prs.length)
+			(item.linear?.stateType === 'started' && !item.prs.length)
 		) {
-			upNextEntries.push(entry)
-		} else {
-			carriedEntries.push(entry)
+			return 'upNext'
 		}
+		return 'carried'
 	}
-
-	blockedEntries.sort(
-		(a, b) =>
-			Number(b.hasExternalAsks) - Number(a.hasExternalAsks) ||
-			b.item.priorityScore - a.item.priorityScore ||
-			b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	// Full merges first, then partial-stack merges, newest first.
-	shippedEntries.sort(
-		(a, b) =>
-			Number(b.openPrCount === 0) - Number(a.openPrCount === 0) ||
-			b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	const progressRank = (e: (typeof analyzed)[number]) =>
+	const beats = { blocked: [] as Entry[], scratch: [] as Entry[], shipped: [] as Entry[], upNext: [] as Entry[], progressed: [] as Entry[], carried: [] as Entry[] }
+	for (const entry of analyzed) {
+		const beat = beatOf(entry)
+		if (beat) beats[beat].push(entry)
+	}
+	const newest = (a: Entry, b: Entry) => b.standupItem.activityAt - a.standupItem.activityAt
+	const progressRank = (e: Entry) =>
 		e.item.mergeReadyPr ? 0 : e.standupItem.stateLabel === 'In review' ? 1 : e.standupItem.thread?.running ? 2 : e.item.kind === 'work' ? 3 : 4
-	progressedEntries.sort(
-		(a, b) => progressRank(a) - progressRank(b) || b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	upNextEntries.sort((a, b) => b.item.priorityScore - a.item.priorityScore || b.standupItem.activityAt - a.standupItem.activityAt)
-	carriedEntries.sort((a, b) => Number(b.item.kind === 'work') - Number(a.item.kind === 'work') || b.standupItem.activityAt - a.standupItem.activityAt)
-	scratchEntries.sort((a, b) => Number(!!b.standupItem.thread?.running) - Number(!!a.standupItem.thread?.running) || b.standupItem.activityAt - a.standupItem.activityAt)
-
-	for (const e of blockedEntries) {
-		blocked.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of shippedEntries) {
-		shipped.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of progressedEntries) {
-		progressed.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of upNextEntries) {
-		upNextWork.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of carriedEntries) {
-		carriedOver.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of scratchEntries) {
-		scratchThreads.push(e.standupItem)
-	}
+	const sorted = (beat: keyof typeof beats, by: (a: Entry, b: Entry) => number) => beats[beat].sort((a, b) => by(a, b) || newest(a, b)).map((e) => e.standupItem)
+	const blocked = sorted('blocked', (a, b) => Number(b.hasExternalAsks) - Number(a.hasExternalAsks) || b.item.priorityScore - a.item.priorityScore)
+	// Full merges first, then partial-stack merges, newest first.
+	const shipped = sorted('shipped', (a, b) => Number(b.openPrCount === 0) - Number(a.openPrCount === 0))
+	const progressed = sorted('progressed', (a, b) => progressRank(a) - progressRank(b))
+	const upNextWork = sorted('upNext', (a, b) => b.item.priorityScore - a.item.priorityScore)
+	const carriedOver = sorted('carried', (a, b) => Number(b.item.kind === 'work') - Number(a.item.kind === 'work'))
+	const scratchThreads = sorted('scratch', (a, b) => Number(!!b.standupItem.thread?.running) - Number(!!a.standupItem.thread?.running))
+	const mergedPrsTotal = analyzed.reduce((sum, e) => sum + e.mergedInWindowCount, 0)
+	const mergeReadyTotal = analyzed.filter((e) => e.item.mergeReadyPr).length
+	const activePrAliases = new Set([...blocked, ...shipped, ...progressed, ...upNextWork, ...carriedOver].flatMap((s) => s.prs.map((p) => prAliasOf(p.repo, p.number))))
 
 	// Quiet window fallback: if nothing is blocked or moved, show the top unstarted Linear ticket in Up next.
 	if (!blocked.length && !shipped.length && !progressed.length && !upNextWork.length) {
@@ -3654,39 +3333,20 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		.sort((a, b) => b.at - a.at)
 
 	// Direct reviews waiting on you + pending Factory reviews (Beat 4).
-	const directReviews: StandupDirectReview[] = []
-	for (const rev of input.cockpit.reviewQueue) {
-		if (rev.skipped || rev.snooze) continue
-		if ((rev.factoryReviewState === 'pending' && rev.factoryIssueId) || rev.origin === 'direct') {
-			directReviews.push({
-				key: rev.key,
-				repo: rev.repo,
-				author: rev.author,
-				title: rev.title,
-				linearId: rev.linearId,
-				linearUrl: rev.linearUrl,
-				prs: rev.prs,
-				additions: rev.additions,
-				deletions: rev.deletions,
-				changedFiles: rev.changedFiles,
-				checksState: rev.checksState,
-				humanApprovals: rev.humanApprovals,
-				oldestCreatedAt: rev.oldestCreatedAt,
-				factoryIssueId: rev.factoryIssueId,
-				factoryReviewState: rev.factoryReviewState
-			})
-		}
-	}
-	directReviews.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending') || a.oldestCreatedAt - b.oldestCreatedAt)
+	const directReviews = input.cockpit.reviewQueue
+		.filter((rev) => !rev.skipped && !rev.snooze && ((rev.factoryReviewState === 'pending' && rev.factoryIssueId) || rev.origin === 'direct'))
+		.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending') || a.oldestCreatedAt - b.oldestCreatedAt)
 
 	// Followed threads with unseen updates inside the window, direct mentions/replies first (Beat 4).
-	const follows: StandupFollowItem[] = (input.cockpit.following ?? [])
+	const followedByAlias = new Map([...(input.github?.followed ?? []), ...(input.linear?.followed ?? [])].map((t) => [t.alias, t]))
+	const follows: StandupFollowItem[] = input.cockpit.following
 		.filter((f) => f.unseen.some((e) => e.at >= window.startAt))
 		.sort((a, b) => Number(b.direct) - Number(a.direct) || b.lastActivityAt - a.lastActivityAt)
 		.slice(0, 5)
 		.map((f) => {
 			const ref = f.repo && f.number ? `#${f.number}` : f.alias.startsWith('linear:') ? f.alias.slice('linear:'.length) : 'thread'
-			const lead = (f.direct ? f.unseen.find((e) => e.kind === 'mention' || e.kind === 'reply' || e.kind === 'merged' || e.kind === 'closed') : null) ?? f.unseen[0]
+			// The event the headline leads with.
+			const lead = f.unseen.find((e) => isDirectFollowEvent(e, followedByAlias.get(f.alias))) ?? f.unseen[0]
 			return {
 				alias: f.alias,
 				title: f.title,

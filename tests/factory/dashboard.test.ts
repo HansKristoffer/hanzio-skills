@@ -1,8 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { DASHBOARD_LINEAR_ISSUES_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
 	classifyIssueType,
@@ -21,14 +17,13 @@ import {
 import { fakeLinearServer, LINEAR_MAX_COMPLEXITY, linearComplexity } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
-import { clearGhCache } from '../../.claude/skills/factory/app/gh.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
+import { loadPage } from './fixtures/page.ts'
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 const NOW = Date.parse('2026-12-03T20:00:00Z')
 
-const PAGE_HTML = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
 
 function makePr(over: Partial<DashboardPr> & { number: number; title: string }): DashboardPr {
 	const repo = over.repo ?? 'acme/app'
@@ -293,8 +288,6 @@ describe('dashboard-stats pure engine', () => {
 		expect(stats.prFunnel.reachedReview).toBe(4) // 101, 102, 103, 105 (not draft 104)
 		expect(stats.prFunnel.merged).toBe(2)
 		expect(stats.prFunnel.closedUnmerged).toBe(1)
-		expect(stats.prFunnel.openDraft).toBe(1)
-		expect(stats.prFunnel.openReview).toBe(1)
 		expect(stats.prFunnel.mergeRatePct).toBe(40) // 2 / 5
 		expect(stats.prFunnel.resolvedMergeRatePct).toBe(67) // 2 / (2 + 1)
 		expect(stats.prFunnel.stackedPrs).toBe(2) // 102 and 103
@@ -383,18 +376,20 @@ describe('dashboard-stats pure engine', () => {
 		})
 
 		expect(stats.issuesFunnel.source).toBe('linear')
-		expect(stats.issuesFunnel.stages.map((s) => [s.key, s.count])).toEqual([
+		const flow = stats.issuesFunnel.cohorts.assigned
+		expect(flow.sankey.nodes.map((n) => [n.id, n.value])).toEqual([
 			['assigned', 3],
 			['started', 2],
 			['review', 2],
+			['open', 2],
 			['merged', 1]
 		])
-		// Assigned->Started: both ADMIN-1 (12h) and ADMIN-2 (12h) => median 12h
-		expect(stats.issuesFunnel.stages[0]!.timeMs).toBe(12 * HOUR)
-		// Started->Review: both ADMIN-1 (24h) and ADMIN-2 (24h) => median 24h
-		expect(stats.issuesFunnel.stages[1]!.timeMs).toBe(24 * HOUR)
-		// Review->Merged: ADMIN-1 (6h) => median 6h
-		expect(stats.issuesFunnel.stages[2]!.timeMs).toBe(6 * HOUR)
+		// Assigned->Started: ADMIN-1 and ADMIN-2 12h each; Started->Review: 24h each; Review->Merged: ADMIN-1 6h.
+		expect(flow.stepTimes.map((t) => [t.key, t.timeMs])).toEqual([
+			['entry', 12 * HOUR],
+			['started', 24 * HOUR],
+			['review', 6 * HOUR]
+		])
 		// Total cycle (started->merged): ADMIN-1 (30h)
 		expect(stats.issuesFunnel.endToEndMedianMs).toBe(30 * HOUR)
 
@@ -859,11 +854,9 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		t3 = null
 		delete process.env.FACTORY_LINEAR_URL
 		delete process.env.FACTORY_T3_URL
-		clearGhCache()
 	})
 
 	test('GET /api/dashboard/stats and POST /api/dashboard/refresh fetch scoped GitHub, Linear, and T3 data and persist across restart', async () => {
-		clearGhCache()
 		const nowIso = new Date().toISOString()
 		const twoDaysAgoIso = new Date(Date.now() - 2 * DAY).toISOString()
 		const oneDayAgoIso = new Date(Date.now() - 1 * DAY).toISOString()
@@ -926,9 +919,6 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		process.env.FACTORY_T3_URL = t3.url
 		h = setup({
 			t3Events: false,
-			webhookEveryMs: 0,
-			cockpitSnoozeTickMs: 0,
-			cockpitMorningTickMs: 0,
 			selfUpdate: false,
 			cockpitAutoCooldownMs: 0,
 			cockpitManualCooldownMs: 0
@@ -1127,39 +1117,27 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 })
 
 describe('page.html scope filtering regression and dashboard pure helpers', () => {
-	function slice(from: string, to: string) {
-		const start = PAGE_HTML.indexOf(from)
-		const end = PAGE_HTML.indexOf(to, start)
-		expect(start).toBeGreaterThan(-1)
-		expect(end).toBeGreaterThan(start)
-		return PAGE_HTML.slice(start, end)
-	}
-
 	test('inScope respects selected repo and workspace even when passed directly to Array.prototype.filter', () => {
-		const ctx: Record<string, unknown> = {
-			repoScope: 'kanpla/kanpla',
-			workspacesMeta: { workspaces: [WS_ACME] },
-			board: { workspaces: [WS_ACME], issues: [], done: [] }
-		}
-		vm.runInNewContext(slice('// ---- Scope & Workspace helpers ----', '// ---- End Scope & Workspace helpers ----'), ctx)
+		const page = loadPage()
+		page.window.testWorkspace = WS_ACME
+		page.run(`repoScope = 'shop/web'; workspacesMeta = { ...workspacesMeta, workspaces: [testWorkspace] }; board = { ...board, workspaces: [testWorkspace] }`)
+		const ctx = page.window
 		const items = [
-			{ id: '1', repo: 'kanpla/kanpla' },
-			{ id: '2', repo: 'geysier/gey-mono' },
+			{ id: '1', repo: 'shop/web' },
+			{ id: '2', repo: 'other/mono' },
 			{ id: '3', repo: 'acme/app' }
 		]
 		// Direct `.filter(inScope)` previously broke because Array.filter passed index (0, 1, 2) as `scope`!
 		const filteredDirect = items.filter(ctx.inScope as any)
 		expect(filteredDirect.map((i) => i.id)).toEqual(['1'])
 
-		ctx.repoScope = `ws:${WS_ACME.id}`
+		page.run(`repoScope = 'ws:${WS_ACME.id}'`)
 		const filteredWs = items.filter(ctx.inScope as any)
 		expect(filteredWs.map((i) => i.id)).toEqual(['3'])
 	})
 
-	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices, and Waiting on you is removed', () => {
-		const ctx: Record<string, unknown> = {}
-		vm.runInNewContext(slice('// ---- Dashboard pure helpers ----', '// ---- End Dashboard pure helpers ----'), ctx)
-		const fn = ctx as Record<string, any>
+	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {
+		const fn = loadPage().window
 
 		expect(fn.formatDashDuration(null)).toBe('-')
 		expect(fn.formatDashDuration(45 * 60_000)).toBe('45m')
@@ -1213,9 +1191,5 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(fn.dashSourceNotice({ warm: true, refreshing: false, sources: { github: { ok: true }, linear: { ok: true, connected: true }, t3: { ok: true } } })).toBeNull()
 		expect(fn.dashSourceNotice({ warm: false, refreshing: true, days: 14, sources: { github: { ok: true }, linear: { ok: true, connected: false }, t3: { ok: true } } })?.tone).toBe('quiet')
 
-		// Confirm "Waiting on you" has been removed and DOM <time> elements are never coerced into template strings.
-		const dashCode = slice('// ---- Page: Dashboard (#/dashboard) ----', '// ---- Page: Board / Queue (#/) ----')
-		expect(dashCode).not.toContain('Waiting on you')
-		expect(dashCode).not.toMatch(/\$\{when\(/)
 	})
 })

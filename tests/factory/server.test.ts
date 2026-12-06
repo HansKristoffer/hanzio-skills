@@ -152,28 +152,12 @@ describe('requests', () => {
 	})
 })
 
-test('the stream stays open while quiet and then carries a change', async () => {
+test('a long-poll held past the idle timeout still answers', async () => {
 	await start('t1')
-	const res = await fetch(`http://127.0.0.1:${h.port}/api/stream`)
-	const reader = res.body!.getReader()
-	await Bun.sleep(12_000)
-	await h.as('t1')('POST', '/api/issue/report', { text: 'still here' })
-	const decoder = new TextDecoder()
-	let seen = ''
-	const until = Date.now() + 3000
-	while (!seen.includes('"issue":"t1"') && Date.now() < until) {
-		const { value, done } = await reader.read()
-		if (done) break
-		seen += decoder.decode(value)
-	}
-	await reader.cancel()
-	expect(seen).toContain('id: ')
-	expect(seen).toContain('event: change')
-	expect(seen).toContain('"issue":"t1"')
-	expect(seen).toContain('"kind":"report"')
-	expect(seen).toContain('"open":1')
-	expect(seen).toContain('"needsYou":0')
-	expect(seen).toContain('"title":"Exports time out"')
+	const { seq } = (await h.call('GET', '/api/changes?after=0&wait=0')).body
+	const quiet = await h.call('GET', `/api/changes?after=${seq}&wait=12`)
+	expect(quiet.status).toBe(200)
+	expect(quiet.body).toMatchObject({ seq, events: [] })
 }, 20_000)
 
 test('the long-poll changes endpoint wakes immediately on updates and catches missed events', async () => {
@@ -186,12 +170,12 @@ test('the long-poll changes endpoint wakes immediately on updates and catches mi
 	await h.as('t1')('POST', '/api/issue/report', { text: 'progress tick' })
 	const woke = (await waiting).body
 	expect(woke.seq).toBeGreaterThan(initial.seq)
-	expect(woke.events.at(-1)).toMatchObject({ issue: 't1', kind: 'report', summary: 'progress tick', open: 1, needsYou: 0 })
+	expect(woke.events.at(-1)).toEqual({ id: woke.seq, issue: 't1', kind: 'report' })
 
 	// A client polling with an older sequence catches the event immediately without waiting.
 	const caught = (await h.call('GET', `/api/changes?after=${initial.seq}&wait=0`)).body
 	expect(caught.seq).toBe(woke.seq)
-	expect(caught.events.some((e: { summary?: string }) => e.summary === 'progress tick')).toBe(true)
+	expect(caught.events.at(-1)).toEqual(woke.events.at(-1))
 })
 
 test('a database at an older version is migrated at start', () => {
@@ -204,11 +188,11 @@ test('a database at an older version is migrated at start', () => {
 	rmSync(home, { recursive: true, force: true })
 })
 
-test('a machine without Tailscale runs the server on loopback only', () => {
+test('a machine without Tailscale runs the server on loopback only', async () => {
 	const path = process.env.PATH
 	process.env.PATH = tempDir()
 	try {
-		expect(detectTailnet()).toBeNull()
+		expect(await detectTailnet()).toBeNull()
 	} finally {
 		process.env.PATH = path
 	}

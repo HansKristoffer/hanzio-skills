@@ -110,7 +110,7 @@ export function setup(options: Partial<ServerOptions> = {}) {
 	process.env.FAKE_GH_LOG = ghLog
 	process.env.FAKE_GH_PR = ghPr
 	process.env.FAKE_GH_REPLY = ghReply
-	let server = startServer({ home, port, nudgeEveryMs: 0, reconcileEveryMs: 0, cockpitPollTickMs: 0, t3Events: false, onShutdown: () => {}, ...options })
+	let server = startServer({ home, port, timers: false, t3Events: false, onShutdown: () => {}, ...options })
 
 	const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
 		const res = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -122,6 +122,16 @@ export function setup(options: Partial<ServerOptions> = {}) {
 	}
 	const as = (thread: string) => (method: string, path: string, body?: unknown) =>
 		call(method, path, body, { 'x-factory-thread': thread })
+	/** Calls one of the MCP server's tools and parses its JSON answer; `error` is the text of a tool that failed. */
+	const tool = async (name: string, args: Record<string, unknown> = {}) => {
+		const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+		})
+		const result = ((await res.json()) as { result: { isError?: boolean; content: { text: string }[] } }).result
+		return result.isError ? { error: result.content[0]!.text } : (JSON.parse(result.content[0]!.text) as Record<string, any>)
+	}
 
 	return {
 		dir,
@@ -132,6 +142,7 @@ export function setup(options: Partial<ServerOptions> = {}) {
 		},
 		call,
 		as,
+		tool,
 		replies(value: Record<string, unknown>) {
 			writeFileSync(reply, JSON.stringify(value))
 		},
@@ -175,7 +186,7 @@ export function setup(options: Partial<ServerOptions> = {}) {
 		},
 		restart() {
 			server.stop()
-			server = startServer({ home, port, nudgeEveryMs: 0, reconcileEveryMs: 0, cockpitPollTickMs: 0, t3Events: false, onShutdown: () => {}, ...options })
+			server = startServer({ home, port, timers: false, t3Events: false, onShutdown: () => {}, ...options })
 		},
 		close() {
 			server.stop()

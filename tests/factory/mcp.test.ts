@@ -8,7 +8,7 @@ let h: Harness
 let work: string
 
 beforeEach(() => {
-	h = setup({ webhookEveryMs: 0 })
+	h = setup()
 	work = scratchRepo(h.dir).work
 })
 afterEach(() => h.close())
@@ -132,7 +132,7 @@ describe('the tools', () => {
 
 	test('create_issue starts a thread in a repository the factory knows', async () => {
 		const unknown = (await tool('create_issue', { repo: 'acme/api', title: 'Slow search' })).error
-		expect(unknown).toContain('no repository acme/api')
+		expect(unknown).toContain('no T3 Code project checks out acme/api')
 		expect(unknown).toContain('with cwd')
 		await start('t1')
 		const created = await tool('create_issue', { repo: 'acme/api', title: 'Slow search', body: 'Takes 9s.', source: 'gh:7' })

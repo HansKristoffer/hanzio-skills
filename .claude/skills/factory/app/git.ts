@@ -7,18 +7,26 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { sh, shAsync } from './env.ts'
 import { validate, type PartialSettings } from './settings.ts'
 
-export const CONFIG_FILE = 'factory.config.yaml'
+const CONFIG_FILE = 'factory.config.yaml'
 
-export type RepoInfo = { repo: string; root: string; hasOrigin: boolean }
+type RepoInfo = { repo: string; root: string; hasOrigin: boolean }
 export type ConfigRead = { file: PartialSettings | null; error?: string; offline?: boolean }
 
-// Never block the service on an interactive credential or SSH host-key prompt.
+/** Never block on an interactive credential or SSH host-key prompt. */
 const gitEnv = () => ({
 	GIT_TERMINAL_PROMPT: '0',
 	GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes'
 })
-const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd, env: gitEnv() })
+/** git in `cwd`, never prompting; never throws. */
+export const git = (cwd: string, args: string[], stdin?: string) => sh(['git', ...args], { cwd, env: gitEnv(), stdin })
 const gitAsync = (cwd: string, args: string[], timeoutMs?: number) => shAsync(['git', ...args], { cwd, env: gitEnv(), timeoutMs })
+
+/** git's output, or an error naming the command and what git said. */
+export function gitMust(cwd: string, args: string[], stdin?: string) {
+	const result = git(cwd, args, stdin)
+	if (!result.ok) throw new Error(`git ${args.slice(0, 2).join(' ')}: ${result.err || result.out || 'failed'}`)
+	return result.out
+}
 
 const CONFIG_CACHE_MS = 30_000
 const configCache = new Map<string, { fp: string; at: number; branch: string | null; config: ConfigRead }>()
@@ -84,18 +92,15 @@ function refFingerprint(root: string, branch?: string | null): string | null {
 	return out
 }
 
-export function invalidateConfigCache(root?: string) {
-	if (root) configCache.delete(root)
-	else configCache.clear()
-}
+const invalidateConfigCache = (root: string) => configCache.delete(root)
 
-/** Nanosecond stat fingerprint of a repo's default ref, for validating HTTP settings caches without spawning git. */
+/** Nanosecond stat fingerprint of a repo's default ref, for the server's settings response cache. */
 export function configRefFingerprint(root: string): string {
 	return refFingerprint(root, configCache.get(root)?.branch) ?? ''
 }
 
 /** `owner/name` from a GitHub-style remote URL, lowercase. */
-export function repoName(url: string) {
+function repoName(url: string) {
 	const match = url.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/)
 	return match?.[1]?.toLowerCase() ?? null
 }
@@ -109,7 +114,7 @@ export function repoInfo(cwd: string): RepoInfo {
 	return { repo: name ?? root.split('/').pop()!.toLowerCase(), root, hasOrigin: origin.ok }
 }
 
-/** Async non-blocking variant of `repoInfo` for HTTP read paths and background cache refreshes. */
+/** `repoInfo` without blocking, for background refreshes. The sync one serves server.ts's sync `checkouts()`. */
 export async function repoInfoAsync(cwd: string): Promise<RepoInfo> {
 	const common = await gitAsync(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
 	if (!common.ok) throw new Error(`${cwd} is not inside a git repository`)
@@ -129,16 +134,16 @@ export function defaultRef(root: string) {
 }
 
 /** Fetches the default branch. Returns false when the fetch failed, such as offline. */
-export function fetchDefault(root: string) {
-	invalidateConfigCache(root)
-	const ref = defaultRef(root)
+export async function fetchDefault(root: string) {
+	const ref = await defaultRefAsync(root)
 	if (!ref.startsWith('origin/')) return true
 	const branch = ref.slice('origin/'.length)
-	const ok = git(root, ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]).ok
+	const ok = (await gitAsync(root, ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])).ok
 	invalidateConfigCache(root)
 	return ok
 }
 
+/** `defaultRef` without blocking. The sync one serves server.ts's sync stage briefs. */
 async function defaultRefAsync(root: string): Promise<string> {
 	const head = await gitAsync(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
 	if (head.ok && head.out) return head.out
@@ -147,13 +152,21 @@ async function defaultRefAsync(root: string): Promise<string> {
 	return (await gitAsync(root, ['remote', 'get-url', 'origin'])).ok ? 'origin/main' : 'HEAD'
 }
 
-/** Reads default branch and factory.config.yaml without fetching, using an async subprocess and nanosecond ref stat cache. */
-export async function readConfigSnapshotAsync(root: string): Promise<{ branch: string | null; config: ConfigRead }> {
+/**
+ * The default branch and the factory.config.yaml on it, fetching the branch first when asked. Reading every checkout's
+ * file takes hundreds of milliseconds on a machine with dozens of checkouts, so a read is kept until a ref file that
+ * names the branch changes, or 30 seconds pass.
+ */
+export async function readConfig(root: string, options: { fetch: boolean }): Promise<{ branch: string | null; config: ConfigRead }> {
+	const offline = options.fetch && !(await fetchDefault(root))
+	const read = await readConfigCached(root)
+	return offline ? { ...read, config: { ...read.config, offline } } : read
+}
+
+async function readConfigCached(root: string): Promise<{ branch: string | null; config: ConfigRead }> {
 	const cached = configCache.get(root)
 	const fp = refFingerprint(root, cached?.branch)
-	if (cached && fp && cached.fp === fp && Date.now() - cached.at < CONFIG_CACHE_MS) {
-		return { branch: cached.branch, config: cached.config }
-	}
+	if (cached && fp && cached.fp === fp && Date.now() - cached.at < CONFIG_CACHE_MS) return { branch: cached.branch, config: cached.config }
 	const inflight = configInflight.get(root)
 	if (inflight) return inflight
 	const req = (async () => {
@@ -197,19 +210,13 @@ export function parseConfig(text: string): ConfigRead {
 	}
 }
 
-/** Reads factory.config.yaml from the default branch, fetching it first when asked. */
-export function readConfig(root: string, options: { fetch: boolean }): ConfigRead {
-	const offline = options.fetch ? !fetchDefault(root) : false
-	const shown = git(root, ['show', `${defaultRef(root)}:${CONFIG_FILE}`])
-	const read = shown.ok ? parseConfig(shown.out) : { file: null }
-	return offline ? { ...read, offline } : read
-}
-
 /** The first of `<prefix>/<slug>`, `-2`, `-3`... that neither origin nor the checkout has. */
-export function freeBranch(root: string, slug: string, prefix = 'factory') {
+export async function freeBranch(root: string, slug: string, prefix = 'factory') {
 	const base = `${prefix}/${slug}`
-	const listed = git(root, ['ls-remote', '--heads', 'origin', `${base}*`])
-	const local = git(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${base}*`])
+	const [listed, local] = await Promise.all([
+		gitAsync(root, ['ls-remote', '--heads', 'origin', `${base}*`]),
+		gitAsync(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${base}*`])
+	])
 	const taken = new Set([
 		...(listed.ok ? listed.out.split('\n').map((line) => line.split('refs/heads/')[1]) : []),
 		...(local.ok ? local.out.split('\n') : [])
@@ -242,14 +249,14 @@ function escapeRegExp(s: string): string {
 }
 
 /** Finds an existing branch (remote or local, newest commit first) matching a Linear identifier like TEAM-120. */
-export function findIssueBranch(root: string, identifier: string): { branch: string; remote: boolean } | null {
+export async function findIssueBranch(root: string, identifier: string): Promise<{ branch: string; remote: boolean } | null> {
 	const id = identifier.trim().toUpperCase()
 	if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(id)) return null
 	const matcher = new RegExp(`(?:^|[/_.\\-])${escapeRegExp(id)}(?:$|[/_.\\-])`, 'i')
 	const skip = new Set(['main', 'master', 'head', 'origin/head', 'origin/main', 'origin/master'])
 
 	// Check local & already-fetched remote tracking refs sorted newest commit first.
-	const refs = git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin'])
+	const refs = await gitAsync(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin'])
 	if (refs.ok && refs.out) {
 		for (const raw of refs.out.split('\n').map((s) => s.trim()).filter(Boolean)) {
 			if (skip.has(raw.toLowerCase())) continue
@@ -261,7 +268,7 @@ export function findIssueBranch(root: string, identifier: string): { branch: str
 	}
 
 	// Also check un-fetched branches on origin so remote-only branches created on another machine are found.
-	const listed = git(root, ['ls-remote', '--heads', 'origin'])
+	const listed = await gitAsync(root, ['ls-remote', '--heads', 'origin'])
 	if (listed.ok && listed.out) {
 		for (const line of listed.out.split('\n')) {
 			const ref = line.split('\t')[1]?.trim() ?? ''
@@ -290,7 +297,7 @@ export type ResolvedWorktreeBranch = {
  * - `auto` / `existing`: reuses `targetBranch` (e.g. PR headRef) or a branch matching `linearIdentifier`;
  *   when `auto` finds no existing branch, falls back cleanly to a fresh branch from `origin/<default>`.
  */
-export function resolveWorktreeBranch(
+export async function resolveWorktreeBranch(
 	root: string,
 	opts: {
 		mode: 'auto' | 'existing' | 'main' | 'stack'
@@ -298,30 +305,30 @@ export function resolveWorktreeBranch(
 		linearIdentifier?: string | null
 		title: string
 	}
-): ResolvedWorktreeBranch {
-	const hasOrigin = git(root, ['remote', 'get-url', 'origin']).ok
+): Promise<ResolvedWorktreeBranch> {
+	const hasOrigin = (await gitAsync(root, ['remote', 'get-url', 'origin'])).ok
 	const slugSeed = opts.linearIdentifier ? `${opts.linearIdentifier}-${opts.title}` : opts.title
-	const fetchBranch = (name: string): { ok: boolean; missingRemote: boolean } => {
+	const fetchBranch = async (name: string): Promise<{ ok: boolean; missingRemote: boolean }> => {
 		if (!hasOrigin) return { ok: true, missingRemote: false }
 		// Leading '+' ensures rebased/force-pushed PR branches update remote-tracking refs cleanly instead of staying stale.
-		const res = git(root, ['fetch', '--quiet', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`])
+		const res = await gitAsync(root, ['fetch', '--quiet', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`])
 		if (res.ok) return { ok: true, missingRemote: false }
 		const missingRemote = /couldn't find remote ref/i.test(res.err)
 		return { ok: false, missingRemote }
 	}
-	const refExists = (ref: string) => git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok
+	const refExists = async (ref: string) => (await gitAsync(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).ok
 
 	if (opts.mode === 'stack') {
 		const parent = opts.targetBranch?.trim() ?? ''
 		if (!isSafeBranchName(parent)) throw new Error('targetBranch is required to stack a new PR')
-		const fetched = fetchBranch(parent)
-		const base = !fetched.missingRemote && refExists(`refs/remotes/origin/${parent}`)
+		const fetched = await fetchBranch(parent)
+		const base = !fetched.missingRemote && (await refExists(`refs/remotes/origin/${parent}`))
 			? `origin/${parent}`
-			: refExists(`refs/heads/${parent}`)
+			: (await refExists(`refs/heads/${parent}`))
 				? parent
 				: null
 		if (!base) throw new Error(`Base branch "${parent}" was not found locally or on origin`)
-		const branch = freeBranch(root, slugify(slugSeed, 'stack'), 't3')
+		const branch = await freeBranch(root, slugify(slugSeed, 'stack'), 't3')
 		return { base, branch, strategy: 'stacked', sourceBranch: parent, existingLocalConflict: false, offline: !fetched.ok && !fetched.missingRemote }
 	}
 
@@ -329,17 +336,17 @@ export function resolveWorktreeBranch(
 		let candidate: string | null = opts.targetBranch?.trim() || null
 		if (candidate && !isSafeBranchName(candidate)) throw new Error(`Invalid branch name "${candidate}"`)
 		if (!candidate && opts.linearIdentifier) {
-			candidate = findIssueBranch(root, opts.linearIdentifier)?.branch ?? null
+			candidate = (await findIssueBranch(root, opts.linearIdentifier))?.branch ?? null
 		}
 		if (candidate) {
-			const fetched = fetchBranch(candidate)
-			const hasRemote = !fetched.missingRemote && refExists(`refs/remotes/origin/${candidate}`)
-			const hasLocal = refExists(`refs/heads/${candidate}`)
+			const fetched = await fetchBranch(candidate)
+			const hasRemote = !fetched.missingRemote && (await refExists(`refs/remotes/origin/${candidate}`))
+			const hasLocal = await refExists(`refs/heads/${candidate}`)
 			if (hasRemote || hasLocal) {
 				const base = hasRemote ? `origin/${candidate}` : candidate
 				// If a local branch with the exact same name already exists, allocate a fresh local branch name
 				// so `t3 thread start --worktree <base> --branch <name>` never fails with "branch already exists".
-				const branch = hasLocal ? freeBranch(root, slugify(candidate.replace(/^t3\//, ''), 'thread'), 't3') : candidate
+				const branch = hasLocal ? await freeBranch(root, slugify(candidate.replace(/^t3\//, ''), 'thread'), 't3') : candidate
 				return {
 					base,
 					branch,
@@ -357,9 +364,9 @@ export function resolveWorktreeBranch(
 		}
 	}
 
-	const fetched = fetchDefault(root)
-	const base = defaultRef(root)
-	const branch = freeBranch(root, slugify(slugSeed, 'thread'), 't3')
+	const fetched = await fetchDefault(root)
+	const base = await defaultRefAsync(root)
+	const branch = await freeBranch(root, slugify(slugSeed, 'thread'), 't3')
 	return { base, branch, strategy: 'from-main', sourceBranch: null, existingLocalConflict: false, offline: !fetched }
 }
 

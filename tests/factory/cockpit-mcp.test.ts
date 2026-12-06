@@ -76,7 +76,7 @@ beforeEach(async () => {
 	})
 	process.env.FACTORY_LINEAR_URL = lin.url
 	process.env.FACTORY_T3_URL = t3.url
-	h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0, cockpitMorningTickMs: 0 })
+	h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 	await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 	h.gh.replies(baseReplies())
 })
@@ -172,8 +172,6 @@ test('stale sources auto-sync when sync is omitted', async () => {
 		cockpitAutoCooldownMs: 0,
 		cockpitManualCooldownMs: 0,
 		cockpitMcpStaleMs: 10,
-		cockpitSnoozeTickMs: 0,
-		cockpitMorningTickMs: 0
 	})
 	try {
 		await staleHarness.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })

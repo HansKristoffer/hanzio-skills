@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sh } from './env.ts'
 import { extOf, kindOf } from './evidence.ts'
+import { git, gitMust } from './git.ts'
 
 const CLIP_BUDGET = 8 * 1024 * 1024
 const CLIP_SECONDS = 20
@@ -55,18 +56,6 @@ export function prepare(path: string): Prepared {
 	return { kind, file, ...(made(poster) && { poster }), ...(made(clip) && { clip }), cleanup }
 }
 
-function git(cwd: string, args: string[], stdin?: string) {
-	const result = Bun.spawnSync(['git', ...args], {
-		cwd,
-		...(stdin !== undefined && { stdin: Buffer.from(stdin) }),
-		stdout: 'pipe',
-		stderr: 'pipe',
-		env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' }
-	})
-	if (result.exitCode !== 0) throw new Error(`git ${args.slice(0, 2).join(' ')}: ${result.stderr.toString().trim() || 'failed'}`)
-	return result.stdout.toString().trim()
-}
-
 /**
  * Pushes the files as one commit to `ref` on origin and returns the commit. The ref is outside
  * `refs/heads`, so no clone fetches the media, no branch appears and no workflow runs; GitHub still
@@ -76,23 +65,23 @@ function git(cwd: string, args: string[], stdin?: string) {
 export function pushEvidence(cwd: string, ref: string, files: { name: string; path: string }[], message: string) {
 	if (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) throw new Error(`${ref} is not a ref outside refs/heads`)
 	if (!files.length) throw new Error('pushEvidence: no files to push')
-	const entries = files.map((file) => `100644 blob ${git(cwd, ['hash-object', '-w', '--', file.path])}\t${file.name}`)
-	const tree = git(cwd, ['mktree'], `${entries.join('\n')}\n`)
-	const listed = git(cwd, ['ls-remote', 'origin', ref]).split(/\s+/)[0] || null
+	const entries = files.map((file) => `100644 blob ${gitMust(cwd, ['hash-object', '-w', '--', file.path])}\t${file.name}`)
+	const tree = gitMust(cwd, ['mktree'], `${entries.join('\n')}\n`)
+	const listed = gitMust(cwd, ['ls-remote', 'origin', ref]).split(/\s+/)[0] || null
 	let parent: string | null = null
 	if (listed) {
-		git(cwd, ['fetch', '--quiet', '--no-tags', 'origin', ref])
-		parent = git(cwd, ['rev-parse', 'FETCH_HEAD'])
-		if (git(cwd, ['rev-parse', `${parent}^{tree}`]) === tree) return { commit: parent, pushed: false }
+		gitMust(cwd, ['fetch', '--quiet', '--no-tags', 'origin', ref])
+		parent = gitMust(cwd, ['rev-parse', 'FETCH_HEAD'])
+		if (gitMust(cwd, ['rev-parse', `${parent}^{tree}`]) === tree) return { commit: parent, pushed: false }
 	}
 	// commit-tree refuses to guess an identity on a machine that has none configured.
-	const hasName = !!sh(['git', 'config', 'user.name'], { cwd }).out
-	const hasEmail = !!sh(['git', 'config', 'user.email'], { cwd }).out
+	const hasName = !!git(cwd, ['config', 'user.name']).out
+	const hasEmail = !!git(cwd, ['config', 'user.email']).out
 	const identity = [
 		...(!hasName ? ['-c', 'user.name=factory'] : []),
 		...(!hasEmail ? ['-c', 'user.email=factory@localhost'] : [])
 	]
-	const commit = git(cwd, [...identity, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message])
-	git(cwd, ['push', '--quiet', 'origin', `${commit}:${ref}`])
+	const commit = gitMust(cwd, [...identity, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message])
+	gitMust(cwd, ['push', '--quiet', 'origin', `${commit}:${ref}`])
 	return { commit, pushed: true }
 }

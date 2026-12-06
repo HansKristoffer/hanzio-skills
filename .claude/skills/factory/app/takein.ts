@@ -1,9 +1,8 @@
 // An issue can start from a pull request that already exists: the factory reviews it, or builds on it.
 // The CLI puts the thread's worktree branch on the PR's head and points the branch's upstream at the PR's
 // branch, so `factory pr push` lands commits on the PR whatever the local branch is called.
-import { sh } from './env.ts'
 import { gh, login as ghLogin, parsePrUrl } from './gh.ts'
-import { defaultRef, isSafeBranchName, repoInfo } from './git.ts'
+import { defaultRef, git, gitMust as must, isSafeBranchName, repoInfo } from './git.ts'
 
 export type TakenPr = {
 	url: string
@@ -22,18 +21,6 @@ export type TakenPr = {
 
 const FIELDS = 'number,url,title,state,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify'
 
-const gitEnv = () => ({
-	GIT_TERMINAL_PROMPT: '0',
-	GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes'
-})
-const git = (cwd: string, args: string[]) => sh(['git', ...args], { cwd, env: gitEnv() })
-
-function must(cwd: string, args: string[]) {
-	const result = git(cwd, args)
-	if (!result.ok) throw new Error(`git ${args.join(' ')}: ${result.err || result.out}`)
-	return result.out
-}
-
 /** The URL of the fork a cross-repository PR comes from, written the way origin is (https or ssh). */
 export function forkUrl(originUrl: string, owner: string, name: string) {
 	if (!owner.trim() || !name.trim()) throw new Error('the fork repository is no longer available')
@@ -43,7 +30,7 @@ export function forkUrl(originUrl: string, owner: string, name: string) {
 }
 
 /** Reads the PR as this thread's login. Throws when it is not open. */
-export async function readTaken(url: string): Promise<Omit<TakenPr, 'head'> & { head: string; headOwner: string; headName: string }> {
+async function readTaken(url: string): Promise<Omit<TakenPr, 'head'> & { head: string; headOwner: string; headName: string }> {
 	parsePrUrl(url)
 	const host = new URL(url).hostname
 	const [view, me] = await Promise.all([gh(['pr', 'view', url, '--json', FIELDS]), ghLogin(host).catch(() => '')])

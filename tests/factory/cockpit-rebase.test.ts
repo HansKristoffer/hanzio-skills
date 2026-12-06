@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
-import { buildStandup, joinWorkItems } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
+import { buildStandup } from '../../.claude/skills/factory/app/cockpit.ts'
 import type { CockpitPr } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { rebaseStackOnto } from '../../.claude/skills/factory/app/git.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -251,7 +252,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 	const search = (nodes: unknown[]) => ({ out: { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } })
 
 	function start(s: ReturnType<typeof stackScenario>) {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		h.projects([{ id: 'proj-api', title: 'api', root: s.work }])
 		t3 = fakeT3Server({
 			onTool(name) {
@@ -508,7 +509,6 @@ describe('cockpit: a PR whose base PR merged', () => {
 			mergeStateStatus: 'CLEAN',
 			isInMergeQueue: false,
 			viewerCanUpdateBranch: false,
-			autoMergeEnabled: false,
 			deleteBranchOnMerge: false,
 			allowedMergeMethods: ['squash'],
 			defaultMergeMethod: 'squash',
@@ -545,7 +545,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 		const staleParent = makePr({ number: 90, url: 'https://github.com/acme/api/pull/90', state: 'merged', baseRef: 'main', headRef: 'feat/stale', headOid: '9'.repeat(40), createdAt: staleAt, mergedAt: staleAt, updatedAt: staleAt, approvedBy: [{ login: 'reviewer-a', at: staleAt }] })
 		const needsRebasePr = makePr({ number: 91, url: 'https://github.com/acme/api/pull/91', baseRef: 'feat/stale', baseOid: '9'.repeat(40), headRef: 'feat/stale-child', headOid: '8'.repeat(40), createdAt: staleAt, updatedAt: staleAt, approvedBy: [{ login: 'reviewer-a', at: staleAt }] })
 
-		const joined = joinWorkItems({
+		const joined = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {
@@ -554,7 +554,6 @@ describe('cockpit: a PR whose base PR merged', () => {
 				error: null,
 				login: 'person-0',
 				rateRemaining: 4500,
-				rateResetAt: now + 3600_000,
 				reviewsTruncated: false,
 				openPrs: [openDevelopRelease, featureOnDevelop, openReused, childOnReused, childOnMovedTip, needsRebasePr],
 				mergedPrs: [mergedDevelop, mergedReused, mergedOld, staleParent],
@@ -596,7 +595,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 		expect(movedTipItem.rebasePr).toBeNull()
 
 		// Standup places a quiet item that needs a rebase under upNextWork rather than carriedOver.
-		const standup = buildStandup({ cockpit: joined, github: null, linear: null, t3: null, windowHours: 24, now })
+		const standup = buildStandup({ notes: [], cockpit: joined, github: null, linear: null, t3: null, windowHours: 24, now })
 		expect(standup.sections.upNextWork.some((s) => s.key === all.find((i) => i.prs.some((p) => p.number === 91))!.key)).toBe(true)
 
 		// Live prRebase also refuses when baseRefOid moved past parent's headRefOid.

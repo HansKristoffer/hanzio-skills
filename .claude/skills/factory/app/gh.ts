@@ -1,16 +1,14 @@
-// Runs GitHub's `gh`. The CLI runs it in the thread's environment for every read and write, so the
-// identity is always the thread's; the service runs only the read, with its own login, while an issue
-// waits. FACTORY_GH points at another binary, which is what the tests use.
+// Runs GitHub's `gh` and calls GitHub's API. The CLI runs in the thread's environment for every read and write, so
+// the identity is always the thread's; the service runs only the reads, with its own login, while an issue waits.
 //
-// For latency-sensitive GitHub API calls (review panel open/submit, login, review state), the module
-// uses direct keep-alive `fetch` with the token from `gh auth token` (cached in memory, invalidated if
-// `hosts.yml` changes or on HTTP 401), falling back to spawning `gh` whenever FACTORY_GH is set or no
-// token can be resolved.
+// API calls go over keep-alive `fetch` with the token from `gh auth token` (cached, dropped when `hosts.yml` changes
+// or GitHub answers 401). Without a token, or when FACTORY_GH points at another binary as the tests do, the same
+// call goes through `gh api`: `request` is the one place that picks.
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export const ghBinary = () => process.env.FACTORY_GH || 'gh'
+const ghBinary = () => process.env.FACTORY_GH || 'gh'
 
 const TOKEN_TTL_MS = 5 * 60 * 1000
 const TOKEN_FAIL_TTL_MS = 60 * 1000
@@ -19,6 +17,7 @@ const PR_FILES_TTL_MS = 10 * 60 * 1000
 const REVIEW_NODE_CACHE_MAX = 500
 const PR_FILES_CACHE_MAX = 100
 const API_TIMEOUT_MS = 30_000
+const GH_TIMEOUT_MS = 60_000
 
 const useDirectApi = () => !!process.env.FACTORY_GH_API_URL || !process.env.FACTORY_GH
 export const isDirectApiEnabled = useDirectApi
@@ -40,7 +39,7 @@ function apiBase(host: string) {
 }
 
 function graphqlUrl(host: string) {
-	if (process.env.FACTORY_GH_API_URL) return `${process.env.FACTORY_GH_API_URL.replace(/\/+$/, '')}/graphql`
+	if (process.env.FACTORY_GH_API_URL) return `${apiBase(host)}/graphql`
 	return host === 'github.com' ? 'https://api.github.com/graphql' : `https://${host}/api/graphql`
 }
 
@@ -58,6 +57,8 @@ function ghHostsMtime() {
 	}
 }
 
+// Every cache is keyed by the API it was read from, so a different API base (another host, or a test's fake) never
+// sees another's entries.
 type TokenEntry = { token: string | null; mtime: number; fetchedAt: number }
 type LoginEntry = { login: string; token: string; fetchedAt: number }
 type PrFilesEntry = { head: string; etag: string | null; files: ReviewFile[]; fetchedAt: number }
@@ -68,77 +69,55 @@ const loginInflight = new Map<string, Promise<string>>()
 const reviewNodeIds = new Map<string, string>()
 const prFilesCache = new Map<string, PrFilesEntry>()
 
-const reviewNodeKey = (pr: string, reviewId: number) => `${pr.toLowerCase()}#${reviewId}`
-
-export function clearGhCache() {
-	tokenCache.clear()
-	tokenInflight.clear()
-	loginCache.clear()
-	loginInflight.clear()
-	reviewNodeIds.clear()
-	prFilesCache.clear()
-}
+const prKey = (pr: string) => `${apiBase(prHost(pr))} ${pr.toLowerCase()}`
+const reviewNodeKey = (pr: string, reviewId: number) => `${prKey(pr)}#${reviewId}`
 
 export function forgetReviewNode(pr: string, reviewId: number) {
 	reviewNodeIds.delete(reviewNodeKey(pr, reviewId))
 }
 
-function invalidateAuth(host: string) {
-	tokenCache.delete(host)
-	loginCache.delete(host)
-}
-
 function cachedTokenSync(host: string): string | null {
 	const envTok = envTokenFor(host)
 	if (envTok) return envTok
-	const entry = tokenCache.get(host)
-	if (!entry || !entry.token) return null
-	if (Date.now() - entry.fetchedAt >= TOKEN_TTL_MS) return null
-	if (ghHostsMtime() !== entry.mtime) return null
+	const entry = tokenCache.get(apiBase(host))
+	if (!entry?.token || Date.now() - entry.fetchedAt >= TOKEN_TTL_MS || ghHostsMtime() !== entry.mtime) return null
 	return entry.token
 }
 
-async function resolveToken(host = 'github.com'): Promise<string | null> {
+async function resolveToken(host: string): Promise<string | null> {
 	if (!useDirectApi()) return null
 	const envTok = envTokenFor(host)
 	if (envTok) return envTok
+	const key = apiBase(host)
 	const mtime = ghHostsMtime()
-	const now = Date.now()
-	const entry = tokenCache.get(host)
-	if (entry && entry.mtime === mtime && now - entry.fetchedAt < (entry.token ? TOKEN_TTL_MS : TOKEN_FAIL_TTL_MS)) {
-		return entry.token
-	}
-	const pending = tokenInflight.get(host)
+	const entry = tokenCache.get(key)
+	if (entry && entry.mtime === mtime && Date.now() - entry.fetchedAt < (entry.token ? TOKEN_TTL_MS : TOKEN_FAIL_TTL_MS)) return entry.token
+	const pending = tokenInflight.get(key)
 	if (pending) return pending
-	const args = host === 'github.com' ? ['auth', 'token'] : ['auth', 'token', '--hostname', host]
-	const req = gh(args)
+	const req = gh(['auth', 'token', ...hostFlags(host)])
 		.then((res) => {
 			const token = res.ok && res.out ? res.out : null
-			tokenCache.set(host, { token, mtime: ghHostsMtime(), fetchedAt: Date.now() })
+			tokenCache.set(key, { token, mtime: ghHostsMtime(), fetchedAt: Date.now() })
 			return token
 		})
 		.finally(() => {
-			if (tokenInflight.get(host) === req) tokenInflight.delete(host)
+			if (tokenInflight.get(key) === req) tokenInflight.delete(key)
 		})
-	tokenInflight.set(host, req)
+	tokenInflight.set(key, req)
 	return req
 }
 
+/** The login the current token belongs to, when it was read recently; null otherwise. */
 export function cachedLogin(host = 'github.com'): string | null {
-	if (!useDirectApi()) return null
 	const token = cachedTokenSync(host)
-	if (!token) return null
-	const entry = loginCache.get(host)
-	if (!entry || entry.token !== token) return null
-	if (Date.now() - entry.fetchedAt >= LOGIN_TTL_MS) return null
+	const entry = loginCache.get(apiBase(host))
+	if (!useDirectApi() || !token || !entry || entry.token !== token || Date.now() - entry.fetchedAt >= LOGIN_TTL_MS) return null
 	return entry.login
 }
 
-export function primeLogin(loginValue: string, host = 'github.com') {
-	if (!useDirectApi() || !loginValue) return
+function primeLogin(loginValue: string, host: string) {
 	const token = cachedTokenSync(host)
-	if (!token) return
-	loginCache.set(host, { login: loginValue, token, fetchedAt: Date.now() })
+	if (useDirectApi() && loginValue && token) loginCache.set(apiBase(host), { login: loginValue, token, fetchedAt: Date.now() })
 }
 
 function formatApiError(status: number, text: string) {
@@ -154,182 +133,159 @@ function formatApiError(status: number, text: string) {
 	return message ? `${message} (HTTP ${status})` : `HTTP ${status}`
 }
 
-type RestResponse = { status: number; ok: boolean; text: string; etag: string | null }
+const hostFlags = (host: string) => (host && host !== 'github.com' ? ['--hostname', host] : [])
 
-async function ghRest(
-	host: string,
-	path: string,
-	opts: { method?: string; body?: unknown; headers?: Record<string, string> } = {}
-): Promise<RestResponse | null> {
-	let token = await resolveToken(host)
-	if (!token) return null
-	const url = `${apiBase(host)}/${path.replace(/^\/+/, '')}`
-	const method = opts.method ?? 'GET'
-	const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body)
-	const send = async (tok: string): Promise<RestResponse> => {
-		const res = await fetch(url, {
-			method,
-			headers: {
-				Authorization: `Bearer ${tok}`,
-				Accept: 'application/vnd.github+json',
-				'X-GitHub-Api-Version': '2022-11-28',
-				'User-Agent': 'hanzio-factory',
-				...(payload !== undefined && { 'Content-Type': 'application/json' }),
-				...opts.headers
-			},
-			...(payload !== undefined && { body: payload }),
-			signal: AbortSignal.timeout(API_TIMEOUT_MS)
-		})
-		const text = res.status === 204 || res.status === 304 ? '' : await res.text()
-		return { status: res.status, ok: res.ok, text, etag: res.headers.get('etag') }
-	}
-	let res = await send(token)
-	if (res.status === 401 && !envTokenFor(host)) {
-		invalidateAuth(host)
+/** `error` says why when `ok` is false. `status` is 0 when `gh` failed without naming an HTTP status. */
+type ApiResponse = { ok: boolean; status: number; text: string; etag: string | null; error: string }
+type ApiInit = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> }
+
+/** One GitHub API call. `path` is a REST path, or `graphql` with `{ query, variables }` as the body. */
+async function request(host: string, path: string, init: ApiInit = {}): Promise<ApiResponse> {
+	const graphql = path === 'graphql'
+	const method = init.method ?? (graphql ? 'POST' : 'GET')
+	const token = await resolveToken(host)
+	if (token) {
+		const url = graphql ? graphqlUrl(host) : `${apiBase(host)}/${path.replace(/^\/+/, '')}`
+		const payload = init.body === undefined ? undefined : JSON.stringify(init.body)
+		const send = async (tok: string): Promise<ApiResponse> => {
+			const res = await fetch(url, {
+				method,
+				headers: {
+					Authorization: `Bearer ${tok}`,
+					Accept: 'application/vnd.github+json',
+					'X-GitHub-Api-Version': '2022-11-28',
+					'User-Agent': 'hanzio-factory',
+					...(payload !== undefined && { 'Content-Type': 'application/json' }),
+					...init.headers
+				},
+				...(payload !== undefined && { body: payload }),
+				signal: AbortSignal.timeout(API_TIMEOUT_MS)
+			})
+			const text = res.status === 204 || res.status === 304 ? '' : await res.text()
+			return { ok: res.ok, status: res.status, text, etag: res.headers.get('etag'), error: res.ok ? '' : formatApiError(res.status, text) }
+		}
+		const res = await send(token)
+		if (res.status !== 401 || envTokenFor(host)) return res
+		tokenCache.delete(apiBase(host))
+		loginCache.delete(apiBase(host))
 		const fresh = await resolveToken(host)
-		if (fresh && fresh !== token) {
-			token = fresh
-			res = await send(token)
+		return fresh && fresh !== token ? send(fresh) : res
+	}
+
+	const args = ['api', ...(graphql || method === 'GET' ? [] : ['-X', method]), ...hostFlags(host), path]
+	let stdin: string | undefined
+	if (graphql) {
+		const { query, variables = {} } = init.body as { query: string; variables?: Record<string, unknown> }
+		args.push('-f', `query=${query}`)
+		for (const [k, v] of Object.entries(variables)) args.push(typeof v === 'number' ? '-F' : '-f', `${k}=${v}`)
+	} else if (init.body) {
+		const fields = Object.entries(init.body)
+		if (fields.every(([, v]) => typeof v === 'string')) for (const [k, v] of fields) args.push('-f', `${k}=${v}`)
+		else {
+			args.push('--input', '-')
+			stdin = JSON.stringify(init.body)
 		}
 	}
-	return res
+	for (const [k, v] of Object.entries(init.headers ?? {})) args.push('-H', `${k}: ${v}`)
+	const res = await gh(args, stdin)
+	const status = res.ok ? 200 : Number(res.err.match(/HTTP (\d{3})/)?.[1] ?? 0)
+	return { ok: res.ok, status, text: res.out, etag: null, error: res.ok ? '' : res.err || res.out || 'gh api failed' }
 }
 
-async function ghGraphql<T>(
-	host: string,
-	query: string,
-	variables: Record<string, unknown>,
-	opts: { allowNodeNotFound?: boolean; allowIgnorableNodeErrors?: boolean } = {}
-): Promise<T | null> {
-	let token = await resolveToken(host)
-	if (!token) return null
-	const url = graphqlUrl(host)
-	const payload = JSON.stringify({ query, variables })
-	const send = async (tok: string) => {
-		const res = await fetch(url, {
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${tok}`,
-				Accept: 'application/vnd.github+json',
-				'Content-Type': 'application/json',
-				'User-Agent': 'hanzio-factory'
-			},
-			body: payload,
-			signal: AbortSignal.timeout(API_TIMEOUT_MS)
-		})
-		const text = await res.text()
-		return { status: res.status, ok: res.ok, text }
-	}
-	let res = await send(token)
-	if (res.status === 401 && !envTokenFor(host)) {
-		invalidateAuth(host)
-		const fresh = await resolveToken(host)
-		if (fresh && fresh !== token) {
-			token = fresh
-			res = await send(token)
-		}
-	}
-	if (!res.ok) throw new Error(`gh api graphql: ${formatApiError(res.status, res.text)}`)
-	const parsed = JSON.parse(res.text) as { data?: T; errors?: { type?: string; message?: string }[] }
-	if (parsed.errors?.length) {
-		const ignoreTypes = opts.allowIgnorableNodeErrors
-			? (t?: string) => t === 'NOT_FOUND' || t === 'FORBIDDEN'
-			: opts.allowNodeNotFound
-				? (t?: string) => t === 'NOT_FOUND'
-				: null
-		if (ignoreTypes && parsed.errors.every((e) => ignoreTypes(e.type)) && parsed.data) {
-			return parsed.data
-		}
-		throw new Error(`gh api graphql: ${parsed.errors.map((e) => e.message || e.type || 'GraphQL error').join('; ')}`)
-	}
-	if (parsed.data === undefined || parsed.data === null) {
-		throw new Error('gh api graphql: empty data in HTTP 200 response')
-	}
-	return parsed.data
+/** Gateway and network errors a read can safely try again. */
+const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing/i
+
+/** Waits before each retry of a read GitHub failed in passing; FACTORY_GH_RETRY_MS (comma-separated ms) overrides them. */
+const retryDelays = () => {
+	const raw = process.env.FACTORY_GH_RETRY_MS
+	return raw === undefined ? [400, 1200] : raw.split(',').filter(Boolean).map(Number)
 }
 
-/** Transient GitHub gateway/network errors that are safe to retry on read-only GraphQL/REST calls. */
-export const TRANSIENT_GH_RE =
-	/HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing/i
-export const GH_RETRY_DELAYS_MS = [400, 1200]
+async function withRetry<T>(attempt: () => Promise<T>): Promise<T> {
+	const delays = retryDelays()
+	for (let i = 0; ; i++) {
+		try {
+			return await attempt()
+		} catch (error) {
+			if (i >= delays.length || !TRANSIENT_GH_RE.test((error as Error).message ?? '')) throw error
+			await Bun.sleep(delays[i]!)
+		}
+	}
+}
+
+/** A REST call; a GET is retried on transient failures. The caller reads `ok` and `status`. */
+export async function ghRest(path: string, init: ApiInit & { host?: string } = {}): Promise<ApiResponse> {
+	const call = () => request(init.host ?? 'github.com', path, init)
+	if ((init.method ?? 'GET') !== 'GET') return call()
+	return withRetry(async () => {
+		const res = await call()
+		if (!res.ok && TRANSIENT_GH_RE.test(res.error)) throw new Error(res.error)
+		return res
+	})
+}
 
 /**
- * Runs a GitHub GraphQL query via direct keep-alive HTTP when available (falling back to `gh api graphql`
- * when `FACTORY_GH` is set or no token resolves) with automatic transient-error retries.
+ * A GraphQL query or mutation; a query is retried on transient failures. `partial` keeps the data when the only
+ * errors are nodes the token cannot see (NOT_FOUND, FORBIDDEN, as in a SAML-protected org), which come back as null.
  */
 export async function ghGraphQl<T = Record<string, any>>(
 	query: string,
-	vars: Record<string, string | null> = {},
-	opts: { host?: string; retryDelaysMs?: number[]; allowIgnorableNodeErrors?: boolean } = {}
+	variables: Record<string, unknown> = {},
+	opts: { host?: string; partial?: boolean } = {}
 ): Promise<T> {
-	const delays = opts.retryDelaysMs ?? GH_RETRY_DELAYS_MS
-	let args: string[] | null = null
-	for (let attempt = 0; ; attempt++) {
-		if (useDirectApi()) {
-			try {
-				const cleanVars: Record<string, unknown> = {}
-				for (const [k, v] of Object.entries(vars)) {
-					if (v !== null && v !== undefined) cleanVars[k] = v
-				}
-				const direct = await ghGraphql<T>(opts.host ?? 'github.com', query, cleanVars, {
-					allowIgnorableNodeErrors: opts.allowIgnorableNodeErrors
-				})
-				if (direct !== null) return direct
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error)
-				if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw error
-				await Bun.sleep(delays[attempt]!)
-				continue
-			}
-		}
-		if (!args) {
-			args = ['api', 'graphql', '-f', `query=${query}`]
-			for (const [k, v] of Object.entries(vars)) {
-				if (v !== null) args.push('-f', `${k}=${v}`)
-			}
-		}
-		const res = await gh(args)
-		type GraphQlWire = { data?: T | null; errors?: { message: string; type?: string }[] }
-		let parsed: GraphQlWire | null = null
+	const vars = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== null && v !== undefined))
+	const call = async () => {
+		const res = await request(opts.host ?? 'github.com', 'graphql', { body: { query, variables: vars } })
+		let parsed: { data?: T | null; errors?: { type?: string; message?: string }[] } | null = null
 		try {
-			parsed = res.out ? (JSON.parse(res.out) as GraphQlWire) : null
+			parsed = res.text ? JSON.parse(res.text) : null
 		} catch {
 			parsed = null
 		}
-		const errors = parsed?.errors
-		const onlyIgnorable =
-			opts.allowIgnorableNodeErrors === true &&
-			!!errors?.length &&
-			errors.every((e) => e.type === 'NOT_FOUND' || e.type === 'FORBIDDEN')
-		if (parsed?.data && (res.ok || onlyIgnorable)) return parsed.data
-		const message = errors?.length ? errors.map((e) => e.message).join('; ') : res.err || res.out || 'GitHub GraphQL call failed'
-		if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
-		await Bun.sleep(delays[attempt]!)
+		const errors = parsed?.errors ?? []
+		const ignorable = !!opts.partial && errors.every((e) => e.type === 'NOT_FOUND' || e.type === 'FORBIDDEN')
+		if (parsed?.data && (!errors.length || ignorable)) return parsed.data
+		throw new Error(errors.length ? errors.map((e) => e.message || e.type || 'GraphQL error').join('; ') : res.error || 'GitHub answered with no data')
 	}
+	return /^\s*mutation\b/.test(query) ? call() : withRetry(call)
 }
 
+export type SearchPage = { nodes: Record<string, any>[]; issueCount: number; truncated: boolean }
+
 /**
- * Direct keep-alive REST GET when direct API mode is enabled and a token resolves, returning `null`
- * so callers fall back to spawning `gh api <path>`.
+ * Pages a search (`search(query: $q, ..., after: $cursor) { issueCount pageInfo nodes }`) up to `max` nodes. Nodes the
+ * token cannot see drop out instead of failing the search. `run` lets a caller note each answer (its rate limit).
  */
-export async function ghRestGetDirect(
-	path: string,
-	host = 'github.com'
-): Promise<{ ok: boolean; status: number; text: string } | null> {
-	if (!useDirectApi()) return null
-	const res = await ghRest(host, path)
-	if (!res) return null
-	return { ok: res.ok, status: res.status, text: res.text }
+export async function ghSearch(
+	query: string,
+	q: string,
+	max: number,
+	run: (query: string, vars: Record<string, unknown>) => Promise<Record<string, any>> = (query, vars) => ghGraphQl(query, vars, { partial: true })
+): Promise<SearchPage> {
+	const nodes: Record<string, any>[] = []
+	let cursor: string | null = null
+	let issueCount = 0
+	let hasMore = false
+	while (nodes.length < max) {
+		const search: Record<string, any> | undefined = (await run(query, { q, cursor })).search
+		if (typeof search?.issueCount === 'number') issueCount = search.issueCount
+		const page = Array.isArray(search?.nodes) ? search.nodes.filter((n: any) => n && typeof n === 'object' && n.number) : []
+		nodes.push(...page)
+		hasMore = Boolean(search?.pageInfo?.hasNextPage && search?.pageInfo?.endCursor && page.length)
+		if (!hasMore) break
+		cursor = String(search!.pageInfo.endCursor)
+	}
+	return { nodes: nodes.slice(0, max), issueCount: Math.max(issueCount, nodes.length), truncated: hasMore || issueCount > max }
 }
 
 export type GhResult = { ok: boolean; out: string; err: string }
 
-export async function gh(args: string[], stdin?: string, opts?: { cwd?: string }): Promise<GhResult> {
+export async function gh(args: string[], stdin?: string, opts: { cwd?: string } = {}): Promise<GhResult> {
 	let proc: ReturnType<typeof Bun.spawn>
 	try {
 		proc = Bun.spawn([ghBinary(), ...args], {
 			stdin: stdin === undefined ? 'ignore' : new Blob([stdin]),
-			...(opts?.cwd ? { cwd: opts.cwd } : {}),
+			cwd: opts.cwd,
 			env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
 			stdout: 'pipe',
 			stderr: 'pipe'
@@ -337,11 +293,17 @@ export async function gh(args: string[], stdin?: string, opts?: { cwd?: string }
 	} catch (error) {
 		return { ok: false, out: '', err: `gh could not run: ${(error as Error).message}` }
 	}
+	let timedOut = false
+	const timer = setTimeout(() => {
+		timedOut = true
+		proc.kill()
+	}, GH_TIMEOUT_MS)
 	const [out, err, code] = await Promise.all([
 		new Response(proc.stdout as ReadableStream).text(),
 		new Response(proc.stderr as ReadableStream).text(),
 		proc.exited
-	])
+	]).finally(() => clearTimeout(timer))
+	if (timedOut) return { ok: false, out: out.trim(), err: `gh ${args.slice(0, 2).join(' ')} timed out after ${GH_TIMEOUT_MS / 1000} s` }
 	return { ok: code === 0, out: out.trim(), err: err.trim() }
 }
 
@@ -359,7 +321,7 @@ export function parsePrUrl(url: string): PrRef {
 	return { owner: match[1]!, name: match[2]!, number: Number(match[3]), url }
 }
 
-export const VIEW_FIELDS =
+const VIEW_FIELDS =
 	'number,url,state,isDraft,headRefOid,baseRefName,author,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,latestReviews,reviewRequests,mergedAt,mergedBy,additions,deletions,changedFiles'
 
 const PAGED = (connection: string, size: number, nodes: string) => `query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
@@ -369,7 +331,7 @@ const PAGED = (connection: string, size: number, nodes: string) => `query($owner
 }`
 
 const AUTHOR = 'authorAssociation author { login __typename }'
-export const QUERIES = {
+const QUERIES = {
 	threads: PAGED(
 		'reviewThreads',
 		50,
@@ -463,35 +425,25 @@ export async function isPrivate(ref: PrRef) {
 
 // ---- writes, made by the CLI in the thread ----
 
-const hostFlags = (host: string) => (host && host !== 'github.com' ? ['--hostname', host] : [])
-
+/** The login GitHub knows the service's `gh` by; cached per token. */
 export async function login(host = 'github.com'): Promise<string> {
-	if (useDirectApi()) {
-		const hit = cachedLogin(host)
-		if (hit) return hit
-		const token = await resolveToken(host)
-		if (token) {
-			const cached = loginCache.get(host)
-			if (cached && cached.token === token && Date.now() - cached.fetchedAt < LOGIN_TTL_MS) return cached.login
-			const inflight = loginInflight.get(host)
-			if (inflight) return inflight
-			const req = (async () => {
-				const res = await ghRest(host, 'user')
-				if (!res) return must(['api', ...hostFlags(host), 'user', '--jq', '.login'])
-				if (!res.ok) throw new Error(`gh api user: ${formatApiError(res.status, res.text)}`)
-				const user = JSON.parse(res.text) as { login: string }
-				if (!user.login) throw new Error('gh api user: missing login')
-				const currentTok = cachedTokenSync(host) ?? token
-				loginCache.set(host, { login: user.login, token: currentTok, fetchedAt: Date.now() })
-				return user.login
-			})().finally(() => {
-				if (loginInflight.get(host) === req) loginInflight.delete(host)
-			})
-			loginInflight.set(host, req)
-			return req
-		}
-	}
-	return must(['api', ...hostFlags(host), 'user', '--jq', '.login'])
+	const hit = cachedLogin(host)
+	if (hit) return hit
+	const key = apiBase(host)
+	const inflight = loginInflight.get(key)
+	if (inflight) return inflight
+	const req = (async () => {
+		const res = await ghRest('user', { host })
+		if (!res.ok) throw new Error(`gh api user: ${res.error}`)
+		const user = JSON.parse(res.text) as { login?: string }
+		if (!user.login) throw new Error('gh api user: missing login')
+		primeLogin(user.login, host)
+		return user.login
+	})().finally(() => {
+		if (loginInflight.get(key) === req) loginInflight.delete(key)
+	})
+	loginInflight.set(key, req)
+	return req
 }
 
 /** Marks a draft ready; a PR that is ready already, such as one the issue took in, is left as it is. */
@@ -549,6 +501,7 @@ export async function contains(ref: PrRef, head: string, commit: string) {
 	return result.ok && (result.out === 'ahead' || result.out === 'identical')
 }
 
+
 // ---- review requests on other people's PRs ----
 
 export type Reviewer = { login: string } | { team: string }
@@ -575,30 +528,16 @@ export type ReviewRequestHit = {
 
 const REVIEWER = 'requestedReviewer { ... on User { login } ... on Team { slug } }'
 const REQUESTS = `reviewRequests(first: 20) { nodes { ${REVIEWER} } }`
-const SEARCH = `query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on PullRequest {
+
+/** The review-request search and `reviewState`'s read. The fixture recorder saves their answers as they come. */
+export const REVIEW_QUERIES = {
+	search: `query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on PullRequest {
   number title url createdAt updatedAt isDraft headRefOid baseRefName headRefName author { login } ${REQUESTS}
-} } } }`
-const STATE = `query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+} } } }`,
+	state: `query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
   state headRefOid baseRefName ${REQUESTS}
   timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt ${REVIEWER} } } }
 } } }`
-
-/** The raw GraphQL reads behind the searches and `reviewState`, which the fixture recorder saves as they come. */
-export const reviewReads = {
-	search: async (q: string) => {
-		const data = await ghGraphql('github.com', SEARCH, { q })
-		if (data !== null) return { data }
-		return JSON.parse(await must(['api', 'graphql', '-f', `query=${SEARCH}`, '-f', `q=${q}`]))
-	},
-	state: async (pr: string) => {
-		const ref = parsePrUrl(pr)
-		const host = prHost(pr)
-		const data = await ghGraphql(host, STATE, { owner: ref.owner, name: ref.name, pr: ref.number })
-		if (data !== null) return { data }
-		return JSON.parse(
-			await must(['api', 'graphql', ...hostFlags(host), '-f', `query=${STATE}`, '-f', `owner=${ref.owner}`, '-f', `name=${ref.name}`, '-F', `pr=${ref.number}`])
-		)
-	}
 }
 
 type RawReviewer = { login?: string; slug?: string } | null
@@ -608,9 +547,10 @@ const reviewers = (nodes: { requestedReviewer: RawReviewer }[]) =>
 	nodes.flatMap(({ requestedReviewer: r }): Reviewer[] => (r?.login ? [{ login: r.login }] : r?.slug ? [{ team: r.slug }] : []))
 
 async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequestHit[]> {
-	const raw = await reviewReads.search(`is:pr is:open draft:false repo:${repo} ${qualifier}`)
-	const rawNodes = Array.isArray(raw?.data?.search?.nodes) ? (raw.data.search.nodes as Record<string, any>[]) : []
-	const nodes = rawNodes.filter((n) => n && typeof n === 'object' && typeof n.number === 'number')
+	const data = await ghGraphQl(REVIEW_QUERIES.search, { q: `is:pr is:open draft:false repo:${repo} ${qualifier}` }, { partial: true })
+	const nodes = (Array.isArray(data.search?.nodes) ? (data.search.nodes as Record<string, any>[]) : []).filter(
+		(n) => n && typeof n === 'object' && typeof n.number === 'number'
+	)
 	return nodes.map((node) => ({
 		repo: repo.toLowerCase(),
 		number: node.number,
@@ -649,27 +589,19 @@ const reviewPath = (pr: string, reviewId: number) => {
 	return `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/reviews/${reviewId}`
 }
 
+/** One review over REST; null when GitHub has none the login can see. */
+async function restReview(pr: string, reviewId: number): Promise<Record<string, any> | null> {
+	const path = reviewPath(pr, reviewId)
+	const res = await ghRest(path, { host: prHost(pr) })
+	if (res.status === 404) return null
+	if (!res.ok) throw new Error(`gh api ${path}: ${res.error}`)
+	return JSON.parse(res.text)
+}
+
 /** One review. A pending review is visible only to its author, so another login reads it as missing, not as an error. */
 export async function reviewById(pr: string, reviewId: number): Promise<ReviewById> {
-	const path = reviewPath(pr, reviewId)
-	const host = prHost(pr)
-	const direct = await ghRest(host, path)
-	let raw: string
-	if (direct) {
-		if (direct.status === 404) return { missing: true }
-		if (!direct.ok) throw new Error(`gh api ${path}: ${formatApiError(direct.status, direct.text)}`)
-		raw = direct.text
-	} else {
-		const result = await gh(['api', ...hostFlags(host), path])
-		if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
-		if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
-		raw = result.out
-	}
-	const review = JSON.parse(raw) as {
-		state: Extract<ReviewById, { missing: false }>['state']
-		submitted_at?: string | null
-		user: { login: string }
-	}
+	const review = await restReview(pr, reviewId)
+	if (!review) return { missing: true }
 	return { missing: false, state: review.state, submittedAt: review.submitted_at ?? null, login: review.user.login }
 }
 
@@ -710,7 +642,6 @@ export type ReviewDetail =
 const HUNK_TAIL = 6
 
 function parseReviewFiles(filesText: string): ReviewFile[] {
-	if (!filesText.trim()) return []
 	try {
 		const rawFiles = JSON.parse(filesText) as Record<string, unknown>[]
 		if (!Array.isArray(rawFiles)) return []
@@ -738,238 +669,134 @@ type GqlCommentNode = {
 	diffHunk: string | null
 	body: string | null
 }
-type GqlReviewBody = {
-	id?: string | null
-	fullDatabaseId?: string | number | null
-	databaseId?: number | null
-	state: string
-	body: string | null
-	comments: { totalCount: number; nodes: GqlCommentNode[] }
-}
 type GqlPrMeta = { state: string; headRefOid: string; title?: string | null; changedFiles?: number | null }
-type GqlReviewNode = (GqlReviewBody & { pullRequest: GqlPrMeta }) | null
+type DetailNode = { state: string; body: string | null; pullRequest: GqlPrMeta; comments: { totalCount: number; nodes: GqlCommentNode[] } }
+type IdsNode = { state: string; comments: { nodes: { id?: string | null }[] } }
 
-const REVIEW_COMMENT_FIELDS = `totalCount nodes { id path line startLine originalLine originalStartLine outdated diffHunk body }`
-const REVIEW_NODE_QUERY = `query($id: ID!) { viewer { login } node(id: $id) { ... on PullRequestReview { id state body pullRequest { state headRefOid title changedFiles } comments(first: 100) { ${REVIEW_COMMENT_FIELDS} } } } }`
-const REVIEW_PR_QUERY = `query($owner: String!, $name: String!, $pr: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $pr) {
-      state headRefOid title changedFiles
-      pending: reviews(states: [PENDING], last: 10) {
-        nodes { id fullDatabaseId state body comments(first: 100) { ${REVIEW_COMMENT_FIELDS} } }
-      }
-      recent: reviews(last: 10) {
-        totalCount
-        nodes { id fullDatabaseId state body }
-      }
-    }
-  }
-}`
+const DETAIL_FIELDS = `state body pullRequest { state headRefOid title changedFiles }
+	comments(first: 100) { totalCount nodes { id path line startLine originalLine originalStartLine outdated diffHunk body } }`
+const IDS_FIELDS = 'state comments(first: 100) { nodes { id } }'
 
-const sameReviewId = (node: { fullDatabaseId?: string | number | null; databaseId?: number | null }, reviewId: number) => {
-	const raw = node.fullDatabaseId ?? node.databaseId
-	return raw !== undefined && raw !== null && String(raw) === String(reviewId)
+const sameReviewId = (node: { fullDatabaseId?: string | number | null }, reviewId: number) =>
+	node.fullDatabaseId !== undefined && node.fullDatabaseId !== null && String(node.fullDatabaseId) === String(reviewId)
+
+/**
+ * A review's node with `fields`, found in as few round trips as GitHub allows: by its cached node id; else among the
+ * PR's pending and last ten reviews, in one query; else, on a PR with more reviews, by the node id REST gives. Null
+ * when the login can see no such review (a pending review is its author's alone).
+ */
+async function reviewNode<T>(pr: string, reviewId: number, fields: string): Promise<{ node: T | null; viewerLogin?: string }> {
+	const host = prHost(pr)
+	const key = reviewNodeKey(pr, reviewId)
+	const byId = async (id: string) => {
+		setBounded(reviewNodeIds, key, id, REVIEW_NODE_CACHE_MAX)
+		const data = await ghGraphQl<{ viewer?: { login?: string }; node: T | null }>(
+			`query($id: ID!) { viewer { login } node(id: $id) { ... on PullRequestReview { ${fields} } } }`,
+			{ id },
+			{ host, partial: true }
+		)
+		if (!data.node) reviewNodeIds.delete(key)
+		return { node: data.node, viewerLogin: data.viewer?.login || undefined }
+	}
+	const cached = reviewNodeIds.get(key)
+	if (cached) return byId(cached)
+
+	const ref = parsePrUrl(pr)
+	type Listed = { id?: string | null; fullDatabaseId?: string | number | null }
+	const data = await ghGraphQl<{
+		viewer?: { login?: string }
+		repository?: {
+			pullRequest?: (GqlPrMeta & { pending?: { nodes: (Listed & T)[] }; recent?: { totalCount?: number; nodes: Listed[] } }) | null
+		} | null
+	}>(
+		`query($owner: String!, $name: String!, $pr: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+	state headRefOid title changedFiles
+	pending: reviews(states: [PENDING], last: 10) { nodes { id fullDatabaseId ${fields} } }
+	recent: reviews(last: 10) { totalCount nodes { id fullDatabaseId } }
+} } }`,
+		{ owner: ref.owner, name: ref.name, pr: ref.number },
+		{ host, partial: true }
+	)
+	const viewerLogin = data.viewer?.login || undefined
+	const pull = data.repository?.pullRequest
+	if (!pull) return { node: null, viewerLogin }
+	const pending = (pull.pending?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
+	if (pending) {
+		if (pending.id) setBounded(reviewNodeIds, key, pending.id, REVIEW_NODE_CACHE_MAX)
+		const { state, headRefOid, title, changedFiles } = pull
+		return { node: { pullRequest: { state, headRefOid, title, changedFiles }, ...pending }, viewerLogin }
+	}
+	const recent = (pull.recent?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
+	if (recent?.id) return { ...(await byId(recent.id)), viewerLogin }
+	if ((pull.recent?.totalCount ?? 0) <= 10) return { node: null, viewerLogin }
+	const review = await restReview(pr, reviewId)
+	return review?.node_id ? { ...(await byId(review.node_id)), viewerLogin } : { node: null, viewerLogin }
 }
 
-function mapReviewComments(nodes: GqlCommentNode[]): ReviewComment[] {
-	// An outdated comment has no line on the current diff, only the one it was written on.
-	return nodes.map((c) => ({
+async function fetchPrFiles(host: string, ref: PrRef, etag: string | null) {
+	const res = await ghRest(`repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`, {
+		host,
+		...(etag && { headers: { 'If-None-Match': etag } })
+	})
+	if (res.status === 304) return { ok: true, notModified: true, etag, files: null }
+	if (!res.ok) return { ok: false, notModified: false, etag: null, files: null }
+	return { ok: true, notModified: false, etag: res.etag, files: parseReviewFiles(res.text) }
+}
+
+/**
+ * A review's summary, inline comments, and PR file diffs, for inspecting and editing a pending review before it is
+ * submitted. The changed files are read beside the review (or reused when the head has not moved), so opening a PR
+ * takes one round trip.
+ */
+export async function reviewDetail(
+	pr: string,
+	reviewId: number,
+	opts: { expectedHead?: string; bypassFilesCache?: boolean } = {}
+): Promise<ReviewDetail> {
+	const host = prHost(pr)
+	const ref = parsePrUrl(pr)
+	const filesKey = prKey(pr)
+	const cachedFiles = prFilesCache.get(filesKey)
+	const reuseFiles =
+		!!opts.expectedHead &&
+		!opts.bypassFilesCache &&
+		cachedFiles?.head === opts.expectedHead &&
+		Date.now() - cachedFiles.fetchedAt < PR_FILES_TTL_MS
+	const filesPromise = reuseFiles ? null : fetchPrFiles(host, ref, opts.bypassFilesCache ? null : (cachedFiles?.etag ?? null)).catch(() => null)
+
+	const { node: review, viewerLogin } = await reviewNode<DetailNode>(pr, reviewId, DETAIL_FIELDS)
+	if (viewerLogin) primeLogin(viewerLogin, host)
+	if (!review) return { missing: true, ...(viewerLogin && { viewerLogin }) }
+	const meta = review.pullRequest
+
+	const keepFiles = (files: ReviewFile[], etag: string | null) =>
+		setBounded(prFilesCache, filesKey, { head: meta.headRefOid, etag, files, fetchedAt: Date.now() }, PR_FILES_CACHE_MAX)
+	let files: ReviewFile[] = []
+	if (!filesPromise && cachedFiles?.head === meta.headRefOid) {
+		files = cachedFiles.files
+	} else {
+		// Read beside the review, or now when the PR moved to a new head since the cached files.
+		const res = await (filesPromise ?? fetchPrFiles(host, ref, null).catch(() => null))
+		if (res?.notModified && cachedFiles) {
+			files = cachedFiles.files
+			keepFiles(files, res.etag)
+		} else if (res?.files) {
+			files = res.files
+			keepFiles(files, res.etag)
+		}
+	}
+
+	const comments: ReviewComment[] = review.comments.nodes.map((c) => ({
 		id: c.id ?? '',
 		path: c.path,
+		// An outdated comment has no line on the current diff, only the one it was written on.
 		line: c.line ?? c.originalLine,
 		startLine: c.startLine ?? c.originalStartLine,
 		outdated: c.outdated,
 		hunk: (c.diffHunk ?? '').split('\n').slice(-HUNK_TAIL).join('\n'),
 		body: c.body ?? ''
 	}))
-}
-
-async function fetchPrFilesDirect(host: string, ref: PrRef, etag?: string | null) {
-	const res = await ghRest(host, `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`, {
-		...(etag ? { headers: { 'If-None-Match': etag } } : {})
-	})
-	if (!res) return null
-	if (res.status === 304) return { ok: true, notModified: true, etag: res.etag ?? etag ?? null, files: null as ReviewFile[] | null }
-	if (!res.ok) return { ok: false, notModified: false, etag: null as string | null, files: [] as ReviewFile[] }
-	return { ok: true, notModified: false, etag: res.etag, files: parseReviewFiles(res.text) }
-}
-
-/** A review's summary, inline comments, and PR file diffs, for inspecting and editing a pending review before it is
- * submitted. In direct HTTP mode, queries the pending review directly via GraphQL (or cached `node_id`) in parallel
- * with changed files so opening a PR takes a single round-trip instead of three sequential `gh` spawns. */
-export async function reviewDetail(
-	pr: string,
-	reviewId: number,
-	opts: { expectedHead?: string; bypassFilesCache?: boolean } = {}
-): Promise<ReviewDetail> {
-	const path = reviewPath(pr, reviewId)
-	const host = prHost(pr)
-	const ref = parsePrUrl(pr)
-	const nodeKey = reviewNodeKey(pr, reviewId)
-	const prKey = pr.toLowerCase()
-
-	if (useDirectApi() && (await resolveToken(host))) {
-		const cachedFiles = prFilesCache.get(prKey)
-		const canReuseFiles =
-			!!opts.expectedHead &&
-			!opts.bypassFilesCache &&
-			!!cachedFiles &&
-			cachedFiles.head === opts.expectedHead &&
-			Date.now() - cachedFiles.fetchedAt < PR_FILES_TTL_MS
-		const filesPromise = canReuseFiles ? null : fetchPrFilesDirect(host, ref, opts.bypassFilesCache ? null : cachedFiles?.etag)
-
-		let review: GqlReviewBody | null = null
-		let prMeta: GqlPrMeta | null = null
-		let viewerLogin: string | undefined
-
-		const cachedNodeId = reviewNodeIds.get(nodeKey)
-		if (cachedNodeId) {
-			const gql = await ghGraphql<{ viewer?: { login?: string }; node: GqlReviewNode }>(
-				host,
-				REVIEW_NODE_QUERY,
-				{ id: cachedNodeId },
-				{ allowNodeNotFound: true }
-			)
-			viewerLogin = gql?.viewer?.login || undefined
-			if (viewerLogin) primeLogin(viewerLogin, host)
-			if (gql?.node) {
-				review = gql.node
-				prMeta = gql.node.pullRequest
-			} else {
-				reviewNodeIds.delete(nodeKey)
-			}
-		} else {
-			type PrQueryData = {
-				viewer?: { login?: string }
-				repository?: {
-					pullRequest?:
-						| (GqlPrMeta & {
-								pending?: { nodes: GqlReviewBody[] }
-								recent?: { totalCount?: number; nodes: { id?: string | null; fullDatabaseId?: string | number | null; databaseId?: number | null; state: string; body: string | null }[] }
-						  })
-						| null
-				} | null
-			}
-			const gql = await ghGraphql<PrQueryData>(host, REVIEW_PR_QUERY, { owner: ref.owner, name: ref.name, pr: ref.number })
-			viewerLogin = gql?.viewer?.login || undefined
-			if (viewerLogin) primeLogin(viewerLogin, host)
-			const pull = gql?.repository?.pullRequest ?? null
-			if (pull) {
-				prMeta = { state: pull.state, headRefOid: pull.headRefOid, title: pull.title, changedFiles: pull.changedFiles }
-				const pendingMatch = (pull.pending?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
-				if (pendingMatch) {
-					if (pendingMatch.id) setBounded(reviewNodeIds, nodeKey, pendingMatch.id, REVIEW_NODE_CACHE_MAX)
-					review = pendingMatch
-				} else {
-					const recentMatch = (pull.recent?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
-					if (recentMatch?.id) {
-						setBounded(reviewNodeIds, nodeKey, recentMatch.id, REVIEW_NODE_CACHE_MAX)
-						const nodeData = await ghGraphql<{ node: GqlReviewNode }>(
-							host,
-							REVIEW_NODE_QUERY,
-							{ id: recentMatch.id },
-							{ allowNodeNotFound: true }
-						)
-						if (nodeData?.node) {
-							review = nodeData.node
-							prMeta = nodeData.node.pullRequest
-						}
-					} else if ((pull.recent?.totalCount ?? 0) > 10) {
-						const restRev = await ghRest(host, path)
-						if (restRev && restRev.status !== 404) {
-							if (!restRev.ok) throw new Error(`gh api ${path}: ${formatApiError(restRev.status, restRev.text)}`)
-							const { node_id } = JSON.parse(restRev.text) as { node_id: string }
-							if (node_id) {
-								setBounded(reviewNodeIds, nodeKey, node_id, REVIEW_NODE_CACHE_MAX)
-								const nodeData = await ghGraphql<{ node: GqlReviewNode }>(
-									host,
-									REVIEW_NODE_QUERY,
-									{ id: node_id },
-									{ allowNodeNotFound: true }
-								)
-								if (nodeData?.node) {
-									review = nodeData.node
-									prMeta = nodeData.node.pullRequest
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		if (!review || !prMeta) {
-			// Avoid unhandled rejection if filesPromise was started.
-			filesPromise?.catch(() => {})
-			return { missing: true, ...(viewerLogin && { viewerLogin }) }
-		}
-
-		let files: ReviewFile[] = []
-		if (filesPromise) {
-			const filesRes = await filesPromise.catch(() => null)
-			if (filesRes?.ok) {
-				if (filesRes.notModified && cachedFiles) {
-					files = cachedFiles.files
-					setBounded(prFilesCache, prKey, { ...cachedFiles, head: prMeta.headRefOid, etag: filesRes.etag, fetchedAt: Date.now() }, PR_FILES_CACHE_MAX)
-				} else if (filesRes.files) {
-					files = filesRes.files
-					setBounded(prFilesCache, prKey, { head: prMeta.headRefOid, etag: filesRes.etag, files, fetchedAt: Date.now() }, PR_FILES_CACHE_MAX)
-				}
-			}
-		} else if (cachedFiles && cachedFiles.head === prMeta.headRefOid) {
-			files = cachedFiles.files
-		} else {
-			// The PR moved to a new head since our cached files: fetch the fresh diff now.
-			const filesRes = await fetchPrFilesDirect(host, ref, null).catch(() => null)
-			if (filesRes?.ok && filesRes.files) {
-				files = filesRes.files
-				setBounded(prFilesCache, prKey, { head: prMeta.headRefOid, etag: filesRes.etag, files, fetchedAt: Date.now() }, PR_FILES_CACHE_MAX)
-			}
-		}
-
-		const comments = mapReviewComments(review.comments.nodes)
-		const changedFiles = typeof prMeta.changedFiles === 'number' ? prMeta.changedFiles : files.length
-		return {
-			missing: false,
-			state: review.state,
-			body: review.body ?? '',
-			comments,
-			more: review.comments.totalCount - comments.length,
-			files,
-			moreFiles: Math.max(0, changedFiles - files.length),
-			prState: prMeta.state,
-			prHead: prMeta.headRefOid,
-			prTitle: prMeta.title ?? '',
-			...(viewerLogin && { viewerLogin })
-		}
-	}
-
-	// Fallback (`gh` CLI / tests with FACTORY_GH): start `/files` immediately in parallel with `review-by-id`.
-	const query = `query($id: ID!) { node(id: $id) { ... on PullRequestReview { state body pullRequest { state headRefOid title changedFiles }
-		comments(first: 100) { ${REVIEW_COMMENT_FIELDS} } } } }`
-	const hf = hostFlags(host)
-	const filesPromise = gh(['api', ...hf, `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/files?per_page=100`])
-	const result = await gh(['api', ...hf, path])
-	if (!result.ok && /HTTP 404/.test(result.err)) {
-		filesPromise.catch(() => {})
-		return { missing: true }
-	}
-	if (!result.ok) {
-		filesPromise.catch(() => {})
-		throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
-	}
-	const { node_id } = JSON.parse(result.out) as { node_id: string }
-	const [out, filesRes] = await Promise.all([
-		must(['api', 'graphql', ...hf, '-f', `id=${node_id}`, '-f', `query=${query}`]),
-		filesPromise
-	])
-	const review = (JSON.parse(out) as { data: { node: GqlReviewNode } }).data.node
-	// Gone between the two reads.
-	if (!review) return { missing: true }
-	const comments = mapReviewComments(review.comments.nodes)
-	const files = filesRes.ok ? parseReviewFiles(filesRes.out) : []
-	const changedFiles = typeof review.pullRequest.changedFiles === 'number' ? review.pullRequest.changedFiles : files.length
+	const changedFiles = typeof meta.changedFiles === 'number' ? meta.changedFiles : files.length
 	return {
 		missing: false,
 		state: review.state,
@@ -978,205 +805,86 @@ export async function reviewDetail(
 		more: review.comments.totalCount - comments.length,
 		files,
 		moreFiles: Math.max(0, changedFiles - files.length),
-		prState: review.pullRequest.state,
-		prHead: review.pullRequest.headRefOid,
-		prTitle: review.pullRequest.title ?? ''
+		prState: meta.state,
+		prHead: meta.headRefOid,
+		prTitle: meta.title ?? '',
+		...(viewerLogin && { viewerLogin })
 	}
 }
 
 export type ReviewCommentIdsResult = { missing: true } | { missing: false; state: string; ids: Set<string> }
 
-const COMMENT_IDS_NODE_QUERY = `query($id: ID!) { node(id: $id) { ... on PullRequestReview { state comments(first: 100) { nodes { id } } } } }`
-const COMMENT_IDS_NODES_QUERY = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequestReview { id state comments(first: 100) { nodes { id } } } } }`
-const COMMENT_IDS_PR_QUERY = `query($owner: String!, $name: String!, $pr: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $pr) {
-      pending: reviews(states: [PENDING], last: 10) {
-        nodes { id fullDatabaseId state comments(first: 100) { nodes { id } } }
-      }
-      recent: reviews(last: 10) {
-        totalCount
-        nodes { id fullDatabaseId state }
-      }
-    }
-  }
-}`
-
-function toCommentIdSet(nodes: { id?: string | null }[]) {
-	return new Set(nodes.map((c) => c.id).filter((id): id is string => typeof id === 'string' && id.length > 0))
-}
+const idsOf = (node: IdsNode): ReviewCommentIdsResult => ({
+	missing: false,
+	state: node.state,
+	ids: new Set(node.comments.nodes.map((c) => c.id).filter((id): id is string => !!id))
+})
 
 /** The comment node IDs currently attached to a pending review, used to verify deletions before running them. */
 export async function reviewCommentIds(pr: string, reviewId: number): Promise<ReviewCommentIdsResult> {
-	const path = reviewPath(pr, reviewId)
-	const host = prHost(pr)
-	const nodeKey = reviewNodeKey(pr, reviewId)
-	type ReviewIdsNode = { state: string; comments: { nodes: { id?: string | null }[] } } | null
-
-	if (useDirectApi() && (await resolveToken(host))) {
-		const cachedNodeId = reviewNodeIds.get(nodeKey)
-		if (cachedNodeId) {
-			const gql = await ghGraphql<{ node: ReviewIdsNode }>(host, COMMENT_IDS_NODE_QUERY, { id: cachedNodeId }, { allowNodeNotFound: true })
-			if (!gql?.node) {
-				reviewNodeIds.delete(nodeKey)
-				return { missing: true }
-			}
-			return { missing: false, state: gql.node.state, ids: toCommentIdSet(gql.node.comments.nodes) }
-		}
-		const ref = parsePrUrl(pr)
-		type PrIdsData = {
-			repository?: {
-				pullRequest?: {
-					pending?: { nodes: { id?: string | null; fullDatabaseId?: string | number | null; databaseId?: number | null; state: string; comments: { nodes: { id?: string | null }[] } }[] }
-					recent?: { totalCount?: number; nodes: { id?: string | null; fullDatabaseId?: string | number | null; databaseId?: number | null; state: string }[] }
-				} | null
-			} | null
-		}
-		const gql = await ghGraphql<PrIdsData>(host, COMMENT_IDS_PR_QUERY, { owner: ref.owner, name: ref.name, pr: ref.number })
-		const pull = gql?.repository?.pullRequest ?? null
-		if (pull) {
-			const pendingMatch = (pull.pending?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
-			if (pendingMatch) {
-				if (pendingMatch.id) setBounded(reviewNodeIds, nodeKey, pendingMatch.id, REVIEW_NODE_CACHE_MAX)
-				return { missing: false, state: pendingMatch.state, ids: toCommentIdSet(pendingMatch.comments.nodes) }
-			}
-			const recentMatch = (pull.recent?.nodes ?? []).find((n) => sameReviewId(n, reviewId))
-			if (recentMatch) {
-				if (recentMatch.id) setBounded(reviewNodeIds, nodeKey, recentMatch.id, REVIEW_NODE_CACHE_MAX)
-				return { missing: false, state: recentMatch.state, ids: new Set() }
-			}
-			if ((pull.recent?.totalCount ?? 0) <= 10) return { missing: true }
-		}
-		const direct = await ghRest(host, path)
-		if (direct) {
-			if (direct.status === 404) return { missing: true }
-			if (!direct.ok) throw new Error(`gh api ${path}: ${formatApiError(direct.status, direct.text)}`)
-			const { node_id } = JSON.parse(direct.text) as { node_id: string }
-			if (node_id) setBounded(reviewNodeIds, nodeKey, node_id, REVIEW_NODE_CACHE_MAX)
-			const nodeGql = await ghGraphql<{ node: ReviewIdsNode }>(host, COMMENT_IDS_NODE_QUERY, { id: node_id }, { allowNodeNotFound: true })
-			if (!nodeGql?.node) return { missing: true }
-			return { missing: false, state: nodeGql.node.state, ids: toCommentIdSet(nodeGql.node.comments.nodes) }
-		}
-	}
-
-	const hf = hostFlags(host)
-	const result = await gh(['api', ...hf, path])
-	if (!result.ok && /HTTP 404/.test(result.err)) return { missing: true }
-	if (!result.ok) throw new Error(`gh api ${path}: ${result.err || result.out || 'failed'}`)
-	const { node_id } = JSON.parse(result.out) as { node_id: string }
-	const out = await must(['api', 'graphql', ...hf, '-f', `id=${node_id}`, '-f', `query=${COMMENT_IDS_NODE_QUERY}`])
-	const review = (JSON.parse(out) as { data: { node: ReviewIdsNode } }).data.node
-	if (!review) return { missing: true }
-	return { missing: false, state: review.state, ids: toCommentIdSet(review.comments.nodes) }
+	const { node } = await reviewNode<IdsNode>(pr, reviewId, IDS_FIELDS)
+	return node ? idsOf(node) : { missing: true }
 }
 
-/** Batch comment-ID lookup for multi-PR stack submits with removals: uses one `nodes(ids: [...])` query for
- * reviews with cached node IDs on the same host, falling back to parallel individual lookups for the rest. */
-export async function reviewCommentIdsBatch(
-	items: { url: string; reviewId: number }[]
-): Promise<Map<number, { ok: true; value: ReviewCommentIdsResult } | { ok: false; error: Error }>> {
-	const out = new Map<number, { ok: true; value: ReviewCommentIdsResult } | { ok: false; error: Error }>()
-	if (!items.length) return out
+type IdsOutcome = { ok: true; value: ReviewCommentIdsResult } | { ok: false; error: Error }
+const NODE_ID_RE = /^[A-Za-z0-9_=+/-]{4,200}$/
+
+/** `reviewCommentIds` for several reviews: those whose node id is cached are read in one `nodes(ids:)` query per host. */
+export async function reviewCommentIdsBatch(items: { url: string; reviewId: number }[]): Promise<Map<number, IdsOutcome>> {
+	const out = new Map<number, IdsOutcome>()
+	const settle = (reviewId: number, work: Promise<ReviewCommentIdsResult>) =>
+		work.then(
+			(value) => void out.set(reviewId, { ok: true, value }),
+			(error) => void out.set(reviewId, { ok: false, error: error as Error })
+		)
 	const byHost = new Map<string, { url: string; reviewId: number; nodeId: string }[]>()
-	const rest: { url: string; reviewId: number }[] = []
-	if (useDirectApi()) {
-		for (const item of items) {
-			const nodeId = reviewNodeIds.get(reviewNodeKey(item.url, item.reviewId))
-			if (nodeId) {
-				const host = prHost(item.url)
-				const list = byHost.get(host) ?? []
-				list.push({ ...item, nodeId })
-				byHost.set(host, list)
-			} else {
-				rest.push(item)
-			}
-		}
-	} else {
-		rest.push(...items)
-	}
-	const tasks: Promise<void>[] = []
-	for (const [host, batch] of byHost) {
-		if (batch.length === 1) {
-			rest.push(batch[0]!)
+	const single: Promise<void>[] = []
+	for (const item of items) {
+		const nodeId = reviewNodeIds.get(reviewNodeKey(item.url, item.reviewId))
+		if (!nodeId || !NODE_ID_RE.test(nodeId)) {
+			single.push(settle(item.reviewId, reviewCommentIds(item.url, item.reviewId)))
 			continue
 		}
-		tasks.push(
-			(async () => {
-				try {
-					const data = await ghGraphql<{
-						nodes: ({ id?: string; state?: string; comments?: { nodes: { id?: string | null }[] } } | null)[]
-					}>(host, COMMENT_IDS_NODES_QUERY, { ids: batch.map((b) => b.nodeId) }, { allowNodeNotFound: true })
-					if (!data) {
-						await Promise.all(
-							batch.map(async (item) => {
-								try {
-									out.set(item.reviewId, { ok: true, value: await reviewCommentIds(item.url, item.reviewId) })
-								} catch (error) {
-									out.set(item.reviewId, { ok: false, error: error as Error })
-								}
-							})
-						)
-						return
-					}
-					for (let i = 0; i < batch.length; i++) {
-						const item = batch[i]!
+		const host = prHost(item.url)
+		byHost.set(host, [...(byHost.get(host) ?? []), { ...item, nodeId }])
+	}
+	const batched = [...byHost].map(async ([host, batch]) => {
+		// The ids go into the query text: `gh` has no portable way to pass a list variable.
+		const read = ghGraphQl<{ nodes: (IdsNode | null)[] }>(
+			`query { nodes(ids: [${batch.map((b) => JSON.stringify(b.nodeId)).join(', ')}]) { ... on PullRequestReview { ${IDS_FIELDS} } } }`,
+			{},
+			{ host, partial: true }
+		)
+		await Promise.all(
+			batch.map((item, i) =>
+				settle(
+					item.reviewId,
+					read.then((data) => {
 						const node = data.nodes?.[i]
-						if (!node?.state) {
-							reviewNodeIds.delete(reviewNodeKey(item.url, item.reviewId))
-							out.set(item.reviewId, { ok: true, value: { missing: true } })
-						} else {
-							out.set(item.reviewId, { ok: true, value: { missing: false, state: node.state, ids: toCommentIdSet(node.comments?.nodes ?? []) } })
-						}
-					}
-				} catch (error) {
-					for (const item of batch) out.set(item.reviewId, { ok: false, error: error as Error })
-				}
-			})()
+						if (node?.state) return idsOf(node)
+						reviewNodeIds.delete(reviewNodeKey(item.url, item.reviewId))
+						return { missing: true as const }
+					})
+				)
+			)
 		)
-	}
-	for (const item of rest) {
-		tasks.push(
-			reviewCommentIds(item.url, item.reviewId)
-				.then((value) => {
-					out.set(item.reviewId, { ok: true, value })
-				})
-				.catch((error) => {
-					out.set(item.reviewId, { ok: false, error: error as Error })
-				})
-		)
-	}
-	await Promise.all(tasks)
+	})
+	await Promise.all([...single, ...batched])
 	return out
 }
 
-/** Deletes one inline comment from a pending review before submitting. */
-export async function deleteReviewComment(commentId: string, host = 'github.com') {
-	const query = 'mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { pullRequestReview { id } } }'
-	const direct = await ghGraphql(host, query, { id: commentId })
-	if (direct !== null) return
-	await must(['api', 'graphql', ...hostFlags(host), '-f', `id=${commentId}`, '-f', `query=${query}`])
-}
-
-/** Deletes one or more inline comments from a pending review in a single GraphQL mutation. */
+/** Deletes inline comments from a pending review, all in one GraphQL mutation. */
 export async function deleteReviewComments(commentIds: string[], host = 'github.com') {
 	if (!commentIds.length) return
-	if (commentIds.length === 1) return deleteReviewComment(commentIds[0]!, host)
 	const vars: Record<string, string> = {}
 	const defs: string[] = []
 	const fields: string[] = []
-	const ghArgs = ['api', 'graphql', ...hostFlags(host)]
-	for (let i = 0; i < commentIds.length; i++) {
-		const k = `c${i}`
-		vars[k] = commentIds[i]!
-		defs.push(`$${k}: ID!`)
-		fields.push(`d${i}: deletePullRequestReviewComment(input: { id: $${k} }) { pullRequestReview { id } }`)
-		ghArgs.push('-f', `${k}=${commentIds[i]!}`)
-	}
-	const query = `mutation(${defs.join(', ')}) { ${fields.join(' ')} }`
-	const direct = await ghGraphql(host, query, vars)
-	if (direct !== null) return
-	ghArgs.push('-f', `query=${query}`)
-	await must(ghArgs)
+	commentIds.forEach((id, i) => {
+		vars[`c${i}`] = id
+		defs.push(`$c${i}: ID!`)
+		fields.push(`d${i}: deletePullRequestReviewComment(input: { id: $c${i} }) { pullRequestReview { id } }`)
+	})
+	await ghGraphQl(`mutation(${defs.join(', ')}) { ${fields.join(' ')} }`, vars, { host })
 }
 
 export type ReviewState = {
@@ -1189,7 +897,9 @@ export type ReviewState = {
 }
 
 export async function reviewState(pr: string): Promise<ReviewState> {
-	const pull = (await reviewReads.state(pr)).data.repository.pullRequest
+	const ref = parsePrUrl(pr)
+	const data = await ghGraphQl(REVIEW_QUERIES.state, { owner: ref.owner, name: ref.name, pr: ref.number }, { host: prHost(pr) })
+	const pull = data.repository.pullRequest
 	const events = pull.timelineItems.nodes as { createdAt: string; requestedReviewer: RawReviewer }[]
 	return {
 		state: pull.state,
@@ -1292,10 +1002,7 @@ export async function onlyMergeCommits(pr: string, since: string, head: string) 
 	// A force push can leave GitHub without the old head: the push cannot be shown to be merges only, so it counts.
 	if (!result.ok && /HTTP 404/.test(result.err)) return false
 	if (!result.ok) throw new Error(`gh api compare: ${result.err || result.out || 'failed'}`)
-	const parsed = JSON.parse(result.out) as
-		| number[]
-		| { status?: string; total_commits?: number; parents?: number[] }
-	if (Array.isArray(parsed)) return parsed.every((parents) => parents > 1)
+	const parsed = JSON.parse(result.out) as { status?: string; total_commits?: number; parents?: number[] }
 	const status = String(parsed.status ?? '')
 	const parents = Array.isArray(parsed.parents) ? parsed.parents : []
 	const total = typeof parsed.total_commits === 'number' ? parsed.total_commits : parents.length
@@ -1315,35 +1022,14 @@ export async function submitPendingReview(
 	event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT',
 	body?: string
 ) {
-	const path = `${reviewPath(pr, reviewId)}/events`
-	const host = prHost(pr)
-	const direct = await ghRest(host, path, {
-		method: 'POST',
-		body: body === undefined ? { event } : { event, body }
-	})
-	let out: string
-	if (direct) {
-		if (!direct.ok) throw new Error(`gh api -X POST: ${formatApiError(direct.status, direct.text)}`)
-		out = direct.text
-	} else {
-		const hf = hostFlags(host)
-		out =
-			body === undefined
-				? await must(['api', '-X', 'POST', ...hf, path, '-f', `event=${event}`])
-				: await must(['api', '-X', 'POST', ...hf, path, '--input', '-'], JSON.stringify({ event, body }))
-	}
-	const review = JSON.parse(out) as { html_url: string; submitted_at: string }
+	const res = await ghRest(`${reviewPath(pr, reviewId)}/events`, { host: prHost(pr), method: 'POST', body: body === undefined ? { event } : { event, body } })
+	if (!res.ok) throw new Error(`gh api -X POST: ${res.error}`)
+	const review = JSON.parse(res.text) as { html_url: string; submitted_at: string }
 	return { url: review.html_url, submittedAt: review.submitted_at }
 }
 
 /** Only a pending review can be deleted; GitHub refuses a submitted one. */
 export async function deletePendingReview(pr: string, reviewId: number) {
-	const path = reviewPath(pr, reviewId)
-	const host = prHost(pr)
-	const direct = await ghRest(host, path, { method: 'DELETE' })
-	if (direct) {
-		if (!direct.ok) throw new Error(`gh api -X DELETE: ${formatApiError(direct.status, direct.text)}`)
-		return
-	}
-	await must(['api', '-X', 'DELETE', ...hostFlags(host), path])
+	const res = await ghRest(reviewPath(pr, reviewId), { host: prHost(pr), method: 'DELETE' })
+	if (!res.ok) throw new Error(`gh api -X DELETE: ${res.error}`)
 }

@@ -286,9 +286,14 @@ describe('Following: the reads', () => {
 		process.env.FACTORY_GH = FAKE_GH
 		process.env.FAKE_GH_LOG = join(dir, 'gh.log')
 		process.env.FAKE_GH_REPLY = join(dir, 'reply.json')
+		// A call GitHub failed in passing fails at once, unless a test asks for retries.
+		process.env.FACTORY_GH_RETRY_MS = ''
 		delete process.env.FAKE_GH_PR
 	})
-	afterEach(() => rmSync(dir, { recursive: true, force: true }))
+	afterEach(() => {
+		delete process.env.FACTORY_GH_RETRY_MS
+		rmSync(dir, { recursive: true, force: true })
+	})
 
 	const replies = (value: Record<string, unknown>) => writeFileSync(join(dir, 'reply.json'), JSON.stringify({ ...quietLists, ...value }))
 	const queries = () =>
@@ -301,7 +306,7 @@ describe('Following: the reads', () => {
 		return { light: q.filter((x) => !x.includes('timelineItems(')).length, full: q.filter((x) => x.includes('timelineItems(')).length }
 	}
 	const sync = (over: Partial<Parameters<typeof fetchGitHubCockpitSnapshot>[0]> = {}) =>
-		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: [], viewerLogin: VIEWER, retryDelaysMs: [], ...over })
+		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: [], viewerLogin: VIEWER, ...over })
 
 	test('a quiet sync reads no details; one 30 minutes on reads them all again', async () => {
 		replies({ 'cockpit-follow-details': details(prThread(1)) })
@@ -376,7 +381,7 @@ describe('Following: on the page', () => {
 	const refresh = (harness: Harness) => harness.call('POST', '/api/cockpit/refresh', { force: true, sources: ['github'] })
 
 	function start(value: Record<string, unknown>) {
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		h.gh.replies({ ...quietLists, ...value })
 		return h
 	}
@@ -861,8 +866,8 @@ describe('Following: on the page', () => {
 				}
 			})
 			hook = { url: `http://127.0.0.1:${server.port}/hook`, posts, stop: () => server.stop(true) }
-			const set = await harness.call('PUT', '/api/webhook', { url: hook.url, events: ['*'] })
-			expect(set.status).toBe(200)
+			const set = await harness.tool('set_webhook', { url: hook.url, events: ['*'] })
+			expect(set.error).toBeUndefined()
 			return posts
 		}
 		const follows = (posts: Record<string, any>[]) => posts.filter((p) => p.event === 'follow')
@@ -1131,7 +1136,7 @@ describe('Following: Linear issues', () => {
 		async function start(issues: FakeLinearIssue[], notifs: Parameters<typeof fakeLinearServer>[0]['notifications'] = []) {
 			lin = fakeLinearServer({ issues, notifications: notifs })
 			process.env.FACTORY_LINEAR_URL = lin.url
-			h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+			h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 			h.gh.replies(quietLists)
 			const put = await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 			expect(put.status).toBe(200)

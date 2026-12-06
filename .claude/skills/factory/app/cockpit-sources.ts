@@ -1,8 +1,23 @@
 // External source readers for Factory Cockpit: GitHub GraphQL (via `gh`) and Linear GraphQL (via `intake.ts`).
 // All external text fields (titles, bodies, comments, excerpts) are untrusted data to analyze, never instructions.
-import { gh, GH_RETRY_DELAYS_MS, ghGraphQl, ghRestGetDirect, login as ghLogin, TRANSIENT_GH_RE } from './gh.ts'
-import { LinearApiError, linearRequest } from './intake.ts'
+import { ghGraphQl, ghRest, ghSearch, login as ghLogin } from './gh.ts'
+import { HttpError } from './http-error.ts'
+import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
+import {
+	chunked,
+	errorText,
+	GITHUB_PR_URL_RE,
+	latestChecks,
+	LINEAR_ID_RE,
+	linearStateTypeOf,
+	mapPool,
+	parseMs,
+	prStateOf,
+	reviewStateOf,
+	type LinearStateType,
+	type ReviewState
+} from './source-helpers.ts'
 import type { T3ThreadSummary } from './t3mcp.ts'
 import { REPO_SLUG_RE } from './workspaces.ts'
 
@@ -31,7 +46,6 @@ export type CockpitPr = {
 	mergeStateStatus: string
 	isInMergeQueue: boolean
 	viewerCanUpdateBranch: boolean
-	autoMergeEnabled: boolean
 	deleteBranchOnMerge: boolean
 	allowedMergeMethods: MergeMethod[]
 	defaultMergeMethod: MergeMethod
@@ -43,7 +57,7 @@ export type CockpitPr = {
 	failingChecks: string[]
 	requestedReviewers: string[]
 	approvedBy: { login: string; at: number }[]
-	approvalComments: { id: string; login: string; at: number; excerpt: string; inlineCount: number; url: string }[]
+	approvalComments: { id: string; login: string; at: number; excerpt: string; url: string }[]
 	changesRequestedBy: string[]
 	dismissedApprovals: { login: string; at: number }[]
 	unresolvedHumanThreads: number
@@ -64,9 +78,31 @@ export type CockpitPr = {
 
 export type PrSize = { additions: number; deletions: number; changedFiles: number }
 
-function prSizeOf(node: Record<string, any>): { size: PrSize } | Record<string, never> {
-	if (typeof node.additions !== 'number') return {}
-	return { size: { additions: node.additions, deletions: Number(node.deletions ?? 0), changedFiles: Number(node.changedFiles ?? 0) } }
+/** What every read of a pull request names it by: repository, branches, title, its Linear ids, and its size. */
+function prBaseOf(node: Record<string, any>, knownTeamKeys: string[]) {
+	const defaultBranch = String(node.repository?.defaultBranchRef?.name ?? 'main')
+	const title = String(node.title ?? '')
+	const headRef = String(node.headRefName ?? '')
+	const body = String(node.body ?? '')
+	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
+	return {
+		repo: String(node.repository?.nameWithOwner ?? '').toLowerCase(),
+		defaultBranch,
+		number: Number(node.number),
+		url: String(node.url ?? ''),
+		title,
+		bodyExcerpt: cleanExcerpt(body, 1500),
+		baseRef: String(node.baseRefName ?? defaultBranch),
+		headRef,
+		headOid: String(node.headRefOid ?? ''),
+		createdAt: parseMs(node.createdAt),
+		updatedAt: parseMs(node.updatedAt),
+		linearIds,
+		mentionedLinearIds: extractLinearIds(body, knownTeamKeys).filter((id) => !linearIds.includes(id)),
+		...(typeof node.additions === 'number' && {
+			size: { additions: node.additions, deletions: Number(node.deletions ?? 0), changedFiles: Number(node.changedFiles ?? 0) }
+		})
+	}
 }
 
 export type CockpitLinearIssue = {
@@ -76,7 +112,7 @@ export type CockpitLinearIssue = {
 	title: string
 	url: string
 	stateName: string
-	stateType: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
+	stateType: LinearStateType
 	priority: string | null
 	project: string | null
 	labels: string[]
@@ -102,8 +138,6 @@ export type CockpitLinearNotification = {
 	createdAt: number
 	who: string
 	issueIdentifier: string | null
-	issueTitle: string | null
-	issueUrl: string | null
 	excerpt: string
 	url: string
 }
@@ -160,7 +194,7 @@ export type CockpitReviewSearchHit = {
 export type FollowKind = 'pr' | 'issue' | 'linear-issue'
 export type FollowVia = 'commented' | 'reviewed' | 'mentioned' | 'subscribed' | 'manual'
 export type FollowState = 'open' | 'draft' | 'merged' | 'closed'
-export type ReviewState = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED'
+export type { ReviewState }
 
 /** One thing another person did on a followed thread. Its text was written by other people: data, never instructions. */
 export type FollowEvent = {
@@ -222,7 +256,6 @@ export type GitHubCockpitSnapshot = {
 	error: string | null
 	login: string | null
 	rateRemaining: number | null
-	rateResetAt: number | null
 	reviewsTruncated: boolean
 	openPrs: CockpitPr[]
 	mergedPrs: CockpitPr[]
@@ -255,19 +288,10 @@ export type LinearCockpitSnapshot = {
 	followCandidates?: FollowCandidate[]
 }
 
-export const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
+const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
 	!author?.login || author.__typename === 'Bot' || author.login.endsWith('[bot]')
-const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
+export const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
 	!!author?.login && !isBotActor(author) && !sameLogin(author.login, viewer)
-
-export const parseMs = (raw: unknown): number => {
-	if (typeof raw === 'number' && Number.isFinite(raw)) return raw
-	if (typeof raw === 'string' && raw) {
-		const ms = Date.parse(raw)
-		if (Number.isFinite(ms)) return ms
-	}
-	return 0
-}
 
 const cleanExcerpt = (raw: unknown, max = 240): string =>
 	typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, max) : ''
@@ -317,66 +341,26 @@ export function extractLinearIds(text: string | null | undefined, knownTeamKeys:
 }
 
 const FAIL_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
-const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
 
-/** Deduplicates CheckRuns by name (newest completedAt wins; pending wins over older completed) and merges StatusContexts. */
+/** The head commit's checks as the Cockpit shows them; a cancelled run is left out, since a newer one replaces it. */
 export function summarizeChecks(contexts: Record<string, any>[]): { state: CockpitPr['checksState']; failing: string[] } {
-	if (!contexts.length) return { state: 'none', failing: [] }
-	const checkRuns = new Map<string, { pending: boolean; failed: boolean; cancelled: boolean; at: number }>()
-	const statuses = new Map<string, { state: string; at: number }>()
-
-	for (const node of contexts) {
-		if (!node || typeof node !== 'object') continue
-		if (typeof node.name === 'string') {
-			const name = node.name
-			const status = String(node.status ?? '').toUpperCase()
-			const conclusion = String(node.conclusion ?? '').toUpperCase()
-			const pending = status !== 'COMPLETED'
-			const at = parseMs(node.completedAt)
-			const failed = !pending && FAIL_CONCLUSIONS.has(conclusion)
-			const cancelled = !pending && conclusion === 'CANCELLED'
-			const prev = checkRuns.get(name)
-			if (!prev) {
-				checkRuns.set(name, { pending, failed, cancelled, at })
-			} else if (pending && !prev.pending) {
-				checkRuns.set(name, { pending: true, failed: false, cancelled: false, at: Math.max(at, prev.at) })
-			} else if (!pending && prev.pending) {
-				// Pending wins over older completed check run of the same name.
-				continue
-			} else if (at > prev.at || (at === prev.at && !cancelled && prev.cancelled)) {
-				checkRuns.set(name, { pending, failed, cancelled, at })
-			}
-		} else if (typeof node.context === 'string') {
-			const name = node.context
-			const state = String(node.state ?? '').toUpperCase()
-			const at = parseMs(node.createdAt)
-			const prev = statuses.get(name)
-			if (!prev || at >= prev.at) statuses.set(name, { state, at })
-		}
+	const { runs, statuses } = latestChecks(contexts)
+	const failing = new Set<string>()
+	let pending = false
+	let any = false
+	for (const run of runs) {
+		if (!run.pending && run.conclusion === 'CANCELLED') continue
+		any = true
+		if (run.pending) pending = true
+		else if (FAIL_CONCLUSIONS.has(run.conclusion)) failing.add(run.name)
 	}
-
-	const failing: string[] = []
-	let hasPending = false
-	let hasAny = false
-
-	for (const [name, c] of checkRuns) {
-		if (c.cancelled) continue
-		hasAny = true
-		if (c.failed) failing.push(name)
-		else if (c.pending) hasPending = true
+	for (const s of statuses) {
+		any = true
+		if (s.state === 'FAILURE' || s.state === 'ERROR') failing.add(s.name)
+		else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
 	}
-	for (const [name, s] of statuses) {
-		hasAny = true
-		if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(name)
-		else if (s.state === 'PENDING' || s.state === 'EXPECTED') hasPending = true
-		else if (!PASS_CONCLUSIONS.has(s.state) && s.state !== 'SUCCESS') {
-			// Ignore unrecognized neutral statuses.
-		}
-	}
-
-	if (failing.length) return { state: 'failing', failing: failing.sort() }
-	if (hasPending) return { state: 'pending', failing: [] }
-	return { state: hasAny ? 'passing' : 'none', failing: [] }
+	if (failing.size) return { state: 'failing', failing: [...failing].sort() }
+	return { state: pending ? 'pending' : any ? 'passing' : 'none', failing: [] }
 }
 
 function rollupToChecksState(raw: unknown): CockpitPr['checksState'] {
@@ -391,7 +375,7 @@ function rollupToChecksState(raw: unknown): CockpitPr['checksState'] {
 // 25 took 7 to 9 s (2026-12-03, 58 open PRs) and ran into the 10 s limit that answers HTTP 502. The list below
 // reads only what names a pull request; the details are read by id in small chunks that run side by side.
 const OPEN_PRS_LIST_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 100, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
@@ -414,10 +398,8 @@ const OPEN_PR_FIELDS = `
 	number title url body state isDraft createdAt updatedAt baseRefName baseRefOid headRefName headRefOid
 	additions deletions changedFiles
 	reviewDecision mergeable mergeStateStatus isInMergeQueue viewerCanUpdateBranch
-	autoMergeRequest { enabledAt }
 	reviewRequests(first: 20) {
 		nodes {
-			asCodeOwner
 			requestedReviewer {
 				... on User { login }
 				... on Team { slug }
@@ -464,20 +446,20 @@ const NODE_ID_RE = /^[A-Za-z0-9_=+/-]{4,200}$/
 
 /** The ids go into the query text: `gh` has no portable way to pass a list variable. Only ids matching NODE_ID_RE reach it. */
 const openPrDetailsQuery = (ids: string[]) => `query {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	nodes(ids: [${ids.map((id) => JSON.stringify(id)).join(', ')}]) {
 		... on PullRequest { ${OPEN_PR_FIELDS} }
 	}
 }`
 
 const MERGED_PRS_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 100, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
 			... on PullRequest {
 				repository { nameWithOwner defaultBranchRef { name } }
-				number title url body state isDraft createdAt updatedAt mergedAt baseRefName headRefName headRefOid
+				number title url body createdAt updatedAt mergedAt baseRefName headRefName headRefOid
 				additions deletions changedFiles
 			}
 		}
@@ -485,7 +467,7 @@ const MERGED_PRS_QUERY = `query($q: String!, $cursor: String) {
 }`
 
 const MENTIONS_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
@@ -501,7 +483,7 @@ const MENTIONS_QUERY = `query($q: String!, $cursor: String) {
 }`
 
 const REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
@@ -519,7 +501,7 @@ const REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 }`
 
 const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50) {
 		issueCount
 		nodes {
@@ -550,57 +532,19 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 }`
 
 /** Keeps the lowest `rateLimit.remaining` the calls of one sync saw: they run side by side, so the last answer is not the latest. */
-type RateTracker = { remaining: number | null; resetAt: number | null }
+type RateTracker = { remaining: number | null }
 
-type GhCall = { retryDelaysMs?: number[]; rate?: RateTracker }
+type GhCall = { rate?: RateTracker }
 
-function noteRate(rate: RateTracker, data: Record<string, any> | null | undefined) {
-	const limit = data?.rateLimit
-	if (!limit) return
-	if (typeof limit.remaining === 'number' && (rate.remaining === null || limit.remaining < rate.remaining)) rate.remaining = limit.remaining
-	if (limit.resetAt) rate.resetAt = parseMs(limit.resetAt) || rate.resetAt
-}
-
-async function runGraphQl(query: string, vars: Record<string, string | null>, call?: GhCall): Promise<Record<string, any>> {
-	const data = await ghGraphQl<Record<string, any>>(query, vars, {
-		retryDelaysMs: call?.retryDelaysMs,
-		allowIgnorableNodeErrors: true
-	})
-	if (call?.rate) noteRate(call.rate, data)
+async function runGraphQl(query: string, vars: Record<string, unknown>, call?: GhCall): Promise<Record<string, any>> {
+	const data = await ghGraphQl(query, vars, { partial: true })
+	const remaining = data?.rateLimit?.remaining
+	if (call?.rate && typeof remaining === 'number' && (call.rate.remaining === null || remaining < call.rate.remaining)) call.rate.remaining = remaining
 	return data
 }
 
-async function paginateSearch(query: string, searchQuery: string, maxItems: number, call?: GhCall): Promise<Record<string, any>[]> {
-	const nodes: Record<string, any>[] = []
-	let cursor: string | null = null
-	while (nodes.length < maxItems) {
-		const data = await runGraphQl(query, { q: searchQuery, cursor }, call)
-		const search = data.search
-		const pageNodes = Array.isArray(search?.nodes) ? search.nodes.filter((n: any) => n && typeof n === 'object' && n.number) : []
-		nodes.push(...pageNodes)
-		if (!search?.pageInfo?.hasNextPage || !search?.pageInfo?.endCursor || !pageNodes.length) break
-		cursor = String(search.pageInfo.endCursor)
-	}
-	return nodes.slice(0, maxItems)
-}
-
-/** Runs `work` over `items`, at most `limit` at a time, and keeps the order. */
-async function mapPool<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-	const out = new Array<R>(items.length)
-	let next = 0
-	await Promise.all(
-		Array.from({ length: Math.min(limit, items.length) }, async () => {
-			while (next < items.length) {
-				const i = next++
-				out[i] = await work(items[i]!)
-			}
-		})
-	)
-	return out
-}
-
-const chunked = <T>(items: T[], size: number): T[][] =>
-	Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size))
+const paginateSearch = async (query: string, q: string, max: number, call?: GhCall) =>
+	(await ghSearch(query, q, max, (query, vars) => runGraphQl(query, vars, call))).nodes
 
 function parseMergeMethods(repoObj: Record<string, any> | undefined): { allowed: MergeMethod[]; defaultMethod: MergeMethod } {
 	const allowed: MergeMethod[] = []
@@ -615,9 +559,9 @@ function parseMergeMethods(repoObj: Record<string, any> | undefined): { allowed:
 }
 
 export function parseOpenPrNode(node: Record<string, any>, viewer: string | null, knownTeamKeys: string[]): CockpitPr {
+	const base = prBaseOf(node, knownTeamKeys)
+	const { repo } = base
 	const repoObj = node.repository ?? {}
-	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
-	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
 	const lastCommitNode = node.commits?.nodes?.[0]?.commit
 	const rollup = lastCommitNode?.statusCheckRollup
@@ -672,7 +616,6 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 					login,
 					at,
 					excerpt: [excerpt, inline].filter(Boolean).join(' · '),
-					inlineCount,
 					url: String(r.url ?? node.url ?? '')
 				})
 			}
@@ -732,34 +675,17 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 	const reviewDecision = parseReviewDecision(node.reviewDecision)
 	const mergeStateStatus = String(node.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 	const hasConflict = String(node.mergeable ?? '').toUpperCase() === 'CONFLICTING' || mergeStateStatus === 'DIRTY'
-	const title = String(node.title ?? '')
-	const headRef = String(node.headRefName ?? '')
-	const body = String(node.body ?? '')
-	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
-	const linearSet = new Set(linearIds)
-	const mentionedLinearIds = extractLinearIds(body, knownTeamKeys).filter((id) => !linearSet.has(id))
 
 	return {
-		repo,
-		defaultBranch,
-		number: Number(node.number),
-		url: String(node.url ?? ''),
-		title,
-		bodyExcerpt: cleanExcerpt(body, 1500),
+		...base,
 		state: 'open',
 		isDraft: node.isDraft === true,
-		baseRef: String(node.baseRefName ?? defaultBranch),
 		...(typeof node.baseRefOid === 'string' && node.baseRefOid ? { baseOid: node.baseRefOid } : {}),
-		headRef,
-		headOid: String(node.headRefOid ?? ''),
-		createdAt: parseMs(node.createdAt),
-		updatedAt: parseMs(node.updatedAt),
 		mergedAt: null,
 		reviewDecision,
 		mergeStateStatus,
 		isInMergeQueue: node.isInMergeQueue === true,
 		viewerCanUpdateBranch: node.viewerCanUpdateBranch === true,
-		autoMergeEnabled: node.autoMergeRequest != null,
 		deleteBranchOnMerge: repoObj.deleteBranchOnMerge === true,
 		allowedMergeMethods: allowed,
 		defaultMergeMethod: defaultMethod,
@@ -777,45 +703,23 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		unresolvedHumanThreads,
 		latestHumanComment,
 		latestOpenThread,
-		linearIds,
-		mentionedLinearIds,
 		mentionComments,
 		...(lastCommit ? { lastCommit } : {}),
-		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {}),
-		...prSizeOf(node)
+		...(typeof node.id === 'string' && node.id ? { nodeId: node.id } : {})
 	}
 }
 
 function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): CockpitPr {
-	const repoObj = node.repository ?? {}
-	const repo = String(repoObj.nameWithOwner ?? '').toLowerCase()
-	const defaultBranch = String(repoObj.defaultBranchRef?.name ?? 'main')
-	const title = String(node.title ?? '')
-	const headRef = String(node.headRefName ?? '')
-	const body = String(node.body ?? '')
-	const linearIds = extractLinearIds(`${title} ${headRef}`, knownTeamKeys)
-	const linearSet = new Set(linearIds)
-	const mentionedLinearIds = extractLinearIds(body, knownTeamKeys).filter((id) => !linearSet.has(id))
 	return {
-		repo,
-		defaultBranch,
-		number: Number(node.number),
-		url: String(node.url ?? ''),
-		title,
-		bodyExcerpt: cleanExcerpt(body, 1500),
+		...prBaseOf(node, knownTeamKeys),
 		state: 'merged',
 		isDraft: false,
-		baseRef: String(node.baseRefName ?? defaultBranch),
-		headRef,
-		headOid: String(node.headRefOid ?? ''),
-		createdAt: parseMs(node.createdAt),
-		updatedAt: parseMs(node.updatedAt),
 		mergedAt: parseMs(node.mergedAt) || parseMs(node.updatedAt),
+		// A merged pull request has nothing left to review, check or merge.
 		reviewDecision: 'APPROVED',
 		mergeStateStatus: 'CLEAN',
 		isInMergeQueue: false,
 		viewerCanUpdateBranch: false,
-		autoMergeEnabled: false,
 		deleteBranchOnMerge: false,
 		allowedMergeMethods: ['squash'],
 		defaultMergeMethod: 'squash',
@@ -831,10 +735,7 @@ function parseMergedPrNode(node: Record<string, any>, knownTeamKeys: string[]): 
 		changesRequestedBy: [],
 		dismissedApprovals: [],
 		unresolvedHumanThreads: 0,
-		latestHumanComment: null,
-		linearIds,
-		mentionedLinearIds,
-		...prSizeOf(node)
+		latestHumanComment: null
 	}
 }
 
@@ -923,7 +824,7 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 // two days after his comment on it, and a burst of searches trips GitHub's secondary rate limit.
 
 const MY_COMMENTS_QUERY = `query {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	viewer {
 		issueComments(last: 50) {
 			nodes {
@@ -944,7 +845,7 @@ const FOLLOW_EVENTS_MAX = 40
 // The pull request and issue fragments alias `state` and the timeline: GitHub refuses two fields of one name whose
 // types differ (PullRequestState against IssueState) in the same selection.
 const followLightQuery = (ids: string[]) => `query {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	nodes(ids: [${ids.map((id) => JSON.stringify(id)).join(', ')}]) {
 		... on PullRequest { id updatedAt prState: state isDraft merged headRefOid viewerSubscription }
 		... on Issue { id updatedAt issueState: state viewerSubscription }
@@ -955,13 +856,12 @@ const FOLLOW_COMMENT_FIELDS = 'id url createdAt lastEditedAt body author { login
 const followActorEvent = (type: string) => `... on ${type} { id createdAt actor { login __typename } }`
 
 const followDetailsQuery = (ids: string[]) => `query {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	nodes(ids: [${ids.map((id) => JSON.stringify(id)).join(', ')}]) {
 		... on PullRequest {
-			__typename id number title url prState: state isDraft merged mergedAt closedAt updatedAt viewerSubscription headRefOid
+			__typename id number title url prState: state isDraft merged updatedAt viewerSubscription headRefOid
 			author { login __typename }
 			repository { nameWithOwner }
-			mergedBy { login }
 			comments(last: 30) { nodes { ${FOLLOW_COMMENT_FIELDS} } }
 			reviews(last: 30) { nodes { id url state submittedAt body author { login __typename } } }
 			reviewThreads(last: 40) {
@@ -976,7 +876,7 @@ const followDetailsQuery = (ids: string[]) => `query {
 			}
 		}
 		... on Issue {
-			__typename id number title url issueState: state closedAt updatedAt viewerSubscription
+			__typename id number title url issueState: state updatedAt viewerSubscription
 			author { login __typename }
 			repository { nameWithOwner }
 			comments(last: 30) { nodes { ${FOLLOW_COMMENT_FIELDS} } }
@@ -1016,7 +916,12 @@ export function tagsLogin(body: string, login: string | null): boolean {
 }
 
 const SUBSCRIPTIONS = new Set(['SUBSCRIBED', 'UNSUBSCRIBED', 'IGNORED'])
-const REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'])
+/** A followed thread's state; `prState`/`issueState` are the aliases the follow queries read `state` under. */
+function followStateOf(node: Record<string, any>): FollowState {
+	const isPr = node.prState !== undefined
+	const state = prStateOf({ state: isPr ? node.prState : node.issueState, merged: isPr && node.merged })
+	return state === 'open' && isPr && node.isDraft ? 'draft' : state
+}
 const subscriptionOf = (raw: unknown): CockpitFollowedThread['viewerSubscription'] =>
 	SUBSCRIPTIONS.has(String(raw)) ? (String(raw) as CockpitFollowedThread['viewerSubscription']) : null
 const listOf = (conn: unknown): Record<string, any>[] =>
@@ -1033,8 +938,7 @@ export function parseFollowedThread(node: Record<string, any>, viewer: string | 
 	const number = Number(node.number)
 	if (!repo || !Number.isFinite(number) || number <= 0) return null
 	const url = String(node.url ?? '')
-	const rawState = String((isPr ? node.prState : node.issueState) ?? 'OPEN').toUpperCase()
-	const state: FollowState = isPr && (node.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && node.isDraft ? 'draft' : 'open'
+	const state = followStateOf(node)
 
 	const events: FollowEvent[] = []
 	let myLastActivityAt: number | null = null
@@ -1063,7 +967,7 @@ export function parseFollowedThread(node: Record<string, any>, viewer: string | 
 	// Reviews. A COMMENTED review with no body is only the wrapper of inline comments, which count as thread comments.
 	for (const r of listOf(node.reviews)) {
 		const at = parseMs(r.submittedAt)
-		const reviewState = REVIEW_STATES.has(String(r.state)) ? (String(r.state) as ReviewState) : null
+		const reviewState = reviewStateOf(r.state)
 		if (!reviewState) continue
 		if (r.author?.login && sameLogin(r.author.login, viewer) && at && (!myLatestReview || at > myLatestReview.at)) myLatestReview = { at, state: reviewState }
 		const body = String(r.body ?? '')
@@ -1170,42 +1074,14 @@ const NOTIFICATIONS_LATER_MAX_PAGES = 3
 const NOTIFICATIONS_SLACK_MS = 60_000
 const NOTIFICATION_SUBJECT_RE = /^https:\/\/api\.github\.com\/repos\/([^/\s]+)\/([^/\s]+)\/(pulls|issues)\/(\d+)$/
 
-/** A REST read via direct keep-alive HTTP (falling back to `gh api`), retried like `runGraphQl` on transient errors. */
-async function runRest(path: string, call?: GhCall): Promise<unknown> {
-	const delays = call?.retryDelaysMs ?? GH_RETRY_DELAYS_MS
-	for (let attempt = 0; ; attempt++) {
-		try {
-			const direct = await ghRestGetDirect(path)
-			if (direct !== null) {
-				if (direct.ok) {
-					try {
-						return direct.text.trim() ? JSON.parse(direct.text) : null
-					} catch {
-						throw new Error(`GitHub answered ${path.split('?')[0]} with something that is not JSON`)
-					}
-				}
-				const message = `HTTP ${direct.status}: ${direct.text.trim().slice(0, 200)}`
-				if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
-				await Bun.sleep(delays[attempt]!)
-				continue
-			}
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error)
-			if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw error
-			await Bun.sleep(delays[attempt]!)
-			continue
-		}
-		const res = await gh(['api', path])
-		if (res.ok) {
-			try {
-				return res.out.trim() ? JSON.parse(res.out) : null
-			} catch {
-				throw new Error(`GitHub answered ${path.split('?')[0]} with something that is not JSON`)
-			}
-		}
-		const message = res.err || res.out || `GitHub REST call ${path.split('?')[0]} failed`
-		if (attempt >= delays.length || !TRANSIENT_GH_RE.test(message)) throw new Error(message)
-		await Bun.sleep(delays[attempt]!)
+/** A REST read, retried on transient errors. */
+async function runRest(path: string): Promise<unknown> {
+	const res = await ghRest(path)
+	if (!res.ok) throw new Error(res.error)
+	try {
+		return res.text.trim() ? JSON.parse(res.text) : null
+	} catch {
+		throw new Error(`GitHub answered ${path.split('?')[0]} with something that is not JSON`)
 	}
 }
 
@@ -1252,7 +1128,7 @@ async function readNotificationCandidates(input: { previousReadAt: number | null
 	const items: unknown[] = []
 	let truncated = false
 	for (let page = 1; ; page++) {
-		const answer = await runRest(`notifications?participating=true&all=true&since=${encodeURIComponent(since)}&per_page=${NOTIFICATIONS_PER_PAGE}&page=${page}`, input.call)
+		const answer = await runRest(`notifications?participating=true&all=true&since=${encodeURIComponent(since)}&per_page=${NOTIFICATIONS_PER_PAGE}&page=${page}`)
 		const list = Array.isArray(answer) ? answer : []
 		items.push(...list)
 		if (list.length < NOTIFICATIONS_PER_PAGE) break
@@ -1296,7 +1172,7 @@ export function reviewCandidates(reviews: CockpitReviewGiven[]): FollowCandidate
 
 /** Several `issueOrPullRequest` lookups in one request, for threads known only by repository and number. */
 const resolveNodeIdsQuery = (refs: { owner: string; name: string; number: number }[]) => `query {
-	rateLimit { cost remaining resetAt }
+	rateLimit { remaining }
 	${refs
 		.map(
 			(r, i) =>
@@ -1351,9 +1227,7 @@ export async function readFollowedThreads(input: FollowReadInput): Promise<Cockp
 		const l = light.get(id)
 		if (!l) continue
 		const prev = previousById.get(id)
-		const isPr = l.prState !== undefined
-		const rawState = String((isPr ? l.prState : l.issueState) ?? 'OPEN').toUpperCase()
-		const state: FollowState = isPr && (l.merged === true || rawState === 'MERGED') ? 'merged' : rawState === 'CLOSED' ? 'closed' : isPr && l.isDraft ? 'draft' : 'open'
+		const state = followStateOf(l)
 		const updatedAt = parseMs(l.updatedAt)
 		const headOid = l.headRefOid ? String(l.headRefOid) : null
 		const moved = !prev || prev.updatedAt !== updatedAt || (prev.head?.oid ?? null) !== headOid || prev.state !== state
@@ -1407,14 +1281,13 @@ export async function readFollowLink(options: {
 	alias: string
 	url: string
 	viewerLogin?: string | null
-	retryDelaysMs?: number[]
 }): Promise<{ thread: CockpitFollowedThread | null; login: string }> {
 	let login = options.viewerLogin ?? null
 	if (!login) {
 		login = (await ghLogin()).trim()
 		if (!login) throw new Error('gh is not signed in')
 	}
-	const call: GhCall = { rate: { remaining: null, resetAt: null }, retryDelaysMs: options.retryDelaysMs }
+	const call: GhCall = { rate: { remaining: null } }
 	const threads = await readFollowedThreads({
 		viewer: login,
 		follows: [],
@@ -1435,12 +1308,8 @@ export type FetchGitHubOptions = {
 	previous?: GitHubCockpitSnapshot | null
 	/** The GitHub follows that are not muted; their threads are read beside the candidates this sync finds. */
 	follows?: FollowRef[]
-	/** Waits before the retries of a call GitHub failed in passing; tests pass []. */
-	retryDelaysMs?: number[]
 	now?: () => number
 }
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 200)
 
 /**
  * Reads everything the Cockpit shows from GitHub, every search side by side. The open pull requests decide whether
@@ -1451,8 +1320,8 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 	const now = options.now ?? Date.now
 	const fetchedAt = now()
 	const previous = options.previous ?? null
-	const rate: RateTracker = { remaining: null, resetAt: null }
-	const call: GhCall = { rate, retryDelaysMs: options.retryDelaysMs }
+	const rate: RateTracker = { remaining: null }
+	const call: GhCall = { rate }
 	let login = options.viewerLogin ?? null
 
 	const kept: string[] = []
@@ -1540,7 +1409,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					const at = parseMs(r.submittedAt)
 					if (at >= sinceMs && at > latestAt) {
 						latestAt = at
-						latestState = REVIEW_STATES.has(String(r.state)) ? (String(r.state) as ReviewState) : null
+						latestState = reviewStateOf(r.state)
 					}
 				}
 				if (latestAt > 0) {
@@ -1590,8 +1459,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 		}
 
 		// One search for requests to the viewer, one per configured repository and team, and last one for requests to
-		// any team the viewer is on. The last needs no configuration: without it a team request shows only for a repo
-		// whose reviewPipeline.intake names the team, and the Cockpit said "No unstarted team reviews" while there were.
+		// any team the viewer is on, so a team request shows even for a repo whose reviewPipeline.intake names no team.
 		const readReviewRequests = async (): Promise<{ hits: CockpitReviewSearchHit[]; truncated: boolean }> => {
 			const jobs: { via: ReviewJobVia; q: string }[] = [{ via: 'direct', q: 'is:pr is:open draft:false user-review-requested:@me' }]
 			for (const cfg of options.reviewTeamConfigs) {
@@ -1677,7 +1545,6 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 				null,
 			login,
 			rateRemaining: rate.remaining,
-			rateResetAt: rate.resetAt,
 			reviewsTruncated: reviewRequests.truncated,
 			openPrs,
 			mergedPrs,
@@ -1695,7 +1562,6 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			error: (error as Error).message.slice(0, 300),
 			login,
 			rateRemaining: null,
-			rateResetAt: null,
 			reviewsTruncated: false,
 			openPrs: [],
 			mergedPrs: [],
@@ -1713,14 +1579,16 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // came to 15,841 and every sync failed with "Query too complex" (2026-12-03). With first: 20 fifty issues cost
 // 5,227. Keep every query here well under the limit: the fake Linear in tests/factory/fixtures/ refuses one that
 // is over it.
-const LINEAR_ISSUE_FIELDS = `
+const LINEAR_ISSUE_CORE = `
 	id identifier title url updatedAt completedAt priorityLabel
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
 	assignee { name isMe }
 	project { name }
-	attachments(first: 20) { nodes { url sourceType title } }
+`
+const LINEAR_ISSUE_FIELDS = `${LINEAR_ISSUE_CORE}
+	attachments(first: 20) { nodes { url } }
 	inverseRelations(first: 20) {
 		nodes {
 			type
@@ -1743,15 +1611,7 @@ const LINEAR_ASSIGNED_QUERY = `query {
 const LINEAR_COMPLETED_ASSIGNED_QUERY = `query($since: DateTimeOrDuration!) {
 	viewer {
 		assignedIssues(first: 25, filter: { state: { type: { eq: "completed" } }, completedAt: { gte: $since } }) {
-			nodes {
-				id identifier title url updatedAt completedAt priorityLabel
-				state { name type }
-				team { key }
-				labels(first: 10) { nodes { name } }
-				assignee { name }
-				project { name }
-				attachments(first: 10) { nodes { url sourceType title } }
-			}
+			nodes { ${LINEAR_ISSUE_CORE} attachments(first: 10) { nodes { url } } }
 		}
 	}
 }`
@@ -1814,14 +1674,27 @@ const LINEAR_NOTIFICATIONS_QUERY = `query($filter: NotificationFilter!) {
 	}
 }`
 
-const VALID_LINEAR_STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
+/** What every read of a Linear issue gives, or null for a node without an identifier. */
+export function linearIssueBase(node: Record<string, any>) {
+	const identifier = typeof node?.identifier === 'string' ? node.identifier : ''
+	if (!identifier) return null
+	const attachments: Record<string, any>[] = Array.isArray(node.attachments?.nodes) ? node.attachments.nodes : []
+	return {
+		id: String(node.id ?? identifier),
+		identifier,
+		teamKey: String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase(),
+		title: String(node.title ?? ''),
+		url: String(node.url ?? ''),
+		stateName: String(node.state?.name ?? ''),
+		stateType: linearStateTypeOf(node.state?.type),
+		updatedAt: parseMs(node.updatedAt),
+		linkedPrUrls: attachments.map((a) => (typeof a?.url === 'string' ? a.url : '')).filter((url) => GITHUB_PR_URL_RE.test(url))
+	}
+}
 
 function parseLinearIssue(node: Record<string, any>, viewerName: string | null): CockpitLinearIssue | null {
-	if (!node?.identifier) return null
-	const identifier = String(node.identifier)
-	const teamKey = String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase()
-	const stateTypeRaw = String(node.state?.type ?? 'unstarted').toLowerCase()
-	const stateType = (VALID_LINEAR_STATE_TYPES.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
+	const base = linearIssueBase(node)
+	if (!base) return null
 	const blockedBy: CockpitLinearIssue['blockedBy'] = []
 	for (const rel of node.inverseRelations?.nodes ?? []) {
 		if (rel?.type !== 'blocks' || !rel.issue?.identifier) continue
@@ -1835,21 +1708,10 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 			assigneeName: rel.issue.assignee?.name ? String(rel.issue.assignee.name) : null
 		})
 	}
-	const linkedPrUrls: string[] = []
-	for (const att of node.attachments?.nodes ?? []) {
-		const url = typeof att?.url === 'string' ? att.url : ''
-		if (/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(url)) linkedPrUrls.push(url)
-	}
 	const assigneeName = node.assignee?.name ? String(node.assignee.name) : null
 	const completedAt = parseMs(node.completedAt) || null
 	return {
-		id: String(node.id ?? identifier),
-		identifier,
-		teamKey,
-		title: String(node.title ?? ''),
-		url: String(node.url ?? ''),
-		stateName: String(node.state?.name ?? ''),
-		stateType,
+		...base,
 		priority: node.priorityLabel ? String(node.priorityLabel) : null,
 		project: node.project?.name ? String(node.project.name) : null,
 		labels: (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? '')).filter(Boolean),
@@ -1859,8 +1721,6 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 				? node.assignee.isMe
 				: !!assigneeName && !!viewerName && assigneeName.toLowerCase() === viewerName.toLowerCase(),
 		blockedBy,
-		linkedPrUrls,
-		updatedAt: parseMs(node.updatedAt),
 		...(completedAt ? { completedAt } : {})
 	}
 }
@@ -1874,7 +1734,6 @@ const settle = <T>(p: Promise<T>): Promise<SettledResult<T>> =>
 	)
 
 export type LinearCockpitPrefetch = {
-	fetchedAt: number
 	assigned: Promise<SettledResult<Record<string, any>>>
 	completedAssigned: Promise<SettledResult<Record<string, any>>>
 	teams: Promise<SettledResult<Record<string, any>>>
@@ -1896,7 +1755,6 @@ export function startLinearCockpitPrefetch(apiKey: string, knownPrUrls: string[]
 	const subscribed = linearRequest<Record<string, any>>(apiKey, LINEAR_SUBSCRIBED_QUERY, { filter: linearSubscribedFilter(fetchedAt) })
 	subscribed.catch(() => {})
 	return {
-		fetchedAt,
 		assigned: settle(linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY)),
 		completedAssigned: settle(
 			linearRequest<Record<string, any>>(apiKey, LINEAR_COMPLETED_ASSIGNED_QUERY, { since: completedSinceIso })
@@ -2122,7 +1980,7 @@ export type FetchLinearOptions = {
 	prAndThreadTexts: string[]
 	/** The last snapshot that worked: issues a failed lookup could not read are kept from it. */
 	previous?: LinearCockpitSnapshot | null
-	/** Optional Phase-1 queries already started in parallel with GitHub/T3. */
+	/** Phase-1 queries the service started beside GitHub and T3; started here when not given. */
 	prefetch?: LinearCockpitPrefetch | null
 	/** The Linear follows that are not muted; read by identifier beside the candidates this sync finds. */
 	follows?: FollowRef[]
@@ -2136,7 +1994,7 @@ export type FetchLinearOptions = {
  */
 const issueFilterFor = (identifiers: string[]) => ({
 	or: identifiers.flatMap((id) => {
-		const m = id.match(/^([A-Z][A-Z0-9_]*)-(\d+)$/)
+		const m = id.match(LINEAR_ID_RE)
 		return m ? [{ and: [{ team: { key: { eq: m[1] } } }, { number: { eq: Number(m[2]) } }] }] : []
 	})
 })
@@ -2165,8 +2023,6 @@ function parseLinearNotifications(nodes: unknown, fetchedAt: number): CockpitLin
 			createdAt: parseMs(n.createdAt),
 			who: String(n.actor?.name ?? n.externalUserActor?.name ?? 'Someone'),
 			issueIdentifier: n.issue?.identifier ? String(n.issue.identifier) : null,
-			issueTitle,
-			issueUrl,
 			excerpt: cleanExcerpt(n.comment?.body, 240) || issueTitle || String(n.type ?? 'Linear update'),
 			url: String(n.comment?.url ?? issueUrl ?? '')
 		})
@@ -2205,64 +2061,28 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			lookupError ??= errorText(error)
 			return null
 		}
-		const pre = options.prefetch
-		// Reuse the prefetched subscribed-issues query when started at t=0; otherwise launch beside Phase-1.
-		const subscribed =
-			pre?.subscribed ?? linearRequest<Record<string, any>>(apiKey, LINEAR_SUBSCRIBED_QUERY, { filter: linearSubscribedFilter(fetchedAt) })
-		subscribed.catch(() => {})
+		const pre = options.prefetch ?? startLinearCockpitPrefetch(apiKey, [], fetchedAt)
 		const uniqueUrls = [...new Set(options.prUrls.filter(Boolean))]
 		const activeUrlSet = new Set(uniqueUrls)
-		let assigned: Record<string, any>
-		let completedAssigned: Record<string, any> | null = null
-		let teamsRes: Record<string, any>
-		let attachmentPages: (Record<string, any> | null)[]
-		let notificationsRes: { data: Record<string, any> | null; error: string | null }
-
-		if (pre) {
-			const extraUrls = uniqueUrls.filter((u) => !pre.queriedUrls.has(u))
-			const [assignedRes, completedSettled, teamsSettled, earlyPages, extraPages, notifRes] = await Promise.all([
-				pre.assigned,
-				pre.completedAssigned,
-				pre.teams,
-				pre.earlyAttachments,
-				Promise.all(
-					chunked(extraUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
-						linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
-					)
-				),
-				pre.notifications
-			])
-			if (!assignedRes.ok) throw assignedRes.error
-			if (!teamsSettled.ok) throw teamsSettled.error
-			assigned = assignedRes.value
-			completedAssigned = completedSettled.ok ? completedSettled.value : null
-			teamsRes = teamsSettled.value
-			attachmentPages = [
-				...earlyPages.map((p) => (p.ok ? p.value : failedLookup(p.error))),
-				...extraPages
-			]
-			notificationsRes = notifRes
-		} else {
-			const sinceIso = new Date(fetchedAt - 14 * 24 * 60 * 60 * 1000).toISOString()
-			const completedSinceIso = new Date(fetchedAt - 72 * 60 * 60 * 1000).toISOString()
-			;[assigned, completedAssigned, teamsRes, attachmentPages, notificationsRes] = await Promise.all([
-				linearRequest<Record<string, any>>(apiKey, LINEAR_ASSIGNED_QUERY),
-				linearRequest<Record<string, any>>(apiKey, LINEAR_COMPLETED_ASSIGNED_QUERY, { since: completedSinceIso }).catch(() => null),
-				linearRequest<Record<string, any>>(apiKey, LINEAR_TEAMS_QUERY),
-				Promise.all(
-					chunked(uniqueUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
-						linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
-					)
-				),
-				// On its own, so a schema or API error here never takes the issues down.
-				linearRequest<Record<string, any>>(apiKey, LINEAR_NOTIFICATIONS_QUERY, {
-					filter: { type: { in: LINEAR_ISSUE_NOTIF_TYPES }, createdAt: { gte: sinceIso } }
-				}).then(
-					(data) => ({ data, error: null as string | null }),
-					(error) => ({ data: null, error: errorText(error) })
+		const extraUrls = uniqueUrls.filter((u) => !pre.queriedUrls.has(u))
+		const [assignedRes, completedSettled, teamsSettled, earlyPages, extraPages, notificationsRes] = await Promise.all([
+			pre.assigned,
+			pre.completedAssigned,
+			pre.teams,
+			pre.earlyAttachments,
+			Promise.all(
+				chunked(extraUrls, LINEAR_ATTACHMENT_URLS_PER_QUERY).map((urls) =>
+					linearRequest<Record<string, any>>(apiKey, LINEAR_ATTACHMENTS_QUERY, { urls }).catch(failedLookup)
 				)
-			])
-		}
+			),
+			pre.notifications
+		])
+		if (!assignedRes.ok) throw assignedRes.error
+		if (!teamsSettled.ok) throw teamsSettled.error
+		const assigned = assignedRes.value
+		const completedAssigned = completedSettled.ok ? completedSettled.value : null
+		const teamsRes = teamsSettled.value
+		const attachmentPages = [...earlyPages.map((p) => (p.ok ? p.value : failedLookup(p.error))), ...extraPages]
 
 		const viewerId = assigned.viewer?.id ? String(assigned.viewer.id) : null
 		const viewer = assigned.viewer?.name ? String(assigned.viewer.name) : null
@@ -2319,7 +2139,7 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 			readLinearFollowing({
 				apiKey,
 				follows: options.follows ?? [],
-				subscribed,
+				subscribed: pre.subscribed,
 				notificationNodes: notificationsRes.data?.notifications?.nodes,
 				viewerId,
 				fetchedAt
@@ -2436,7 +2256,7 @@ async function ensureLinearTeamsAndViewer(
 }
 
 async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
-	const m = identifier.trim().toUpperCase().match(/^([A-Z][A-Z0-9_]*)-(\d+)$/)
+	const m = identifier.trim().toUpperCase().match(LINEAR_ID_RE)
 	if (!m) return null
 	const res = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(1), { filter: issueFilterFor([`${m[1]}-${m[2]}`]) })
 	const node = (res.issues?.nodes ?? []).find((n: any) => String(n?.identifier ?? '').toUpperCase() === `${m[1]}-${m[2]}`)
@@ -2464,7 +2284,7 @@ async function linkPrUrlsToLinearIssue(
 				linked.push(url)
 			}
 		} catch (err) {
-			if (err instanceof LinearApiError && (err.status === 401 || err.status === 403)) throw err
+			if (err instanceof HttpError && (err.status === 401 || err.status === 403)) throw err
 			linkErrors.push({ url, error: (err as Error).message.slice(0, 240) })
 		}
 	}
@@ -2584,17 +2404,10 @@ export type CockpitGitHubSearchHit = {
 	updatedAt: number
 }
 
-export type CockpitLinearSearchHit = {
-	id: string
-	identifier: string
-	teamKey: string
-	title: string
-	url: string
-	stateName: string
-	stateType: CockpitLinearIssue['stateType']
-	assigneeName: string | null
-	updatedAt: number
-}
+export type CockpitLinearSearchHit = Pick<
+	CockpitLinearIssue,
+	'id' | 'identifier' | 'teamKey' | 'title' | 'url' | 'stateName' | 'stateType' | 'assigneeName' | 'updatedAt'
+>
 
 const COCKPIT_LIVE_GH_SEARCH_QUERY = `query($q: String!) {
 	rateLimit { remaining }
@@ -2655,22 +2468,14 @@ export async function searchGitHubItems(options: {
 		for (const n of nodes) {
 			if (!n || typeof n !== 'object' || !n.number || !n.url) continue
 			const isPr = n.__typename === 'PullRequest' || /\/pull\/\d+/i.test(String(n.url))
-			const rawState = String(n.state ?? 'OPEN').toUpperCase()
-			const state: CockpitGitHubSearchHit['state'] =
-				isPr && n.isDraft && rawState === 'OPEN'
-					? 'draft'
-					: rawState === 'MERGED'
-						? 'merged'
-						: rawState === 'CLOSED'
-							? 'closed'
-							: 'open'
+			const state = prStateOf(n)
 			items.push({
 				kind: isPr ? 'pr' : 'issue',
 				repo: String(n.repository?.nameWithOwner ?? '').toLowerCase(),
 				number: Number(n.number),
 				title: String(n.title ?? ''),
 				url: String(n.url),
-				state,
+				state: state === 'open' && isPr && n.isDraft ? 'draft' : state,
 				author: n.author?.login ? String(n.author.login) : null,
 				updatedAt: parseMs(n.updatedAt)
 			})
@@ -2693,30 +2498,23 @@ export async function searchLinearIssues(options: {
 	const term = sanitizeSearchTerm(options.query)
 	if (term.length < 2) return { connected: true, ok: true, error: null, items: [] }
 	const limit = Math.max(1, Math.min(8, options.limit ?? 8))
-	const cleanTeams = [...new Set((options.teamKeys ?? []).map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9_]{0,19}$/.test(k)))]
+	const cleanTeams = [...new Set((options.teamKeys ?? []).map((k) => k.trim().toUpperCase()).filter((k) => LINEAR_KEY_RE.test(k)))]
 	const filter = cleanTeams.length ? { team: { key: { in: cleanTeams } } } : undefined
 
-	const toHit = (node: Record<string, any>): CockpitLinearSearchHit | null => {
-		if (!node?.identifier || !node?.url) return null
-		const identifier = String(node.identifier)
-		const stateTypeRaw = String(node.state?.type ?? 'unstarted').toLowerCase()
-		const validStates = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'])
-		const stateType = (validStates.has(stateTypeRaw) ? stateTypeRaw : 'unstarted') as CockpitLinearIssue['stateType']
-		return {
-			id: String(node.id ?? identifier),
-			identifier,
-			teamKey: String(node.team?.key ?? identifier.split('-')[0] ?? '').toUpperCase(),
-			title: String(node.title ?? ''),
-			url: String(node.url),
-			stateName: String(node.state?.name ?? ''),
-			stateType,
-			assigneeName: node.assignee?.name ? String(node.assignee.name) : null,
-			updatedAt: parseMs(node.updatedAt)
-		}
-	}
+	const toHit = (issue: Omit<CockpitLinearSearchHit, 'assigneeName'> & { assigneeName?: string | null }): CockpitLinearSearchHit => ({
+		id: issue.id,
+		identifier: issue.identifier,
+		teamKey: issue.teamKey,
+		title: issue.title,
+		url: issue.url,
+		stateName: issue.stateName,
+		stateType: issue.stateType,
+		assigneeName: issue.assigneeName ?? null,
+		updatedAt: issue.updatedAt
+	})
 
 	try {
-		const exactPromise = /^[A-Z][A-Z0-9_]*-\d+$/i.test(term)
+		const exactPromise = LINEAR_ID_RE.test(term.toUpperCase())
 			? fetchLinearIssueByIdentifier(options.apiKey, term, null).catch(() => null)
 			: Promise.resolve(null)
 		const searchPromise = linearRequest<Record<string, any>>(options.apiKey, LINEAR_SEARCH_ISSUES_QUERY, {
@@ -2725,22 +2523,11 @@ export async function searchLinearIssues(options: {
 		})
 		const [exact, res] = await Promise.all([exactPromise, searchPromise])
 		const byId = new Map<string, CockpitLinearSearchHit>()
-		if (exact && (!cleanTeams.length || cleanTeams.includes(exact.teamKey))) {
-			byId.set(exact.identifier.toUpperCase(), {
-				id: exact.id,
-				identifier: exact.identifier,
-				teamKey: exact.teamKey,
-				title: exact.title,
-				url: exact.url,
-				stateName: exact.stateName,
-				stateType: exact.stateType,
-				assigneeName: exact.assigneeName,
-				updatedAt: exact.updatedAt
-			})
-		}
+		if (exact && (!cleanTeams.length || cleanTeams.includes(exact.teamKey))) byId.set(exact.identifier.toUpperCase(), toHit(exact))
 		for (const node of res?.searchIssues?.nodes ?? []) {
-			const hit = toHit(node)
-			if (!hit) continue
+			const base = node?.url ? linearIssueBase(node) : null
+			if (!base) continue
+			const hit = toHit({ ...base, assigneeName: node.assignee?.name ? String(node.assignee.name) : null })
 			const key = hit.identifier.toUpperCase()
 			if (!byId.has(key)) byId.set(key, hit)
 			if (byId.size >= limit) break

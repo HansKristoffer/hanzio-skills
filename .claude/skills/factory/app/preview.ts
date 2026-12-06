@@ -2,9 +2,9 @@
 // the thread's session. buncargo's detached run does that by itself. Any other project's start command
 // runs here as a unit of its own, so it lasts as long, and `preview down` can stop it.
 import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { factoryHome, factoryPort, hasSystemd, sh } from './env.ts'
+import { factoryHome, factoryPort, sh, startOutside, unitActive } from './env.ts'
 import { LOOPBACK, onHost, parseRun, parseUrlLines, primaryFirst, type PreviewUrl } from './evidence.ts'
 
 /** buncargo puts the cause and the next command at the end of its output, in a block of up to 40 lines. */
@@ -126,9 +126,6 @@ export async function reach(given: PreviewUrl[], pageHost: string) {
  * user systemd (macOS, some containers). */
 export type Own = { unit?: string; pid?: number; log: string; command: string[] }
 
-/** Variables a shell keeps read-only: assigning one would end the shell that starts the command. */
-const SHELL_OWNED = new Set(['UID', 'EUID', 'PPID', 'BASHOPTS', 'SHELLOPTS'])
-
 const slug = (issue: string) => {
 	const cleaned = issue.replace(/[^a-zA-Z0-9]+/g, '-')
 	if (cleaned.length <= 51) return cleaned
@@ -137,9 +134,8 @@ const slug = (issue: string) => {
 }
 const ownDir = () => join(factoryHome(), 'preview')
 const ownFile = (issue: string) => join(ownDir(), `${slug(issue)}.json`)
-const ownEnvFile = (issue: string) => join(ownDir(), `${slug(issue)}.env`)
 
-export function ownRead(issue: string): Own | null {
+function ownRead(issue: string): Own | null {
 	try {
 		return JSON.parse(readFileSync(ownFile(issue), 'utf8')) as Own
 	} catch {
@@ -148,7 +144,7 @@ export function ownRead(issue: string): Own | null {
 }
 
 export function ownAlive(own: Own) {
-	if (own.unit) return sh(['systemctl', '--user', 'is-active', '--quiet', own.unit]).ok
+	if (own.unit) return unitActive(own.unit)
 	if (!own.pid) return false
 	try {
 		process.kill(-own.pid, 0)
@@ -175,49 +171,8 @@ export function ownStart(issue: string, top: string, command: string[]): Own {
 	mkdirSync(ownDir(), { recursive: true })
 	const log = join(ownDir(), `${slug(issue)}.log`)
 	writeFileSync(log, '')
-	let own: Own
-	if (hasSystemd()) {
-		const unit = `factory-${factoryPort()}-preview-${slug(issue)}`
-		sh(['systemctl', '--user', 'reset-failed', unit])
-		// The environment goes through a file only this user reads, never the unit's command line, which
-		// every user of the machine can list.
-		const envFile = ownEnvFile(issue)
-		const exports = Object.entries(process.env)
-			.filter(([key, value]) => value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !SHELL_OWNED.has(key))
-			.map(([key, value]) => `export ${key}='${value!.replaceAll("'", "'\\''")}'`)
-		writeFileSync(envFile, `${exports.join('\n')}\n`, { mode: 0o600 })
-		chmodSync(envFile, 0o600)
-		const started = sh([
-			'systemd-run',
-			'--user',
-			'--quiet',
-			'--collect',
-			`--unit=${unit}`,
-			`--working-directory=${top}`,
-			`--property=StandardOutput=append:${log}`,
-			`--property=StandardError=append:${log}`,
-			'--',
-			'/bin/sh',
-			'-c',
-			'. "$0"; rm -f "$0"; exec "$@"',
-			envFile,
-			...command
-		])
-		if (!started.ok) {
-			rmSync(envFile, { force: true })
-			throw new Error(`systemd-run could not start the command: ${started.err}`)
-		}
-		own = { unit, log, command }
-	} else {
-		const out = openSync(log, 'a')
-		try {
-			const child = Bun.spawn(command, { cwd: top, env: { ...process.env }, stdio: ['ignore', out, out], detached: true })
-			child.unref()
-			own = { pid: child.pid, log, command }
-		} finally {
-			closeSync(out)
-		}
-	}
+	const started = startOutside({ unit: `factory-${factoryPort()}-preview-${slug(issue)}`, command, env: process.env, log, cwd: top })
+	const own: Own = { ...started, log, command }
 	writeFileSync(ownFile(issue), JSON.stringify(own))
 	return own
 }
@@ -245,6 +200,7 @@ export function ownStop(issue: string) {
 		if (ownAlive(own)) signal('SIGKILL')
 	}
 	rmSync(ownFile(issue), { force: true })
-	rmSync(ownEnvFile(issue), { force: true })
+	// startOutside's environment file, should the unit never have started to delete it.
+	if (own.unit) rmSync(join(ownDir(), `${own.unit}.env`), { force: true })
 	return { ok: !output, output }
 }

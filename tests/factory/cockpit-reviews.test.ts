@@ -1,32 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import vm from 'node:vm'
-import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { buildReviewQueue, joinWorkItems, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { buildReviewQueue, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import type { CockpitReviewSearchHit, GitHubCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
+import { loadPage } from './fixtures/page.ts'
 
 const NOW = Date.parse('2026-12-02T12:00:00Z')
 
-function sliceFn(source: string, name: string): string {
-	const needle = `function ${name}(`
-	const start = source.indexOf(needle)
-	if (start < 0) throw new Error(`function ${name} not found`)
-	let depth = 0
-	let opened = false
-	for (let i = start; i < source.length; i++) {
-		const ch = source[i]
-		if (ch === '{') {
-			depth++
-			opened = true
-		} else if (ch === '}') {
-			depth--
-			if (opened && depth === 0) return source.slice(start, i + 1)
-		}
-	}
-	throw new Error(`unclosed function ${name}`)
-}
 
 function makeHit(over: Partial<CockpitReviewSearchHit> = {}): CockpitReviewSearchHit {
 	const repo = over.repo ?? 'acme/app'
@@ -134,10 +114,13 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			reviewHits: hits,
 			scopeReposSet: null,
 			workspaceLinearTeams: ['TEAM'],
-			allLinearTeamKeys: ['TEAM', 'PROJ'],
+			teamKeys: ['TEAM', 'PROJ'],
 			factoryIssues,
 			reviewSkips: new Set(['acme/app#306']),
 			snoozesByAlias,
+			notesByAlias: new Map(),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 
@@ -183,7 +166,6 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			error: null,
 			login: 'person-0',
 			rateRemaining: 4500,
-			rateResetAt: null,
 			reviewsTruncated: true,
 			openPrs: [],
 			mergedPrs: [],
@@ -191,7 +173,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			reviewsGiven: [],
 			reviewHits: hits
 		}
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'workspace', id: ws.id },
 			workspaces: [ws],
 			github,
@@ -213,9 +195,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.counts.teamReviews).toBe(4) // 301-302 stack (1), 303 (1), 304 (1), 305 (1); 306 skipped, 307 snoozed
 
 		// Verify page.html filterReviewQueueItems helper in a vm sandbox.
-		const html = readFileSync(join(APP_DIR, 'page.html'), 'utf8')
-		const ctx = vm.createContext({})
-		vm.runInContext(sliceFn(html, 'filterReviewQueueItems'), ctx)
+		const ctx = loadPage().window
 		const filterFn = ctx.filterReviewQueueItems as (q: typeof queue, f: Record<string, unknown>) => typeof queue
 
 		expect(filterFn(queue, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' }).length).toBe(5)
@@ -234,13 +214,15 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			],
 			scopeReposSet: null,
 			workspaceLinearTeams: [],
-			allLinearTeamKeys: [],
+			teamKeys: [],
 			factoryIssues: [],
 			reviewSkips: new Set(),
 			snoozesByAlias: new Map(),
 			notesByAlias: notesByAliasOf([
 				{ aliasKey: prAliasOf('acme/app', 402), groupId: 'note_1', body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' }
 			]),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 		expect(queue.find((r) => r.prs[0]!.number === 401)?.note).toEqual({ body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' })
@@ -266,7 +248,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			updatedAt: NOW,
 			...over
 		})
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {
@@ -275,7 +257,6 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 				error: null,
 				login: 'person-0',
 				rateRemaining: 4500,
-				rateResetAt: null,
 				reviewsTruncated: false,
 				openPrs: [],
 				mergedPrs: [],
@@ -307,7 +288,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 	})
 
 	test('a team review waiting on submit counts under React now beside the direct reviews', () => {
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {
@@ -316,7 +297,6 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 				error: null,
 				login: 'person-0',
 				rateRemaining: 4500,
-				rateResetAt: null,
 				reviewsTruncated: false,
 				openPrs: [],
 				mergedPrs: [],
@@ -388,10 +368,13 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			],
 			scopeReposSet: null,
 			workspaceLinearTeams: [],
-			allLinearTeamKeys: [],
+			teamKeys: [],
 			factoryIssues: [],
 			reviewSkips: new Set(),
 			snoozesByAlias: new Map(),
+			notesByAlias: new Map(),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 		const stateOf = (n: number) => queue.find((r) => r.prs[0]!.number === n)!.prs[0]!.state

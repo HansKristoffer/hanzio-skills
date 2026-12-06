@@ -129,7 +129,7 @@ describe('cockpit notes: on the page', () => {
 		})
 		process.env.FACTORY_LINEAR_URL = lin.url
 		process.env.FACTORY_T3_URL = t3.url
-		h = setup({ t3Events: false, cockpitManualCooldownMs: 0, cockpitSnoozeTickMs: 0 })
+		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 		replyPr(h)
 		await h.call('POST', '/api/cockpit/refresh', { force: true })

@@ -133,15 +133,12 @@ test('a stage can name a fallback target or chain, and --fallback steps through 
 	})
 	expect(settings.stages.review).toMatchObject({ provider: 'codex', model: 'gpt-6-luna', fallback: first })
 	expect(sources['stages.review.fallback']).toBe('global')
-	expect(stageTarget(settings, 'review', true)).toEqual(first)
+	expect(stageFallbacks(settings, 'review')).toEqual([first])
 	expect(stageTarget(settings, 'review')).toEqual({ provider: 'codex', model: 'gpt-6-luna' })
-	expect(stageTarget(resolve({}).settings, 'review', true)).toBeNull()
+	expect(stageFallbacks(resolve({}).settings, 'review')).toEqual([])
 
 	const chained = resolve({ file: { stages: { review: { fallback: [first, second] } } } }).settings
 	expect(stageFallbacks(chained, 'review')).toEqual([first, second])
-	expect(stageTarget(chained, 'review', 1)).toEqual(first)
-	expect(stageTarget(chained, 'review', 2)).toEqual(second)
-	expect(stageTarget(chained, 'review', 3)).toBeNull()
 
 	expect(() => validate({ stages: { review: { fallback: { provider: 'codex' } } } })).toThrow('stages.review.fallback: provider and model must be given together')
 	expect(() => validate({ stages: { review: { fallback: [] } } })).toThrow('stages.review.fallback: must be a target or a non-empty list of targets')

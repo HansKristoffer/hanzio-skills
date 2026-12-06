@@ -23,7 +23,7 @@ export type CockpitDigestConfig = {
 
 /** Which news on a followed thread is posted to the updates webhook as a `follow` event: nothing, only what is
  * addressed to him (a tag, a reply, merged or closed on a thread he did not approve), or every unseen event. */
-export const FOLLOW_PUSH_MODES = ['off', 'direct', 'all'] as const
+const FOLLOW_PUSH_MODES = ['off', 'direct', 'all'] as const
 export type FollowPushMode = (typeof FOLLOW_PUSH_MODES)[number]
 
 export type CockpitFollowingConfig = {
@@ -131,21 +131,6 @@ export function workspaceForScope(spec: ScopeSpec, workspaces: Workspace[]): Wor
 	return spec.kind === 'workspace' ? (workspaces.find((w) => w.id === spec.id) ?? null) : null
 }
 
-const WORKSPACE_KEYS = new Set([
-	'name',
-	'repos',
-	'linearTeams',
-	'linearOrg',
-	'requireLinearOnPr',
-	'requireReviewToMerge',
-	'standupTime',
-	'standupTimezone'
-])
-
-const CONFIG_KEYS = new Set(['includeLinkedMachines', 'maxThreadReadsPerPass', 'digest', 'following'])
-const DIGEST_KEYS = new Set(['enabled', 'model', 'morningAuto', 'maxItemsPerPass'])
-const FOLLOWING_KEYS = new Set(['push'])
-
 export class WorkspaceValidationError extends Error {
 	constructor(message: string) {
 		super(message)
@@ -153,256 +138,159 @@ export class WorkspaceValidationError extends Error {
 	}
 }
 
-function assertObject(value: unknown, label: string): Record<string, unknown> {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) {
-		throw new WorkspaceValidationError(`${label} must be a JSON object`)
-	}
-	return value as Record<string, unknown>
+const bad = (message: string): never => {
+	throw new WorkspaceValidationError(message)
 }
 
-function rejectUnknownKeys(obj: Record<string, unknown>, allowed: Set<string>, label: string) {
-	for (const key of Object.keys(obj)) {
-		if (!allowed.has(key)) throw new WorkspaceValidationError(`${label}: unknown field '${key}'`)
-	}
-}
+/** Reads one field. `lenient` is for stored data: a list keeps its valid entries instead of refusing the whole list.
+ * `base` is the value the field has now, which a nested object patches. */
+type Field<T> = (raw: unknown, label: string, lenient: boolean, base: T) => T
+type Fields<T> = { [K in keyof T]-?: Field<T[K]> }
 
-function validateRepos(raw: unknown): string[] {
-	if (!Array.isArray(raw)) throw new WorkspaceValidationError('repos must be an array of owner/name slugs')
-	const seen = new Set<string>()
-	const out: string[] = []
-	for (const item of raw) {
-		if (typeof item !== 'string') throw new WorkspaceValidationError('repos entries must be strings')
-		const trimmed = item.trim().toLowerCase()
-		if (!REPO_SLUG_RE.test(trimmed)) throw new WorkspaceValidationError(`invalid repo slug '${item}'; use owner/name`)
-		if (!seen.has(trimmed)) {
-			seen.add(trimmed)
-			out.push(trimmed)
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * `base` with every field `raw` gives replaced by its parsed value. Strict (a request) refuses unknown keys and a bad
+ * value; lenient (a stored row) skips both, keeping the base's value.
+ */
+function patch<T extends object>(raw: unknown, base: T, fields: Fields<T>, label: string, lenient = false, prefix = ''): T {
+	if (!isObject(raw)) return lenient ? base : bad(`${label} must be a JSON object`)
+	if (!lenient) for (const key of Object.keys(raw)) if (!(key in fields)) bad(`${label}: unknown field '${key}'`)
+	const out = { ...base }
+	for (const key of Object.keys(fields) as (keyof T & string)[]) {
+		if (raw[key] === undefined) continue
+		try {
+			out[key] = fields[key](raw[key], `${prefix}${key}`, lenient, base[key])
+		} catch (error) {
+			if (!lenient) throw error
 		}
 	}
-	if (out.length > 100) throw new WorkspaceValidationError('repos can list at most 100 repositories')
 	return out
 }
 
-function validateLinearTeams(raw: unknown): string[] {
-	if (!Array.isArray(raw)) throw new WorkspaceValidationError('linearTeams must be an array of team keys')
-	const seen = new Set<string>()
-	const out: string[] = []
-	for (const item of raw) {
-		if (typeof item !== 'string') throw new WorkspaceValidationError('linearTeams entries must be strings')
-		const upper = item.trim().toUpperCase()
-		if (!LINEAR_TEAM_KEY_RE.test(upper)) {
-			throw new WorkspaceValidationError(`invalid Linear team key '${item}'; use uppercase letters/digits`)
+const nested =
+	<T extends object>(fields: Fields<T>): Field<T> =>
+	(raw, label, lenient, base) =>
+		patch(raw, base, fields, label, lenient, `${label}.`)
+
+const bool: Field<boolean> = (raw, label) => (typeof raw === 'boolean' ? raw : bad(`${label} must be a boolean`))
+
+const int =
+	(min: number, max: number): Field<number> =>
+	(raw, label) =>
+		typeof raw === 'number' && Number.isInteger(raw) && raw >= min && raw <= max ? raw : bad(`${label} must be an integer from ${min} to ${max}`)
+
+/** A list of unique entries, each normalized by `entry` (which throws on a bad one), at most `max` long. */
+const list =
+	(entry: (item: string) => string, what: string, max: number): Field<string[]> =>
+	(raw, label, lenient) => {
+		if (!Array.isArray(raw)) bad(`${label} must be an array of ${what}`)
+		const out = new Set<string>()
+		for (const item of raw as unknown[]) {
+			try {
+				out.add(typeof item === 'string' ? entry(item) : bad(`${label} entries must be strings`))
+			} catch (error) {
+				if (!lenient) throw error
+			}
 		}
-		if (!seen.has(upper)) {
-			seen.add(upper)
-			out.push(upper)
-		}
+		if (out.size > max) bad(`${label} can list at most ${max} ${what}`)
+		return [...out]
 	}
-	if (out.length > 50) throw new WorkspaceValidationError('linearTeams can list at most 50 team keys')
-	return out
+
+const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
+	name: (raw) => {
+		const name = typeof raw === 'string' ? raw.trim() : bad('name is required')
+		return name.length >= 1 && name.length <= 60 ? name : bad('name must be 1 to 60 characters')
+	},
+	repos: list(
+		(item) => {
+			const slug = item.trim().toLowerCase()
+			return REPO_SLUG_RE.test(slug) ? slug : bad(`invalid repo slug '${item}'; use owner/name`)
+		},
+		'repositories',
+		100
+	),
+	linearTeams: list(
+		(item) => {
+			const key = item.trim().toUpperCase()
+			return LINEAR_TEAM_KEY_RE.test(key) ? key : bad(`invalid Linear team key '${item}'; use uppercase letters/digits`)
+		},
+		'team keys',
+		50
+	),
+	linearOrg: (raw) => {
+		if (raw === null || raw === '') return undefined
+		const org = typeof raw === 'string' ? raw.trim().toLowerCase() : bad('linearOrg must be a string')
+		return !org ? undefined : LINEAR_ORG_RE.test(org) ? org : bad('linearOrg must be a valid Linear workspace slug')
+	},
+	requireLinearOnPr: bool,
+	requireReviewToMerge: bool,
+	standupTime: (raw) =>
+		typeof raw === 'string' && STANDUP_TIME_RE.test(raw.trim()) ? raw.trim() : bad('standupTime must be HH:MM (24-hour clock)'),
+	standupTimezone: (raw) =>
+		typeof raw === 'string' && isValidTimezone(raw.trim()) ? raw.trim() : bad(`standupTimezone '${String(raw)}' is not a valid IANA timezone`)
 }
 
-function validateLinearOrg(raw: unknown): string | undefined {
-	if (raw === undefined || raw === null || raw === '') return undefined
-	if (typeof raw !== 'string') throw new WorkspaceValidationError('linearOrg must be a string')
-	const trimmed = raw.trim().toLowerCase()
-	if (!trimmed) return undefined
-	if (!LINEAR_ORG_RE.test(trimmed)) throw new WorkspaceValidationError('linearOrg must be a valid Linear workspace slug')
-	return trimmed
-}
+const newWorkspaceBase = (): Omit<Workspace, 'id'> => ({
+	name: '',
+	repos: [],
+	linearTeams: [],
+	requireLinearOnPr: false,
+	requireReviewToMerge: true,
+	standupTime: '09:40',
+	standupTimezone: systemTimezone()
+})
 
-function validateName(raw: unknown): string {
-	if (typeof raw !== 'string') throw new WorkspaceValidationError('name is required')
-	const trimmed = raw.trim()
-	if (trimmed.length < 1 || trimmed.length > 60) throw new WorkspaceValidationError('name must be 1 to 60 characters')
-	return trimmed
-}
+/** A workspace without an unset linearOrg key, so stored JSON and API answers stay as they were. */
+const tidy = ({ linearOrg, ...rest }: Workspace): Workspace => ({ ...rest, ...(linearOrg ? { linearOrg } : {}) }) as Workspace
 
-function validateStandupTime(raw: unknown): string {
-	if (typeof raw !== 'string' || !STANDUP_TIME_RE.test(raw.trim())) {
-		throw new WorkspaceValidationError('standupTime must be HH:MM (24-hour clock)')
-	}
-	return raw.trim()
-}
-
-function validateStandupTimezone(raw: unknown): string {
-	if (typeof raw !== 'string' || !isValidTimezone(raw.trim())) {
-		throw new WorkspaceValidationError(`standupTimezone '${String(raw)}' is not a valid IANA timezone`)
-	}
-	return raw.trim()
-}
-
-function validateBool(raw: unknown, field: string): boolean {
-	if (typeof raw !== 'boolean') throw new WorkspaceValidationError(`${field} must be a boolean`)
-	return raw
-}
-
-function validateInt(raw: unknown, field: string, min: number, max: number): number {
-	if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
-		throw new WorkspaceValidationError(`${field} must be an integer from ${min} to ${max}`)
-	}
-	return raw
+function uniqueName(name: string, id: string | null, existing: Workspace[]) {
+	if (existing.some((w) => w.id !== id && w.name.toLowerCase() === name.toLowerCase())) bad(`workspace '${name}' already exists`)
 }
 
 export function validateNewWorkspace(raw: unknown, existing: Workspace[]): Workspace {
-	const obj = assertObject(raw, 'workspace')
-	rejectUnknownKeys(obj, WORKSPACE_KEYS, 'workspace')
-	const name = validateName(obj.name)
-	if (existing.some((w) => w.name.toLowerCase() === name.toLowerCase())) {
-		throw new WorkspaceValidationError(`workspace '${name}' already exists`)
-	}
-	const repos = obj.repos === undefined ? [] : validateRepos(obj.repos)
-	const linearTeams = obj.linearTeams === undefined ? [] : validateLinearTeams(obj.linearTeams)
-	const linearOrg = validateLinearOrg(obj.linearOrg)
-	const requireLinearOnPr = obj.requireLinearOnPr === undefined ? false : validateBool(obj.requireLinearOnPr, 'requireLinearOnPr')
-	const requireReviewToMerge = obj.requireReviewToMerge === undefined ? true : validateBool(obj.requireReviewToMerge, 'requireReviewToMerge')
-	const standupTime = obj.standupTime === undefined ? '09:40' : validateStandupTime(obj.standupTime)
-	const standupTimezone = obj.standupTimezone === undefined ? systemTimezone() : validateStandupTimezone(obj.standupTimezone)
+	if (isObject(raw) && raw.name === undefined) bad('name is required')
+	const fields = patch(raw, newWorkspaceBase(), WORKSPACE_FIELDS, 'workspace')
+	uniqueName(fields.name, null, existing)
 	let id = createWorkspaceId()
 	while (existing.some((w) => w.id === id)) id = createWorkspaceId()
-	return {
-		id,
-		name,
-		repos,
-		linearTeams,
-		...(linearOrg ? { linearOrg } : {}),
-		requireLinearOnPr,
-		requireReviewToMerge,
-		standupTime,
-		standupTimezone
-	}
+	return tidy({ id, ...fields })
 }
 
 export function validateWorkspacePatch(raw: unknown, current: Workspace, existing: Workspace[]): Workspace {
-	const obj = assertObject(raw, 'workspace')
-	rejectUnknownKeys(obj, WORKSPACE_KEYS, 'workspace')
-	const name = obj.name === undefined ? current.name : validateName(obj.name)
-	if (existing.some((w) => w.id !== current.id && w.name.toLowerCase() === name.toLowerCase())) {
-		throw new WorkspaceValidationError(`workspace '${name}' already exists`)
-	}
-	const repos = obj.repos === undefined ? current.repos : validateRepos(obj.repos)
-	const linearTeams = obj.linearTeams === undefined ? current.linearTeams : validateLinearTeams(obj.linearTeams)
-	const linearOrg = 'linearOrg' in obj ? validateLinearOrg(obj.linearOrg) : current.linearOrg
-	const requireLinearOnPr = obj.requireLinearOnPr === undefined ? current.requireLinearOnPr : validateBool(obj.requireLinearOnPr, 'requireLinearOnPr')
-	const requireReviewToMerge =
-		obj.requireReviewToMerge === undefined ? current.requireReviewToMerge : validateBool(obj.requireReviewToMerge, 'requireReviewToMerge')
-	const standupTime = obj.standupTime === undefined ? current.standupTime : validateStandupTime(obj.standupTime)
-	const standupTimezone = obj.standupTimezone === undefined ? current.standupTimezone : validateStandupTimezone(obj.standupTimezone)
-	return {
-		id: current.id,
-		name,
-		repos,
-		linearTeams,
-		...(linearOrg ? { linearOrg } : {}),
-		requireLinearOnPr,
-		requireReviewToMerge,
-		standupTime,
-		standupTimezone
-	}
+	const { id, ...base } = current
+	const fields = patch(raw, base, WORKSPACE_FIELDS, 'workspace')
+	uniqueName(fields.name, id, existing)
+	return tidy({ id, ...fields })
 }
 
-export function validateCockpitConfigPatch(raw: unknown, current: CockpitConfig): CockpitConfig {
-	const obj = assertObject(raw, 'cockpit config')
-	rejectUnknownKeys(obj, CONFIG_KEYS, 'cockpit config')
-	const includeLinkedMachines =
-		obj.includeLinkedMachines === undefined ? current.includeLinkedMachines : validateBool(obj.includeLinkedMachines, 'includeLinkedMachines')
-	const maxThreadReadsPerPass =
-		obj.maxThreadReadsPerPass === undefined ? current.maxThreadReadsPerPass : validateInt(obj.maxThreadReadsPerPass, 'maxThreadReadsPerPass', 0, 50)
-
-	let digest = current.digest
-	if (obj.digest !== undefined) {
-		const d = assertObject(obj.digest, 'digest')
-		rejectUnknownKeys(d, DIGEST_KEYS, 'digest')
-		const enabled = d.enabled === undefined ? current.digest.enabled : validateBool(d.enabled, 'digest.enabled')
-		let model = current.digest.model
-		if (d.model !== undefined) {
-			if (typeof d.model !== 'string' || !DIGEST_MODEL_RE.test(d.model.trim())) {
-				throw new WorkspaceValidationError('digest.model must be a valid model identifier')
-			}
-			model = d.model.trim()
-		}
-		const morningAuto = d.morningAuto === undefined ? current.digest.morningAuto : validateBool(d.morningAuto, 'digest.morningAuto')
-		const maxItemsPerPass =
-			d.maxItemsPerPass === undefined ? current.digest.maxItemsPerPass : validateInt(d.maxItemsPerPass, 'digest.maxItemsPerPass', 1, 30)
-		digest = { enabled, model, morningAuto, maxItemsPerPass }
-	}
-
-	let following = current.following
-	if (obj.following !== undefined) {
-		const f = assertObject(obj.following, 'following')
-		rejectUnknownKeys(f, FOLLOWING_KEYS, 'following')
-		let push = current.following.push
-		if (f.push !== undefined) {
-			if (typeof f.push !== 'string' || !(FOLLOW_PUSH_MODES as readonly string[]).includes(f.push)) {
-				throw new WorkspaceValidationError(`following.push must be one of ${FOLLOW_PUSH_MODES.join(', ')}`)
-			}
-			push = f.push as FollowPushMode
-		}
-		following = { push }
-	}
-	return { includeLinkedMachines, maxThreadReadsPerPass, digest, following }
-}
-
-/** Defensive normalization when reading stored JSON from SQLite settings. */
+/** Stored workspaces, read leniently: an entry without a valid id and name is skipped, a bad field keeps its default. */
 export function normalizeWorkspaces(raw: unknown): Workspace[] {
 	if (!Array.isArray(raw)) return []
-	const out: Workspace[] = []
-	for (const entry of raw) {
-		if (!entry || typeof entry !== 'object') continue
-		const e = entry as Record<string, unknown>
-		const id = typeof e.id === 'string' && WORKSPACE_ID_RE.test(e.id) ? e.id : null
-		const name = typeof e.name === 'string' ? e.name.trim() : ''
-		if (!id || !name) continue
-		const repos = Array.isArray(e.repos)
-			? [...new Set(e.repos.filter((r): r is string => typeof r === 'string' && REPO_SLUG_RE.test(r.trim())).map((r) => r.trim().toLowerCase()))]
-			: []
-		const linearTeams = Array.isArray(e.linearTeams)
-			? [
-					...new Set(
-						e.linearTeams
-							.filter((t): t is string => typeof t === 'string' && LINEAR_TEAM_KEY_RE.test(t.trim().toUpperCase()))
-							.map((t) => t.trim().toUpperCase())
-					)
-				]
-			: []
-		const linearOrg = typeof e.linearOrg === 'string' && LINEAR_ORG_RE.test(e.linearOrg.trim()) ? e.linearOrg.trim().toLowerCase() : undefined
-		const standupTime = typeof e.standupTime === 'string' && STANDUP_TIME_RE.test(e.standupTime.trim()) ? e.standupTime.trim() : '09:40'
-		const standupTimezone =
-			typeof e.standupTimezone === 'string' && isValidTimezone(e.standupTimezone.trim()) ? e.standupTimezone.trim() : systemTimezone()
-		out.push({
-			id,
-			name: name.slice(0, 60),
-			repos,
-			linearTeams,
-			...(linearOrg ? { linearOrg } : {}),
-			requireLinearOnPr: e.requireLinearOnPr === true,
-			requireReviewToMerge: e.requireReviewToMerge !== false,
-			standupTime,
-			standupTimezone
-		})
-	}
-	return out
+	return raw.flatMap((entry) => {
+		if (!isObject(entry) || typeof entry.id !== 'string' || !WORKSPACE_ID_RE.test(entry.id)) return []
+		const fields = patch(entry, newWorkspaceBase(), WORKSPACE_FIELDS, 'workspace', true)
+		return fields.name ? [tidy({ id: entry.id, ...fields })] : []
+	})
 }
 
-export function normalizeCockpitConfig(raw: unknown): CockpitConfig {
-	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return structuredClone(DEFAULT_COCKPIT_CONFIG)
-	const e = raw as Record<string, unknown>
-	const d = e.digest && typeof e.digest === 'object' && !Array.isArray(e.digest) ? (e.digest as Record<string, unknown>) : {}
-	const f = e.following && typeof e.following === 'object' && !Array.isArray(e.following) ? (e.following as Record<string, unknown>) : {}
-	const clamp = (v: unknown, def: number, min: number, max: number) =>
-		typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : def
-	return {
-		includeLinkedMachines: typeof e.includeLinkedMachines === 'boolean' ? e.includeLinkedMachines : DEFAULT_COCKPIT_CONFIG.includeLinkedMachines,
-		maxThreadReadsPerPass: clamp(e.maxThreadReadsPerPass, DEFAULT_COCKPIT_CONFIG.maxThreadReadsPerPass, 0, 50),
-		digest: {
-			enabled: typeof d.enabled === 'boolean' ? d.enabled : DEFAULT_COCKPIT_CONFIG.digest.enabled,
-			model:
-				typeof d.model === 'string' && DIGEST_MODEL_RE.test(d.model.trim()) ? d.model.trim() : DEFAULT_COCKPIT_CONFIG.digest.model,
-			morningAuto: typeof d.morningAuto === 'boolean' ? d.morningAuto : DEFAULT_COCKPIT_CONFIG.digest.morningAuto,
-			maxItemsPerPass: clamp(d.maxItemsPerPass, DEFAULT_COCKPIT_CONFIG.digest.maxItemsPerPass, 1, 30)
-		},
-		following: {
-			push: typeof f.push === 'string' && (FOLLOW_PUSH_MODES as readonly string[]).includes(f.push) ? (f.push as FollowPushMode) : DEFAULT_COCKPIT_CONFIG.following.push
-		}
-	}
+const COCKPIT_FIELDS: Fields<CockpitConfig> = {
+	includeLinkedMachines: bool,
+	maxThreadReadsPerPass: int(0, 50),
+	digest: nested<CockpitDigestConfig>({
+		enabled: bool,
+		model: (raw, label) =>
+			typeof raw === 'string' && DIGEST_MODEL_RE.test(raw.trim()) ? raw.trim() : bad(`${label} must be a valid model identifier`),
+		morningAuto: bool,
+		maxItemsPerPass: int(1, 30)
+	}),
+	following: nested<CockpitFollowingConfig>({
+		push: (raw, label) =>
+			FOLLOW_PUSH_MODES.includes(raw as FollowPushMode) ? (raw as FollowPushMode) : bad(`${label} must be one of ${FOLLOW_PUSH_MODES.join(', ')}`)
+	})
 }
+
+export const validateCockpitConfigPatch = (raw: unknown, current: CockpitConfig) => patch(raw, current, COCKPIT_FIELDS, 'cockpit config')
+
+/** The stored Cockpit config, read leniently: a missing or bad field keeps its default. */
+export const normalizeCockpitConfig = (raw: unknown) => patch(raw, structuredClone(DEFAULT_COCKPIT_CONFIG), COCKPIT_FIELDS, 'cockpit config', true)

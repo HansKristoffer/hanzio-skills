@@ -60,10 +60,13 @@ describe('the Cockpit reads GitHub', () => {
 		process.env.FACTORY_GH = FAKE_GH
 		process.env.FAKE_GH_LOG = join(dir, 'gh.log')
 		process.env.FAKE_GH_REPLY = join(dir, 'reply.json')
+		// A call GitHub failed in passing fails at once, unless a test asks for retries.
+		process.env.FACTORY_GH_RETRY_MS = ''
 		delete process.env.FAKE_GH_PR
 	})
 	afterEach(() => {
 		process.env.FACTORY_GH = FAKE_GH
+		delete process.env.FACTORY_GH_RETRY_MS
 		rmSync(dir, { recursive: true, force: true })
 	})
 
@@ -76,7 +79,7 @@ describe('the Cockpit reads GitHub', () => {
 			.map((line) => (JSON.parse(line).args as string[]).find((a) => a.startsWith('query=')) ?? '')
 	const detailCalls = () => queries().filter((q) => q.includes('nodes(ids:'))
 	const sync = (over: Partial<Parameters<typeof fetchGitHubCockpitSnapshot>[0]> = {}) =>
-		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: ['TEAM'], viewerLogin: 'person-0', retryDelaysMs: [], ...over })
+		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: ['TEAM'], viewerLogin: 'person-0', ...over })
 
 	test('lists the open pull requests lightly and reads their details by id, ten per request', async () => {
 		replies({ 'cockpit-open': openReply(Array.from({ length: 12 }, (_, i) => prNode(101 + i))) })
@@ -131,7 +134,8 @@ describe('the Cockpit reads GitHub', () => {
 		chmodSync(flaky, 0o755)
 		process.env.FACTORY_GH = flaky
 
-		const snap = await sync({ retryDelaysMs: [0] })
+		process.env.FACTORY_GH_RETRY_MS = '0'
+		const snap = await sync()
 
 		expect(snap).toMatchObject({ ok: true, error: null })
 		expect(snap.openPrs.map((p) => p.number)).toEqual([101])
