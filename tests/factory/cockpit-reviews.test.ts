@@ -139,6 +139,9 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			factoryIssues,
 			reviewSkips: new Set(['acme/app#306']),
 			snoozesByAlias,
+			notesByAlias: new Map(),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 
@@ -242,6 +245,8 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			notesByAlias: notesByAliasOf([
 				{ aliasKey: prAliasOf('acme/app', 402), groupId: 'note_1', body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' }
 			]),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 		expect(queue.find((r) => r.prs[0]!.number === 401)?.note).toEqual({ body: 'Ask about the migration', updatedAt: NOW, updatedBy: 'you' })
@@ -393,6 +398,9 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			factoryIssues: [],
 			reviewSkips: new Set(),
 			snoozesByAlias: new Map(),
+			notesByAlias: new Map(),
+			linearUrlById: new Map(),
+			linearOrgSlug: null,
 			now: NOW
 		})
 		const stateOf = (n: number) => queue.find((r) => r.prs[0]!.number === n)!.prs[0]!.state

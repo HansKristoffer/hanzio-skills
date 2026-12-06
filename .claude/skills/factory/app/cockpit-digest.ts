@@ -100,7 +100,7 @@ export function computeWorkItemFingerprint(item: WorkItem, openPrByAlias: Map<st
 					...(item.factoryBuilt ? { built: item.factoryBuilt } : {})
 				}
 			: null,
-		// Only when there is one, so adding notes did not change the fingerprint of every item without one.
+		// Only when there is one, so an item without a note keeps the fingerprint stored for it.
 		...(item.note && { note: item.note.body })
 	}
 

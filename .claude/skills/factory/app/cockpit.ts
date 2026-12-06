@@ -179,7 +179,7 @@ export type StackPrPill = {
 	size: PrSize | null
 	/** Linear issues the PR body names that its work item doesn't own. */
 	mentions: LinearMention[]
-	/** Timestamps carried for Standup windowing; optional for backward compatibility with older snapshots/tests. */
+	/** The PR's times, on a work item's pills; the review queue's pills leave them out. */
 	createdAt?: number
 	updatedAt?: number
 	mergedAt?: number | null
@@ -187,8 +187,8 @@ export type StackPrPill = {
 
 export type LinearMention = { id: string; url: string | null }
 
-function linearUrlFor(id: string, byId: Map<string, string> | undefined, orgSlug: string | null | undefined): string | null {
-	return byId?.get(id.toUpperCase()) ?? (orgSlug ? `https://linear.app/${encodeURIComponent(orgSlug)}/issue/${id}` : null)
+function linearUrlFor(id: string, byId: Map<string, string>, orgSlug: string | null): string | null {
+	return byId.get(id.toUpperCase()) ?? (orgSlug ? `https://linear.app/${encodeURIComponent(orgSlug)}/issue/${id}` : null)
 }
 
 export type SnoozePreset = '2h' | 'tomorrow' | 'next-week' | 'until-activity'
@@ -303,8 +303,8 @@ export function matchNoteForAliases(aliases: string[], notesByAlias: Map<string,
 	return matched ? { body: matched.body, updatedAt: matched.updatedAt, updatedBy: matched.updatedBy } : null
 }
 
-export function notesByAliasOf(notes: StoredNoteRecord[] | undefined): Map<string, StoredNoteRecord> {
-	return new Map((notes ?? []).map((n) => [n.aliasKey, n]))
+export function notesByAliasOf(notes: StoredNoteRecord[]): Map<string, StoredNoteRecord> {
+	return new Map(notes.map((n) => [n.aliasKey, n]))
 }
 
 export type WorkItemDigest = {
@@ -891,9 +891,9 @@ export type BuildReviewQueueInput = {
 	factoryIssues: CockpitFactoryIssue[]
 	reviewSkips: Set<string> // `repo#number`
 	snoozesByAlias: Map<string, StoredSnoozeRecord>
-	notesByAlias?: Map<string, StoredNoteRecord>
-	linearUrlById?: Map<string, string>
-	linearOrgSlug?: string | null
+	notesByAlias: Map<string, StoredNoteRecord>
+	linearUrlById: Map<string, string>
+	linearOrgSlug: string | null
 	now: number
 }
 
@@ -1026,7 +1026,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				skipped,
 				snooze,
 				wokeFromSnooze,
-				note: input.notesByAlias ? matchNoteForAliases(aliases, input.notesByAlias) : null
+				note: matchNoteForAliases(aliases, input.notesByAlias)
 			})
 		}
 	}

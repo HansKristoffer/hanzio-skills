@@ -388,14 +388,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return new Set(rows.map((r) => `${r.repo.toLowerCase()}#${r.pr}`))
 	}
 
+	/** Every repository with a checkout here or in a workspace, lowercased. */
+	function trackedRepos(roots = checkouts()): Set<string> {
+		return new Set([...roots.keys(), ...loadWorkspaces().flatMap((w) => w.repos)].map((r) => r.toLowerCase()))
+	}
+
 	function unconfiguredReviewRepos(): string[] {
 		const roots = checkouts()
 		const configured = new Set(deps.intakeProjects(roots).map((p) => p.repo.toLowerCase()))
-		const all = new Set<string>([...roots.keys()].map((r) => r.toLowerCase()))
-		for (const ws of loadWorkspaces()) {
-			for (const r of ws.repos) all.add(r.toLowerCase())
-		}
-		return [...all].filter((r) => !configured.has(r)).sort()
+		return [...trackedRepos(roots)].filter((r) => !configured.has(r)).sort()
 	}
 
 	function reviewTeamConfigs(): { repo: string; teams: string[] }[] {
@@ -602,30 +603,21 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		let linearSynced = 0
 		let linearError: string | undefined
 		const apiKey = linearKey()
-		if (linearNotificationIds.length && apiKey) {
-			const readAtIso = new Date(now).toISOString()
-			let abortRest = false
-			let cursor = 0
-			const workerCount = Math.min(5, linearNotificationIds.length)
-			await Promise.all(
-				Array.from({ length: workerCount }, async () => {
-					while (!abortRest && cursor < linearNotificationIds.length) {
-						const notifId = linearNotificationIds[cursor++]!
-						try {
-							const ok = await markLinearNotificationRead(apiKey, notifId, readAtIso)
-							if (ok) linearSynced++
-						} catch (err) {
-							if (err instanceof LinearApiError && err.status === 403) {
-								linearError = 'Linear API key is read-only; marked read locally only.'
-							} else if (!linearError) {
-								linearError = err instanceof Error ? err.message.slice(0, 200) : String(err)
-							}
-							abortRest = true
-							break
-						}
-					}
-				})
-			)
+		if (apiKey) {
+			// An ack carries the few items in view; the first failure stops the rest, which stay read here only.
+			for (const notifId of linearNotificationIds) {
+				try {
+					if (await markLinearNotificationRead(apiKey, notifId, new Date(now).toISOString())) linearSynced++
+				} catch (err) {
+					linearError =
+						err instanceof LinearApiError && err.status === 403
+							? 'Linear API key is read-only; marked read locally only.'
+							: err instanceof Error
+								? err.message.slice(0, 200)
+								: String(err)
+					break
+				}
+			}
 		}
 
 		if (linearNotificationIds.length && cache.linear) {
@@ -1291,19 +1283,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		})()
 	}
 
-	function trackedRepoSet(): Set<string> {
-		const out = new Set<string>()
-		for (const r of checkouts().keys()) out.add(r.toLowerCase())
-		for (const ws of loadWorkspaces()) {
-			for (const r of ws.repos) out.add(r.toLowerCase())
-		}
-		return out
-	}
-
 	function isVerifiedLocalThread(threadId: string): boolean {
 		const id = threadId.trim()
 		if (!id) return false
-		const tracked = trackedRepoSet()
+		const tracked = trackedRepos()
 		const cached = cache.t3?.threads.find((t) => t.threadId === id)
 		if (cached) {
 			if (!cached.isLocal) return false
@@ -1321,7 +1304,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (!Number.isInteger(number) || number <= 0) fail(400, 'number must be a positive integer')
 		const headOid = (text(b.headOid, 'headOid', { required: true }) ?? '').trim()
 		if (!SHA40_RE.test(headOid)) fail(400, 'headOid must be a 40-character commit SHA')
-		if (!trackedRepoSet().has(repo)) {
+		if (!trackedRepos().has(repo)) {
 			fail(403, `Repository ${repo} is not tracked by Factory or any Workspace.`)
 		}
 		const viewerLogin = cache.github?.login ?? (await login().catch(() => null))
@@ -1728,22 +1711,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	async function prUpdateBranch(b: Record<string, unknown>) {
-		const { repo, number, headOid, viewerLogin, prUrl, cachedPr } = await parseTrackedPrTarget(b)
-
-		if (!cachedPr) {
-			const view = await gh(['pr', 'view', prUrl, '--json', 'author'], undefined, { cwd: tmpdir() })
-			if (!view.ok) fail(502, `Could not verify authorship for ${prUrl}`)
-			let parsedAuthor: { author?: { login?: string } }
-			try {
-				parsedAuthor = JSON.parse(view.out) as { author?: { login?: string } }
-			} catch {
-				fail(502, `Unexpected gh pr view output for ${prUrl}`)
-			}
-			const authorLogin = String(parsedAuthor.author?.login ?? '')
-			if (!authorLogin || !sameLogin(authorLogin, viewerLogin)) {
-				fail(403, `Only PRs authored by ${viewerLogin} can be updated from Cockpit.`)
-			}
-		}
+		const { repo, number, headOid, cachedPr } = await parseTrackedPrTarget(b)
+		// The last sync's PRs are his own (it reads author:@me); one it did not list is not updated from here.
+		if (!cachedPr) fail(409, `PR #${number} is not in the last Cockpit sync; refresh the Cockpit and try again.`)
 
 		const res = await gh(
 			['api', '-X', 'PUT', `repos/${repo}/pulls/${number}/update-branch`, '-f', `expected_head_sha=${headOid}`],
@@ -1783,6 +1753,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return parts.join('\n\n')
 	}
 
+	/** A local thread just told to work shows as running until T3's next read says otherwise. */
+	function markThreadRunning(threadId: string) {
+		if (cache.t3) {
+			const now = Date.now()
+			cache.t3 = { ...cache.t3, threads: cache.t3.threads.map((t) => (t.isLocal && t.threadId === threadId ? { ...t, status: 'running', running: true, settled: false, updatedAt: now } : t)) }
+		}
+		emitCockpit()
+	}
+
 	/** Hands a local T3 thread the user explored in to the factory, at the stage its work has reached. */
 	async function threadFactory(b: Record<string, unknown>) {
 		const threadId = (text(b.threadId, 'threadId', { required: true, max: 200 }) ?? '').trim()
@@ -1818,14 +1797,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			emitCockpit()
 			return { factoryIssueId: String(res.duplicateOf.id), threadLink: res.duplicateOf.threadLink ?? null, reused: true }
 		}
-		if (cache.t3) {
-			const nowMs = Date.now()
-			cache.t3 = {
-				...cache.t3,
-				threads: cache.t3.threads.map((t) => (t.isLocal && t.threadId === threadId ? { ...t, status: 'running', running: true, settled: false, updatedAt: nowMs } : t))
-			}
-		}
-		emitCockpit()
+		markThreadRunning(threadId)
 		return { factoryIssueId: res.issue, threadLink: res.threadLink ?? thread?.link ?? null, reused: false }
 	}
 
@@ -2014,16 +1986,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 		const framed = `Factory Cockpit: the user sent this note from the Cockpit page. Take it into account where it bears on the current work:\n\n${message}`
 		await sendT3ThreadMessage(threadId, framed)
-		if (cache.t3) {
-			const nowMs = Date.now()
-			cache.t3 = {
-				...cache.t3,
-				threads: cache.t3.threads.map((t) =>
-					t.isLocal && t.threadId === threadId ? { ...t, status: 'running', running: true, settled: false, updatedAt: nowMs } : t
-				)
-			}
-		}
-		emitCockpit()
+		markThreadRunning(threadId)
 		return { ok: true }
 	}
 
@@ -2250,7 +2213,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				? [parsed.repo]
 				: activeWs
 					? activeWs.repos
-					: [...new Set([...checkouts().keys(), ...workspaces.flatMap((w) => w.repos)])]
+					: [...trackedRepos()]
 		const teamKeys = activeWs?.linearTeams ?? []
 
 		return singleFlight(`search:${cacheKey}`, async (): Promise<SearchResult> => {
@@ -2401,8 +2364,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const want = new Set<CockpitSourceName>(sources)
 		const config = loadCockpitConfig()
 		const workspaces = loadWorkspaces()
-		const roots = checkouts()
-		const trackedRepos = [...new Set([...roots.keys(), ...workspaces.flatMap((w) => w.repos)])]
 		const teamKeys = knownTeamKeys(cache.linear, workspaces)
 
 		// Start Linear's independent Phase-1 queries (assigned, teams, notifications, and previously known PR attachments)
@@ -2439,7 +2400,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					const readStartedAt = Date.now()
 					updatePreviousPrs()
 					const snap = await fetchGitHubCockpitSnapshot({
-						trackedRepos,
+						trackedRepos: [...trackedRepos()],
 						reviewTeamConfigs: reviewTeamConfigs(),
 						knownTeamKeys: teamKeys,
 						viewerLogin: cache.github?.login ?? null,

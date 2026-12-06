@@ -597,7 +597,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 		expect(movedTipItem.rebasePr).toBeNull()
 
 		// Standup places a quiet item that needs a rebase under upNextWork rather than carriedOver.
-		const standup = buildStandup({ cockpit: joined, github: null, linear: null, t3: null, windowHours: 24, now })
+		const standup = buildStandup({ notes: [], cockpit: joined, github: null, linear: null, t3: null, windowHours: 24, now })
 		expect(standup.sections.upNextWork.some((s) => s.key === all.find((i) => i.prs.some((p) => p.number === 91))!.key)).toBe(true)
 
 		// Live prRebase also refuses when baseRefOid moved past parent's headRefOid.
