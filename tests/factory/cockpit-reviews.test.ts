@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { buildReviewQueue, joinWorkItems, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { buildReviewQueue, notesByAliasOf, prAliasOf, type CockpitFactoryIssue, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import type { CockpitReviewSearchHit, GitHubCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
 
@@ -134,7 +135,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			reviewHits: hits,
 			scopeReposSet: null,
 			workspaceLinearTeams: ['TEAM'],
-			allLinearTeamKeys: ['TEAM', 'PROJ'],
+			teamKeys: ['TEAM', 'PROJ'],
 			factoryIssues,
 			reviewSkips: new Set(['acme/app#306']),
 			snoozesByAlias,
@@ -191,7 +192,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			reviewsGiven: [],
 			reviewHits: hits
 		}
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'workspace', id: ws.id },
 			workspaces: [ws],
 			github,
@@ -234,7 +235,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			],
 			scopeReposSet: null,
 			workspaceLinearTeams: [],
-			allLinearTeamKeys: [],
+			teamKeys: [],
 			factoryIssues: [],
 			reviewSkips: new Set(),
 			snoozesByAlias: new Map(),
@@ -266,7 +267,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			updatedAt: NOW,
 			...over
 		})
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {
@@ -307,7 +308,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 	})
 
 	test('a team review waiting on submit counts under React now beside the direct reviews', () => {
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {
@@ -388,7 +389,7 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			],
 			scopeReposSet: null,
 			workspaceLinearTeams: [],
-			allLinearTeamKeys: [],
+			teamKeys: [],
 			factoryIssues: [],
 			reviewSkips: new Set(),
 			snoozesByAlias: new Map(),

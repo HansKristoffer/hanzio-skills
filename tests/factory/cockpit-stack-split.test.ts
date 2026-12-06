@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { joinWorkItems, type CockpitFactoryIssue, type CockpitPr, type CockpitResponse, type CockpitT3Thread, type WorkItem } from '../../.claude/skills/factory/app/cockpit.ts'
+import { type CockpitFactoryIssue, type CockpitPr, type CockpitResponse, type CockpitT3Thread, type WorkItem } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 
 const now = Date.now()
 const HOUR = 3600_000
@@ -102,7 +103,7 @@ function join(
 	openPrs: CockpitPr[],
 	opts: { mergedPrs?: CockpitPr[]; threads?: CockpitT3Thread[]; previousPrs?: CockpitPr[]; factoryIssues?: CockpitFactoryIssue[] } = {}
 ): CockpitResponse {
-	return joinWorkItems({
+	return joinCockpit({
 		scope: { kind: 'all' },
 		workspaces: [],
 		github: {
@@ -169,7 +170,7 @@ function join(
 		refreshing: false,
 		previousPrs: new Map((opts.previousPrs ?? []).map((p) => [`pr:${p.repo}#${p.number}`, p])),
 		now
-	} as Parameters<typeof joinWorkItems>[0])
+	} as Parameters<typeof joinCockpit>[0])
 }
 
 const rows = (r: CockpitResponse): WorkItem[] => [...r.buckets.react, ...r.buckets.wrapup, ...r.buckets.motion, ...r.buckets.waiting, ...r.buckets.pickup]

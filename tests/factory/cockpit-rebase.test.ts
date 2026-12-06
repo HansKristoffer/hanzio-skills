@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
-import { buildStandup, joinWorkItems } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
+import { buildStandup } from '../../.claude/skills/factory/app/cockpit.ts'
 import type { CockpitPr } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { rebaseStackOnto } from '../../.claude/skills/factory/app/git.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -545,7 +546,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 		const staleParent = makePr({ number: 90, url: 'https://github.com/acme/api/pull/90', state: 'merged', baseRef: 'main', headRef: 'feat/stale', headOid: '9'.repeat(40), createdAt: staleAt, mergedAt: staleAt, updatedAt: staleAt, approvedBy: [{ login: 'reviewer-a', at: staleAt }] })
 		const needsRebasePr = makePr({ number: 91, url: 'https://github.com/acme/api/pull/91', baseRef: 'feat/stale', baseOid: '9'.repeat(40), headRef: 'feat/stale-child', headOid: '8'.repeat(40), createdAt: staleAt, updatedAt: staleAt, approvedBy: [{ login: 'reviewer-a', at: staleAt }] })
 
-		const joined = joinWorkItems({
+		const joined = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {

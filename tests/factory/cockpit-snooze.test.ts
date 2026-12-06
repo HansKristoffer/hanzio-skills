@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
-	buildWakeSnapshot,
-	evaluateSnoozeWakes,
 	prAliasOf,
 	resolveSnoozePreset,
 	zonedParts,
 	type CockpitFactoryIssue,
 	type CockpitResponse,
-	type StoredSnoozeRecord
+	type StoredSnoozeRecord,
+	type WakeSnapshot
 } from '../../.claude/skills/factory/app/cockpit.ts'
+import { wakesFor, snapshotFor } from './fixtures/cockpit.ts'
 import type { CockpitLinearIssue, CockpitPr, CockpitReviewSearchHit, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
@@ -126,7 +126,7 @@ describe('cockpit snooze: resolveSnoozePreset DST & timezone math', () => {
 })
 
 describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWakes', () => {
-	function makeStored(aliases: string[], snap: ReturnType<typeof buildWakeSnapshot>, over: Partial<StoredSnoozeRecord> = {}): StoredSnoozeRecord[] {
+	function makeStored(aliases: string[], snap: WakeSnapshot, over: Partial<StoredSnoozeRecord> = {}): StoredSnoozeRecord[] {
 		return aliases.map((aliasKey) => ({
 			aliasKey,
 			groupId: over.groupId ?? 'snz_1',
@@ -207,12 +207,12 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		}
 
 		const aliases = ['linear:TEAM-101', prAliasOf('acme/app', 101), 'thread:local:th-1']
-		const snap = buildWakeSnapshot(aliases, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] })
+		const snap = snapshotFor(aliases, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] })
 		expect(snap.t3?.pendingRequestCount).toBeUndefined()
 		const stored = makeStored(aliases, snap)
 
 		// 1. Own push (headOid changed on own PR) + UNKNOWN mergeStateStatus + capped T3 pendingRequestCount becoming 1 -> ZERO wake!
-		const noWake = evaluateSnoozeWakes(
+		const noWake = wakesFor(
 			stored,
 			{
 				github: { ...ghBase, fetchedAt: NOW, openPrs: [{ ...pr101, headOid: '2'.repeat(40), mergeStateStatus: 'UNKNOWN', mergeReadiness: 'ready' }] },
@@ -225,7 +225,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(noWake).toEqual([])
 
 		// 2. Transient GitHub outage (ok: false) -> ZERO wake!
-		const outageWake = evaluateSnoozeWakes(
+		const outageWake = wakesFor(
 			stored,
 			{
 				github: { ...ghBase, ok: false, error: '503' },
@@ -238,7 +238,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(outageWake).toEqual([])
 
 		// 3. PR becomes ready to merge -> wakes with exact reason.
-		const readyWake = evaluateSnoozeWakes(
+		const readyWake = wakesFor(
 			stored,
 			{
 				github: {
@@ -255,7 +255,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(readyWake).toEqual([{ groupId: 'snz_1', reason: 'Ready to merge #101', wokeAt: NOW }])
 
 		// 4. New human approval while still partial -> wakes with 'New review from person-1'.
-		const reviewWake = evaluateSnoozeWakes(
+		const reviewWake = wakesFor(
 			stored,
 			{
 				github: {
@@ -272,7 +272,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(reviewWake[0]?.reason).toBe('New review from person-1')
 
 		// 5. Newly failing CI -> wakes with 'CI failed on #101'.
-		const ciWake = evaluateSnoozeWakes(
+		const ciWake = wakesFor(
 			stored,
 			{
 				github: { ...ghBase, fetchedAt: NOW, openPrs: [{ ...pr101, checksState: 'failing', failingChecks: ['ci/unit'] }] },
@@ -285,7 +285,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(ciWake[0]?.reason).toBe('CI failed on #101')
 
 		// 6. Blocker resolved -> wakes with 'Blocker TEAM-19 done'.
-		const blockerWake = evaluateSnoozeWakes(
+		const blockerWake = wakesFor(
 			stored,
 			{
 				github: ghBase,
@@ -298,7 +298,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		expect(blockerWake[0]?.reason).toBe('Blocker TEAM-19 done')
 
 		// 7. T3 turn advanced -> wakes with 'T3 turn finished'.
-		const t3Wake = evaluateSnoozeWakes(
+		const t3Wake = wakesFor(
 			stored,
 			{
 				github: ghBase,
@@ -312,7 +312,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 
 		// 8. Timer expiry wakes even with wakeOnActivity: false.
 		const timerStored = makeStored(aliases, snap, { untilAt: NOW - 1_000, wakeOnActivity: false })
-		const timerWake = evaluateSnoozeWakes(timerStored, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] }, NOW)
+		const timerWake = wakesFor(timerStored, { github: ghBase, linear: linBase, t3: t3Base, factoryIssues: [] }, NOW)
 		expect(timerWake[0]?.reason).toBe('Snooze timer ended')
 	})
 
@@ -346,7 +346,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 			notifications: []
 		})
 		const wake = (stored: StoredSnoozeRecord[], openPrs: CockpitPr[], issues: CockpitLinearIssue[] = [], linearOk = true) =>
-			evaluateSnoozeWakes(stored, { github: gh(openPrs), linear: { ...lin(issues), ok: linearOk }, t3: null, factoryIssues: [] }, NOW).map((w) => w.reason)
+			wakesFor(stored, { github: gh(openPrs), linear: { ...lin(issues), ok: linearOk }, t3: null, factoryIssues: [] }, NOW).map((w) => w.reason)
 
 		// A Linear issue snoozed with no PR yet wakes on the first PR whose title names it (even when p.linearIds is empty on cold start).
 		const issueOnly = makeStored(['linear:TEAM-302'], {}, { snoozedAt })
@@ -381,7 +381,7 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 
 		// A legacy snooze group that still holds a moved PR does not wake TEAM-301 on activity for that PR.
 		const legacyAliases = ['linear:TEAM-301', prAliasOf('acme/app', 301), prAliasOf('acme/app', 305)]
-		const legacySnap = buildWakeSnapshot(legacyAliases, { github: gh([base, nextIssueChild]), linear: lin([]), t3: null, factoryIssues: [] })
+		const legacySnap = snapshotFor(legacyAliases, { github: gh([base, nextIssueChild]), linear: lin([]), t3: null, factoryIssues: [] })
 		const legacyStored = makeStored(legacyAliases, legacySnap, { snoozedAt })
 		const approvedMoved = { ...nextIssueChild, mergeStateStatus: 'CLEAN', mergeReadiness: 'ready' as const, approvedBy: [{ login: 'person-1', at: NOW }] }
 		expect(wake(legacyStored, [base, approvedMoved])).toEqual([])
@@ -426,10 +426,10 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		const ctx = (factoryIssues: CockpitFactoryIssue[]) => ({ github: ghOf({ openPrs: [pr] }), linear: null, t3: null, factoryIssues })
 		const aliases = [prAliasOf('acme/app', 401)]
 		// The issue is found by a PR of its stack; the snapshot holds what was open when the work was snoozed.
-		const snap = buildWakeSnapshot(aliases, ctx([issue()]))
+		const snap = snapshotFor(aliases, ctx([issue()]))
 		expect(snap.factory).toEqual({ openDecisionIds: ['d-old'], pendingReviewRoundIds: [] })
 		const stored = makeStored(aliases, snap)
-		const reasons = (issues: CockpitFactoryIssue[]) => evaluateSnoozeWakes(stored, ctx(issues), NOW).map((w) => w.reason)
+		const reasons = (issues: CockpitFactoryIssue[]) => wakesFor(stored, ctx(issues), NOW).map((w) => w.reason)
 
 		expect(reasons([issue()])).toEqual([])
 		expect(reasons([issue({ openDecisionIds: [] })])).toEqual([])
@@ -438,8 +438,8 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		// An issue on another PR is not this work's.
 		expect(reasons([issue({ prStackUrls: ['https://github.com/acme/app/pull/999'], openDecisionIds: ['d-new'] })])).toEqual([])
 		// A snooze that names the issue itself finds it with no PR.
-		const byId = makeStored(['factory:iss-401'], buildWakeSnapshot(['factory:iss-401'], ctx([issue({ prStackUrls: [] })])))
-		expect(evaluateSnoozeWakes(byId, ctx([issue({ prStackUrls: [], openDecisionIds: ['d-new'] })]), NOW).map((w) => w.reason)).toEqual(['Factory needs decision'])
+		const byId = makeStored(['factory:iss-401'], snapshotFor(['factory:iss-401'], ctx([issue({ prStackUrls: [] })])))
+		expect(wakesFor(byId, ctx([issue({ prStackUrls: [], openDecisionIds: ['d-new'] })]), NOW).map((w) => w.reason)).toEqual(['Factory needs decision'])
 	})
 
 	test('a snoozed review request wakes on new commits or a new approval', () => {
@@ -466,10 +466,10 @@ describe('cockpit snooze: structured WakeSnapshot & rising-edge evaluateSnoozeWa
 		})
 		const ctx = (reviewHits: CockpitReviewSearchHit[]) => ({ github: ghOf({ reviewHits }), linear: null, t3: null, factoryIssues: [] })
 		const aliases = [prAliasOf('acme/lib', 7)]
-		const snap = buildWakeSnapshot(aliases, ctx([hit()]))
+		const snap = snapshotFor(aliases, ctx([hit()]))
 		expect(snap.github?.prs[aliases[0]!]).toMatchObject({ approvedBy: ['person-1'], headOid: '7'.repeat(40) })
 		const stored = makeStored(aliases, snap)
-		const reasons = (h: CockpitReviewSearchHit) => evaluateSnoozeWakes(stored, ctx([h]), NOW).map((w) => w.reason)
+		const reasons = (h: CockpitReviewSearchHit) => wakesFor(stored, ctx([h]), NOW).map((w) => w.reason)
 
 		expect(reasons(hit())).toEqual([])
 		expect(reasons(hit({ headOid: '8'.repeat(40) }))).toEqual(['New commits on #7'])

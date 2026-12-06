@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { buildStandup, joinWorkItems, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { buildStandup, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import type { CockpitFollowedThread, CockpitLinearIssue, CockpitPr, FollowEvent, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -403,7 +404,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			]
 		}
 
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
 			github,
@@ -512,7 +513,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			issues: [makeLinear({ identifier: 'TEAM-50', title: 'Next planned task', stateName: 'Todo', stateType: 'unstarted', updatedAt: TUE - 5 * 24 * 3600_000 })],
 			notifications: []
 		}
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
 			github: { ok: true, fetchedAt: TUE, error: null, login: 'person-0', rateRemaining: 4800, rateResetAt: null, reviewsTruncated: false, openPrs: [], mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: [] },
@@ -591,7 +592,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			reviewHits: [],
 			followed: threads
 		}
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [WS],
 			github,

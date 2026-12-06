@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { createCockpitService } from '../../.claude/skills/factory/app/cockpit-service.ts'
-import { evaluateSnoozeWakes, type StoredSnoozeRecord, type WakeEvaluationContext } from '../../.claude/skills/factory/app/cockpit.ts'
+import { type StoredSnoozeRecord, type WakeEvaluationContext } from '../../.claude/skills/factory/app/cockpit.ts'
+import { wakesFor } from './fixtures/cockpit.ts'
 import { openDatabase, type PrReviewRow } from '../../.claude/skills/factory/app/db.ts'
 import { SERVER_ENV_KEYS } from '../../.claude/skills/factory/app/env.ts'
 import { normalize } from '../../.claude/skills/factory/app/pr.ts'
@@ -58,7 +59,7 @@ describe('platform audit regression suite', () => {
 				dismissedWokeAt: null
 			}
 		]
-		const ctx: WakeEvaluationContext = {
+		const ctx: Omit<WakeEvaluationContext, 'openPrs'> = {
 			github: {
 				ok: true,
 				error: null,
@@ -109,7 +110,7 @@ describe('platform audit regression suite', () => {
 			t3: null,
 			factoryIssues: []
 		}
-		const wakes = evaluateSnoozeWakes(snoozes, ctx, now)
+		const wakes = wakesFor(snoozes, ctx, now)
 		expect(wakes).toHaveLength(1)
 		expect(wakes[0].groupId).toBe('grp-cr')
 		expect(wakes[0].reason).toContain('bob')

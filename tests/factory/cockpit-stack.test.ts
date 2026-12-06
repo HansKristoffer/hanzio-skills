@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { joinWorkItems, type CockpitPr, type CockpitT3Thread } from '../../.claude/skills/factory/app/cockpit.ts'
+import { type CockpitPr, type CockpitT3Thread } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
@@ -258,7 +259,7 @@ describe('cockpit stacked PR joins and thread/start branch strategies', () => {
 			}
 		]
 
-		const joined = joinWorkItems({
+		const joined = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: {

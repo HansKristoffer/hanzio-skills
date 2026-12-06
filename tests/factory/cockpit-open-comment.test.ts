@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { joinWorkItems, prAliasOf } from '../../.claude/skills/factory/app/cockpit.ts'
+import { prAliasOf } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import { parseOpenPrNode, type CockpitPr } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import type { Workspace } from '../../.claude/skills/factory/app/workspaces.ts'
 
@@ -58,7 +59,7 @@ function prNode(over: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 function join(openPrs: CockpitPr[], acked: string[]) {
-	return joinWorkItems({
+	return joinCockpit({
 		scope: { kind: 'workspace', id: WS.id },
 		workspaces: [WS],
 		github: {

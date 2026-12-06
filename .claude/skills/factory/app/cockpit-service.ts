@@ -37,12 +37,13 @@ import {
 	buildSourceStatus,
 	buildStandup,
 	buildWakeSnapshot,
-	computeEnrichedOpenPrs,
 	computeMergeReadiness,
 	evaluateSnoozeWakes,
 	groupHasOtherRowKey,
+	indexOpenPrs,
 	isLongLivedBranch,
 	joinWorkItems,
+	knownTeamKeys,
 	matchableAliases,
 	mergedBaseOf,
 	mergedByHeadOf,
@@ -50,14 +51,17 @@ import {
 	planFollowPushes,
 	notesByAliasOf,
 	prAliasOf,
+	prAliasOfUrl,
 	prUrlKey,
 	rebaseTargetBranchOf,
+	requireReviewToMergeIn,
 	resolveSnoozePreset,
 	resolveStandupWindow,
 	type AgentgateHealth,
 	type CockpitFactoryIssue,
 	type CockpitResponse,
 	type FollowNotice,
+	type OpenPrIndex,
 	type SnoozePreset,
 	type SnoozeState,
 	type SourceStatus,
@@ -86,6 +90,7 @@ import { isSafeBranchName, rebaseStackOnto, resolveWorktreeBranch, type StackLay
 import { LinearApiError } from './intake.ts'
 import { ENTRY_STAGES, sameLogin, type EntryStage } from './settings.ts'
 import { threadSend as sendT3ThreadMessage } from './t3.ts'
+import { buildStackGraph } from './review-intake.ts'
 import { readT3CockpitSnapshot, type T3CockpitSnapshot, type T3McpCaller } from './t3mcp.ts'
 import { formatScope, parseScope, workspaceForScope, type CockpitConfig, type Workspace } from './workspaces.ts'
 
@@ -289,17 +294,25 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (!stopped) rawEmitCockpit()
 	}
 
-	function updatePreviousPrs(github: GitHubCockpitSnapshot | null, workspaces = loadWorkspaces()) {
-		if (!github) return
-		const enriched = computeEnrichedOpenPrs(github, workspaces, previousPrs)
-		const liveKeys = new Set<string>()
-		for (const [alias, pr] of enriched) {
-			liveKeys.add(alias)
-			if (pr.mergeStateStatus !== 'UNKNOWN') previousPrs.set(alias, pr)
+	let openPrMemo: { github: GitHubCockpitSnapshot | null; key: string; index: OpenPrIndex } | null = null
+
+	/** The open PRs of the cached GitHub snapshot with their stacks and merge readiness, worked out again only when the
+	 * snapshot, Linear's teams or the workspaces' review rules change. */
+	function openPrs(): OpenPrIndex {
+		const workspaces = loadWorkspaces()
+		const teamKeys = knownTeamKeys(cache.linear, workspaces)
+		const key = JSON.stringify([teamKeys, workspaces.map((w) => [w.repos, w.requireReviewToMerge])])
+		if (!openPrMemo || openPrMemo.github !== cache.github || openPrMemo.key !== key) {
+			openPrMemo = { github: cache.github, key, index: indexOpenPrs(cache.github, { workspaces, teamKeys, previousPrs }) }
 		}
-		for (const key of previousPrs.keys()) {
-			if (!liveKeys.has(key)) previousPrs.delete(key)
-		}
+		return openPrMemo.index
+	}
+
+	/** Remembers each open PR's readiness while GitHub knows its merge state, for a later read where it answers UNKNOWN. */
+	function updatePreviousPrs() {
+		const { prs } = openPrs()
+		for (const [alias, pr] of prs) if (pr.mergeStateStatus !== 'UNKNOWN') previousPrs.set(alias, pr)
+		for (const alias of previousPrs.keys()) if (!prs.has(alias)) previousPrs.delete(alias)
 	}
 
 	// Hydrate last good snapshots from SQLite `cockpit_cache` so restarts paint warm immediately.
@@ -312,7 +325,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const parsed = JSON.parse(row.payload_json)
 			if (row.source === 'github') {
 				cache.github = parsed as GitHubCockpitSnapshot
-				updatePreviousPrs(cache.github)
+				updatePreviousPrs()
 			} else if (row.source === 'linear') cache.linear = parsed as LinearCockpitSnapshot
 			else if (row.source === 't3') cache.t3 = parsed as T3CockpitSnapshot
 			else if (row.source === 'agentgate') cache.agentgate = parsed as AgentgateHealth
@@ -676,22 +689,14 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return nums
 	}
 
+	function wakeContext() {
+		return { github: cache.github, linear: cache.linear, t3: cache.t3, factoryIssues: deps.collectFactoryIssues(), openPrs: openPrs().prs }
+	}
+
 	function latchSnoozeWakes(now = Date.now(), emitOnWake = true): number {
 		if (!activeSnoozeCountStmt.get()!.n) return 0
 		const snoozes = loadSnoozes()
-		const workspaces = loadWorkspaces()
-		const enrichedOpenPrs = computeEnrichedOpenPrs(cache.github, workspaces, previousPrs)
-		const wakes = evaluateSnoozeWakes(
-			snoozes,
-			{
-				github: cache.github,
-				linear: cache.linear,
-				t3: cache.t3,
-				factoryIssues: deps.collectFactoryIssues(),
-				enrichedOpenPrs
-			},
-			now
-		)
+		const wakes = evaluateSnoozeWakes(snoozes, wakeContext(), now)
 		if (!wakes.length) return 0
 		const stmt = db.query('update cockpit_snoozes set woke_at = $at, woke_reason = $reason where group_id = $groupId and woke_at is null')
 		db.transaction(() => {
@@ -724,14 +729,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 
 		const now = Date.now()
 		const { untilAt, label } = resolveSnoozePreset(preset, now, tz)
-		const enrichedOpenPrs = computeEnrichedOpenPrs(cache.github, workspaces, previousPrs)
-		const wakeSnapshot = buildWakeSnapshot(aliases, {
-			github: cache.github,
-			linear: cache.linear,
-			t3: cache.t3,
-			factoryIssues: deps.collectFactoryIssues(),
-			enrichedOpenPrs
-		})
+		const wakeSnapshot = buildWakeSnapshot(aliases, wakeContext())
 
 		const groupId = randomId('snz')
 		const existing = loadSnoozes()
@@ -1208,8 +1206,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	function factoryIssueAliases(issueId: string): string[] {
 		const out = [`factory:${issueId}`]
 		const issue = deps.getIssue(issueId)
-		const pr = issue?.pr_url?.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i)
-		if (pr) out.push(prAliasOf(pr[1]!, Number(pr[2])))
+		const pr = issue?.pr_url ? prAliasOfUrl(issue.pr_url) : null
+		if (pr) out.push(pr)
 		const linear = issue?.source?.match(/linear\.app\/[^/]+\/issue\/([a-z][a-z0-9_]*-\d+)/i)
 		if (linear) out.push(`linear:${linear[1]!.toUpperCase()}`)
 		return out
@@ -1440,9 +1438,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			fail(409, `PR #${number} head commit moved from ${headOid.slice(0, 7)} to ${liveHead.slice(0, 7)}. Refresh Cockpit and verify before merging.`)
 		}
 
-		const workspaces = loadWorkspaces()
-		const ws = workspaces.find((w) => w.repos.includes(repo))
-		const requireReviewToMerge = ws ? ws.requireReviewToMerge : true
+		const requireReviewToMerge = requireReviewToMergeIn(repo, loadWorkspaces())
 		const repoOpenPrs = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo)
 		const baseRef = String(live.baseRefName ?? cachedPr.baseRef)
 		const baseOid = typeof live.baseRefOid === 'string' && live.baseRefOid ? live.baseRefOid : cachedPr.baseOid
@@ -1542,18 +1538,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 
 	/** My open PRs stacked above `branch`, each after the PR it sits on. */
 	function openStackAbove(repo: string, branch: string): CockpitPr[] {
-		const open = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo)
-		const out: CockpitPr[] = []
-		const seen = new Set([branch])
-		for (let i = -1; i < out.length; i++) {
-			const below = i < 0 ? branch : out[i]!.headRef
-			for (const p of open) {
-				if (p.baseRef !== below || !p.headRef || seen.has(p.headRef)) continue
-				seen.add(p.headRef)
-				out.push(p)
-			}
-		}
-		return out
+		const open = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo).map((pr) => ({ ...pr, pr }))
+		// `branch` itself, older than every PR, roots the stack.
+		const root = { number: 0, createdAt: -Infinity, headRef: branch, pr: null }
+		return buildStackGraph([root, ...open]).walkBottomUp(root).slice(1).map((n) => n.pr!)
 	}
 
 	const rebasingRepos = new Set<string>()
@@ -2310,6 +2298,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				unconfiguredReviewRepos: unconfiguredReviewRepos(),
 				ackedIds: loadAckedIds(),
 				snoozes: loadSnoozes(),
+				openPrs: openPrs(),
 				previousPrs,
 				digests: loadDigests(),
 				notes: loadNotes(),
@@ -2396,11 +2385,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (!run) {
 			const workspaces = loadWorkspaces()
 			const config = loadCockpitConfig()
-			const knownTeamKeys = [...new Set([...(cache.linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
 			const p = fetchDashboardSnapshot({
 				scope,
 				workspaces,
-				knownTeamKeys,
+				knownTeamKeys: knownTeamKeys(cache.linear, workspaces),
 				viewerLogin: cache.github?.login ?? existing?.github.login ?? null,
 				linearApiKey: linearKey(),
 				callT3Tool: deps.callT3Tool,
@@ -2439,7 +2427,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const workspaces = loadWorkspaces()
 		const roots = checkouts()
 		const trackedRepos = [...new Set([...roots.keys(), ...workspaces.flatMap((w) => w.repos)])]
-		const knownTeamKeys = [...new Set([...(cache.linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
+		const teamKeys = knownTeamKeys(cache.linear, workspaces)
 
 		// Start Linear's independent Phase-1 queries (assigned, teams, notifications, and previously known PR attachments)
 		// at t=0 beside GitHub and T3 so Linear doesn't sit idle waiting for GitHub to finish.
@@ -2473,11 +2461,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			jobs.push(
 				(async () => {
 					const readStartedAt = Date.now()
-					updatePreviousPrs(cache.github, workspaces)
+					updatePreviousPrs()
 					const snap = await fetchGitHubCockpitSnapshot({
 						trackedRepos,
 						reviewTeamConfigs: reviewTeamConfigs(),
-						knownTeamKeys,
+						knownTeamKeys: teamKeys,
 						viewerLogin: cache.github?.login ?? null,
 						previous: cache.github,
 						follows: followRefs('github')
