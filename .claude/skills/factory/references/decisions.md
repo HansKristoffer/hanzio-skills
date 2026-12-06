@@ -4,7 +4,7 @@ Every question goes through `factory ask`. The page shows it under Needs you, an
 
 ## Blocking or provisional
 
-Most questions are **provisional**: ask, then keep working as if the recommendation were the answer. One unanswered question once stalled a whole build for 22 hours; a provisional one costs at most some rework.
+Most questions are **provisional**: ask, then keep working as if the recommendation were the answer. A blocking question stops the whole issue until the user looks; a provisional one costs at most some rework.
 
 Provisional is for **how** to build it. A question about **whether** to build it, where one answer is to do nothing, is blocking: going on would open a PR for work the user may not want, and they would read the question as an approval the factory did not wait for.
 
@@ -16,8 +16,8 @@ A **blocking** question waits. End your turn after asking it, and ask it when no
 
 | Kind | When |
 | --- | --- |
-| `plan` | The user approves a plan (see `plan-flow.md`). Recommend `Approve` with alternative `--option Change`; `--body-file` is optional (the service attaches the latest stored plan automatically). |
-| `merge` | `factory gate` is blocked by `risk`, or by the `ask` merge setting (see `review-loop.md` step 6). Give `--head <sha>`; the options are always Merge and Do not merge. Merge clears the gate on that head and survives clean, conflict-free base-branch merges with no overlapping files or new code edits. |
+| `plan` | The user approves a plan (step 6 of `SKILL.md`). Recommend `Approve` with `--option Change`; the service attaches the latest plan. |
+| `merge` | `factory gate` is blocked by `risk`, or by the `ask` merge setting. Give `--head <sha>`; the options are always Merge and Do not merge. What an answer covers and what to do with it: [review-loop.md](review-loop.md) step 6. |
 | `blocked` | Something only the user can give: access, a secret, a broken `factory.config.yaml`, a model this machine does not offer, a provider that refused the run of a stage with no `fallback` (a usage limit with a reset time waits for it instead: `factory wait --on limit`), a step `land-pr` would stop for. With `--round`, whether to go on past the review round budget; its options are Go on and Stop. |
 | `question` without `--provisional` | A whether question (above), or a one-way door: a schema, a public API, a data migration, a deletion, money, permissions. |
 
@@ -34,5 +34,4 @@ The service refuses `--provisional` on `plan`, `merge` and `blocked`.
 ## When the answer comes
 
 1. `factory status` shows every decision with its answer.
-2. For a provisional answer that differs from the recommendation, rework what you built on the guess before anything is merged. The gate stays blocked by `decisions` while any decision has no answer. The answer Merge to a `merge` decision also answers every provisional question asked before it with its recommendation. An answer starting with `Do not merge:` carries the user's requested changes before merging: act on them, push, re-check, and ask Merge again on the new head.
-3. A message that lists only ids you already acted on changes nothing.
+2. For a provisional answer that differs from the recommendation, rework what you built on the guess before anything is merged. The gate stays blocked by `decisions` while any decision has no answer.
