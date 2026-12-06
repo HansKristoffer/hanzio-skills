@@ -45,7 +45,7 @@ Choose from **Post the review**, **Fix them**, and **Leave it**: recommend **Fix
 What changes from the rest of the skill:
 
 - **Every push is `factory pr push`**, never `git push`: the implementer's, your nit fixes, the review on GitHub's fixes and `land-pr`'s conflict fixes. It pushes HEAD to the PR's branch and never forces.
-- **Implement opens no PR.** It commits on the PR's head and pushes; `factory update --pr` was done by `factory start`.
+- **Implement opens no PR.** It commits on the PR's head and pushes.
 - **The title and the body stay the author's** when `mine` is false: skip step 1.2 of `review-loop.md`. `factory pr ready` leaves a PR that is ready already as it is, and keeps its reviewer notes in a section of its own.
 - **The first internal review covers the whole PR**, the author's commits and the factory's alike.
 - The closing overview starts with **Reviewed** for an issue that built nothing.
