@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { buildStandup, joinWorkItems, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { buildStandup, prAliasOf, resolveStandupWindow, type StandupResponse, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import type { CockpitFollowedThread, CockpitLinearIssue, CockpitPr, FollowEvent, GitHubCockpitSnapshot, LinearCockpitSnapshot } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -54,7 +55,6 @@ function makePr(over: Partial<CockpitPr> = {}): CockpitPr {
 		mergeStateStatus: 'BLOCKED',
 		isInMergeQueue: false,
 		viewerCanUpdateBranch: false,
-		autoMergeEnabled: false,
 		deleteBranchOnMerge: true,
 		allowedMergeMethods: ['squash'],
 		defaultMergeMethod: 'squash',
@@ -315,7 +315,6 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			error: null,
 			login: 'person-0',
 			rateRemaining: 4800,
-			rateResetAt: null,
 			reviewsTruncated: false,
 			openPrs,
 			mergedPrs,
@@ -403,7 +402,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			]
 		}
 
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
 			github,
@@ -421,7 +420,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			now: TUE
 		})
 
-		const st = buildStandup({ cockpit, github, linear, t3, windowMode: '24h', now: TUE })
+		const st = buildStandup({ notes: [], cockpit, github, linear, t3, windowMode: '24h', now: TUE })
 		const s = st.sections
 
 		// 1. Blocked & to ask: TEAM-100 (CI fail), TEAM-104 (overdue team:pos review), TEAM-301 (external blocker anna).
@@ -475,7 +474,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 		expect(st.footer.notChecked).toEqual(['Laptop B'])
 
 		// Switching to 72h pulls 40h-old merged TEAM-203 into Shipped and quiet TEAM-108/TEAM-109 into Progressed!
-		const st72 = buildStandup({ cockpit, github, linear, t3, windowMode: '72h', now: TUE })
+		const st72 = buildStandup({ notes: [], cockpit, github, linear, t3, windowMode: '72h', now: TUE })
 		expect(st72.sections.shipped.some((i) => i.key === 'linear:TEAM-203')).toBe(true)
 		expect(st72.sections.progressed.some((i) => i.key === 'linear:TEAM-108')).toBe(true)
 		expect(st72.sections.progressed.some((i) => i.key === 'linear:TEAM-109')).toBe(true)
@@ -512,10 +511,10 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			issues: [makeLinear({ identifier: 'TEAM-50', title: 'Next planned task', stateName: 'Todo', stateType: 'unstarted', updatedAt: TUE - 5 * 24 * 3600_000 })],
 			notifications: []
 		}
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
-			github: { ok: true, fetchedAt: TUE, error: null, login: 'person-0', rateRemaining: 4800, rateResetAt: null, reviewsTruncated: false, openPrs: [], mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: [] },
+			github: { ok: true, fetchedAt: TUE, error: null, login: 'person-0', rateRemaining: 4800, reviewsTruncated: false, openPrs: [], mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: [] },
 			linear,
 			t3: null,
 			factoryIssues: [],
@@ -529,7 +528,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			refreshing: false,
 			now: TUE
 		})
-		const st = buildStandup({ cockpit, github: null, linear, t3: null, windowMode: '24h', now: TUE })
+		const st = buildStandup({ notes: [], cockpit, github: null, linear, t3: null, windowMode: '24h', now: TUE })
 		expect(st.sections.blocked).toHaveLength(0)
 		expect(st.sections.shipped).toHaveLength(0)
 		expect(st.sections.progressed).toHaveLength(0)
@@ -582,7 +581,6 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			error: null,
 			login: 'person-0',
 			rateRemaining: 4800,
-			rateResetAt: null,
 			reviewsTruncated: false,
 			openPrs: [],
 			mergedPrs: [],
@@ -591,7 +589,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			reviewHits: [],
 			followed: threads
 		}
-		const cockpit = joinWorkItems({
+		const cockpit = joinCockpit({
 			scope: { kind: 'all' },
 			workspaces: [WS],
 			github,
@@ -609,7 +607,7 @@ describe('cockpit standup: 4-beat grouping, self-blocker filtering, window facts
 			refreshing: false,
 			now: TUE
 		})
-		const st = buildStandup({ cockpit, github, linear: null, t3: null, windowMode: '24h', now: TUE })
+		const st = buildStandup({ notes: [], cockpit, github, linear: null, t3: null, windowMode: '24h', now: TUE })
 		expect(st.sections.follows).toEqual([
 			expect.objectContaining({ title: 'Decision record 2', headline: 'ana mentioned you', url: 'https://github.com/acme/decisions/pull/1#c-tag', linkLabel: '#2', direct: true }),
 			expect.objectContaining({ title: 'Decision record 1', url: 'https://github.com/acme/decisions/pull/1#c-ambient', linkLabel: '#1', direct: false })

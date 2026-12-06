@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { computeMergeReadiness, joinWorkItems, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { computeMergeReadiness, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { joinCockpit } from './fixtures/cockpit.ts'
 import {
 	extractLinearIds,
 	summarizeChecks,
@@ -41,7 +42,6 @@ function makePr(over: Partial<CockpitPr> = {}): CockpitPr {
 		mergeStateStatus: 'BLOCKED',
 		isInMergeQueue: false,
 		viewerCanUpdateBranch: false,
-		autoMergeEnabled: false,
 		deleteBranchOnMerge: true,
 		allowedMergeMethods: ['squash'],
 		defaultMergeMethod: 'squash',
@@ -188,6 +188,34 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 				requireReviewToMerge: false
 			}).readiness
 		).toBe('ready')
+	})
+
+	test("an unprotected PR's readiness follows its own repo's workspace in every scope, as the merge does", () => {
+		const solo: Workspace = { ...WS, id: 'ws_solo', repos: ['acme/solo'], requireReviewToMerge: false }
+		const pr = makePr({ repo: 'acme/solo', number: 7, title: 'Solo change', reviewDecision: '', mergeStateStatus: 'CLEAN', requestedReviewers: [] })
+		const github: GitHubCockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW,
+			error: null,
+			login: 'person-0',
+			rateRemaining: 4800,
+			reviewsTruncated: false,
+			openPrs: [pr],
+			mergedPrs: [],
+			mentions: [],
+			reviewsGiven: [],
+			reviewHits: []
+		}
+		const readiness = (scope: Parameters<typeof joinCockpit>[0]['scope']) =>
+			Object.values(
+				joinCockpit({ scope, workspaces: [WS, solo], github, linear: null, t3: null, factoryIssues: [], reviewSkips: new Set(), unconfiguredReviewRepos: [], ackedIds: new Set(), snoozes: [], agentgate: null, digestEnabled: false, cold: false, refreshing: false, now: NOW }).buckets
+			)
+				.flat()
+				.flatMap((w) => w.prs)
+				.find((p) => p.number === 7)?.mergeReadiness
+		expect(readiness({ kind: 'workspace', id: solo.id })).toBe('ready')
+		expect(readiness({ kind: 'all' })).toBe('ready')
+		expect(readiness({ kind: 'repo', repo: 'acme/solo' })).toBe('ready')
 	})
 
 	test('joinWorkItems groups PRs per repo, joins 4-PR stack conservatively, splits inbox, and classifies reviewQueue', () => {
@@ -344,7 +372,6 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			error: null,
 			login: 'person-0',
 			rateRemaining: 4500,
-			rateResetAt: NOW + 3600_000,
 			reviewsTruncated: false,
 			openPrs: [pr1, pr2, pr3, pr4, otherRepoPr, draftPr],
 			mergedPrs: [],
@@ -417,7 +444,7 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			]
 		}
 
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
 			github,
@@ -526,7 +553,7 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			notes: StoredNoteRecord[] = [],
 			over: { openPrs?: CockpitPr[]; issues?: CockpitLinearIssue[]; threads?: T3CockpitSnapshot['threads'] } = {}
 		) =>
-			joinWorkItems({
+			joinCockpit({
 				scope: { kind: 'workspace', id: WS.id },
 				workspaces: [WS],
 				github: {
@@ -535,7 +562,6 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 					error: null,
 					login: 'person-0',
 					rateRemaining: 4500,
-					rateResetAt: null,
 					reviewsTruncated: false,
 					openPrs: over.openPrs ?? prs,
 					mergedPrs: [],
@@ -572,8 +598,8 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 				refreshing: false,
 				now: NOW
 			})
-		const rowsOf = (res: ReturnType<typeof joinWorkItems>) => [...Object.values(res.buckets).flat(), ...res.snoozed]
-		const row = (res: ReturnType<typeof joinWorkItems>, key: string) => rowsOf(res).find((w) => w.key === key)!
+		const rowsOf = (res: ReturnType<typeof joinCockpit>) => [...Object.values(res.buckets).flat(), ...res.snoozed]
+		const row = (res: ReturnType<typeof joinCockpit>, key: string) => rowsOf(res).find((w) => w.key === key)!
 
 		// TEAM-13 is snoozed, as on the page: only its own row hides.
 		const res = join(snoozeOf('snz_team13', ['linear:TEAM-13']))
@@ -701,7 +727,7 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			...over
 		})
 		const draft = makePr({ number: 106, isDraft: true, title: 'Draft idea' })
-		const res = joinWorkItems({
+		const res = joinCockpit({
 			scope: { kind: 'workspace', id: WS.id },
 			workspaces: [WS],
 			github: {
@@ -710,7 +736,6 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 				error: null,
 				login: 'person-0',
 				rateRemaining: 4500,
-				rateResetAt: null,
 				reviewsTruncated: false,
 				openPrs: [draft],
 				mergedPrs: [],
@@ -759,7 +784,7 @@ describe('a tag on my own open PR', () => {
 			mentionComments: [{ id: 'IC_tag', login: 'person-1', at: NOW - 60_000, excerpt: '@person-0 can you check the copy?', url: 'https://github.com/acme/app/pull/120#issuecomment-1' }]
 		})
 		const join = (acked: string[]) =>
-			joinWorkItems({
+			joinCockpit({
 				scope: { kind: 'workspace', id: WS.id },
 				workspaces: [WS],
 				github: {
@@ -768,7 +793,6 @@ describe('a tag on my own open PR', () => {
 					error: null,
 					login: 'person-0',
 					rateRemaining: 4500,
-					rateResetAt: null,
 					reviewsTruncated: false,
 					openPrs: [mine],
 					mergedPrs: [],

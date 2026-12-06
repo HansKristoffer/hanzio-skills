@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { createCockpitService } from '../../.claude/skills/factory/app/cockpit-service.ts'
-import { evaluateSnoozeWakes, type StoredSnoozeRecord, type WakeEvaluationContext } from '../../.claude/skills/factory/app/cockpit.ts'
+import { type StoredSnoozeRecord, type WakeEvaluationContext } from '../../.claude/skills/factory/app/cockpit.ts'
+import { wakesFor } from './fixtures/cockpit.ts'
 import { openDatabase, type PrReviewRow } from '../../.claude/skills/factory/app/db.ts'
 import { SERVER_ENV_KEYS } from '../../.claude/skills/factory/app/env.ts'
 import { normalize } from '../../.claude/skills/factory/app/pr.ts'
@@ -58,7 +59,7 @@ describe('platform audit regression suite', () => {
 				dismissedWokeAt: null
 			}
 		]
-		const ctx: WakeEvaluationContext = {
+		const ctx: Omit<WakeEvaluationContext, 'openPrs'> = {
 			github: {
 				ok: true,
 				error: null,
@@ -109,7 +110,7 @@ describe('platform audit regression suite', () => {
 			t3: null,
 			factoryIssues: []
 		}
-		const wakes = evaluateSnoozeWakes(snoozes, ctx, now)
+		const wakes = wakesFor(snoozes, ctx, now)
 		expect(wakes).toHaveLength(1)
 		expect(wakes[0].groupId).toBe('grp-cr')
 		expect(wakes[0].reason).toContain('bob')
@@ -158,6 +159,12 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 				checkouts: () => new Map([['acme/app', dir]]),
 				intakeProjects: () => [],
 				collectFactoryIssues: () => [],
+				checkPrMergeGate: () => ({ held: false }),
+				collectDashboardFactoryData: () => ({ issues: [], reviewedPrUrls: new Set() }),
+				intakeRepoTeams: () => new Map(),
+				stateRevision: () => 0,
+				notifyFollow: () => {},
+				cockpitUrl: () => '#/following',
 				getIssue: () => null,
 				findProject: () => ({ root: dir, title: 'app' }),
 				checkout: () => ({ exists: true, git: true }),
@@ -294,6 +301,11 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 					if (gateMode === 'throw') throw new Error('corrupt pr_state JSON')
 					return { held: true, issueId: 'iss-77', reason: 'Factory merge gate holds this PR' }
 				},
+				collectDashboardFactoryData: () => ({ issues: [], reviewedPrUrls: new Set() }),
+				intakeRepoTeams: () => new Map(),
+				stateRevision: () => 0,
+				notifyFollow: () => {},
+				cockpitUrl: () => '#/following',
 				getIssue: () => null,
 				findProject: () => ({ root: dir, title: 'app' }),
 				checkout: () => ({ exists: true, git: true }),
@@ -305,9 +317,9 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 			})
 
 			const sha = 'a'.repeat(40)
-			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/merge gate/i)
+			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/^409: Cannot verify Factory merge gate for PR #77: corrupt pr_state JSON/)
 			gateMode = 'hold'
-			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/merge gate/i)
+			await expect(svc.prMerge({ repo: 'acme/app', number: 77, headOid: sha })).rejects.toThrow(/^403: Factory merge gate holds this PR/)
 			svc.stop()
 			db.close()
 		} finally {

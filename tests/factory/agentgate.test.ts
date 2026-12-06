@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { parseAgentgateStatus, readAgentgateHealth } from '../../.claude/skills/factory/app/agentgate.ts'
+import { readAgentgateHealth } from '../../.claude/skills/factory/app/agentgate.ts'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
@@ -27,35 +27,20 @@ function sliceFn(source: string, name: string): string {
 	throw new Error(`unclosed function ${name}`)
 }
 
-const SYNTHETIC_STATUS = {
+// The shape agentgate 0.55 (apiVersion 5) serves, with secrets beside the fields the reader keeps.
+const STATUS = {
+	apiVersion: 5,
 	daemon: { version: '0.55.0-test', token: 'secret-daemon-token-do-not-leak' },
-	providers: [
-		{
-			provider: 'provider-a',
-			remainingPct: 10,
-			resetsAt: '2026-12-02T16:00:00Z',
-			// Synthetic placeholder value verified not to leak in parseAgentgateStatus output.
-			apiKey: ['sk', 'synthetic-secret-never-return'].join('-')
-		},
-		{
-			provider: 'provider-b',
-			activeExhausted: true,
-			remainingPct: 0,
-			loginFailed: true,
-			loginError: 'Refresh token expired',
-			email: 'synthetic-hidden@example.invalid'
-		}
-	],
-	mcp: [
-		{ name: 'mcp-docs', needsLogin: true, accessToken: 'mcp-secret-token' },
-		{ name: 'mcp-ok', needsLogin: false }
-	],
-	shellVars: { restartNeeded: true, env: { SECRET_VAR: 'top-secret-value' } },
+	accounts: [{ provider: 'provider-a', email: 'synthetic-hidden@example.invalid', apiKey: ['sk', 'synthetic-secret-never-return'].join('-') }],
+	shellVars: { vars: { SECRET_VAR: 'top-secret-value' }, setup: true },
 	nodes: [
-		{ label: 'node-west-1', alwaysOn: true, online: false, lastError: 'Connection refused' },
-		{ label: 'laptop-ephemeral', alwaysOn: false, online: false }
+		{ id: 'node-west-1', url: 'http://10.0.0.2:7878', alwaysOn: true, online: false },
+		{ id: 'laptop-ephemeral', alwaysOn: false, online: false },
+		{ id: 'node-east-1', alwaysOn: true, online: true }
 	]
 }
+
+const serving = (body: unknown) => async () => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 
 describe('agentgate: optional health reader and pill', () => {
 	let h: Harness | null = null
@@ -70,45 +55,24 @@ describe('agentgate: optional health reader and pill', () => {
 		delete process.env.FACTORY_AGENTGATE_URL
 	})
 
-	test('extracts daemon.version and quota/login/mcp/restart/node alerts from synthetic /api/status without leaking secrets', () => {
-		const health = parseAgentgateStatus(SYNTHETIC_STATUS, 1_700_000_000_000)
-		expect(health).not.toBeNull()
-		expect(health!.reachable).toBe(true)
-		expect(health!.version).toBe('0.55.0-test')
-		expect(health!.providers).toHaveLength(2)
-
-		const kinds = health!.alerts.map((a) => a.kind).sort()
-		expect(kinds).toEqual(['login', 'mcp', 'node', 'quota', 'quota', 'restart'])
-		expect(health!.alerts.some((a) => a.title.includes('node-west-1'))).toBe(true)
-		// Ephemeral (alwaysOn: false) offline node must NOT alert.
-		expect(health!.alerts.some((a) => a.title.includes('laptop-ephemeral'))).toBe(false)
+	test('keeps the daemon version and an alert per offline always-on node, and nothing else from the reply', async () => {
+		const health = await readAgentgateHealth(serving(STATUS))
+		expect(health).toMatchObject({ reachable: true, version: '0.55.0-test', providers: [] })
+		expect(health!.alerts).toEqual([
+			{ severity: 'bad', kind: 'node', title: 'Always-on node offline: node-west-1', detail: 'Node is unreachable from Agentgate.', command: 'agentgate nodes' }
+		])
 
 		const serialized = JSON.stringify(health)
-		expect(serialized).not.toContain('secret-daemon-token')
-		expect(serialized).not.toContain('sk-synthetic-secret')
-		expect(serialized).not.toContain('mcp-secret-token')
-		expect(serialized).not.toContain('top-secret-value')
-		expect(serialized).not.toContain('example.invalid')
+		for (const secret of ['secret-daemon-token', 'sk-synthetic-secret', 'top-secret-value', 'example.invalid']) expect(serialized).not.toContain(secret)
 	})
 
-	test('returns null cleanly when unreachable or timed out via injectable fetcher, and GET /api/cockpit has zero error banners', async () => {
-		const failing = await readAgentgateHealth({
-			url: 'http://127.0.0.1:1',
-			fetcher: async () => {
+	test('returns null cleanly when unreachable or answering an error, and GET /api/cockpit has zero error banners', async () => {
+		expect(
+			await readAgentgateHealth(async () => {
 				throw new Error('ECONNREFUSED')
-			}
-		})
-		expect(failing).toBeNull()
-
-		const timedOut = await readAgentgateHealth({
-			url: 'http://127.0.0.1:7878',
-			timeoutMs: 25,
-			fetcher: async (_url, init) =>
-				await new Promise<Response>((_res, reject) => {
-					init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))
-				})
-		})
-		expect(timedOut).toBeNull()
+			})
+		).toBeNull()
+		expect(await readAgentgateHealth(async () => new Response('nope', { status: 503 }))).toBeNull()
 
 		t3 = fakeT3Server({
 			onTool(name) {
@@ -150,10 +114,7 @@ describe('agentgate: optional health reader and pill', () => {
 
 		expect(pillModel(null)).toBeNull()
 		expect(pillModel({ reachable: true, checkedAt: 1, version: '0.55.0', alerts: [], providers: [] })).toBeNull()
-		const alerting = parseAgentgateStatus(SYNTHETIC_STATUS, 1)!
-		const shown = pillModel(alerting)
-		expect(shown).not.toBeNull()
-		expect(shown!.tone).toBe('bad')
-		expect(shown!.count).toBe(6)
+		const shown = pillModel(await readAgentgateHealth(serving(STATUS)))
+		expect(shown).toMatchObject({ tone: 'bad', count: 1 })
 	})
 })
