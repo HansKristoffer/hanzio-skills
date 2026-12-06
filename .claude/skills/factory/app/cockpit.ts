@@ -2674,24 +2674,6 @@ export type StandupItem = {
 	note: WorkItemNote | null
 }
 
-export type StandupDirectReview = {
-	key: string
-	repo: string
-	author: string
-	title: string
-	linearId: string | null
-	linearUrl: string | null
-	prs: StackPrPill[]
-	additions: number
-	deletions: number
-	changedFiles: number
-	checksState: CockpitPr['checksState']
-	humanApprovals: string[]
-	oldestCreatedAt: number
-	factoryIssueId: string | null
-	factoryReviewState: 'pending' | 'running' | 'waiting' | null
-}
-
 export type StandupFollowItem = {
 	alias: string
 	title: string
@@ -2709,7 +2691,7 @@ export type StandupSections = {
 	progressed: StandupItem[]
 	reviewed: CockpitReviewGiven[]
 	upNextWork: StandupItem[]
-	directReviews: StandupDirectReview[]
+	directReviews: CockpitReviewQueueItem[]
 	follows: StandupFollowItem[]
 	carriedOver: StandupItem[]
 	scratchThreads: StandupItem[]
@@ -2856,20 +2838,20 @@ export type BuildStandupInput = {
 	tz?: string | null
 	aiHeadline?: string | null
 	/** For work that is only in the window as a merged PR or completed ticket, which the Cockpit join no longer lists. */
-	notes?: StoredNoteRecord[]
-	now?: number
+	notes: StoredNoteRecord[]
+	now: number
 }
 
 export function buildStandup(input: BuildStandupInput): StandupResponse {
-	const now = input.now ?? input.cockpit.generatedAt ?? Date.now()
+	const now = input.now
 	const activeWs = workspaceForScope(input.cockpit.scope, input.cockpit.workspaces)
 	const tz = activeWs?.standupTimezone ?? input.tz ?? 'UTC'
 	const window = resolveStandupWindow(input.windowMode ?? 'auto', now, tz)
 	const scopeReposSet = scopeRepos(input.cockpit.scope, input.cockpit.workspaces)
 	const wsTeamSet = new Set((activeWs?.linearTeams ?? []).map((k) => k.toUpperCase()))
 
-	const viewerName = input.linear?.viewer ?? input.cockpit.sources.linear.viewer ?? null
-	const githubLogin = input.github?.login ?? input.cockpit.sources.github.login ?? null
+	const viewerName = input.cockpit.sources.linear.viewer
+	const githubLogin = input.cockpit.sources.github.login
 	const ownAssignedLinearIds = new Set(
 		(input.linear?.issues ?? []).filter((i) => i.assignedToMe).map((i) => i.identifier.toUpperCase())
 	)
@@ -2914,6 +2896,33 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	}
 	const teamKeys = knownTeamKeys(input.linear, input.cockpit.workspaces)
 	const notesByAlias = notesByAliasOf(input.notes)
+	/** Work only in the window as a merged PR or a completed ticket, which the Cockpit no longer lists. */
+	const doneItem = (w: Pick<WorkItem, 'key' | 'aliases' | 'repo' | 'title' | 'priorityScore' | 'nextStep' | 'linear' | 'prs' | 'updatedAt'>): WorkItem => ({
+		...w,
+		kind: 'work',
+		bucket: 'done',
+		tone: 'ok',
+		reasons: [],
+		waitingOn: null,
+		missingLinear: null,
+		needsWrapUp: null,
+		snooze: null,
+		wokeFromSnooze: null,
+		unreadUpdates: [],
+		mergeReadyPr: null,
+		updateBranchPr: null,
+		rebasePr: null,
+		threads: [],
+		factoryIssueId: null,
+		factoryPipeline: null,
+		factoryStage: null,
+		factoryActionLabel: null,
+		digest: null,
+		note: matchNoteForAliases(w.aliases, notesByAlias),
+		stackedOn: null,
+		splitRows: [],
+		movedSinceMs: Math.max(0, now - w.updatedAt)
+	})
 
 	// Group standalone merged-and-done PRs by their Linear ticket so a merged stack becomes one Shipped item.
 	const mergedDoneGroups = new Map<string, { repo: string; linear: CockpitLinearIssue | null; prs: CockpitPr[]; mergedAt: number }>()
@@ -2939,44 +2948,19 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	for (const [groupKey, grp] of mergedDoneGroups) {
 		if (grp.linear) seenLinearIds.add(grp.linear.identifier.toUpperCase())
 		grp.prs.sort((a, b) => a.number - b.number)
-		const mergedAliases = [
-			...(grp.linear ? [`linear:${grp.linear.identifier}`] : []),
-			...grp.prs.map((p) => prAliasOf(p.repo, p.number))
-		]
-		candidates.push({
-			key: groupKey,
-			aliases: mergedAliases,
-			kind: 'work',
-			repo: grp.repo,
-			title: grp.linear?.title || grp.prs[0]!.title,
-			bucket: 'done',
-			tone: 'ok',
-			priorityScore: 550,
-			reasons: [],
-			nextStep: 'Merged',
-			waitingOn: null,
-			missingLinear: null,
-			needsWrapUp: null,
-			snooze: null,
-			wokeFromSnooze: null,
-			unreadUpdates: [],
-			mergeReadyPr: null,
-			updateBranchPr: null,
-			rebasePr: null,
-			linear: grp.linear,
-			prs: grp.prs.map((mp) => toPrPill(mp, false)),
-			threads: [],
-			factoryIssueId: null,
-			factoryPipeline: null,
-			factoryStage: null,
-			factoryActionLabel: null,
-			digest: null,
-			note: matchNoteForAliases(mergedAliases, notesByAlias),
-			stackedOn: null,
-			splitRows: [],
-			updatedAt: grp.mergedAt,
-			movedSinceMs: Math.max(0, now - grp.mergedAt)
-		})
+		candidates.push(
+			doneItem({
+				key: groupKey,
+				aliases: [...(grp.linear ? [`linear:${grp.linear.identifier}`] : []), ...grp.prs.map((p) => prAliasOf(p.repo, p.number))],
+				repo: grp.repo,
+				title: grp.linear?.title || grp.prs[0]!.title,
+				priorityScore: 550,
+				nextStep: 'Merged',
+				linear: grp.linear,
+				prs: grp.prs.map((mp) => toPrPill(mp, false)),
+				updatedAt: grp.mergedAt
+			})
+		)
 	}
 
 	// Ensure PR-less Linear issues completed inside the window also appear under Shipped.
@@ -2991,41 +2975,9 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		const doneAt = lin.completedAt ?? lin.updatedAt
 		if (!doneAt || doneAt < window.startAt) continue
 		seenLinearIds.add(lin.identifier.toUpperCase())
-		const aliases = [`linear:${lin.identifier}`]
-		candidates.push({
-			key: `linear:${lin.identifier}`,
-			aliases,
-			kind: 'work',
-			repo: null,
-			title: lin.title,
-			bucket: 'done',
-			tone: 'ok',
-			priorityScore: 540,
-			reasons: [],
-			nextStep: 'Completed',
-			waitingOn: null,
-			missingLinear: null,
-			needsWrapUp: null,
-			snooze: null,
-			wokeFromSnooze: null,
-			unreadUpdates: [],
-			mergeReadyPr: null,
-			updateBranchPr: null,
-			rebasePr: null,
-			linear: lin,
-			prs: [],
-			threads: [],
-			factoryIssueId: null,
-			factoryPipeline: null,
-			factoryStage: null,
-			factoryActionLabel: null,
-			digest: null,
-			note: matchNoteForAliases(aliases, notesByAlias),
-			stackedOn: null,
-			splitRows: [],
-			updatedAt: doneAt,
-			movedSinceMs: Math.max(0, now - doneAt)
-		})
+		candidates.push(
+			doneItem({ key: `linear:${lin.identifier}`, aliases: [`linear:${lin.identifier}`], repo: null, title: lin.title, priorityScore: 540, nextStep: 'Completed', linear: lin, prs: [], updatedAt: doneAt })
+		)
 	}
 
 	const analyzeItem = (item: WorkItem) => {
@@ -3104,52 +3056,24 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		for (const p of item.prs) {
 			if (p.state !== 'merged') continue
 			const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-			const mAt = raw?.mergedAt ?? raw?.updatedAt ?? p.mergedAt ?? p.updatedAt ?? item.updatedAt
+			const mAt = raw ? (raw.mergedAt ?? raw.updatedAt) : item.updatedAt
 			if (mAt >= window.startAt) {
 				mergedInWindowNums.push(p.number)
 				if (mAt > latestMergedAt) latestMergedAt = mAt
 			}
 		}
 
-		const openedInWindow: { number: number; isDraft: boolean; at: number }[] = []
-		for (const p of openPrs) {
-			const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-			const cAt = raw?.createdAt ?? p.createdAt ?? 0
-			if (cAt >= window.startAt) openedInWindow.push({ number: p.number, isDraft: p.state === 'draft', at: cAt })
-		}
-		openedInWindow.sort((a, b) => b.at - a.at)
-
-		const approvedInWindow: { number: number; login: string; at: number }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open') continue
-			for (const a of rp.approvedBy) {
-				if (a.at >= window.startAt) approvedInWindow.push({ number: rp.number, login: a.login, at: a.at })
-			}
-		}
-		approvedInWindow.sort((a, b) => b.at - a.at)
-
-		const pushedInWindow: { number: number; at: number; headline: string }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open' || !rp.lastCommit?.committedAt) continue
-			if (rp.lastCommit.committedAt >= window.startAt) {
-				pushedInWindow.push({ number: rp.number, at: rp.lastCommit.committedAt, headline: rp.lastCommit.headline })
-			}
-		}
-		pushedInWindow.sort((a, b) => b.at - a.at)
-
-		const humanCommentsInWindow: { number: number; who: string; excerpt: string; at: number }[] = []
-		for (const rp of rawPrs) {
-			if (rp.state !== 'open' || !rp.latestHumanComment) continue
-			if (rp.latestHumanComment.at >= window.startAt) {
-				humanCommentsInWindow.push({
-					number: rp.number,
-					who: rp.latestHumanComment.who,
-					excerpt: rp.latestHumanComment.excerpt,
-					at: rp.latestHumanComment.at
-				})
-			}
-		}
-		humanCommentsInWindow.sort((a, b) => b.at - a.at)
+		/** What happened on the item's open PRs inside the window, newest first. */
+		const inWindow = <T extends { at: number }>(pick: (rp: CockpitPr) => (T | null | undefined)[]) =>
+			rawPrs
+				.filter((rp) => rp.state === 'open')
+				.flatMap(pick)
+				.filter((x): x is T => !!x && x.at >= window.startAt)
+				.sort((a, b) => b.at - a.at)
+		const openedInWindow = inWindow((rp) => [{ number: rp.number, isDraft: rp.isDraft, at: rp.createdAt }])
+		const approvedInWindow = inWindow((rp) => rp.approvedBy.map((a) => ({ number: rp.number, login: a.login, at: a.at })))
+		const pushedInWindow = inWindow((rp) => [rp.lastCommit?.committedAt ? { number: rp.number, at: rp.lastCommit.committedAt, headline: rp.lastCommit.headline } : null])
+		const humanCommentsInWindow = inWindow((rp) => [rp.latestHumanComment && { number: rp.number, ...rp.latestHumanComment }])
 
 		const linearCompletedAt =
 			item.linear?.stateType === 'completed' ? (item.linear.completedAt ?? item.linear.updatedAt) : 0
@@ -3157,13 +3081,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 
 		const runningThread = item.threads.find((t) => t.running) ?? null
 		const threadActAt = rawThreadActivityAt(item)
-		const prUpdatedAt = Math.max(
-			0,
-			...item.prs.map((p) => {
-				const raw = rawPrByAlias.get(prAliasOf(p.repo, p.number))
-				return raw?.updatedAt ?? p.updatedAt ?? 0
-			})
-		)
+		const prUpdatedAt = Math.max(0, ...rawPrs.map((rp) => rp.updatedAt))
 		const effectiveActivityAt = isScratchThreadItem(item)
 			? threadActAt || item.updatedAt
 			: Math.max(
@@ -3372,111 +3290,49 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	const analyzed = candidates.map(analyzeItem)
 
 	// Partition every piece of work into exactly ONE standup beat (zero duplication).
-	const blocked: StandupItem[] = []
-	const shipped: StandupItem[] = []
-	const progressed: StandupItem[] = []
-	const upNextWork: StandupItem[] = []
-	const carriedOver: StandupItem[] = []
-	const scratchThreads: StandupItem[] = []
-
-	let mergedPrsTotal = 0
-	let mergeReadyTotal = 0
-	const activePrAliases = new Set<string>()
-	const registerPrs = (s: StandupItem) => {
-		for (const p of s.prs) activePrAliases.add(prAliasOf(p.repo, p.number))
-	}
-
-	const blockedEntries: typeof analyzed = []
-	const shippedEntries: typeof analyzed = []
-	const progressedEntries: typeof analyzed = []
-	const upNextEntries: typeof analyzed = []
-	const carriedEntries: typeof analyzed = []
-	const scratchEntries: typeof analyzed = []
-
-	for (const entry of analyzed) {
-		mergedPrsTotal += entry.mergedInWindowCount
-		if (entry.item.mergeReadyPr) mergeReadyTotal++
-
-		if (entry.isBlocked) {
-			blockedEntries.push(entry)
-		} else if (entry.isScratch) {
-			scratchEntries.push(entry)
-		} else if (entry.isUnstartedBacklog) {
-			// Unstarted backlog tickets stay out of Standup unless the window is completely quiet (handled below).
-			continue
-		} else if (entry.isShipped) {
-			shippedEntries.push(entry)
-		} else if (
-			(entry.standupItem.stateLabel === 'Merged' && !entry.item.needsWrapUp) ||
-			entry.standupItem.stateLabel === 'Closed'
-		) {
-			// Already merged/completed before this window with no wrap-up left: omit from Carried over.
-			continue
-		} else if (entry.isSelfBlockedNoPr) {
-			// An In Progress ticket waiting on your own prerequisite with no PR/agent yet belongs in Up next, not Done.
-			upNextEntries.push(entry)
-		} else if (entry.standupItem.movedInWindow) {
-			progressedEntries.push(entry)
-		} else if (
-			entry.item.mergeReadyPr ||
-			entry.item.needsWrapUp ||
-			entry.item.reasons.includes('factory-review-submit') ||
-			entry.item.reasons.includes('needs-branch-update') ||
-			entry.item.reasons.includes('needs-rebase') ||
-			entry.item.reasons.includes('missing-linear') ||
+	type Entry = (typeof analyzed)[number]
+	const beatOf = (entry: Entry): 'blocked' | 'scratch' | 'shipped' | 'upNext' | 'progressed' | 'carried' | null => {
+		if (entry.isBlocked) return 'blocked'
+		if (entry.isScratch) return 'scratch'
+		// Unstarted backlog tickets stay out of Standup unless the window is completely quiet (handled below).
+		if (entry.isUnstartedBacklog) return null
+		if (entry.isShipped) return 'shipped'
+		// Already merged/completed before this window with no wrap-up left: omit from Carried over.
+		if ((entry.standupItem.stateLabel === 'Merged' && !entry.item.needsWrapUp) || entry.standupItem.stateLabel === 'Closed') return null
+		// An In Progress ticket waiting on your own prerequisite with no PR/agent yet belongs in Up next, not Done.
+		if (entry.isSelfBlockedNoPr) return 'upNext'
+		if (entry.standupItem.movedInWindow) return 'progressed'
+		const { item } = entry
+		if (
+			item.mergeReadyPr ||
+			item.needsWrapUp ||
+			item.reasons.some((r) => r === 'factory-review-submit' || r === 'needs-branch-update' || r === 'needs-rebase' || r === 'missing-linear') ||
 			entry.standupItem.ownPrerequisites.length > 0 ||
-			(entry.item.linear?.stateType === 'started' && !entry.item.prs.length)
+			(item.linear?.stateType === 'started' && !item.prs.length)
 		) {
-			upNextEntries.push(entry)
-		} else {
-			carriedEntries.push(entry)
+			return 'upNext'
 		}
+		return 'carried'
 	}
-
-	blockedEntries.sort(
-		(a, b) =>
-			Number(b.hasExternalAsks) - Number(a.hasExternalAsks) ||
-			b.item.priorityScore - a.item.priorityScore ||
-			b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	// Full merges first, then partial-stack merges, newest first.
-	shippedEntries.sort(
-		(a, b) =>
-			Number(b.openPrCount === 0) - Number(a.openPrCount === 0) ||
-			b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	const progressRank = (e: (typeof analyzed)[number]) =>
+	const beats = { blocked: [] as Entry[], scratch: [] as Entry[], shipped: [] as Entry[], upNext: [] as Entry[], progressed: [] as Entry[], carried: [] as Entry[] }
+	for (const entry of analyzed) {
+		const beat = beatOf(entry)
+		if (beat) beats[beat].push(entry)
+	}
+	const newest = (a: Entry, b: Entry) => b.standupItem.activityAt - a.standupItem.activityAt
+	const progressRank = (e: Entry) =>
 		e.item.mergeReadyPr ? 0 : e.standupItem.stateLabel === 'In review' ? 1 : e.standupItem.thread?.running ? 2 : e.item.kind === 'work' ? 3 : 4
-	progressedEntries.sort(
-		(a, b) => progressRank(a) - progressRank(b) || b.standupItem.activityAt - a.standupItem.activityAt
-	)
-	upNextEntries.sort((a, b) => b.item.priorityScore - a.item.priorityScore || b.standupItem.activityAt - a.standupItem.activityAt)
-	carriedEntries.sort((a, b) => Number(b.item.kind === 'work') - Number(a.item.kind === 'work') || b.standupItem.activityAt - a.standupItem.activityAt)
-	scratchEntries.sort((a, b) => Number(!!b.standupItem.thread?.running) - Number(!!a.standupItem.thread?.running) || b.standupItem.activityAt - a.standupItem.activityAt)
-
-	for (const e of blockedEntries) {
-		blocked.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of shippedEntries) {
-		shipped.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of progressedEntries) {
-		progressed.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of upNextEntries) {
-		upNextWork.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of carriedEntries) {
-		carriedOver.push(e.standupItem)
-		registerPrs(e.standupItem)
-	}
-	for (const e of scratchEntries) {
-		scratchThreads.push(e.standupItem)
-	}
+	const sorted = (beat: keyof typeof beats, by: (a: Entry, b: Entry) => number) => beats[beat].sort((a, b) => by(a, b) || newest(a, b)).map((e) => e.standupItem)
+	const blocked = sorted('blocked', (a, b) => Number(b.hasExternalAsks) - Number(a.hasExternalAsks) || b.item.priorityScore - a.item.priorityScore)
+	// Full merges first, then partial-stack merges, newest first.
+	const shipped = sorted('shipped', (a, b) => Number(b.openPrCount === 0) - Number(a.openPrCount === 0))
+	const progressed = sorted('progressed', (a, b) => progressRank(a) - progressRank(b))
+	const upNextWork = sorted('upNext', (a, b) => b.item.priorityScore - a.item.priorityScore)
+	const carriedOver = sorted('carried', (a, b) => Number(b.item.kind === 'work') - Number(a.item.kind === 'work'))
+	const scratchThreads = sorted('scratch', (a, b) => Number(!!b.standupItem.thread?.running) - Number(!!a.standupItem.thread?.running))
+	const mergedPrsTotal = analyzed.reduce((sum, e) => sum + e.mergedInWindowCount, 0)
+	const mergeReadyTotal = analyzed.filter((e) => e.item.mergeReadyPr).length
+	const activePrAliases = new Set([...blocked, ...shipped, ...progressed, ...upNextWork, ...carriedOver].flatMap((s) => s.prs.map((p) => prAliasOf(p.repo, p.number))))
 
 	// Quiet window fallback: if nothing is blocked or moved, show the top unstarted Linear ticket in Up next.
 	if (!blocked.length && !shipped.length && !progressed.length && !upNextWork.length) {
@@ -3496,39 +3352,20 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		.sort((a, b) => b.at - a.at)
 
 	// Direct reviews waiting on you + pending Factory reviews (Beat 4).
-	const directReviews: StandupDirectReview[] = []
-	for (const rev of input.cockpit.reviewQueue) {
-		if (rev.skipped || rev.snooze) continue
-		if ((rev.factoryReviewState === 'pending' && rev.factoryIssueId) || rev.origin === 'direct') {
-			directReviews.push({
-				key: rev.key,
-				repo: rev.repo,
-				author: rev.author,
-				title: rev.title,
-				linearId: rev.linearId,
-				linearUrl: rev.linearUrl,
-				prs: rev.prs,
-				additions: rev.additions,
-				deletions: rev.deletions,
-				changedFiles: rev.changedFiles,
-				checksState: rev.checksState,
-				humanApprovals: rev.humanApprovals,
-				oldestCreatedAt: rev.oldestCreatedAt,
-				factoryIssueId: rev.factoryIssueId,
-				factoryReviewState: rev.factoryReviewState
-			})
-		}
-	}
-	directReviews.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending') || a.oldestCreatedAt - b.oldestCreatedAt)
+	const directReviews = input.cockpit.reviewQueue
+		.filter((rev) => !rev.skipped && !rev.snooze && ((rev.factoryReviewState === 'pending' && rev.factoryIssueId) || rev.origin === 'direct'))
+		.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending') || a.oldestCreatedAt - b.oldestCreatedAt)
 
 	// Followed threads with unseen updates inside the window, direct mentions/replies first (Beat 4).
-	const follows: StandupFollowItem[] = (input.cockpit.following ?? [])
+	const followedByAlias = new Map([...(input.github?.followed ?? []), ...(input.linear?.followed ?? [])].map((t) => [t.alias, t]))
+	const follows: StandupFollowItem[] = input.cockpit.following
 		.filter((f) => f.unseen.some((e) => e.at >= window.startAt))
 		.sort((a, b) => Number(b.direct) - Number(a.direct) || b.lastActivityAt - a.lastActivityAt)
 		.slice(0, 5)
 		.map((f) => {
 			const ref = f.repo && f.number ? `#${f.number}` : f.alias.startsWith('linear:') ? f.alias.slice('linear:'.length) : 'thread'
-			const lead = (f.direct ? f.unseen.find((e) => e.kind === 'mention' || e.kind === 'reply' || e.kind === 'merged' || e.kind === 'closed') : null) ?? f.unseen[0]
+			// The event the headline leads with.
+			const lead = f.unseen.find((e) => isDirectFollowEvent(e, followedByAlias.get(f.alias))) ?? f.unseen[0]
 			return {
 				alias: f.alias,
 				title: f.title,
