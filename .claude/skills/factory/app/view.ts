@@ -113,76 +113,42 @@ export const publicRound = (r: RoundRow): PublicRound => ({
 	endedAt: r.ended_at
 })
 
-function latestDoneResult(runs: RunRow[], stage: Stage, subject: 'plan' | 'pr' | null = null): Record<string, unknown> | null {
+/** A stage's result. The service checked it against the stage's shape (results.ts) when the run reported it, so a
+ * reader trusts it; a field added to a shape later is missing from older rows. */
+export type StageResult = Record<string, any>
+
+/** The `result` of the newest run of a stage that ended done with outcome `done`. */
+export function latestResult(runs: RunRow[], stage: Stage, subject: 'plan' | 'pr' | null = null) {
 	for (let i = runs.length - 1; i >= 0; i--) {
-		const r = runs[i]!
-		if (r.stage !== stage || r.subject !== subject || r.state !== 'done' || !r.result) continue
-		try {
-			const parsed = JSON.parse(r.result) as { outcome?: string; result?: Record<string, unknown> }
-			if (parsed.outcome === 'done' && parsed.result) return parsed.result
-		} catch {
-			// Skip malformed stored result.
-		}
+		const run = runs[i]!
+		if (run.stage !== stage || run.subject !== subject || run.state !== 'done' || !run.result) continue
+		const parsed = JSON.parse(run.result) as { outcome: string; result?: StageResult }
+		if (parsed.outcome === 'done' && parsed.result) return { run, result: parsed.result }
 	}
 	return null
 }
 
-const strOrNull = (v: unknown) => (typeof v === 'string' && v.length > 0 ? v : null)
-const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
-
 /** Flat summary extracted from the latest completed research, plan, implement, and review results. */
 export function deriveBrief(runs: RunRow[]): IssueBrief {
-	const research = latestDoneResult(runs, 'research')
-	const plan = latestDoneResult(runs, 'plan')
-	const impl = latestDoneResult(runs, 'implement')
-	const review = latestDoneResult(runs, 'review', 'pr')
-	const later = Array.isArray(plan?.later)
-		? (plan.later as unknown[])
-				.filter((x): x is { title: string; body?: string; after?: unknown } => !!x && typeof x === 'object' && typeof (x as { title?: unknown }).title === 'string')
-				.map((x) => ({
-					title: x.title,
-					...(typeof x.body === 'string' ? { body: x.body } : {}),
-					...(Array.isArray(x.after) ? { after: strList(x.after) } : {})
-				}))
-		: []
-	const claims = Array.isArray(impl?.claims)
-		? (impl.claims as unknown[])
-				.filter(
-					(x): x is { claim: string; evidence: string } =>
-						!!x && typeof x === 'object' && typeof (x as { claim?: unknown }).claim === 'string' && typeof (x as { evidence?: unknown }).evidence === 'string'
-				)
-				.map((x) => ({ claim: x.claim, evidence: x.evidence }))
-		: []
-	const decisions = Array.isArray(impl?.decisions)
-		? (impl.decisions as unknown[])
-				.filter(
-					(x): x is { decision: string; confidence: string } =>
-						!!x && typeof x === 'object' && typeof (x as { decision?: unknown }).decision === 'string' && typeof (x as { confidence?: unknown }).confidence === 'string'
-				)
-				.map((x) => ({ decision: x.decision, confidence: x.confidence }))
-		: []
-	const notChecked = [...new Set([...strList(impl?.notChecked), ...strList(review?.notChecked)])]
+	const research = latestResult(runs, 'research')?.result
+	const plan = latestResult(runs, 'plan')?.result
+	const impl = latestResult(runs, 'implement')?.result
+	const review = latestResult(runs, 'review', 'pr')?.result
 	return {
-		asked: strOrNull(research?.asked),
-		planned: strOrNull(plan?.planned),
-		built: strOrNull(impl?.built),
-		plan: strOrNull(plan?.plan),
-		outline: strList(plan?.outline),
-		criteria: strList(plan?.criteria),
-		later,
-		claims,
-		measured:
-			impl?.measured &&
-			typeof impl.measured === 'object' &&
-			!Array.isArray(impl.measured) &&
-			Array.isArray((impl.measured as { rows?: unknown }).rows)
-				? (impl.measured as Measured)
-				: null,
-		media: strOrNull(impl?.media),
-		tryIt: strOrNull(impl?.tryIt),
-		notChecked,
-		leftOut: strList(impl?.leftOut),
-		decisions
+		asked: research?.asked || null,
+		planned: plan?.planned || null,
+		built: impl?.built || null,
+		plan: plan?.plan || null,
+		outline: plan?.outline ?? [],
+		criteria: plan?.criteria ?? [],
+		later: plan?.later ?? [],
+		claims: impl?.claims ?? [],
+		measured: impl?.measured ?? null,
+		media: impl?.media || null,
+		tryIt: impl?.tryIt || null,
+		notChecked: [...new Set<string>([...(impl?.notChecked ?? []), ...(review?.notChecked ?? [])])],
+		leftOut: impl?.leftOut ?? [],
+		decisions: impl?.decisions ?? []
 	}
 }
 

@@ -188,11 +188,11 @@ test('a database at an older version is migrated at start', () => {
 	rmSync(home, { recursive: true, force: true })
 })
 
-test('a machine without Tailscale runs the server on loopback only', () => {
+test('a machine without Tailscale runs the server on loopback only', async () => {
 	const path = process.env.PATH
 	process.env.PATH = tempDir()
 	try {
-		expect(detectTailnet()).toBeNull()
+		expect(await detectTailnet()).toBeNull()
 	} finally {
 		process.env.PATH = path
 	}
