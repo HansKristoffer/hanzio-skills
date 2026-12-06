@@ -11916,7 +11916,7 @@ async function loadIntake(force = false) {
 			intake.view = await load('intake', force ? '/api/intake?refresh=1' : '/api/intake', { force })
 			intake.fetchedAt = Date.now()
 		} catch (e) {
-			intake.view = { error: e.message, sources: [], repos: [] }
+			intake.view = { error: e.message, sources: [], repos: [], github: { ok: false, error: 'Not read yet' }, linear: { connected: false } }
 		}
 		intake.ver++
 		loadReviews(force)
@@ -11942,52 +11942,57 @@ async function loadReviews(force = false) {
 	if (route().page === 'intake') drawIntake()
 }
 
-async function startReview(project, item, again) {
-	intake.starting.add(item.url); intake.notes.delete(item.url); intake.ver++; drawIntake()
+/** Starts Intake items with one request and applies its answer: an issue already open or a thread already starting,
+ * an earlier issue that closed, or a new one (`started`). `link(item, issue)` records an issue on an item; notes go on
+ * the first item. */
+async function startFromIntake(items, request, { link, started, startingNote }) {
+	const [first] = items
+	for (const it of items) { intake.starting.add(it.url); intake.notes.delete(it.url) }
+	intake.ver++; drawIntake()
 	try {
-		const res = await api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: item.url, again: again || undefined })
+		const res = await request()
 		if (res.duplicateOf) {
-			if (res.duplicateOf.id) item.issue = { id: res.duplicateOf.id, state: 'open' }
-			else intake.notes.set(item.url, { text: 'A thread for it is starting now' })
+			if (res.duplicateOf.id) for (const it of items) link(it, { id: res.duplicateOf.id, state: 'open', threadLink: res.duplicateOf.threadLink })
+			else intake.notes.set(first.url, { text: startingNote })
 		} else if (res.closed) {
-			item.issue = { id: res.closed[res.closed.length - 1].id, state: 'closed' }
+			const last = res.closed.at(-1)
+			link(first, { id: last.id, state: 'closed', outcome: last.outcome, closedAt: last.closedAt })
 		} else {
-			item.issue = { id: res.issue, state: 'open' }
-			toast(`Started the review of ${item.ref}`)
+			started(res)
 			refreshBoard()
 		}
 	} catch (e) {
-		intake.notes.set(item.url, { text: e.message, bad: true })
+		intake.notes.set(first.url, { text: e.message, bad: true })
 	}
-	intake.starting.delete(item.url); intake.ver++; drawIntake()
+	for (const it of items) intake.starting.delete(it.url)
+	intake.ver++; drawIntake()
 }
 
-async function startReviewStack(project, stackItems) {
+const linkReview = (it, issue) => { it.issue = { id: issue.id, state: issue.state } }
+
+function startReview(project, item, again) {
+	return startFromIntake([item], () => api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: item.url, again: again || undefined }), {
+		link: linkReview,
+		startingNote: 'A thread for it is starting now',
+		started: (res) => {
+			linkReview(item, { id: res.issue, state: 'open' })
+			toast(`Started the review of ${item.ref}`)
+		}
+	})
+}
+
+function startReviewStack(project, stackItems) {
 	const root = stackItems[0]
 	if (!root) return
-	for (const it of stackItems) { intake.starting.add(it.url); intake.notes.delete(it.url) }
-	intake.ver++; drawIntake()
-	try {
-		const res = await api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: root.url, stack: true })
-		if (res.duplicateOf) {
-			if (res.duplicateOf.id) for (const it of stackItems) it.issue = { id: res.duplicateOf.id, state: 'open' }
-			else intake.notes.set(root.url, { text: 'A thread for this stack is starting now' })
-		} else if (res.closed) {
-			const last = res.closed[res.closed.length - 1]
-			root.issue = { id: last.id, state: 'closed' }
-		} else {
+	return startFromIntake(stackItems, () => api('POST', '/api/intake/reviews/start', { repo: project.repo, pr: root.url, stack: true }), {
+		link: linkReview,
+		startingNote: 'A thread for this stack is starting now',
+		started: (res) => {
 			const startedUrls = new Set((res.prs || [{ url: root.url }]).map((p) => p.url.toLowerCase()))
-			for (const it of stackItems) {
-				if (startedUrls.has(it.url.toLowerCase())) it.issue = { id: res.issue, state: 'open' }
-			}
+			for (const it of stackItems) if (startedUrls.has(it.url.toLowerCase())) linkReview(it, { id: res.issue, state: 'open' })
 			toast(res.prs?.length > 1 ? `Started stack review (${res.prs.length} PRs in 1 thread)` : `Started the review of ${root.ref}`)
-			refreshBoard()
 		}
-	} catch (e) {
-		intake.notes.set(root.url, { text: e.message, bad: true })
-	}
-	for (const it of stackItems) intake.starting.delete(it.url)
-	intake.ver++; drawIntake()
+	})
 }
 
 async function skipReview(project, item, skip) {
@@ -12017,26 +12022,16 @@ async function loadItems(id, force = false) {
 	if (route().page === 'intake') drawIntake()
 }
 
-async function startItem(source, item, again) {
-	intake.starting.add(item.url); intake.notes.delete(item.url); intake.ver++; drawIntake()
-	try {
-		const res = await api('POST', `/api/intake/sources/${encodeURIComponent(source.id)}/start`, { item: item.key, again: again || undefined })
-		if (res.duplicateOf) {
-			if (res.duplicateOf.id) item.factory = { id: res.duplicateOf.id, state: 'open', threadLink: res.duplicateOf.threadLink }
-			else intake.notes.set(item.url, { text: 'A thread for it is starting now' })
-		} else if (res.closed) {
-			const last = res.closed[res.closed.length - 1]
-			item.factory = { id: last.id, state: 'closed', outcome: last.outcome, closedAt: last.closedAt }
-		} else {
+function startItem(source, item, again) {
+	return startFromIntake([item], () => api('POST', `/api/intake/sources/${encodeURIComponent(source.id)}/start`, { item: item.key, again: again || undefined }), {
+		link: (it, issue) => { it.factory = issue },
+		startingNote: 'A thread for it is starting now',
+		started: (res) => {
 			item.factory = { id: res.issue, state: 'open', threadLink: res.threadLink, fresh: true }
 			intake.selected.delete(`${source.id}\n${item.key}`)
 			toast(`Started ${item.ref}`)
-			refreshBoard()
 		}
-	} catch (e) {
-		intake.notes.set(item.url, { text: e.message, bad: true })
-	}
-	intake.starting.delete(item.url); intake.ver++; drawIntake()
+	})
 }
 
 async function startSelectedBatch(rows) {
@@ -12104,7 +12099,7 @@ function openSourceSheet(s) {
 function drawSourceSheet() {
 	const d = intake.form; const v = intake.view
 	if (!d || !v || !sourceSheet.el) return
-	const linearOn = !!(v.linear && v.linear.connected)
+	const linearOn = v.linear.connected
 	const error = h('span', { class: 'error' })
 	if (d.kind === 'linear' && linearOn && !intake.teams && !intake.teamsLoading) {
 		intake.teamsLoading = true
@@ -12285,8 +12280,8 @@ function drawIntake() {
 	const v = intake.view
 	if (!v) return render(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Intake'), h('p', { class: 'sub' }, 'Reading sources...'))))
 	if (!v.sources.length) {
-		const gh = v.github || { ok: false, error: 'Not read yet' }
-		const linearOn = !!(v.linear && v.linear.connected)
+		const gh = v.github
+		const linearOn = v.linear.connected
 		return render(h('div', { class: 'in-setup page-enter' },
 			h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Intake'), h('p', { class: 'sub' }, 'Connect GitHub or Linear, pick a repository or team, and start open issues in one click.'))),
 			v.error ? h('p', { class: 'error' }, v.error) : null,
@@ -12350,8 +12345,8 @@ function drawIntake() {
 			...values.map((x) => h('option', { value: x, selected: f[k] === x }, x)))
 		: null
 
-	const gh = v.github || { ok: false, error: 'Not read yet' }
-	const linearOn = !!(v.linear && v.linear.connected)
+	const gh = v.github
+	const linearOn = v.linear.connected
 	const countPillEl = h('span', { class: 'count-pill', id: 'intake-count-pill' }, list.length)
 	const resultsEl = h('div', { id: 'intake-results' })
 	const renderIntakeResults = (curList) => {
