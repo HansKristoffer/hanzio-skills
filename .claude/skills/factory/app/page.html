@@ -1958,7 +1958,11 @@
 	.ck-note-slot:empty { display: none; }
 	.ck-next { min-width: 0; }
 	.ck-next-h { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); font-weight: 500; }
-	.ck-next-h .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+	.ck-next-h .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--fg-subtle); }
+	.ck-next-h.ok .dot { background: var(--ok); }
+	.ck-next-h.bad .dot { background: var(--bad); }
+	.ck-next-h.warn .dot { background: var(--warn-dot); }
+	.ck-next-h.live .dot { background: var(--accent); }
 	.ck-next-h.ok { color: var(--ok); }
 	.ck-next-h.bad { color: var(--bad); }
 	.ck-next-h.warn { color: var(--warn); }
@@ -7532,10 +7536,42 @@ function joinCockpitMeta(...groups) {
 	return out
 }
 
+/** A CI state's tone: failing is bad, pending a warning, passing ok. */
+const ciTone = (state) => (state === 'failing' ? 'bad' : state === 'pending' ? 'warn' : state === 'passing' ? 'ok' : 'idle')
+
+/** A row's title, which opens the row from the keyboard. */
+const rowTitle = (full, shown = full) => h('div', { class: 'ck-title', title: full, tabindex: '0', 'data-row-open': '1' }, shown)
+
+/** A Cockpit or Standup row. The title line holds `id` (a Linear or PR id), `title` and `alerts`; `body` follows it
+ * (meta line, notes, facts). Then the size column, the status column (`status`: a toned head and a sub line), the
+ * actions, and the open stack drawer. `item` is what keyboard actions on the row act on. */
+function cockpitRow({ cls, attrs = {}, id = null, title, alerts = [], body = [], size = null, status = null, actions = null, drawer = null, item = null, reviewMode = false }) {
+	const shownAlerts = alerts.filter(Boolean)
+	const row = h('div', { class: cls, 'data-list-row': '1', ...attrs },
+		h('div', { class: 'ck-main' },
+			h('div', { class: 'ck-title-line' }, id, title, shownAlerts.length ? h('div', { class: 'ck-title-alerts' }, ...shownAlerts) : null),
+			...body
+		),
+		size,
+		status ? h('div', { class: 'ck-next' },
+			status.text ? h('div', { class: `ck-next-h ${status.tone || ''}` }, h('span', { class: 'dot' }), status.text) : null,
+			status.sub ? h('div', { class: 'ck-next-sub', title: status.subTitle }, ...[status.sub].flat()) : null
+		) : null,
+		actions ? h('div', { class: 'ck-act' }, ...actions) : null,
+		drawer
+	)
+	if (item) {
+		row._ckItem = item
+		row._ckReviewMode = reviewMode
+	}
+	return row
+}
+
+/** The coloured stripe a row's tone puts on its left edge. */
+const toneClass = (tone) => (['ok', 'bad', 'warn', 'live'].includes(tone) ? `t-${tone}` : '')
+
 function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const badge = cockpitReadinessBadge(item)
-	const toneCls = item.tone === 'ok' ? 't-ok' : item.tone === 'bad' ? 't-bad' : item.tone === 'warn' ? 't-warn' : item.tone === 'live' ? 't-live' : ''
-	const menuOpen = cockpitState.openMenuKey === `work:${item.key}`
 	// An approval with a comment, else a tag in a conversation comment on this PR: the words someone left for him.
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	// The open review comment behind "Reply to review comments": no Mark read here, only a reply or resolve on GitHub clears it.
@@ -7546,8 +7582,8 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
-	const primaryAction = buildCockpitRowActions(item, openIssueBtn)
-	const primaryStartsT3 = primaryAction.some((el) => el?.getAttribute?.('data-primary-act') && el.hasAttribute('data-starts-t3'))
+	const actions = buildCockpitRowActions(item, openIssueBtn)
+	const primaryStartsT3 = actions.some((el) => el?.getAttribute?.('data-primary-act') && el.hasAttribute('data-starts-t3'))
 
 	// Keep the status column factual so it never repeats the action button verbatim.
 	const statusText = item.mergeReadyPr
@@ -7574,64 +7610,40 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	)
 	const badgeLabel = badge?.text === '1+ approved · more reviews required' ? '1+ approved · needs more' : badge?.text
 
-	const hasChangesReq = item.reasons.includes('changes-requested')
-	const hasCiFail = item.reasons.includes('ci-failing')
-
 	const waitingReason = item.waitingOn?.reason
 	const repeatsBadge = !!(showBadge && waitingReason && /more reviews/i.test(waitingReason) && /more/i.test(badgeLabel || ''))
 	const useWaitingReason = !!(waitingReason && !repeatsBadge && waitingReason.toLowerCase() !== String(statusText || '').toLowerCase())
-	const subTitle = useWaitingReason
-		? waitingReason
-		: item.waitingOn?.who?.length
-			? `${item.waitingOn.who.join(', ')} · ${ago(item.updatedAt)}`
-			: item.repo
-				? `${item.repo} · ${ago(item.updatedAt)}`
-				: ago(item.updatedAt)
-	const subNodes = useWaitingReason
-		? [waitingReason]
-		: item.waitingOn?.who?.length
-			? [`${item.waitingOn.who.join(', ')} · `, when(item.updatedAt)]
-			: item.repo
-				? [`${item.repo} · `, when(item.updatedAt)]
-				: [when(item.updatedAt)]
+	const subLead = item.waitingOn?.who?.length ? item.waitingOn.who.join(', ') : item.repo
+	const sub = useWaitingReason ? [waitingReason] : [subLead ? `${subLead} · ` : '', when(item.updatedAt)]
 
 	const stackKey = `work:${item.key}`
 	const shownPrs = rowStackPrs(item)
 	const stackCount = shownPrs.length + (item.splitRows || []).reduce((n, r) => n + r.prs.length, 0)
-	const stackExpanded = stackCount > 1 && isStackOpen(stackKey)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
-	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
-	const titleAlerts = [
-		renderStackedOnChip(item),
-		baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
-		hasChangesReq ? chip('Changes requested', 'bad') : null,
-		hasCiFail ? chip('CI failing', 'bad') : null,
-		item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
-		item.mergeReadyPr && item.mergeReadyPr.unresolvedThreads > 0 ? chip(`${item.mergeReadyPr.unresolvedThreads} open comment${item.mergeReadyPr.unresolvedThreads === 1 ? '' : 's'}`, 'warn') : null,
-		showBadge ? chip(badgeLabel, badge.tone) : null,
-		item.snooze ? chip(`Snoozed · ${item.snooze.presetLabel}${item.snooze.note ? ` · ${item.snooze.note}` : ''}`, 'accent') : null,
-		renderWokeChip(item.wokeFromSnooze)
-	].filter(Boolean)
-
-	const threadChips = renderWorkThreadChips(item, { allowStart: !primaryStartsT3 })
-	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
-	const noteChip = buildCockpitNoteChip(item)
-	const workspaceFixed = [...threadChips, factoryChip].filter(Boolean)
+	const workspaceFixed = [...renderWorkThreadChips(item, { allowStart: !primaryStartsT3 }), renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')].filter(Boolean)
 	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount })
 	const movedBtn = renderMovedButton(item)
 	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
-	const metaNodes = workspaceFixed.length
-		? [...joinCockpitMeta(prEl, workspaceFixed), noteChip]
-		: [prEl, noteChip].filter(Boolean)
+	const unresolved = item.mergeReadyPr?.unresolvedThreads || 0
 
-	const row = h('div', { class: `ck-row ${toneCls}${calm ? ' calm' : ''}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-work-key': item.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(item.linear?.identifier, item.linear?.url),
-				h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, displayTitle),
-				titleAlerts.length ? h('div', { class: 'ck-title-alerts' }, ...titleAlerts) : null
-			),
-			h('div', { class: 'ck-meta' }, ...metaNodes),
+	return cockpitRow({
+		cls: `ck-row ${toneClass(item.tone)}${calm ? ' calm' : ''}${cockpitState.openMenuKey === stackKey ? ' menu-open' : ''}`,
+		attrs: { 'data-work-key': item.key },
+		id: renderLinearId(item.linear?.identifier, item.linear?.url),
+		title: rowTitle(item.title, cleanCockpitTitle(item.title, item.linear?.identifier)),
+		alerts: [
+			renderStackedOnChip(item),
+			baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
+			item.reasons.includes('changes-requested') ? chip('Changes requested', 'bad') : null,
+			item.reasons.includes('ci-failing') ? chip('CI failing', 'bad') : null,
+			item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
+			unresolved > 0 ? chip(`${unresolved} open comment${unresolved === 1 ? '' : 's'}`, 'warn') : null,
+			showBadge ? chip(badgeLabel, badge.tone) : null,
+			item.snooze ? chip(`Snoozed · ${item.snooze.presetLabel}${item.snooze.note ? ` · ${item.snooze.note}` : ''}`, 'accent') : null,
+			renderWokeChip(item.wokeFromSnooze)
+		],
+		body: [
+			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(prEl, workspaceFixed), buildCockpitNoteChip(item)),
 			approvalNote ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${approvalNote.excerpt}"`),
 				h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([approvalNote]) }, 'Mark read')
@@ -7640,67 +7652,42 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 				extLink(openComment.url, { class: 'btn sm', title: 'Reply or resolve it on GitHub to clear this' }, 'Open')
 			) : null,
 			renderOwnNote(item)
-		),
-		renderSizeCol(sumPrSizes(shownPrs)),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${item.tone}` },
-				h('span', { class: 'dot', style: `background:${item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'}` }),
-				statusText
-			),
-			h('div', { class: 'ck-next-sub', title: subTitle }, ...subNodes)
-		),
-		h('div', { class: 'ck-act' }, ...(Array.isArray(primaryAction) ? primaryAction : [primaryAction])),
-		stackExpanded ? renderStackLayers(item) : null
-	)
-	row._ckItem = item
-	row._ckReviewMode = false
-	return row
+		],
+		size: renderSizeCol(sumPrSizes(shownPrs)),
+		status: { tone: item.tone, text: statusText, sub, subTitle: useWaitingReason ? waitingReason : `${subLead ? `${subLead} · ` : ''}${ago(item.updatedAt)}` },
+		actions,
+		drawer: stackCount > 1 && isStackOpen(stackKey) ? renderStackLayers(item) : null,
+		item
+	})
 }
+
 
 function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 	const isDraft = (item.prs || []).some((p) => p.state === 'draft')
 	const launchBtn = buildCockpitLaunchAction(item) || buildCockpitFactoryAction(item)
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const bestThread = pickBestCockpitThread(item)
-	const fallback = !launchBtn
-		? isUrl(item.prs?.[0]?.url)
-			? extLink(item.prs[0].url, { class: 'btn sm', 'data-primary-act': '1' }, 'View PR')
-			: isUrl(item.linear?.url)
-				? extLink(item.linear.url, { class: 'btn sm', 'data-primary-act': '1' }, 'Open')
-				: bestThread && isThreadUrl(bestThread.link)
-					? threadLink(bestThread.link, { class: 'btn sm', 'data-primary-act': '1' }, 'Open T3')
-					: null
-		: null
-
-	const stateAlert = isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null
+	const open = { class: 'btn sm', 'data-primary-act': '1' }
+	const primary = launchBtn
+		|| extLink(item.prs?.[0]?.url, open, 'View PR')
+		|| extLink(item.linear?.url, open, 'Open')
+		|| (bestThread ? threadLink(bestThread.link, open, 'Open T3') : null)
 	const threadChips = renderWorkThreadChips(item, { allowStart: !launchBtn, max: 1, labelMax: (item.prs?.length || 0) > 1 ? 14 : 20 })
-	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
-	const noteChip = buildCockpitNoteChip(item)
-	const workspaceFixed = [...threadChips, factoryChip].filter(Boolean)
-	const prEl = renderPrStack(item.prs, null, { showRepo, compact: true })
-	const metaNodes = workspaceFixed.length
-		? [...joinCockpitMeta(prEl, workspaceFixed), noteChip]
-		: [prEl, noteChip].filter(Boolean)
-
-	const row = h('div', { class: 'ck-compact ck-c-row', 'data-list-row': '1', 'data-work-key': item.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(item.linear?.identifier, item.linear?.url),
-				h('div', { class: 'ck-title', title: item.title, tabindex: '0', 'data-row-open': '1' }, cleanCockpitTitle(item.title, item.linear?.identifier)),
-				stateAlert ? h('div', { class: 'ck-title-alerts' }, stateAlert) : null
-			),
-			h('div', { class: 'ck-meta' }, ...metaNodes),
+	const workspaceFixed = [...threadChips, renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')].filter(Boolean)
+	return cockpitRow({
+		cls: 'ck-compact ck-c-row',
+		attrs: { 'data-work-key': item.key },
+		id: renderLinearId(item.linear?.identifier, item.linear?.url),
+		title: rowTitle(item.title, cleanCockpitTitle(item.title, item.linear?.identifier)),
+		alerts: [isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null],
+		body: [
+			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(renderPrStack(item.prs, null, { showRepo, compact: true }), workspaceFixed), buildCockpitNoteChip(item)),
 			renderOwnNote(item)
-		),
-		renderSizeCol(sumPrSizes(item.prs), { ageNode: when(item.updatedAt) }),
-		h('div', { class: 'ck-act' }, ...cockpitActions({
-			primary: launchBtn || fallback,
-			snooze: buildCockpitSnoozeButton(item),
-			more: false
-		}))
-	)
-	row._ckItem = item
-	return row
+		],
+		size: renderSizeCol(sumPrSizes(item.prs), { ageNode: when(item.updatedAt) }),
+		actions: cockpitActions({ primary, snooze: buildCockpitSnoozeButton(item), more: false }),
+		item
+	})
 }
 
 /** Marks followed threads seen. The row leaves the Now lens at once and comes back if the server says no. */
@@ -7717,27 +7704,37 @@ async function markFollowingSeen(aliases) {
 }
 
 /** A followed thread with something new: one fact, the newest words, Open (which marks it seen) and Mark seen. */
-function renderFollowingRow(f) {
+/** A followed thread's row: in Now (`lens: false`) with Open and Mark seen, in the Following lens with Open and a
+ * menu, and quieter once nothing is unseen. */
+function renderFollowRow(f, { lens = false } = {}) {
 	const m = followingRowModel(f)
-	const busy = cockpitBusyKeys.has(`follow-seen:${f.alias}`)
+	const fresh = !lens || m.count > 0
+	const menuKey = `follow:${f.alias}`
 	const open = extLink(m.openUrl, {
-		class: 'btn sm',
-		'data-primary-act': '1',
-		onclick: () => { void markFollowingSeen([f.alias]) }
+		class: `btn sm${fresh ? '' : ' quiet'}`,
+		'data-primary-act': lens ? undefined : '1',
+		onclick: () => { if (fresh) void markFollowingSeen([f.alias]) }
 	}, 'Open')
-	const seen = h('button', { type: 'button', class: 'btn quiet sm', disabled: busy, onclick: () => markFollowingSeen([f.alias]) }, 'Mark seen')
-	const row = h('div', { class: 'ck-compact', 'data-list-row': '1', 'data-follow-alias': f.alias },
+	const actions = lens
+		? renderRowOverflowMenu(menuKey, [
+			isUrl(f.url) ? { label: f.kind === 'linear-issue' ? 'Open in Linear' : 'Open on GitHub', href: f.url } : null,
+			fresh ? { label: 'Mark seen', onclick: () => markFollowingSeen([f.alias]) } : null,
+			{ label: 'Unfollow', disabled: cockpitBusyKeys.has(`unfollow:${f.alias}`), onclick: () => unfollowThread(f.alias) }
+		])
+		: h('button', { type: 'button', class: 'btn quiet sm', disabled: cockpitBusyKeys.has(`follow-seen:${f.alias}`), onclick: () => markFollowingSeen([f.alias]) }, 'Mark seen')
+	const row = h('div', { class: `ck-compact${lens && cockpitState.openMenuKey === menuKey ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-follow-alias': f.alias },
 		h('div', { style: 'min-width:0;flex:1' },
-			h('div', { class: 'ck-title', title: m.title }, m.title),
+			h('div', { class: 'ck-title', title: m.title, style: fresh ? '' : 'font-weight:500' }, m.title),
 			h('div', { class: 'ck-meta' },
 				extLink(f.url, { class: 'subtle', style: 'font-size:11.5px' }, m.ref) || h('span', { class: 'subtle', style: 'font-size:11.5px' }, m.ref),
 				m.stateLabel ? chip(m.stateLabel) : null,
-				h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline),
-				h('span', { class: 'subtle', style: 'font-size:11.5px' }, when(f.lastActivityAt))
+				// A quiet thread's headline only says who spoke last, which the line beside it already says.
+				fresh ? h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline) : null,
+				lens ? followingLastLine(f) : h('span', { class: 'subtle', style: 'font-size:11.5px' }, when(f.lastActivityAt))
 			),
-			m.excerpt ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, m.excerpt) : null
+			fresh && m.excerpt ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, m.excerpt) : null
 		),
-		h('div', { class: 'ck-act' }, open, seen)
+		h('div', { class: 'ck-act' }, open, actions)
 	)
 	row._ckFollow = f
 	return row
@@ -7781,37 +7778,6 @@ function followingLastLine(f) {
 }
 
 /** One row of the Following lens: state, the one fact, who acted last, and Open; quiet threads stay listed. */
-function renderFollowingLensRow(f) {
-	const m = followingRowModel(f)
-	const fresh = m.count > 0
-	const menuKey = `follow:${f.alias}`
-	const open = extLink(m.openUrl, {
-		class: `btn sm${fresh ? '' : ' quiet'}`,
-		onclick: () => { if (fresh) void markFollowingSeen([f.alias]) }
-	}, 'Open')
-	const more = renderRowOverflowMenu(menuKey, [
-		isUrl(f.url) ? { label: f.kind === 'linear-issue' ? 'Open in Linear' : 'Open on GitHub', href: f.url } : null,
-		fresh ? { label: 'Mark seen', onclick: () => markFollowingSeen([f.alias]) } : null,
-		{ label: 'Unfollow', disabled: cockpitBusyKeys.has(`unfollow:${f.alias}`), onclick: () => unfollowThread(f.alias) }
-	])
-	const row = h('div', { class: `ck-compact${cockpitState.openMenuKey === menuKey ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-follow-alias': f.alias },
-		h('div', { style: 'min-width:0;flex:1' },
-			h('div', { class: 'ck-title', title: m.title, style: fresh ? '' : 'font-weight:500' }, m.title),
-			h('div', { class: 'ck-meta' },
-				extLink(f.url, { class: 'subtle', style: 'font-size:11.5px' }, m.ref) || h('span', { class: 'subtle', style: 'font-size:11.5px' }, m.ref),
-				m.stateLabel ? chip(m.stateLabel) : null,
-				// A quiet thread's headline only says who spoke last, which the line beside it already says.
-				fresh ? h('span', { style: `font-size:12px;${m.direct ? 'font-weight:600' : ''}` }, m.headline) : null,
-				followingLastLine(f)
-			),
-			fresh && m.excerpt ? h('div', { class: 'muted', style: 'font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, m.excerpt) : null
-		),
-		h('div', { class: 'ck-act' }, open, more)
-	)
-	row._ckFollow = f
-	return row
-}
-
 let followingDraft = ''
 
 /** The Following lens: every thread the Cockpit follows, those with news first, and a field to follow one by link. */
@@ -7849,7 +7815,7 @@ function renderFollowingView() {
 	)
 	const body = list.length
 		? h('section', { class: 'q-group', style: 'margin-top:16px' },
-			h('div', { class: 'card' }, ...list.map(renderFollowingLensRow)))
+			h('div', { class: 'card' }, ...list.map((f) => renderFollowRow(f, { lens: true }))))
 		: h('section', { class: 'card', style: 'padding:24px;margin-top:16px;text-align:center' },
 			h('h3', {}, 'Following nothing yet'),
 			h('p', { class: 'muted', style: 'margin-top:6px' }, 'A pull request or issue you comment on, review with comments or get tagged on is followed by itself. Paste a link above to follow any other.'))
@@ -7858,76 +7824,71 @@ function renderFollowingView() {
 	mountCockpitLens(node)
 }
 
-function renderDirectReviewRow(rev, { showRepo = false } = {}) {
+/** A review request's row in Now (`queue: false`) or Reviews (`queue: true`). Reviews also shows where the request
+ * came from, CODEOWNER, snoozed and skipped, and keeps its stack drawer open state apart from Now's. */
+function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = false } = {}) {
 	const busyKey = `review:${rev.key}`
 	const busy = cockpitBusyKeys.has(busyKey)
 	const menuKey = `rev:${rev.key}`
-	const stackKey = `rev:${rev.key}`
-	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
-	const menuOpen = cockpitState.openMenuKey === menuKey
+	const stackKey = `${queue ? 'revq' : 'rev'}:${rev.key}`
 	const more = []
-	if (!rev.factoryIssueId && !rev.skipped) {
+	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
 	}
-	if (rev.prs?.length > 1) {
-		for (const extraPr of rev.prs.slice(1)) {
-			if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
-		}
+	for (const extraPr of rev.prs.slice(1)) {
+		if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 	}
-
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
-	const primary = rev.factoryIssueId
-		? pendingReview
-			? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
-			: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review')
-		: h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
-
-	const displayTitle = cleanCockpitTitle(rev.title, rev.linearId)
-	const titleAlerts = [renderWokeChip(rev.wokeFromSnooze)].filter(Boolean)
-	const workspaceFixed = [
-		renderReviewThreadChip(rev),
-		pendingReview ? renderFactoryChip(rev.factoryIssueId, 'Factory review') : null
-	].filter(Boolean)
-	const metaNodes = [
-		...joinCockpitMeta(
-			renderPrStack(rev.prs, stackKey, { showRepo }),
-			rev.author ? h('span', { class: 'ck-author', title: `@${rev.author}` }, `@${rev.author}`) : null,
-			workspaceFixed
-		),
-		buildCockpitNoteChip(rev)
-	]
-
-	const row = h('div', { class: `ck-row${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(rev.linearId, rev.linearUrl),
-				h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, displayTitle),
-				titleAlerts.length ? h('div', { class: 'ck-title-alerts' }, ...titleAlerts) : null
-			),
-			h('div', { class: 'ck-meta' }, ...metaNodes),
-			renderOwnNote(rev)
-		),
-		renderSizeCol(rev, { showQuick: true }),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : rev.checksState === 'pending' ? 'warn' : rev.checksState === 'passing' ? 'ok' : 'idle'}` },
-				h('span', { class: 'dot', style: `background:${rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : rev.checksState === 'passing' ? 'var(--ok)' : 'var(--fg-subtle)'}` }),
-				`CI ${rev.checksState} · ${rev.humanApprovals.length} appr`
-			),
-			h('div', { class: 'ck-next-sub' },
-				...(showRepo && rev.repo ? [`${repoShort(rev.repo)} · `, when(rev.oldestCreatedAt)] : [when(rev.oldestCreatedAt)])
-			)
-		),
-		h('div', { class: 'ck-act' }, ...cockpitActions({
-			primary,
+	const menu = renderRowOverflowMenu(menuKey, more)
+	const actions = rev.snooze
+		? buildCockpitSnoozedActions(rev, { more: menu })
+		: cockpitActions({
+			primary: !rev.factoryIssueId
+				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
+				: pendingReview
+					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
 			snooze: buildCockpitSnoozeButton(rev),
-			more: renderRowOverflowMenu(menuKey, more)
-		})),
-		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
-	)
-	row._ckItem = rev
-	row._ckReviewMode = true
-	return row
+			more: menu
+		})
+	const originChip = rev.origin === 'direct' ? chip('Direct review', 'warn')
+		: rev.origin === 'own-team' ? chip('Own team', 'accent')
+		: rev.origin === 'cross-team' ? chip(rev.linearTeam ? `Cross-team · ${rev.linearTeam}` : 'Cross-team')
+		: chip('Other / Untagged')
+	const alerts = [
+		queue && showOrigin ? originChip : null,
+		queue && !showOrigin && rev.origin === 'cross-team' && rev.linearTeam ? chip(rev.linearTeam) : null,
+		queue && rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
+		rev.snooze ? chip(`Snoozed · ${rev.snooze.presetLabel}`, 'accent') : null,
+		rev.skipped ? chip('Skipped') : null,
+		renderWokeChip(rev.wokeFromSnooze)
+	]
+	const via = rev.via && rev.via !== 'direct' ? `${rev.via.replace(/^team:/, 'Team ')} · ` : showRepo && rev.repo ? `${repoShort(rev.repo)} · ` : ''
+	return cockpitRow({
+		cls: `ck-row${queue && pendingReview ? ' t-ok' : ''}${cockpitState.openMenuKey === menuKey ? ' menu-open' : ''}`,
+		attrs: { 'data-review-key': rev.key },
+		id: renderLinearId(rev.linearId, rev.linearUrl),
+		title: rowTitle(rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
+		alerts,
+		body: [
+			h('div', { class: 'ck-meta' },
+				...joinCockpitMeta(
+					renderPrStack(rev.prs, stackKey, { showRepo }),
+					rev.author ? h('span', { class: 'ck-author', title: `@${rev.author}` }, `@${rev.author}`) : null,
+					[renderReviewThreadChip(rev), pendingReview || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview ? 'Factory review' : 'Factory') : null].filter(Boolean)
+				),
+				buildCockpitNoteChip(rev)
+			),
+			renderOwnNote(rev)
+		],
+		size: renderSizeCol(rev, { showQuick: true }),
+		status: { tone: ciTone(rev.checksState), text: `CI ${rev.checksState} · ${rev.humanApprovals.length} appr`, sub: [via, when(rev.oldestCreatedAt)] },
+		actions,
+		drawer: rev.prs.length > 1 && cockpitState.expandedStacks.has(stackKey) ? renderStackLayers(rev, { reviewMode: true }) : null,
+		item: rev,
+		reviewMode: true
+	})
 }
 
 function renderCockpitFooter(data) {
@@ -8215,36 +8176,34 @@ function ensureCockpitNowShell() {
 
 function renderTopTeamPickRow(rev, { showRepo = false } = {}) {
 	const busyKey = `review:${rev.key}`
-	const revBusy = cockpitBusyKeys.has(busyKey)
+	const busy = cockpitBusyKeys.has(busyKey)
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const originLabel = rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? 'Cross-team' : 'Other'
-	const metaNodes = [
-		...joinCockpitMeta(
-			renderPrStack(rev.prs, null, { showRepo, compact: true }),
-			h('span', { class: `ck-origin${rev.origin === 'own-team' ? ' is-own' : ''}` }, originLabel),
-			renderReviewThreadChip(rev)
-		),
-		buildCockpitNoteChip(rev)
-	]
-	const row = h('div', { class: 'ck-compact ck-c-row', 'data-list-row': '1', 'data-review-key': rev.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(rev.linearId, rev.linearUrl),
-				h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, cleanCockpitTitle(rev.title, rev.linearId))
+	return cockpitRow({
+		cls: 'ck-compact ck-c-row',
+		attrs: { 'data-review-key': rev.key },
+		id: renderLinearId(rev.linearId, rev.linearUrl),
+		title: rowTitle(rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
+		body: [
+			h('div', { class: 'ck-meta' },
+				...joinCockpitMeta(
+					renderPrStack(rev.prs, null, { showRepo, compact: true }),
+					h('span', { class: `ck-origin${rev.origin === 'own-team' ? ' is-own' : ''}` }, originLabel),
+					renderReviewThreadChip(rev)
+				),
+				buildCockpitNoteChip(rev)
 			),
-			h('div', { class: 'ck-meta' }, ...metaNodes),
 			renderOwnNote(rev)
-		),
-		renderSizeCol(rev, { showQuick: true }),
-		h('div', { class: 'ck-act' }, ...cockpitActions({
-			primary: h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: revBusy, onclick: () => startCockpitReview(rev) }, revBusy ? 'Starting...' : idleLabel),
+		],
+		size: renderSizeCol(rev, { showQuick: true }),
+		actions: cockpitActions({
+			primary: h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: false
-		}))
-	)
-	row._ckItem = rev
-	row._ckReviewMode = true
-	return row
+		}),
+		item: rev,
+		reviewMode: true
+	})
 }
 
 function cockpitSubheadSpec(key, opts) {
@@ -8322,7 +8281,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 			.filter((r) => (r.factoryReviewState === 'running') === running)
 			// Reviews ready to submit go above the ones still to start.
 			.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending'))
-			.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderDirectReviewRow(rev, { showRepo }) }))
+			.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderReviewRow(rev, { showRepo }) }))
 		: []
 	const workSpec = (it, calm = false) => ({
 		key: `work:${it.key}`,
@@ -8383,7 +8342,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		? (data.following || [])
 			.filter((f) => f.unseenCount > 0)
 			.filter((f) => followingMatchesFilter(f, q))
-			.map((f) => ({ key: `follow:${f.alias}`, sig: rowSig('follow', f), item: f, render: () => renderFollowingRow(f) }))
+			.map((f) => ({ key: `follow:${f.alias}`, sig: rowSig('follow', f), item: f, render: () => renderFollowRow(f) }))
 		: []
 
 	// Show first 5 wrap-ups by default so Running & Waiting stay above the fold; auto-expand on filters or user click.
@@ -8584,97 +8543,6 @@ function filterReviewQueueItems(queue, filter) {
 	})
 }
 
-function renderReviewQueueRow(rev, { showRepo = false, showOrigin = false } = {}) {
-	const originChip = rev.origin === 'direct'
-		? chip('Direct review', 'warn')
-		: rev.origin === 'own-team'
-			? chip('Own team', 'accent')
-			: rev.origin === 'cross-team'
-				? chip(rev.linearTeam ? `Cross-team · ${rev.linearTeam}` : 'Cross-team')
-				: chip('Other / Untagged')
-	const ciColor = rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : 'var(--ok)'
-	const rowTone = rev.factoryReviewState === 'pending' ? 't-ok' : ''
-	const busyKey = `review:${rev.key}`
-	const busy = cockpitBusyKeys.has(busyKey)
-	const menuKey = `rev:${rev.key}`
-	const stackKey = `revq:${rev.key}`
-	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
-	const menuOpen = cockpitState.openMenuKey === menuKey
-	const more = []
-	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
-		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
-	}
-	if (rev.prs?.length > 1) {
-		for (const extraPr of rev.prs.slice(1)) {
-			if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
-		}
-	}
-
-	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
-	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
-	const menu = renderRowOverflowMenu(menuKey, more)
-	const actions = rev.snooze
-		? buildCockpitSnoozedActions(rev, { more: menu })
-		: cockpitActions({
-			primary: !rev.factoryIssueId
-				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
-				: pendingReview
-					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
-					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
-			snooze: buildCockpitSnoozeButton(rev),
-			more: menu
-		})
-
-	const displayTitle = cleanCockpitTitle(rev.title, rev.linearId)
-	const titleAlerts = [
-		showOrigin ? originChip : (rev.origin === 'cross-team' && rev.linearTeam ? chip(rev.linearTeam) : null),
-		rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
-		rev.snooze ? chip(`Snoozed · ${rev.snooze.presetLabel}`, 'accent') : null,
-		rev.skipped ? chip('Skipped') : null,
-		renderWokeChip(rev.wokeFromSnooze)
-	].filter(Boolean)
-	const workspaceFixed = [
-		renderReviewThreadChip(rev),
-		pendingReview || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview ? 'Factory review' : 'Factory') : null
-	].filter(Boolean)
-	const metaNodes = [
-		...joinCockpitMeta(
-			renderPrStack(rev.prs, stackKey, { showRepo }),
-			rev.author ? h('span', { class: 'ck-author', title: `@${rev.author}` }, `@${rev.author}`) : null,
-			workspaceFixed
-		),
-		buildCockpitNoteChip(rev)
-	]
-	const viaNodes = rev.via === 'direct'
-		? (showRepo && rev.repo ? [`${repoShort(rev.repo)} · `, when(rev.oldestCreatedAt)] : [when(rev.oldestCreatedAt)])
-		: [`${rev.via.replace(/^team:/, 'Team ')} · `, when(rev.oldestCreatedAt)]
-
-	const row = h('div', { class: `ck-row ${rowTone}${menuOpen ? ' menu-open' : ''}`, 'data-list-row': '1', 'data-review-key': rev.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(rev.linearId, rev.linearUrl),
-				h('div', { class: 'ck-title', title: rev.title, tabindex: '0', 'data-row-open': '1' }, displayTitle),
-				titleAlerts.length ? h('div', { class: 'ck-title-alerts' }, ...titleAlerts) : null
-			),
-			h('div', { class: 'ck-meta' }, ...metaNodes),
-			renderOwnNote(rev)
-		),
-		renderSizeCol(rev, { showQuick: true }),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${rev.checksState === 'failing' ? 'bad' : rev.checksState === 'passing' ? 'ok' : ''}` },
-				h('span', { class: 'dot', style: `background:${ciColor}` }),
-				`CI ${rev.checksState} · ${rev.humanApprovals.length} appr`
-			),
-			h('div', { class: 'ck-next-sub' }, ...viaNodes)
-		),
-		h('div', { class: 'ck-act' }, ...actions),
-		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
-	)
-	row._ckItem = rev
-	row._ckReviewMode = true
-	return row
-}
-
 function ensureCockpitReviewsShell() {
 	if (cockpitReviewsShell) return cockpitReviewsShell
 	const truncPill = h('span', { class: 'count-pill', title: 'GitHub returned more than 50 review hits; showing the first 50 per query', hidden: true }, '50+')
@@ -8797,7 +8665,7 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 		key: `revq:${rev.key}`,
 		sig: rowSig('revq', showRepo, showOrigin, rev),
 		item: rev,
-		render: () => renderReviewQueueRow(rev, { showRepo, showOrigin })
+		render: () => renderReviewRow(rev, { showRepo, queue: true, showOrigin })
 	})
 	let revHeaderShown = false
 	const withRevHead = (key, list, showOrigin = false) => {
@@ -9098,21 +8966,21 @@ function clipStandupText(s, max) {
 	return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
 }
 
-function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
-	const toneCls = item.tone === 'ok' ? 't-ok' : item.tone === 'bad' ? 't-bad' : item.tone === 'warn' ? 't-warn' : item.tone === 'live' ? 't-live' : ''
-	const stackKey = `standup:${item.key}`
-	const stackExpanded = (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
-	const displayTitle = cleanCockpitTitle(item.title, item.linear?.identifier)
-	const safePrUrl = isUrl(item.prs?.[0]?.url) ? item.prs[0].url : ''
-	const safeLinearUrl = isUrl(item.linear?.url) ? item.linear.url : ''
-	const safeThreadUrl = isThreadUrl(item.thread?.link) ? item.thread.link : ''
-	const primaryUrl = safePrUrl || safeLinearUrl || safeThreadUrl || (item.factoryIssueId ? `#/issue/${encodeURIComponent(item.factoryIssueId)}` : '')
-	const titleNode = primaryUrl
-		? primaryUrl.startsWith('#/')
-			? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: item.title }, displayTitle)
-			: newTabLink(primaryUrl, { class: 'ck-title ck-su-title-link', title: item.title }, displayTitle)
-		: h('div', { class: 'ck-title', title: item.title }, displayTitle)
+/** A Standup row's title: a link to where the work is, or plain text. */
+function standupTitle(url, full, shown = full) {
+	if (!url) return h('div', { class: 'ck-title', title: full }, shown)
+	const attrs = { class: 'ck-title ck-su-title-link', title: full }
+	return url.startsWith('#/') ? h('a', { ...attrs, href: url }, shown) : newTabLink(url, attrs, shown)
+}
 
+/** A Standup row's id: `label` linked to `url`, or plain. */
+const standupId = (url, ...label) => (url ? newTabLink(url, { class: 'ck-id-link' }, ...label) : h('span', { class: 'ck-id-txt' }, ...label))
+
+function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
+	const stackKey = `standup:${item.key}`
+	const safeThreadUrl = isThreadUrl(item.thread?.link) ? item.thread.link : ''
+	const primaryUrl = (isUrl(item.prs?.[0]?.url) && item.prs[0].url) || (isUrl(item.linear?.url) && item.linear.url) || safeThreadUrl
+		|| (item.factoryIssueId ? `#/issue/${encodeURIComponent(item.factoryIssueId)}` : '')
 	const threadChip = item.thread && safeThreadUrl
 		? newTabLink(safeThreadUrl, {
 			class: 'chip ck-live-chip',
@@ -9123,30 +8991,16 @@ function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
 			clipStandupText(item.thread.title || `T3 · ${item.thread.environmentLabel}`, 24)
 		)
 		: null
-	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
-	const noteChip = buildCockpitNoteChip(item)
-	const prEl = renderPrStack(item.prs, stackKey, { showRepo })
-	const noPrMeta = !item.prs?.length && item.ownPrerequisites?.length
-		? h('span', {}, `Follows ${item.ownPrerequisites.join(', ')} (yours)`)
-		: null
-	const workspaceFixed = [threadChip, factoryChip].filter(Boolean)
-	const metaNodes = workspaceFixed.length
-		? [...joinCockpitMeta(prEl, noPrMeta, workspaceFixed), noteChip]
-		: [...joinCockpitMeta(prEl, noPrMeta), noteChip].filter(Boolean)
-
-	const dotColor = item.tone === 'ok' ? 'var(--ok)' : item.tone === 'bad' ? 'var(--bad)' : item.tone === 'warn' ? 'var(--warn-dot)' : item.tone === 'live' ? 'var(--accent)' : 'var(--fg-subtle)'
-	const ageNode = item.movedInWindow && item.activityAt
-		? when(item.activityAt)
-		: item.ageLabel
-			? `quiet ${item.ageLabel}`
-			: item.linear?.stateName || null
-
-	const row = h('div', { class: `ck-su-row ${toneCls}${calm ? ' calm' : ''}`, 'data-list-row': '1', 'data-work-key': item.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(item.linear?.identifier, item.linear?.url),
-				titleNode
-			),
+	const noPrMeta = !item.prs?.length && item.ownPrerequisites?.length ? h('span', {}, `Follows ${item.ownPrerequisites.join(', ')} (yours)`) : null
+	const workspaceFixed = [threadChip, renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')].filter(Boolean)
+	const metaNodes = [...joinCockpitMeta(renderPrStack(item.prs, stackKey, { showRepo }), noPrMeta, workspaceFixed), buildCockpitNoteChip(item)].filter(Boolean)
+	const ageNode = item.movedInWindow && item.activityAt ? when(item.activityAt) : item.ageLabel ? `quiet ${item.ageLabel}` : item.linear?.stateName || null
+	return cockpitRow({
+		cls: `ck-su-row ${toneClass(item.tone)}${calm ? ' calm' : ''}`,
+		attrs: { 'data-work-key': item.key },
+		id: renderLinearId(item.linear?.identifier, item.linear?.url),
+		title: standupTitle(primaryUrl, item.title, cleanCockpitTitle(item.title, item.linear?.identifier)),
+		body: [
 			standupFactNodes(item),
 			item.decided ? h('div', { class: 'ck-su-decided' }, h('strong', {}, 'Decided: '), item.decided) : null,
 			metaNodes.length ? h('div', { class: 'ck-meta' }, ...metaNodes) : null,
@@ -9159,112 +9013,71 @@ function renderStandupWorkRow(item, { calm = false, showRepo = false } = {}) {
 				}, 'Copy nudge') : null
 			)),
 			renderOwnNote(item)
-		),
-		renderSizeCol(item.size, { ageNode }),
-		h('div', { class: 'ck-next' },
-			item.next ? h('div', { class: `ck-next-h ${item.tone}` }, h('span', { class: 'dot', style: `background:${dotColor}` }), item.next) : null,
-			item.nextSub ? h('div', { class: 'ck-next-sub', title: item.nextSub }, item.nextSub) : null
-		),
-		stackExpanded ? renderStackLayers(item) : null
-	)
-	row._ckItem = item
-	row._ckReviewMode = false
-	return row
+		],
+		size: renderSizeCol(item.size, { ageNode }),
+		status: { tone: item.tone, text: item.next, sub: item.nextSub, subTitle: item.nextSub },
+		drawer: (item.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey) ? renderStackLayers(item) : null,
+		item
+	})
+}
+
+const REVIEW_VERDICTS = {
+	APPROVED: { label: 'Approved', tone: 'ok' },
+	CHANGES_REQUESTED: { label: 'Changes requested', tone: 'bad' },
+	COMMENTED: { label: 'Commented', tone: 'idle' }
 }
 
 function renderStandupReviewGivenRow(rg, { showRepo = false } = {}) {
-	const verdict = rg.state === 'APPROVED'
-		? { label: 'Approved', cls: 'ok', dot: 'var(--ok)' }
-		: rg.state === 'CHANGES_REQUESTED'
-			? { label: 'Changes requested', cls: 'bad', dot: 'var(--bad)' }
-			: rg.state === 'COMMENTED'
-				? { label: 'Commented', cls: 'idle', dot: 'var(--fg-subtle)' }
-				: { label: 'Reviewed', cls: 'idle', dot: 'var(--fg-subtle)' }
+	const verdict = REVIEW_VERDICTS[rg.state] || { label: 'Reviewed', tone: 'idle' }
 	const metaParts = [
 		rg.author ? h('span', {}, `@${rg.author}`) : null,
 		(showRepo || !rg.author) && rg.repo ? h('span', {}, repoShort(rg.repo)) : null
 	].filter(Boolean)
-	const safeRgUrl = isUrl(rg.url) ? rg.url : ''
-	return h('div', { class: 'ck-su-row calm', 'data-list-row': '1' },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				safeRgUrl
-					? newTabLink(safeRgUrl, { class: 'ck-id-link' }, icon('github', 'sm'), `#${rg.number}`)
-					: h('span', { class: 'ck-id-txt' }, icon('github', 'sm'), `#${rg.number}`),
-				safeRgUrl
-					? newTabLink(safeRgUrl, { class: 'ck-title ck-su-title-link', title: rg.title }, rg.title)
-					: h('div', { class: 'ck-title', title: rg.title }, rg.title)
-			),
-			metaParts.length ? h('div', { class: 'ck-meta' }, ...joinCockpitMeta(...metaParts)) : null
-		),
-		h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(rg.at))),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${verdict.cls}` }, h('span', { class: 'dot', style: `background:${verdict.dot}` }), verdict.label)
-		)
-	)
+	const url = isUrl(rg.url) ? rg.url : ''
+	return cockpitRow({
+		cls: 'ck-su-row calm',
+		id: standupId(url, icon('github', 'sm'), `#${rg.number}`),
+		title: standupTitle(url, rg.title),
+		body: [metaParts.length ? h('div', { class: 'ck-meta' }, ...joinCockpitMeta(...metaParts)) : null],
+		size: h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(rg.at))),
+		status: { tone: verdict.tone, text: verdict.label }
+	})
 }
 
 function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
 	const stackKey = `standup-rev:${rev.key}`
-	const stackExpanded = (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey)
 	const pending = rev.factoryReviewState === 'pending' && rev.factoryIssueId
-	const safePrUrl = isUrl(rev.prs?.[0]?.url) ? rev.prs[0].url : ''
-	const primaryUrl = pending ? `#/issue/${encodeURIComponent(rev.factoryIssueId)}` : (safePrUrl || '#/reviews')
-	const displayTitle = cleanCockpitTitle(rev.title, rev.linearId)
-	const titleNode = primaryUrl.startsWith('#/')
-		? h('a', { class: 'ck-title ck-su-title-link', href: primaryUrl, title: rev.title }, displayTitle)
-		: newTabLink(primaryUrl, { class: 'ck-title ck-su-title-link', title: rev.title }, displayTitle)
-
-	const nextTone = pending ? 'ok' : rev.checksState === 'failing' ? 'bad' : rev.checksState === 'pending' ? 'warn' : rev.checksState === 'passing' ? 'ok' : 'idle'
-	const nextDot = pending ? 'var(--ok)' : rev.checksState === 'failing' ? 'var(--bad)' : rev.checksState === 'pending' ? 'var(--warn-dot)' : rev.checksState === 'passing' ? 'var(--ok)' : 'var(--fg-subtle)'
-	const nextText = pending ? 'Ready to submit' : `CI ${rev.checksState}`
-	const nextSub = pending ? 'Factory review' : `${rev.humanApprovals.length} approval${rev.humanApprovals.length === 1 ? '' : 's'}`
-
-	const row = h('div', { class: 'ck-su-row calm', 'data-list-row': '1', 'data-review-key': rev.key },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				renderLinearId(rev.linearId, rev.linearUrl),
-				titleNode
-			),
-			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(
-				renderPrStack(rev.prs, stackKey, { showRepo }),
-				h('span', {}, pending ? 'Factory review ready' : `@${rev.author} asked you directly`)
-			))
-		),
-		renderSizeCol(rev, { showQuick: true, ageNode: when(rev.oldestCreatedAt) }),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${nextTone}` }, h('span', { class: 'dot', style: `background:${nextDot}` }), nextText),
-			h('div', { class: 'ck-next-sub' }, nextSub)
-		),
-		stackExpanded ? renderStackLayers(rev, { reviewMode: true }) : null
-	)
-	row._ckItem = rev
-	row._ckReviewMode = true
-	return row
+	const primaryUrl = pending ? `#/issue/${encodeURIComponent(rev.factoryIssueId)}` : ((isUrl(rev.prs?.[0]?.url) && rev.prs[0].url) || '#/reviews')
+	return cockpitRow({
+		cls: 'ck-su-row calm',
+		attrs: { 'data-review-key': rev.key },
+		id: renderLinearId(rev.linearId, rev.linearUrl),
+		title: standupTitle(primaryUrl, rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
+		body: [h('div', { class: 'ck-meta' }, ...joinCockpitMeta(
+			renderPrStack(rev.prs, stackKey, { showRepo }),
+			h('span', {}, pending ? 'Factory review ready' : `@${rev.author} asked you directly`)
+		))],
+		size: renderSizeCol(rev, { showQuick: true, ageNode: when(rev.oldestCreatedAt) }),
+		status: pending
+			? { tone: 'ok', text: 'Ready to submit', sub: 'Factory review' }
+			: { tone: ciTone(rev.checksState), text: `CI ${rev.checksState}`, sub: count(rev.humanApprovals.length, 'approval') },
+		drawer: (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey) ? renderStackLayers(rev, { reviewMode: true }) : null,
+		item: rev,
+		reviewMode: true
+	})
 }
 
 function renderStandupFollowRow(f) {
-	const safeFollowUrl = isUrl(f.url) ? f.url : ''
-	return h('div', { class: 'ck-su-row calm', 'data-list-row': '1', 'data-follow-alias': f.alias },
-		h('div', { class: 'ck-main' },
-			h('div', { class: 'ck-title-line' },
-				safeFollowUrl
-					? newTabLink(safeFollowUrl, { class: 'ck-id-link' }, f.linkLabel)
-					: h('span', { class: 'ck-id-txt' }, f.linkLabel),
-				safeFollowUrl
-					? newTabLink(safeFollowUrl, { class: 'ck-title ck-su-title-link', title: f.title }, f.title)
-					: h('div', { class: 'ck-title', title: f.title }, f.title)
-			),
-			h('div', { class: 'ck-su-fact' }, f.headline, f.excerpt ? ` · "${clipStandupText(f.excerpt, 110)}"` : '')
-		),
-		h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(f.at))),
-		h('div', { class: 'ck-next' },
-			h('div', { class: `ck-next-h ${f.direct ? 'warn' : 'idle'}` },
-				h('span', { class: 'dot', style: `background:${f.direct ? 'var(--warn-dot)' : 'var(--fg-subtle)'}` }),
-				f.direct ? 'Tagged you' : 'Thread moved'
-			)
-		)
-	)
+	const url = isUrl(f.url) ? f.url : ''
+	return cockpitRow({
+		cls: 'ck-su-row calm',
+		attrs: { 'data-follow-alias': f.alias },
+		id: standupId(url, f.linkLabel),
+		title: standupTitle(url, f.title),
+		body: [h('div', { class: 'ck-su-fact' }, f.headline, f.excerpt ? ` · "${clipStandupText(f.excerpt, 110)}"` : '')],
+		size: h('div', { class: 'ck-size' }, h('div', { class: 'ck-size-sub' }, when(f.at))),
+		status: { tone: f.direct ? 'warn' : 'idle', text: f.direct ? 'Tagged you' : 'Thread moved' }
+	})
 }
 
 function renderStandupSection({ secKey, title, dotColor, count, hint, defaultCollapsed = false, bodyNodes = [], emptyText = '', footerEl = null }) {

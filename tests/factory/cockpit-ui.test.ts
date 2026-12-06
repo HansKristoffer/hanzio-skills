@@ -496,6 +496,51 @@ describe('page.html Cockpit row actions', () => {
 	})
 })
 
+describe('Cockpit rows', () => {
+	const pr = (n: number, extra: Record<string, unknown> = {}) => ({ repo: 'acme/app', number: n, url: `https://github.com/acme/app/pull/${n}`, state: 'review', ...extra })
+	const review = (extra: Record<string, unknown> = {}) => ({
+		key: 'pr:acme/app#7', repo: 'acme/app', title: 'Fix login', author: 'ana', origin: 'own-team', via: 'team:web', checksState: 'pending',
+		humanApprovals: [], prs: [pr(7)], oldestCreatedAt: Date.now() - 3_600_000, factoryIssueId: null, factoryReviewState: null,
+		snooze: null, skipped: false, wokeFromSnooze: null, linearId: null, linearUrl: null, additions: 3, deletions: 1, changedFiles: 1, note: null, ...extra
+	})
+	const text = (el: FakeElement, sel: string) => el.querySelector(sel)?.textContent ?? null
+
+	test('a review row says its CI state with one tone in Now and in Reviews, and Reviews adds where the request came from', () => {
+		const ui = loadCockpitUi().ctx
+		const now = ui.renderReviewRow(review()) as FakeElement
+		const queue = ui.renderReviewRow(review(), { queue: true, showOrigin: true }) as FakeElement
+		for (const row of [now, queue]) {
+			expect(row.querySelector('.ck-next-h')!.className).toBe('ck-next-h warn')
+			expect(text(row, '.ck-next-h')).toBe('CI pending · 0 appr')
+			expect(text(row, '.ck-next-sub')).toStartWith('Team web · ')
+			expect(row.getAttribute('data-review-key')).toBe('pr:acme/app#7')
+			expect(row.querySelector('[data-primary-act]')!.textContent).toBe('Start review')
+		}
+		expect(text(now, '.ck-title-alerts')).toBeNull()
+		expect(text(queue, '.ck-title-alerts')).toBe('Own team')
+		const failing = ui.renderReviewRow(review({ checksState: 'failing', factoryIssueId: 'i_7', factoryReviewState: 'pending' }), { queue: true }) as FakeElement
+		expect(failing.querySelector('.ck-next-h')!.className).toBe('ck-next-h bad')
+		expect(failing.className).toContain('t-ok')
+		expect(failing.querySelector('[data-primary-act]')!.textContent).toBe('Submit review')
+	})
+
+	test('a work row shows its status, why it waits, its alerts and its note', () => {
+		const ui = loadCockpitUi().ctx
+		const row = ui.renderWorkItemRow({
+			key: 'pr:acme/app#9', bucket: 'react', tone: 'bad', title: 'Ship search', nextStep: 'Fix CI', reasons: ['ci-failing'], repo: 'acme/app',
+			updatedAt: Date.now() - 60_000, prs: [pr(9, { checksState: 'failing' })], threads: [], linear: { identifier: 'ENG-9', url: 'https://linear.app/acme/issue/ENG-9' },
+			waitingOn: { reason: 'Waiting on CI', who: [] }, unreadUpdates: [], snooze: null, missingLinear: null, factoryIssueId: null, note: { body: 'Ask Bo first', updatedAt: 1, updatedBy: 'you' }
+		}) as FakeElement
+		expect(row.className).toBe('ck-row t-bad')
+		expect(text(row, '.ck-next-h')).toBe('Fix CI')
+		expect(text(row, '.ck-next-sub')).toBe('Waiting on CI')
+		expect(text(row, '.ck-title-alerts')).toBe('CI failing')
+		expect(text(row, '.ck-id-link')).toBe('ENG-9')
+		expect(row.textContent).toContain('Ask Bo first')
+		expect(row.getAttribute('data-work-key')).toBe('pr:acme/app#9')
+	})
+})
+
 describe('snooze popover', () => {
 	test('preset hints land where the service resolves them: tomorrow is the next day, next week the coming Monday', () => {
 		const { ctx } = loadCockpitUi()
