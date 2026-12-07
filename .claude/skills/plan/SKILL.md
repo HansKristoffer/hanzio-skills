@@ -43,6 +43,7 @@ Put it where the repository keeps plans. Without a convention, use `.plans/<slug
 
 - **Quote the ask.** The Ask section holds the user's words verbatim, never a paraphrase: task documents copy it, and the done check at the end reads it.
 - **Interfaces are given, not designed.** Every type, route, table, event and job the slices share is written out exactly, so two builders cannot invent two shapes for it.
+- **Write the invariants.** Fill the template's Invariants section whenever the change touches permissions or scoping, rules shared across surfaces (UI, server, clone, batch), a rebuild of an existing path, external callers or runbooks, unbounded reads, or production-only branches; omit it when none apply.
 - **The server does the orchestration.** When a screen needs data that depends on other data (the user, then the user's teams), the interface is one route that returns both, not a client chain of queries gated with `enabled`. Steps one outcome needs (create the parent if missing, then write) are one mutation with its transaction or partial-failure rule written down. Reads are safe to repeat: a retry or a refetch on window focus starts no work and changes nothing, and anything that does is a mutation.
 - **Slices are vertical.** Each slice goes through every layer it needs (schema, service, API, UI, tests) and can be shown working on its own. Name it by what you can demo when it is done ("Revenue visible end to end"), never by a layer. An "and" in the title means two slices.
 - **Every acceptance criterion is checkable**: it names a test, a command, or a file and its content. A slice with more than five criteria is two slices.
@@ -67,6 +68,7 @@ Before any code, have the plan reviewed by a subagent on a different model when 
 - decisions that contradict the code or each other;
 - requirements with no slice, and slices nobody asked for;
 - interfaces that do not match the code they extend;
+- missing invariants: scope/write asymmetry (including partial-scope edits and impersonation), duplicate rules across sibling surfaces or clone/batch flows, legacy defaults or side effects dropped by a rebuild, external callers or runbooks broken by a removal, unbounded reads, or production-only branches with no proof path;
 - criteria that cannot be checked, and proofs that would not prove anything;
 - claims about tooling or libraries the plan did not verify;
 - assumptions the plan rests on that are wrong, and what it will be unable to measure or prove;

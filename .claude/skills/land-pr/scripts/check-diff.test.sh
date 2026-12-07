@@ -276,6 +276,71 @@ YML
   expect_lacks "[ci-soften] .github/workflows/ci.yml:6"
   expect_lacks "config/other.yml"
 
+  start "workflow script injection"
+  mkdir -p "$repo/.github/workflows" "$repo/.github/actions/notify"
+  cat > "$repo/.github/workflows/triage.yml" << 'YML'
+name: Triage ${{ github.event.pull_request.title }}
+jobs:
+  check:
+    if: contains(github.event.pull_request.title, 'fix')
+    steps:
+      - name: Safe env and with
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "$PR_TITLE"
+          echo "${{ github.sha }} ${{ github.event.pull_request.number }} ${{ matrix.inputs.foo }}"
+      - name: Safe multiline body in with
+        uses: peter-evans/create-or-update-comment@v4
+        with:
+          body: |
+            Summary for ${{ github.event.pull_request.title }}
+YML
+  cat > "$repo/.github/actions/notify/action.yml" << 'YML'
+inputs:
+  script:
+    description: Script name
+    default: ${{ inputs.fallback }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MSG: ${{ inputs.message }}
+      run: echo "$MSG"
+YML
+  commit_all
+  run --base main
+  expect_exit 0
+  cat >> "$repo/.github/workflows/triage.yml" << 'YML'
+      - run: echo "${{ github.head_ref }}"
+      - name: Unsafe multiline run
+        run: |
+          echo "${{ github.event.issue.title }}"
+          echo "safe"
+          # ${{ github.event.comment.body }}
+        env:
+          AFTER_RUN: ${{ github.event.pull_request.body }}
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            console.log("${{ github.event.review.body }}")
+YML
+  cat >> "$repo/.github/actions/notify/action.yml" << 'YML'
+    - shell: bash
+      run: ./notify.sh "${{ inputs.script }}"
+YML
+  commit_all
+  run --base main
+  expect_exit 1
+  expect_has "[workflow-injection] .github/workflows/triage.yml:18"
+  expect_has "[workflow-injection] .github/workflows/triage.yml:21"
+  expect_has "[workflow-injection] .github/workflows/triage.yml:23"
+  expect_has "[workflow-injection] .github/workflows/triage.yml:29"
+  expect_has "[workflow-injection] .github/actions/notify/action.yml:13"
+  expect_has "check-diff: 5 finding(s) against main"
+
   start "removed assertions"
   git -C "$repo" switch -q main
   printf "it('a', () => {\n  expect(a).toBe(1)\n  expect(b).toBe(2)\n  expect(c).toBe(3)\n})\n" > "$repo/src/x.test.ts"

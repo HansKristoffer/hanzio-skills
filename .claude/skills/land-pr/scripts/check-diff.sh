@@ -21,6 +21,7 @@
 #                      cast; one more than the file lost, so a moved suppression is not a finding
 #   skip               .skip / .only / .todo / .fixme on tests, xit, fit and friends (test files only)
 #   ci-soften          continue-on-error: true or `|| true` in a workflow or action
+#   workflow-injection untrusted ${{ ... }} expression inside a workflow run: or script: step
 #   assertion-removed  a test file loses more assertions than it gains
 #   test-deleted       a test file is deleted
 #
@@ -195,6 +196,56 @@ function has_ci_soften(t) {
   return 0
 }
 
+# Map lines inside a workflow's `run:` or `script:` values so env:, with:, and if: stay clean.
+function load_workflow_exec(f,    line, ln, ind, key_ind, in_block, block_ind, rest) {
+  if (f in wf_loaded) return
+  wf_loaded[f] = 1
+  ln = 0
+  in_block = 0
+  block_ind = -1
+  while ((getline line < f) > 0) {
+    ln++
+    sub(/\r$/, "", line)
+    if (line ~ /^[ \t]*$/) {
+      if (in_block) wf_exec[f SUBSEP ln] = 1
+      continue
+    }
+    match(line, /^[ ]*/)
+    ind = RLENGTH
+    if (in_block) {
+      if (ind > block_ind) {
+        wf_exec[f SUBSEP ln] = 1
+        continue
+      }
+      in_block = 0
+    }
+    if (match(line, /^[ ]*(-[ ]+)?(run|script):[ \t]*/)) {
+      rest = substr(line, RSTART + RLENGTH)
+      match(line, /^[ ]*(-[ ]+)?/)
+      key_ind = RLENGTH
+      if (rest ~ /^[|>][0-9+-]*[ \t]*(#.*)?$/) {
+        in_block = 1
+        block_ind = key_ind
+      } else if (rest != "" && rest !~ /^#/) {
+        wf_exec[f SUBSEP ln] = 1
+      }
+    }
+  }
+  close(f)
+}
+
+function has_workflow_injection(f, n, t,    rest, expr) {
+  load_workflow_exec(f)
+  if (!((f SUBSEP n) in wf_exec)) return 0
+  rest = t
+  while (match(rest, /\$\{\{[^}]*\}\}/)) {
+    expr = substr(rest, RSTART, RLENGTH)
+    if (expr ~ wf_untrusted) return 1
+    rest = substr(rest, RSTART + RLENGTH)
+  }
+  return 0
+}
+
 function is_assertion(t) { return t ~ ("(^|" NOT_ID ")(expect|assert)[ \t]*[.(]") }
 
 function added(f, n, t,    kind) {
@@ -205,7 +256,10 @@ function added(f, n, t,    kind) {
     if (is_test(f) && has_skip(t)) flag("skip", f, n)
     if (is_test(f) && is_assertion(t)) gained[f]++
   }
-  if (is_workflow(f) && has_ci_soften(t)) flag("ci-soften", f, n)
+  if (is_workflow(f)) {
+    if (has_ci_soften(t)) flag("ci-soften", f, n)
+    if (has_workflow_injection(f, n, t)) flag("workflow-injection", f, n)
+  }
 }
 
 function removed(f, n, t,    kind) {
@@ -238,6 +292,7 @@ BEGIN {
   quoted = "(api[_-]?key|secret|token|password|passwd)[a-z0-9_-]*[\"']?[ \t]*[:=][ \t]*[\"']" VALUE "[\"']"
   quoted = "(" quoted "|bearer " rep("[a-z0-9._~+/-]", 20) ")"
   envline = "^[ \t]*(export[ \t]+)?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*[ \t]*=[ \t]*" rep("[^ \t\"'$<{]", 16)
+  wf_untrusted = "github\\.event\\.(issue\\.(title|body)|pull_request\\.(title|body|head\\.(ref|label|repo\\.default_branch))|comment\\.body|review(_comment)?\\.body|discussion\\.(title|body)|pages(\\.\\*|\\[[^]]*\\])\\.page_name|commits(\\.\\*|\\[[^]]*\\])\\.(message|author\\.(email|name))|head_commit\\.(message|author\\.(email|name))|workflow_run\\.(head_branch|head_repository\\.description|head_commit\\.(message|author\\.(email|name)))|inputs\\.[A-Za-z0-9_-]+)[^A-Za-z0-9_]|github\\.head_ref[^A-Za-z0-9_]|[^A-Za-z0-9_.]inputs\\.[A-Za-z0-9_-]+[^A-Za-z0-9_]"
 }
 
 /^#STATUS\t/ {

@@ -26,6 +26,15 @@ What exists now, with file paths: the models, routes, jobs and screens this touc
 
 The exact shapes the slices share: TypeScript types, oRPC procedures with input and output, Prisma models and enums, events, jobs and queue payloads. Written out, not described.
 
+## Invariants
+
+Omit any row that does not apply, or the whole section when empty.
+
+- **Scope and writes:** what full-access, partial-scope (must not wipe unseen scopes on edit or widen "Select all"), read-only, and impersonated users can read and write.
+- **Rule owners:** every surface that computes or enforces each rule (UI, server, validation, public API, clone/duplicate, batch) and which module owns it.
+- **Legacy parity:** when replacing or rebuilding a screen, route, or handler, which existing defaults, options, validators, and side effects (notifications, audit stamps, webhooks) must carry over.
+- **External callers and bounds:** URLs, bookmarks, deep links, runbooks, or downstream automations affected; query or fan-out bounds; and how any production-only branch will be proved.
+
 ## Slices
 
 ### 1 – <What we can demo when it is done>
