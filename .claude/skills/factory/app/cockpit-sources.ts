@@ -288,7 +288,7 @@ export type LinearCockpitSnapshot = {
 	followCandidates?: FollowCandidate[]
 }
 
-const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
+export const isBotActor = (author: { login?: string; __typename?: string } | null | undefined) =>
 	!author?.login || author.__typename === 'Bot' || author.login.endsWith('[bot]')
 export const isOtherHuman = (author: { login?: string; __typename?: string } | null | undefined, viewer: string | null) =>
 	!!author?.login && !isBotActor(author) && !sameLogin(author.login, viewer)

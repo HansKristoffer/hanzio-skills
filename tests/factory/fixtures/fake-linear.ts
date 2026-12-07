@@ -18,8 +18,12 @@ export type FakeLinearIssue = {
 	priorityLabel?: string | null
 	project?: string | null
 	labels?: (string | { name: string; color?: string | null; group?: string | null })[]
+	assigneeId?: string | null
 	assigneeName?: string | null
+	assigneeEmail?: string | null
 	assignedToMe?: boolean
+	creatorId?: string | null
+	creatorEmail?: string | null
 	createdByMe?: boolean
 	startedAt?: string | null
 	completedAt?: string | null
@@ -29,6 +33,8 @@ export type FakeLinearIssue = {
 		fromState?: { name: string; type: string } | null
 		toState?: { name: string; type: string } | null
 		toAssigneeIsMe?: boolean
+		toAssigneeId?: string | null
+		toAssigneeName?: string | null
 	}[]
 	blockedBy?: { identifier: string; title: string; url: string; stateName: string; stateType: string; assigneeName?: string | null }[]
 	attachments?: { url: string; sourceType?: string; title?: string }[]
@@ -77,6 +83,7 @@ export type FakeLinearOptions = {
 	orgUrlKey?: string
 	teams?: FakeLinearTeam[]
 	issues?: FakeLinearIssue[]
+	users?: { id: string; name: string; displayName?: string; email?: string | null; isMe?: boolean }[]
 	notifications?: FakeLinearNotification[]
 	failLinkUrls?: string[]
 	failNotifications?: boolean
@@ -216,14 +223,38 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 					: { name: l.name, color: l.color ?? null, parent: l.group ? { name: l.group } : null }
 			)
 		},
-		assignee: i.assigneeName || i.assignedToMe ? { name: i.assigneeName ?? viewerName, isMe: i.assignedToMe === true } : null,
-		creator: { name: i.creatorName ?? (i.createdByMe ? viewerName : 'person-9'), isMe: i.createdByMe === true },
+		assignee:
+			i.assigneeId || i.assigneeName || i.assignedToMe
+				? {
+						id: i.assigneeId ?? (i.assignedToMe ? 'viewer-1' : `u-${(i.assigneeName ?? 'unknown').toLowerCase().replace(/\W+/g, '-')}`),
+						name: i.assigneeName ?? viewerName,
+						displayName: i.assigneeName ?? viewerName,
+						email: i.assigneeEmail ?? null,
+						isMe: i.assignedToMe === true
+					}
+				: null,
+		creator: {
+			id: i.creatorId ?? (i.createdByMe ? 'viewer-1' : `u-${(i.creatorName ?? 'person-9').toLowerCase().replace(/\W+/g, '-')}`),
+			name: i.creatorName ?? (i.createdByMe ? viewerName : 'person-9'),
+			displayName: i.creatorName ?? (i.createdByMe ? viewerName : 'person-9'),
+			email: i.creatorEmail ?? null,
+			isMe: i.createdByMe === true
+		},
 		history: {
 			nodes: (i.history ?? []).map((h) => ({
 				createdAt: h.createdAt,
 				fromState: h.fromState ?? null,
 				toState: h.toState ?? null,
-				toAssignee: h.toAssigneeIsMe ? { isMe: true } : null
+				toAssignee:
+					h.toAssigneeIsMe || h.toAssigneeId || h.toAssigneeName
+						? {
+								id: h.toAssigneeId ?? (h.toAssigneeIsMe ? 'viewer-1' : `u-${(h.toAssigneeName ?? 'unknown').toLowerCase().replace(/\W+/g, '-')}`),
+								name: h.toAssigneeName ?? (h.toAssigneeIsMe ? viewerName : null),
+								displayName: h.toAssigneeName ?? (h.toAssigneeIsMe ? viewerName : null),
+								email: null,
+								isMe: h.toAssigneeIsMe === true
+							}
+						: null
 			}))
 		},
 		comments: { nodes: [...(i.comments ?? [])].reverse().map((c) => toGraphComment(i, c)) },
@@ -422,9 +453,27 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				return Response.json({ data: { issues: { nodes: matched.map((i) => ({ identifier: i.identifier, url: i.url })) } } })
 			}
 
+			if (query.includes('users(')) {
+				const rawUsers = options.users ?? [{ id: 'viewer-1', name: viewerName, displayName: viewerName, email: null, isMe: true }]
+				return Response.json({
+					data: {
+						users: {
+							nodes: rawUsers.map((u) => ({
+								id: u.id,
+								name: u.name,
+								displayName: u.displayName ?? u.name,
+								email: u.email ?? null,
+								isMe: u.isMe === true
+							}))
+						}
+					}
+				})
+			}
+
 			if (query.includes('issues(')) {
 				const filter = (variables.filter ?? {}) as Record<string, any>
 				const orList = Array.isArray(filter.or) ? filter.or : null
+				const teamIn: string[] | null = Array.isArray(filter.team?.key?.in) ? filter.team.key.in.map((k: string) => k.toUpperCase()) : null
 				// As Linear does: an `and` element needs every part; a flat `{ team, number }` element matches either field.
 				const part = (c: any, i: FakeLinearIssue): boolean | null => {
 					if (Array.isArray(c?.and)) return c.and.every((x: any) => part(x, i) !== false)
@@ -445,12 +494,19 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 						}
 						return true
 					}
+					if (typeof c?.updatedAt?.gte === 'string') {
+						return Date.parse(i.updatedAt ?? '2026-12-02T09:00:00Z') >= Date.parse(c.updatedAt.gte)
+					}
+					if (c?.state?.type?.nin && Array.isArray(c.state.type.nin)) {
+						return !c.state.type.nin.includes(i.stateType)
+					}
 					const key = c?.team?.key?.eq
 					const num = c?.number?.eq
 					if (key === undefined && num === undefined) return null
 					return (key !== undefined && key === i.teamKey) || (num !== undefined && Number(i.identifier.split('-')[1]) === num)
 				}
-				const matched = orList ? issues.filter((i) => orList.some((clause: any) => part(clause, i) === true)) : issues
+				let matched = orList ? issues.filter((i) => orList.some((clause: any) => part(clause, i) === true)) : issues
+				if (teamIn) matched = matched.filter((i) => teamIn.includes(i.teamKey.toUpperCase()))
 				return Response.json({ data: { viewer: { id: 'viewer-1' }, issues: { nodes: matched.map(toGraphIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
 			}
 

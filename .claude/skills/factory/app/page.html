@@ -31,7 +31,10 @@
 			if (initHead === 'standup') get('/api/cockpit/standup?scope=' + scope + '&window=auto&tz=' + tz);
 		} else if (initHead === 'dashboard') {
 			var days = Number(localStorage.getItem('factory-dash-days') || '14');
-			get('/api/dashboard/stats?scope=' + scope + '&days=' + ([7, 14, 30, 90].indexOf(days) >= 0 ? days : 14));
+			var devs = '';
+			try { devs = sessionStorage.getItem('factory-dash-devs') || ''; } catch (e) {}
+			var devsQ = devs && devs !== 'me' ? '&devs=' + encodeURIComponent(devs) : '';
+			get('/api/dashboard/stats?scope=' + scope + '&days=' + ([7, 14, 30, 90].indexOf(days) >= 0 ? days : 14) + devsQ);
 		} else if (initHead === 'issue' && hp[1]) {
 			get('/api/issues/' + encodeURIComponent(decodeURIComponent(hp[1])));
 		} else if (initHead === 'settings') {
@@ -424,7 +427,7 @@
 	html[data-sb="collapsed"] .scope-dot { position: absolute; top: 5px; right: 5px; }
 	.scope-wrap { position: relative; }
 	/* Frosted glass for menus, popovers, tooltips, the modal and the mobile topbar. */
-	.topbar, .scope-menu, .vel-tip, dialog.modal, .ck-inbox-pop, .ck-more-pop, .ck-snooze-pop {
+	.topbar, .scope-menu, .dash-dev-menu, .vel-tip, dialog.modal, .ck-inbox-pop, .ck-more-pop, .ck-snooze-pop {
 		background: color-mix(in srgb, var(--glass-tint, var(--t3-surface-overlay)) var(--glass-opacity), transparent);
 		-webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
 		backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
@@ -753,6 +756,159 @@
 	.dash-section { margin-top: 16px; }
 	.dash-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.dash-fresh { font: 400 12px/1 var(--sans); color: var(--fg-subtle); white-space: nowrap; }
+	.dash-dev-wrap { position: relative; }
+	.dash-dev-btn {
+		display: inline-flex; align-items: center; gap: 6px; height: var(--ctrl-h); padding: 0 10px;
+		border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg); font: 500 var(--text-xs)/1 var(--sans); white-space: nowrap; max-width: 220px;
+		transition: background-color .14s var(--ease), border-color .14s var(--ease), color .14s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-btn:hover { background: var(--hover); border-color: var(--border-strong); } }
+	.dash-dev-btn.active { border-color: color-mix(in oklab, var(--accent) 42%, var(--border)); background: var(--accent-soft); color: var(--accent-text); }
+	.dash-dev-btn .dash-dev-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dash-dev-btn .dash-dev-chev { color: var(--fg-subtle); flex: none; display: inline-flex; }
+	.dash-dev-menu {
+		position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+		min-width: 304px; max-width: 368px; max-height: 380px; overflow-y: auto; overscroll-behavior: contain;
+		padding: 5px; border: 1px solid var(--border-strong); border-radius: 10px;
+		box-shadow: var(--shadow-md);
+	}
+	.dash-dev-search {
+		width: 100%; height: 28px; padding: 0 8px; margin-bottom: 4px;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+		color: var(--fg); font: 400 var(--text-xs)/1 var(--sans);
+	}
+	.dash-dev-search:focus { outline: none; border-color: var(--accent); }
+	.dash-dev-sep {
+		padding: 6px 8px 3px; margin-top: 3px; border-top: 1px solid var(--border);
+		font: 500 var(--text-2xs)/1 var(--sans); letter-spacing: 0.04em; text-transform: uppercase;
+		color: var(--fg-subtle); display: flex; align-items: center; justify-content: space-between;
+	}
+	.dash-dev-row {
+		display: flex; align-items: center; gap: 4px; border-radius: 6px;
+		transition: background-color .12s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-row:hover { background: var(--hover); } }
+	.dash-dev-row.on { background: color-mix(in srgb, var(--hover) 72%, transparent); }
+	.dash-dev-chk {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 26px; height: 28px; padding: 0; border: 0; background: transparent; flex: none;
+		color: var(--fg-subtle); border-radius: 6px;
+	}
+	.dash-dev-chk-box {
+		width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--border-strong);
+		display: inline-flex; align-items: center; justify-content: center;
+		background: var(--surface); color: #fff;
+		transition: background-color .12s var(--ease), border-color .12s var(--ease);
+	}
+	.dash-dev-chk[aria-checked="true"] .dash-dev-chk-box {
+		background: var(--accent); border-color: var(--accent);
+	}
+	.dash-dev-pick {
+		display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+		padding: 5px 8px 5px 2px; border: 0; background: transparent; color: var(--fg-muted);
+		font: 12.5px/1.3 var(--sans); text-align: left;
+	}
+	.dash-dev-row.on .dash-dev-pick { color: var(--fg); font-weight: 500; }
+	.dash-dev-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dash-dev-handle { font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dash-dev-you {
+		padding: 1px 5px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text);
+		font: 500 10px/1.3 var(--sans); flex: none;
+	}
+	.dash-dev-stat { margin-left: auto; font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+	.dash-dev-hint { padding: 5px 8px 2px; font-size: 11px; color: var(--fg-subtle); }
+	.dash-dev-grp-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; transition: background-color .12s var(--ease); }
+	@media (hover: hover) { .dash-dev-grp-row:hover { background: var(--hover); } }
+	.dash-dev-grp-row.on { background: color-mix(in srgb, var(--hover) 72%, transparent); }
+	.dash-dev-grp-row .scope-opt { flex: 1; min-width: 0; background: transparent; }
+	.dash-dev-grp-del {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 24px; height: 24px; margin-right: 4px; padding: 0; border: 0; border-radius: 5px;
+		background: transparent; color: var(--fg-subtle); opacity: 0.65; flex: none;
+		transition: background-color .12s var(--ease), color .12s var(--ease), opacity .12s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-grp-del:hover { opacity: 1; background: var(--bad-soft); color: var(--bad); } }
+	.dash-dev-save {
+		display: flex; align-items: center; gap: 6px;
+		margin-top: 6px; padding: 7px 4px 2px; border-top: 1px solid var(--border);
+	}
+	.dash-dev-save-inp {
+		flex: 1; min-width: 0; height: 28px; padding: 0 8px;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+		color: var(--fg); font: 400 var(--text-xs)/1 var(--sans);
+	}
+	.dash-dev-save-inp:focus { outline: none; border-color: var(--accent); }
+
+	/* Multi-developer comparison charts */
+	.dev-comp-list { display: flex; flex-direction: column; gap: 11px; }
+	.dev-comp-row {
+		display: grid; grid-template-columns: minmax(112px, 148px) minmax(0, 1fr) auto;
+		align-items: center; gap: 12px;
+	}
+	@container (max-width: 560px) {
+		.dev-comp-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 5px; }
+		.dev-comp-bars { grid-column: 1 / -1; }
+	}
+	.dev-comp-who {
+		display: inline-flex; align-items: center; gap: 7px; min-width: 0;
+		padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: 6px;
+		background: transparent; color: var(--fg); font: 500 var(--text-xs)/1.25 var(--sans);
+		text-align: left; cursor: pointer;
+		transition: background-color .12s var(--ease);
+	}
+	@media (hover: hover) { .dev-comp-who:hover { background: var(--hover); } }
+	.dev-comp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+	.dev-comp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dev-comp-bars { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+	.dev-bar-track { height: 7px; border-radius: 4px; background: var(--chart-empty); overflow: hidden; }
+	.dev-bar-fill { height: 100%; border-radius: 4px; min-width: 0; transition: width .24s var(--ease); }
+	.dev-comp-nums {
+		display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+		font: 500 var(--text-2xs)/1 var(--mono); color: var(--fg-muted);
+		font-variant-numeric: tabular-nums; white-space: nowrap;
+	}
+	.dev-comp-nums strong { color: var(--fg); font-weight: 600; }
+	.dev-vel-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+	.dev-vel-pill {
+		display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+		border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
+		color: var(--fg-muted); font: 500 var(--text-2xs)/1 var(--sans); white-space: nowrap;
+		transition: background-color .12s var(--ease), opacity .12s var(--ease);
+	}
+	.dev-vel-pill i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+	.dev-vel-pill b { font: 500 var(--text-2xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; margin-left: 2px; }
+	.dev-vel-pill.off { opacity: 0.4; }
+	@media (hover: hover) { .dev-vel-pill:hover { background: var(--hover); color: var(--fg); } }
+	.dev-comp-nums .add { color: var(--ok); font-weight: 600; }
+	.dev-comp-nums .del { color: var(--bad); font-weight: 600; }
+
+	/* Code Changes (Added vs Deleted) Card */
+	.cc-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+	@container (max-width: 640px) { .cc-stages { grid-template-columns: minmax(0, 1fr); } }
+	.cc-stage-box {
+		display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; text-align: left;
+		border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+		cursor: pointer; transition: border-color .14s var(--ease), background-color .14s var(--ease);
+	}
+	@media (hover: hover) { .cc-stage-box:hover { background: var(--hover); border-color: var(--border-strong); } }
+	.cc-stage-box.on { border-color: color-mix(in oklab, var(--accent) 48%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
+	.cc-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--text-2xs); font-weight: 500; color: var(--fg-muted); }
+	.cc-stage-box.on .cc-stage-top { color: var(--fg); }
+	.cc-stage-top span:last-child { font-family: var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+	.cc-stage-vals { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font: 600 15px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+	.cc-stage-vals .add { color: var(--ok); }
+	.cc-stage-vals .del { color: var(--bad); }
+	.cc-stage-vals .net { font-size: var(--text-2xs); font-weight: 500; color: var(--fg-subtle); margin-left: auto; }
+	.cc-head-stats { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 20px; }
+	.cc-nums { display: flex; flex-wrap: wrap; align-items: baseline; gap: 16px; }
+	.cc-num { display: inline-flex; align-items: baseline; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); }
+	.cc-num strong { font: 600 22px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+	.cc-num.add strong { color: var(--ok); }
+	.cc-num.del strong { color: var(--bad); }
+	.cc-num.net strong { color: var(--fg); font-size: 16px; }
+	.cc-svg { width: 100%; height: 156px; display: block; overflow: visible; }
+	.dev-code-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 	.dash-banner {
 		display: flex; align-items: center; justify-content: space-between; gap: 12px;
 		padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius-ctrl);
@@ -926,6 +1082,8 @@
 	.size-rng { font: 400 var(--text-3xs)/1 var(--mono); color: var(--fg-subtle); }
 	.mini-table { display: flex; flex-direction: column; gap: 6px; }
 	.mini-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px; align-items: center; gap: 8px; font-size: var(--text-xs); padding: 3px 0; }
+	.mini-row.clickable { border: 0; background: transparent; width: 100%; text-align: left; border-radius: 6px; padding: 4px 6px; margin: 0 -6px; cursor: pointer; transition: background-color .12s var(--ease); }
+	@media (hover: hover) { .mini-row.clickable:hover { background: var(--hover); } }
 	.mini-row.head { font-size: var(--text-2xs); color: var(--fg-subtle); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
 	.mini-row .repo-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mini-row .num { text-align: right; font: 500 var(--text-xs)/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
@@ -2318,6 +2476,9 @@ const ICONS = {
 	globe: '<circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
 	folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 	bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+	user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+	users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+	check: '<path d="M20 6 9 17l-5-5"/>',
 	more: '<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>'
 }
 
@@ -2459,16 +2620,26 @@ let dashDays = (() => {
 	const saved = Number(readStore('factory-dash-days', '14'))
 	return saved === 7 || saved === 14 || saved === 30 || saved === 90 ? saved : 14
 })()
+let dashDevs = (() => {
+	try { return sessionStorage.getItem('factory-dash-devs') || 'me' } catch { return 'me' }
+})()
 const dashState = {
 	data: null,
-	scope: null, // the scope and days `data` answers; null until the first draw
+	scope: null, // the scope, days, and devs `data` answers; null until the first draw
 	days: 14,
+	devs: 'me',
 	manualSyncing: false,
 	error: null,
 	flowFilter: 'all', // 'all' | 'assigned' | 'ideas'
 	pieMode: 'workedOn', // 'assigned' | 'workedOn'
+	devCompMode: 'output', // 'output' | 'speed' | 'quality' | 'code'
+	devVelMetric: 'prsMerged', // 'prsMerged' | 'reviewsDone' | 'prsCreated'
+	codeStage: 'merged', // 'created' | 'inReview' | 'merged'
 	hiddenSeries: new Set(),
-	autoTriggeredFor: new Map(), // scope -> timestamp
+	hiddenDevVel: new Set(),
+	autoTriggeredFor: new Map(), // scope|mode -> timestamp
+	devMenuOpen: false,
+	devSearch: '',
 	rev: 0
 }
 let dashRefetchTimer = null
@@ -3773,6 +3944,7 @@ function buildSankeyLayout(graph, opts = {}) {
 
 function dashSourceNotice(data) {
 	if (!data) return null
+	const isTeam = data.developerFilter && data.developerFilter.mode !== 'me'
 	const errs = []
 	if (data.sources?.github && !data.sources.github.ok && data.sources.github.error) {
 		errs.push(`GitHub: ${data.sources.github.error}`)
@@ -3780,12 +3952,17 @@ function dashSourceNotice(data) {
 	if (data.sources?.linear?.connected && !data.sources.linear.ok && data.sources.linear.error) {
 		errs.push(`Linear: ${data.sources.linear.error}`)
 	}
-	if (data.sources?.t3 && !data.sources.t3.ok && data.sources.t3.error) {
+	if (!isTeam && data.sources?.t3 && !data.sources.t3.ok && data.sources.t3.error) {
 		errs.push(`T3 Code: ${data.sources.t3.error}`)
 	}
 	if (errs.length) return { tone: 'warn', text: `Partial sync issue (${errs.join(' · ')})` }
 	if (!data.warm && data.refreshing) {
-		return { tone: 'quiet', text: `Loading ${data.days}-day history from GitHub, Linear, and T3 Code...` }
+		return {
+			tone: 'quiet',
+			text: isTeam
+				? `Loading ${data.days}-day team history from GitHub and Linear...`
+				: `Loading ${data.days}-day history from GitHub, Linear, and T3 Code...`
+		}
 	}
 	return null
 }
@@ -3793,27 +3970,166 @@ function dashSourceNotice(data) {
 
 // ---- Page: Dashboard (#/dashboard) ----
 
-function dashReadKey(scope, days) {
-	return `dash:${scope}:${days}`
+function parseDashDevsSpec(raw, viewer) {
+	const v = String(raw || '').trim()
+	if (!v || v.toLowerCase() === 'me') return { mode: 'me', selected: [] }
+	if (v.toLowerCase() === 'all' || v.toLowerCase() === 'global') return { mode: 'all', selected: [] }
+	const list = [...new Set(v.split(',').map((s) => s.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))].sort()
+	if (!list.length) return { mode: 'me', selected: [] }
+	if (list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return { mode: 'me', selected: [] }
+	return { mode: 'selected', selected: list }
 }
 
-/** Reads the Dashboard for the current scope and range, and asks the server for a background sync of history that is
- * cold or more than 5 minutes old, once a minute at most per scope. */
+function formatDashDevsSpec(mode, selected, viewer) {
+	if (mode === 'all') return 'all'
+	if (mode !== 'selected') return 'me'
+	const list = [...new Set((selected || []).map((s) => String(s || '').trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))].sort()
+	if (!list.length) return 'me'
+	if (list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return 'me'
+	return list.join(',')
+}
+
+function dashDevDisplayName(login, developers) {
+	const lk = String(login || '').toLowerCase()
+	const hit = (developers || []).find((d) => String(d.login || '').toLowerCase() === lk)
+	return hit ? (hit.name || `@${hit.login}`) : `@${login}`
+}
+
+function matchedDashDevGroup(spec, data) {
+	const groups = Array.isArray(data?.developerGroups) ? data.developerGroups : []
+	if (!groups.length) return null
+	const viewer = data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(spec, viewer)
+	if (parsed.mode !== 'selected') return null
+	const sig = parsed.selected.join(',')
+	return groups.find((g) => [...new Set((g.logins || []).map((l) => String(l).toLowerCase()))].sort().join(',') === sig) || null
+}
+
+function dashDevLabel(spec, data) {
+	const viewer = data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(spec, viewer)
+	const devs = data?.developers || []
+	if (parsed.mode === 'me') return 'Me'
+	if (parsed.mode === 'all') return 'Global'
+	const grp = matchedDashDevGroup(spec, data)
+	if (grp) return grp.name
+	if (parsed.selected.length === 1) return dashDevDisplayName(parsed.selected[0], devs)
+	if (parsed.selected.length === 2) {
+		const a = dashDevDisplayName(parsed.selected[0], devs)
+		const b = dashDevDisplayName(parsed.selected[1], devs)
+		const pair = `${a}, ${b}`
+		return pair.length <= 24 ? pair : '2 developers'
+	}
+	return `${parsed.selected.length} developers`
+}
+
+async function saveDashDevGroup(name, logins) {
+	const cleanName = String(name || '').trim()
+	if (!cleanName) { toast('Enter a name for the list'); return false }
+	try {
+		const created = await api('POST', '/api/dashboard/groups', { name: cleanName, logins })
+		if (dashState.data) {
+			const next = [...(dashState.data.developerGroups || []), created]
+			dashState.data = { ...dashState.data, developerGroups: next }
+			for (const [k, slot] of reads) {
+				if (k.startsWith('dash:') && slot.data) slot.data = { ...slot.data, developerGroups: next }
+			}
+		}
+		dashState.rev++
+		toast(`Saved list "${created.name}"`)
+		drawDashboard()
+		return true
+	} catch (e) {
+		toast(`Could not save list: ${e.message}`)
+		return false
+	}
+}
+
+async function deleteDashDevGroup(group) {
+	try {
+		await api('DELETE', `/api/dashboard/groups/${encodeURIComponent(group.id)}`)
+		if (dashState.data) {
+			const next = (dashState.data.developerGroups || []).filter((g) => g.id !== group.id)
+			dashState.data = { ...dashState.data, developerGroups: next }
+			for (const [k, slot] of reads) {
+				if (k.startsWith('dash:') && slot.data) slot.data = { ...slot.data, developerGroups: next }
+			}
+		}
+		dashState.rev++
+		toast(`Removed list "${group.name}"`)
+		drawDashboard()
+	} catch (e) {
+		toast(`Could not delete list: ${e.message}`)
+	}
+}
+
+function setDashDevs(mode, selected = [], { keepOpen = false } = {}) {
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const next = formatDashDevsSpec(mode, selected, viewer)
+	dashDevs = next
+	try {
+		if (next === 'me') sessionStorage.removeItem('factory-dash-devs')
+		else sessionStorage.setItem('factory-dash-devs', next)
+	} catch {}
+	if (!keepOpen) {
+		dashState.devMenuOpen = false
+		dashState.devSearch = ''
+	}
+	dashState.rev++
+	drawDashboard()
+}
+
+function toggleDashDev(login) {
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const lk = String(login || '').trim().toLowerCase()
+	if (!lk) return
+	const parsed = parseDashDevsSpec(dashDevs, viewer)
+	let nextSet
+	if (parsed.mode === 'all') {
+		nextSet = new Set([lk])
+	} else if (parsed.mode === 'me') {
+		nextSet = new Set(viewer ? [String(viewer).toLowerCase()] : [])
+		if (nextSet.has(lk)) nextSet.delete(lk)
+		else nextSet.add(lk)
+	} else {
+		nextSet = new Set(parsed.selected)
+		if (nextSet.has(lk)) nextSet.delete(lk)
+		else nextSet.add(lk)
+	}
+	setDashDevs('selected', [...nextSet], { keepOpen: true })
+}
+
+function dashReadKey(scope, days, devs = 'me') {
+	return `dash:${scope}:${days}:${devs || 'me'}`
+}
+
+function dashStatsUrl(scope, days, devs = 'me') {
+	const devsQ = devs && devs !== 'me' ? `&devs=${encodeURIComponent(devs)}` : ''
+	return `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}${devsQ}`
+}
+
+/** Reads the Dashboard for the current scope, range, and developer filter, and asks the server for a background sync of history that is
+ * cold or more than 5 minutes old, once a minute at most per scope and mode. */
 async function fetchDashboardStats({ force = false } = {}) {
 	const scope = repoScope || ''
 	const days = dashDays
-	const current = () => (repoScope || '') === scope && dashDays === days
+	const devs = dashDevs || 'me'
+	const current = () => (repoScope || '') === scope && dashDays === days && (dashDevs || 'me') === devs
 	try {
-		const data = await load(dashReadKey(scope, days), `/api/dashboard/stats?scope=${encodeURIComponent(scope)}&days=${days}`, { force })
+		const data = await load(dashReadKey(scope, days, devs), dashStatsUrl(scope, days, devs), { force })
 		if (!current() || (data === dashState.data && !dashState.error)) return
-		Object.assign(dashState, { data, scope, days, error: null })
+		Object.assign(dashState, { data, scope, days, devs, error: null })
 		dashState.rev++
-		const newestFetch = Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0, data.sources.t3.fetchedAt || 0)
-		const lastAuto = dashState.autoTriggeredFor.get(scope) || 0
+		const isTeam = devs !== 'me'
+		const newestFetch = isTeam
+			? Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0)
+			: Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0, data.sources.t3.fetchedAt || 0)
+		const autoKey = `${scope}|${isTeam ? 'team' : 'me'}`
+		const lastAuto = dashState.autoTriggeredFor.get(autoKey) || 0
 		const staleHistory = !data.warm || !newestFetch || Date.now() - newestFetch > 5 * 60_000
 		if (staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
-			dashState.autoTriggeredFor.set(scope, Date.now())
-			api('POST', '/api/dashboard/refresh', { scope, async: true, auto: true }).catch(() => {})
+			dashState.autoTriggeredFor.set(autoKey, Date.now())
+			api('POST', '/api/dashboard/refresh', { scope, devs, team: isTeam, async: true, auto: true }).catch(() => {})
 		}
 	} catch (e) {
 		if (!current()) return
@@ -3834,11 +4150,13 @@ function scheduleDashboardRefetch(delayMs = 150) {
 async function triggerDashboardRefresh() {
 	if (dashState.manualSyncing) return
 	const scope = repoScope || ''
+	const devs = dashDevs || 'me'
+	const isTeam = devs !== 'me'
 	dashState.manualSyncing = true
 	dashState.rev++
 	drawDashboard()
 	try {
-		await api('POST', '/api/dashboard/refresh', { scope, force: true })
+		await api('POST', '/api/dashboard/refresh', { scope, devs, team: isTeam, force: true })
 		await fetchDashboardStats({ force: true })
 	} catch (e) {
 		toast(`Refresh failed: ${e.message}`)
@@ -3850,7 +4168,7 @@ async function triggerDashboardRefresh() {
 }
 
 function dashboardViewSig(scope = repoScope || '') {
-	return `${dashState.rev}|${scope}|${dashDays}|${dashState.flowFilter}|${dashState.pieMode}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -4053,7 +4371,9 @@ function buildReviewsCard(data) {
 
 	return chartCard({
 		title: 'Code reviews done',
-		sub: `Others' PRs you reviewed in the last ${data.days} days`,
+		sub: data.developerFilter?.mode && data.developerFilter.mode !== 'me'
+			? `Peer PRs reviewed in the last ${data.days} days`
+			: `Others' PRs you reviewed in the last ${data.days} days`,
 		badge: h('span', { class: 'chart-badge' }, `${rev.totalRounds} ${rev.totalRounds === 1 ? 'round' : 'rounds'}`)
 	},
 		h('div', { class: 'rev-headline' },
@@ -4207,7 +4527,9 @@ function buildPrCommentsCard(data) {
 
 	return chartCard({
 		title: 'Review comments by type',
-		sub: 'Blocking issues vs non-blocking comments received on your PRs',
+		sub: data.developerFilter?.mode && data.developerFilter.mode !== 'me'
+			? 'Blocking issues vs non-blocking comments received on authored PRs'
+			: 'Blocking issues vs non-blocking comments received on your PRs',
 		badge: badge,
 		attrs: { 'data-pr-comments-card': '1' }
 	},
@@ -4720,10 +5042,622 @@ function buildIssueTypesCard(data) {
 	return card
 }
 
+const DEV_COLORS = ['var(--series-3)', 'var(--series-1)', 'var(--series-5)', 'var(--series-2)', 'var(--series-4)', 'var(--accent)', '#0ea5e9', '#14b8a6']
+
+function devColorMap(rows) {
+	const map = new Map()
+	;(rows || []).forEach((d, idx) => map.set(String(d.login || '').toLowerCase(), DEV_COLORS[idx % DEV_COLORS.length]))
+	return map
+}
+
+function buildDevComparisonCard(data) {
+	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const colors = devColorMap(rows)
+	const mode = dashState.devCompMode || 'output'
+
+	const switchMode = (next) => {
+		if (dashState.devCompMode === next) return
+		dashState.devCompMode = next
+		rebuildCard(card, () => buildDevComparisonCard(data))
+	}
+
+	let ordered = [...rows]
+	let legendItems = []
+	let rowEls = []
+
+	if (mode === 'output') {
+		const maxVal = Math.max(1, ...ordered.flatMap((d) => [d.prsMerged || 0, d.reviewsDone || 0, d.issuesCompleted || 0]))
+		legendItems = [
+			{ label: 'PRs merged', color: 'var(--series-3)' },
+			{ label: 'Reviews done', color: 'var(--series-5)' },
+			{ label: 'Issues completed', color: 'var(--series-1)' }
+		]
+		rowEls = ordered.map((d) => {
+			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+			const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxVal) * 100)) : 0)
+			const bars = [
+				{ val: d.prsMerged || 0, color: 'var(--series-3)', tip: `${d.prsMerged || 0} PRs merged` },
+				{ val: d.reviewsDone || 0, color: 'var(--series-5)', tip: `${d.reviewsDone || 0} reviews done` },
+				...(ordered.some((x) => (x.issuesCompleted || 0) > 0)
+					? [{ val: d.issuesCompleted || 0, color: 'var(--series-1)', tip: `${d.issuesCompleted || 0} issues completed` }]
+					: [])
+			]
+			return h('div', { class: 'dev-comp-row' },
+				h('button', {
+					type: 'button',
+					class: 'dev-comp-who',
+					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: () => setDashDevs('selected', [d.login])
+				},
+					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+				),
+				h('div', { class: 'dev-comp-bars' },
+					...bars.map((b) => h('div', { class: 'dev-bar-track', title: b.tip },
+						h('div', { class: 'dev-bar-fill', style: `width:${pctW(b.val)}%;background:${b.color}` })
+					))
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', { title: 'PRs merged' }, h('strong', {}, d.prsMerged || 0), 'm'),
+					h('span', { title: 'Reviews done' }, h('strong', {}, d.reviewsDone || 0), 'r'),
+					ordered.some((x) => (x.issuesCompleted || 0) > 0)
+						? h('span', { title: 'Issues completed' }, h('strong', {}, d.issuesCompleted || 0), 'i')
+						: null
+				)
+			)
+		})
+	} else if (mode === 'speed') {
+		ordered.sort((a, b) => {
+			if (a.medianLeadTimeMs === null && b.medianLeadTimeMs === null) return 0
+			if (a.medianLeadTimeMs === null) return 1
+			if (b.medianLeadTimeMs === null) return -1
+			return a.medianLeadTimeMs - b.medianLeadTimeMs
+		})
+		const maxMs = Math.max(1, ...ordered.flatMap((d) => [d.medianLeadTimeMs || 0, d.medianReviewTimeMs || 0]))
+		legendItems = [
+			{ label: 'Median PR lead time', color: 'var(--series-1)' },
+			{ label: 'Median time in review', color: 'var(--series-4)' }
+		]
+		rowEls = ordered.map((d) => {
+			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+			const pctW = (ms) => (ms && ms > 0 ? Math.max(4, Math.round((ms / maxMs) * 100)) : 0)
+			return h('div', { class: 'dev-comp-row' },
+				h('button', {
+					type: 'button',
+					class: 'dev-comp-who',
+					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: () => setDashDevs('selected', [d.login])
+				},
+					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+				),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: `Lead time: ${formatDashDuration(d.medianLeadTimeMs)}` },
+						h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianLeadTimeMs)}%;background:var(--series-1)` })
+					),
+					h('div', { class: 'dev-bar-track', title: `In review: ${formatDashDuration(d.medianReviewTimeMs)}` },
+						h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianReviewTimeMs)}%;background:var(--series-4)` })
+					)
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', { title: 'Median open-to-merge' }, h('strong', {}, formatDashDuration(d.medianLeadTimeMs))),
+					h('span', { title: 'Median time in review' }, `${formatDashDuration(d.medianReviewTimeMs)} rev`)
+				)
+			)
+		})
+	} else if (mode === 'quality') {
+		ordered.sort((a, b) => (b.firstPassApprovedPct ?? -1) - (a.firstPassApprovedPct ?? -1) || (a.medianPrLines ?? Infinity) - (b.medianPrLines ?? Infinity))
+		legendItems = [
+			{ label: 'First-pass approved %', color: 'var(--ok)' },
+			{ label: 'Avg comments/PR & median PR size shown at right', color: 'var(--fg-subtle)' }
+		]
+		rowEls = ordered.map((d) => {
+			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+			const fp = d.firstPassApprovedPct
+			const barColor = fp === null ? 'var(--chart-empty)' : fp >= 70 ? 'var(--ok)' : fp >= 45 ? 'var(--warn-dot)' : 'var(--bad)'
+			return h('div', { class: 'dev-comp-row' },
+				h('button', {
+					type: 'button',
+					class: 'dev-comp-who',
+					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: () => setDashDevs('selected', [d.login])
+				},
+					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+				),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: fp !== null ? `${fp}% first-pass approved` : 'No reviewed PRs yet' },
+						h('div', { class: 'dev-bar-fill', style: `width:${fp !== null ? Math.max(fp > 0 ? 4 : 0, fp) : 0}%;background:${barColor}` })
+					)
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', { title: 'First-pass approved rate' }, h('strong', {}, fp !== null ? `${fp}%` : '-')),
+					h('span', { title: 'Average human comments per reviewed PR' }, d.avgCommentsPerPr !== null ? `${d.avgCommentsPerPr} cmt` : '- cmt'),
+					h('span', { title: 'Median lines changed per PR' }, d.medianPrLines !== null ? `${d.medianPrLines} loc` : '- loc')
+				)
+			)
+		})
+	} else {
+		const stage = dashState.codeStage || 'merged'
+		const addOf = (d) => (stage === 'created' ? (d.createdAdditions ?? d.additions) : stage === 'inReview' ? (d.inReviewAdditions ?? d.additions) : d.additions) || 0
+		const delOf = (d) => (stage === 'created' ? (d.createdDeletions ?? d.deletions) : stage === 'inReview' ? (d.inReviewDeletions ?? d.deletions) : d.deletions) || 0
+		ordered.sort((a, b) => (addOf(b) + delOf(b)) - (addOf(a) + delOf(a)))
+		const maxLines = Math.max(1, ...ordered.flatMap((d) => [addOf(d), delOf(d)]))
+		legendItems = [
+			{ label: 'Lines added', color: 'var(--ok)' },
+			{ label: 'Lines deleted', color: 'var(--bad)' }
+		]
+		rowEls = ordered.map((d) => {
+			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+			const add = addOf(d)
+			const del = delOf(d)
+			const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxLines) * 100)) : 0)
+			return h('div', { class: 'dev-comp-row' },
+				h('button', {
+					type: 'button',
+					class: 'dev-comp-who',
+					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: () => setDashDevs('selected', [d.login])
+				},
+					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+				),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: `+${add.toLocaleString('en')} lines added` },
+						h('div', { class: 'dev-bar-fill', style: `width:${pctW(add)}%;background:var(--ok)` })
+					),
+					h('div', { class: 'dev-bar-track', title: `-${del.toLocaleString('en')} lines deleted` },
+						h('div', { class: 'dev-bar-fill', style: `width:${pctW(del)}%;background:var(--bad)` })
+					)
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', { class: 'add', title: 'Lines added' }, `+${add.toLocaleString('en')}`),
+					h('span', { class: 'del', title: 'Lines deleted' }, `-${del.toLocaleString('en')}`)
+				)
+			)
+		})
+	}
+
+	const codeStageBar = mode === 'code'
+		? h('div', { class: 'dev-code-sub' },
+			h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label))),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Code lines stage' },
+				...[
+					['created', 'Created'],
+					['inReview', 'In review'],
+					['merged', 'Merged']
+				].map(([k, lbl]) => h('button', {
+					type: 'button',
+					class: (dashState.codeStage || 'merged') === k ? 'on' : '',
+					onclick: () => {
+						if (dashState.codeStage === k) return
+						dashState.codeStage = k
+						dashState.rev++
+						drawDashboard()
+					}
+				}, lbl))
+			)
+		)
+		: h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label)))
+
+	const codeStageName = dashState.codeStage === 'created' ? 'created' : dashState.codeStage === 'inReview' ? 'in-review' : 'merged'
+	const card = chartCard({
+		title: 'Developer comparison',
+		sub: mode === 'output'
+			? `PRs merged, peer reviews, and issues completed · click a name to focus`
+			: mode === 'speed'
+				? `Median PR open-to-merge and review dwell times (faster first)`
+				: mode === 'quality'
+					? `First-pass approval rate, review comment load, and PR size`
+					: `Lines added vs deleted in ${codeStageName} PRs per developer`,
+		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Comparison metric' },
+			...[
+				['output', 'Output'],
+				['speed', 'Speed'],
+				['quality', 'Quality'],
+				['code', 'Code']
+			].map(([k, lbl]) => h('button', {
+				type: 'button',
+				class: mode === k ? 'on' : '',
+				onclick: () => switchMode(k)
+			}, lbl))
+		)
+	},
+		codeStageBar,
+		h('div', { class: 'dev-comp-list' }, ...rowEls)
+	)
+	return card
+}
+
+function buildDevVelocityCard(data) {
+	const seriesAll = Array.isArray(data.developerVelocity) ? data.developerVelocity : []
+	const pts = data.velocity?.points || []
+	const metric = dashState.devVelMetric || 'prsMerged'
+	const colors = devColorMap(data.developerBreakdown || seriesAll)
+	const metricLabel = metric === 'reviewsDone' ? 'Reviews done' : metric === 'prsCreated' ? 'PRs created' : 'PRs merged'
+
+	const switchMetric = (next) => {
+		if (dashState.devVelMetric === next) return
+		dashState.devVelMetric = next
+		rebuildCard(card, () => buildDevVelocityCard(data))
+	}
+
+	const seriesDefs = seriesAll.map((s, idx) => {
+		const vals = Array.isArray(s[metric]) ? s[metric] : []
+		const total = vals.reduce((a, b) => a + b, 0)
+		return {
+			idx,
+			key: String(s.login || '').toLowerCase(),
+			label: s.name || `@${s.login}`,
+			color: colors.get(String(s.login || '').toLowerCase()) || DEV_COLORS[idx % DEV_COLORS.length],
+			vals,
+			total
+		}
+	})
+	const activeSeries = seriesDefs.filter((s) => !dashState.hiddenDevVel.has(s.key))
+	const visibleSeries = activeSeries.length ? activeSeries : seriesDefs.slice(0, 1)
+
+	const maxVal = Math.max(2, ...visibleSeries.flatMap((s) => s.vals))
+	const W = 560, Hc = 156, padL = 26, padR = 8, padT = 10, padB = 8
+	const plotW = W - padL - padR
+	const plotH = Hc - padT - padB
+	const px = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW)
+	const py = (val) => padT + plotH - (val / maxVal) * plotH
+	const midTick = Math.round(maxVal / 2)
+
+	const svgEl = svgNode('svg', { class: 'vel-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': `Developer ${metricLabel.toLowerCase()} over time` })
+	for (const [val, dashed] of [[0, false], [midTick, true], [maxVal, true]]) {
+		svgEl.appendChild(svgNode('line', {
+			x1: String(padL), y1: String(py(val)), x2: String(W - padR), y2: String(py(val)),
+			stroke: 'var(--chart-grid)', 'stroke-width': '1',
+			...(dashed ? { 'stroke-dasharray': '3 3' } : {})
+		}))
+		const txt = svgNode('text', {
+			x: String(padL - 6), y: String(py(val) + 3), 'text-anchor': 'end',
+			fill: 'var(--fg-subtle)', 'font-size': '10', 'font-family': 'var(--mono)'
+		})
+		txt.textContent = String(val)
+		svgEl.appendChild(txt)
+	}
+
+	for (const s of visibleSeries) {
+		if (!pts.length) continue
+		const coords = pts.map((_, i) => `${px(i).toFixed(1)},${py(s.vals[i] || 0).toFixed(1)}`).join(' ')
+		svgEl.appendChild(svgNode('polyline', {
+			points: coords, fill: 'none', stroke: s.color,
+			'stroke-width': '1.9', 'stroke-linejoin': 'round', 'stroke-linecap': 'round'
+		}))
+		if (pts.length <= 16) {
+			pts.forEach((_, i) => {
+				svgEl.appendChild(svgNode('circle', {
+					cx: px(i).toFixed(1), cy: py(s.vals[i] || 0).toFixed(1), r: '2.3', fill: s.color
+				}))
+			})
+		}
+	}
+
+	const guideEl = svgNode('line', {
+		x1: '0', y1: String(padT), x2: '0', y2: String(Hc - padB),
+		stroke: 'var(--border-strong)', 'stroke-width': '1', 'stroke-dasharray': '2 2', opacity: '0'
+	})
+	svgEl.appendChild(guideEl)
+	const dotMap = new Map()
+	for (const s of visibleSeries) {
+		const dot = svgNode('circle', { cx: '0', cy: '0', r: '4', fill: 'var(--panel)', stroke: s.color, 'stroke-width': '2', opacity: '0' })
+		svgEl.appendChild(dot)
+		dotMap.set(s.key, dot)
+	}
+
+	const tipEl = h('div', { class: 'vel-tip' })
+	const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
+
+	if (pts.length > 0) {
+		let lastIdx = -1
+		const hideTip = () => {
+			lastIdx = -1
+			tipEl.classList.remove('show')
+			guideEl.setAttribute('opacity', '0')
+			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
+		}
+		svgEl.addEventListener('mousemove', (e) => {
+			const rect = svgEl.getBoundingClientRect()
+			if (!rect.width) return
+			let relX
+			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
+			if (ctm && ctm.a) relX = (e.clientX - ctm.e) / ctm.a
+			else relX = ((e.clientX - rect.left) / rect.width) * W
+			const frac = Math.max(0, Math.min(1, (relX - padL) / plotW))
+			const idx = pts.length <= 1 ? 0 : Math.round(frac * (pts.length - 1))
+			if (idx === lastIdx) return
+			const pt = pts[idx]
+			if (!pt) return
+			lastIdx = idx
+			const xPos = px(idx)
+			guideEl.setAttribute('x1', xPos.toFixed(1))
+			guideEl.setAttribute('x2', xPos.toFixed(1))
+			guideEl.setAttribute('opacity', '1')
+			for (const s of visibleSeries) {
+				const dot = dotMap.get(s.key)
+				dot.setAttribute('cx', xPos.toFixed(1))
+				dot.setAttribute('cy', py(s.vals[idx] || 0).toFixed(1))
+				dot.setAttribute('opacity', '1')
+			}
+			const ranked = [...visibleSeries].sort((a, b) => (b.vals[idx] || 0) - (a.vals[idx] || 0))
+			fill(tipEl,
+				h('div', { class: 'vel-tip-head' }, `${data.velocity.granularity === 'week' ? `Week of ${pt.label}` : pt.label} · ${metricLabel}`),
+				...ranked.map((s) => h('div', { class: 'vel-tip-row' },
+					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), s.label),
+					h('b', {}, s.vals[idx] || 0)
+				))
+			)
+			const pctX = ctm && rect.width
+				? Math.max(0, Math.min(100, (((xPos * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+				: (xPos / W) * 100
+			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+			tipEl.classList.add('show')
+		})
+		svgEl.addEventListener('mouseleave', hideTip)
+	}
+
+	const axisLabels = pts.length >= 3
+		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
+		: pts.map((p) => p.label)
+
+	const card = chartCard({
+		title: 'Developer velocity',
+		sub: `${metricLabel} per developer over the last ${data.days} days`,
+		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Velocity comparison metric' },
+			...[
+				['prsMerged', 'Merged'],
+				['reviewsDone', 'Reviews'],
+				['prsCreated', 'Created']
+			].map(([k, lbl]) => h('button', {
+				type: 'button',
+				class: metric === k ? 'on' : '',
+				onclick: () => switchMetric(k)
+			}, lbl))
+		)
+	},
+		h('div', { class: 'dev-vel-pills' }, ...seriesDefs.map((s) => h('button', {
+			type: 'button',
+			class: `dev-vel-pill${dashState.hiddenDevVel.has(s.key) ? ' off' : ''}`,
+			onclick: () => {
+				if (dashState.hiddenDevVel.has(s.key)) dashState.hiddenDevVel.delete(s.key)
+				else if (visibleSeries.length > 1) dashState.hiddenDevVel.add(s.key)
+				rebuildCard(card, () => buildDevVelocityCard(data))
+			}
+		}, h('i', { style: `background:${s.color}` }), s.label, h('b', {}, s.total)))),
+		h('div', {},
+			svgWrap,
+			h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl)))
+		)
+	)
+	return card
+}
+
+function formatShortLines(n) {
+	const abs = Math.abs(Number(n) || 0)
+	if (abs >= 1_000_000) return `${(abs / 1_000_000).toFixed(1)}M`
+	if (abs >= 1_000) return `${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`
+	return String(abs)
+}
+
+function buildCodeChangesCard(data) {
+	const fallbackStage = {
+		prCount: 0,
+		additions: data.velocity?.totals?.additions || 0,
+		deletions: data.velocity?.totals?.deletions || 0,
+		netLines: (data.velocity?.totals?.additions || 0) - (data.velocity?.totals?.deletions || 0),
+		totalLines: (data.velocity?.totals?.additions || 0) + (data.velocity?.totals?.deletions || 0),
+		prevAdditions: null,
+		prevDeletions: null,
+		prevNetLines: null,
+		changedFiles: 0,
+		avgAdditionsPerPr: data.kpis?.prLeadTime?.avgAdditions ?? null,
+		avgDeletionsPerPr: data.kpis?.prLeadTime?.avgDeletions ?? null,
+		deletionRatioPct: null,
+		points: []
+	}
+	const rootCc = data.codeChanges || { ...fallbackStage, granularity: data.velocity?.granularity || 'day', stages: null }
+	const stages = rootCc.stages || { created: fallbackStage, inReview: fallbackStage, merged: rootCc }
+	const stageDefs = [
+		{ key: 'created', label: 'Created', desc: 'PRs created' },
+		{ key: 'inReview', label: 'In review', desc: 'PRs that reached review' },
+		{ key: 'merged', label: 'Merged', desc: 'PRs merged' }
+	]
+	const activeKey = stages[dashState.codeStage] ? dashState.codeStage : 'merged'
+	const activeDef = stageDefs.find((s) => s.key === activeKey) || stageDefs[2]
+	const cc = stages[activeKey] || rootCc
+	const granularity = rootCc.granularity || data.velocity?.granularity || 'day'
+	const pts = cc.points || []
+	const maxMag = Math.max(10, ...pts.flatMap((p) => [p.additions || 0, p.deletions || 0]))
+	const W = 820, Hc = 152, padL = 44, padR = 10, padT = 12, padB = 12
+	const plotW = W - padL - padR
+	const midY = Math.round(padT + (Hc - padT - padB) / 2)
+	const halfH = midY - padT
+	const stepW = pts.length > 0 ? plotW / pts.length : plotW
+	const barW = Math.max(4, Math.min(28, stepW * 0.62))
+	const barX = (idx) => padL + idx * stepW + (stepW - barW) / 2
+
+	const svgEl = svgNode('svg', { class: 'cc-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': `Lines added versus lines deleted for ${activeDef.desc} over time` })
+	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(padT), x2: String(W - padR), y2: String(padT), stroke: 'var(--chart-grid)', 'stroke-width': '1', 'stroke-dasharray': '3 3' }))
+	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(midY), x2: String(W - padR), y2: String(midY), stroke: 'var(--border-strong)', 'stroke-width': '1' }))
+	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(Hc - padB), x2: String(W - padR), y2: String(Hc - padB), stroke: 'var(--chart-grid)', 'stroke-width': '1', 'stroke-dasharray': '3 3' }))
+	for (const [yPos, text, fillColor] of [
+		[padT + 3, `+${formatShortLines(maxMag)}`, 'var(--ok)'],
+		[midY + 3, '0', 'var(--fg-subtle)'],
+		[Hc - padB + 3, `-${formatShortLines(maxMag)}`, 'var(--bad)']
+	]) {
+		const t = svgNode('text', { x: String(padL - 6), y: String(yPos), 'text-anchor': 'end', fill: fillColor, 'font-size': '10', 'font-family': 'var(--mono)' })
+		t.textContent = text
+		svgEl.appendChild(t)
+	}
+
+	const hoverCol = svgNode('rect', { x: '0', y: String(padT), width: String(Math.max(8, stepW)), height: String(Hc - padT - padB), fill: 'var(--hover)', rx: '4', opacity: '0' })
+	svgEl.appendChild(hoverCol)
+
+	pts.forEach((pt, idx) => {
+		const x = barX(idx)
+		const add = pt.additions || 0
+		const del = pt.deletions || 0
+		if (add > 0) {
+			const hAdd = Math.max(2, (add / maxMag) * (halfH - 2))
+			svgEl.appendChild(svgNode('rect', {
+				x: x.toFixed(1),
+				y: (midY - hAdd).toFixed(1),
+				width: barW.toFixed(1),
+				height: hAdd.toFixed(1),
+				rx: '2',
+				fill: 'var(--ok)',
+				opacity: '0.88'
+			}))
+		}
+		if (del > 0) {
+			const hDel = Math.max(2, (del / maxMag) * (halfH - 2))
+			svgEl.appendChild(svgNode('rect', {
+				x: x.toFixed(1),
+				y: (midY + 1).toFixed(1),
+				width: barW.toFixed(1),
+				height: hDel.toFixed(1),
+				rx: '2',
+				fill: 'var(--bad)',
+				opacity: '0.82'
+			}))
+		}
+	})
+
+	const tipEl = h('div', { class: 'vel-tip' })
+	const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
+
+	if (pts.length > 0) {
+		let lastIdx = -1
+		const hideTip = () => {
+			lastIdx = -1
+			tipEl.classList.remove('show')
+			hoverCol.setAttribute('opacity', '0')
+		}
+		svgEl.addEventListener('mousemove', (e) => {
+			const rect = svgEl.getBoundingClientRect()
+			if (!rect.width) return
+			let relX
+			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
+			if (ctm && ctm.a) relX = (e.clientX - ctm.e) / ctm.a
+			else relX = ((e.clientX - rect.left) / rect.width) * W
+			const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padL) / stepW)))
+			if (idx === lastIdx) return
+			const pt = pts[idx]
+			if (!pt) return
+			lastIdx = idx
+			const colX = padL + idx * stepW
+			hoverCol.setAttribute('x', colX.toFixed(1))
+			hoverCol.setAttribute('opacity', '0.75')
+			const net = (pt.additions || 0) - (pt.deletions || 0)
+			fill(tipEl,
+				h('div', { class: 'vel-tip-head' }, `${granularity === 'week' ? `Week of ${pt.label}` : pt.label} · ${activeDef.label}`),
+				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--ok)' }), 'Added'), h('b', {}, `+${(pt.additions || 0).toLocaleString('en')}`)),
+				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--bad)' }), 'Deleted'), h('b', {}, `-${(pt.deletions || 0).toLocaleString('en')}`)),
+				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--fg-subtle)' }), 'Net'), h('b', {}, `${net >= 0 ? '+' : ''}${net.toLocaleString('en')}`))
+			)
+			const centerX = colX + stepW / 2
+			const pctX = ctm && rect.width
+				? Math.max(0, Math.min(100, (((centerX * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+				: (centerX / W) * 100
+			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+			tipEl.classList.add('show')
+		})
+		svgEl.addEventListener('mouseleave', hideTip)
+	}
+
+	const axisLabels = pts.length >= 3
+		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
+		: pts.map((p) => p.label)
+	const addSharePct = cc.totalLines > 0 ? Math.round((cc.additions / cc.totalLines) * 100) : 0
+	const delSharePct = cc.totalLines > 0 ? 100 - addSharePct : 0
+	const netText = `${cc.netLines >= 0 ? '+' : ''}${cc.netLines.toLocaleString('en')} net`
+
+	const switchStage = (next) => {
+		if (dashState.codeStage === next) return
+		dashState.codeStage = next
+		if (dashState.devCompMode === 'code' && Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1) {
+			dashState.rev++
+			drawDashboard()
+		} else {
+			rebuildCard(card, () => buildCodeChangesCard(data))
+		}
+	}
+
+	const card = chartCard({
+		title: 'Code changes (new vs deleted)',
+		sub: `Lines added and deleted across ${activeDef.desc} in the last ${data.days} days`,
+		cls: 'dash-section',
+		badge: h('div', { class: 'chart-head-meta' },
+			cc.totalLines > 0 ? h('span', { class: `chart-badge${cc.netLines < 0 ? ' ok' : ''}` }, netText) : null,
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Code changes stage' },
+				...stageDefs.map((s) => h('button', {
+					type: 'button',
+					class: activeKey === s.key ? 'on' : '',
+					onclick: () => switchStage(s.key)
+				}, s.label))
+			)
+		)
+	},
+		h('div', { class: 'cc-stages' },
+			...stageDefs.map((s) => {
+				const st = stages[s.key] || fallbackStage
+				const stNet = `${st.netLines >= 0 ? '+' : ''}${formatShortLines(st.netLines)} net`
+				return h('button', {
+					type: 'button',
+					class: `cc-stage-box${activeKey === s.key ? ' on' : ''}`,
+					'aria-pressed': activeKey === s.key ? 'true' : 'false',
+					onclick: () => switchStage(s.key)
+				},
+					h('div', { class: 'cc-stage-top' },
+						h('span', {}, s.label),
+						h('span', {}, count(st.prCount || 0, 'PR'))
+					),
+					h('div', { class: 'cc-stage-vals' },
+						h('span', { class: 'add' }, `+${(st.additions || 0).toLocaleString('en')}`),
+						h('span', { class: 'del' }, `-${(st.deletions || 0).toLocaleString('en')}`),
+						h('span', { class: 'net' }, stNet)
+					)
+				)
+			})
+		),
+		cc.totalLines > 0 ? h('div', { class: 'seg-bar', title: `${activeDef.label}: ${addSharePct}% added · ${delSharePct}% deleted` },
+			cc.additions > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${cc.additions};background:var(--ok)` }) : null,
+			cc.deletions > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${cc.deletions};background:var(--bad)` }) : null
+		) : null,
+		h('div', {},
+			svgWrap,
+			h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl)))
+		),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {},
+				cc.avgAdditionsPerPr !== null
+					? [`Avg `, h('strong', { style: 'color:var(--ok)' }, `+${cc.avgAdditionsPerPr.toLocaleString('en')}`), ' / ', h('strong', { style: 'color:var(--bad)' }, `-${(cc.avgDeletionsPerPr ?? 0).toLocaleString('en')}`), ` per ${activeDef.label.toLowerCase()} PR`]
+					: `No ${activeDef.desc} in range`
+			),
+			h('span', {},
+				cc.changedFiles > 0 ? [h('strong', {}, cc.changedFiles.toLocaleString('en')), ' files changed'] : null,
+				cc.changedFiles > 0 && cc.deletionRatioPct !== null ? ' · ' : null,
+				cc.deletionRatioPct !== null ? [h('strong', {}, `${cc.deletionRatioPct}%`), ' deletions'] : null
+			)
+		)
+	)
+	return card
+}
+
 function buildDeliveryHealthCard(data) {
 	const sz = data.prSizes
 	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
 	const fac = data.factory
+	const showDevs = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
 	const showRepos = data.repoBreakdown.length > 1
 	const showFactory = fac.totalClosed > 0 || fac.open > 0
 
@@ -4746,6 +5680,29 @@ function buildDeliveryHealthCard(data) {
 				h('span', { class: 'size-rng' }, b.range)
 			)
 		})),
+		showDevs ? h('div', { style: 'padding-top:12px;border-top:1px solid var(--border)' },
+			h('div', { class: 'mini-table' },
+				h('div', { class: 'mini-row head' },
+					h('span', {}, 'Developers'),
+					h('span', { class: 'num' }, 'Created'),
+					h('span', { class: 'num' }, 'Merged'),
+					h('span', { class: 'num' }, 'Reviews')
+				),
+				...data.developerBreakdown.map((d) =>
+					h('button', {
+						type: 'button',
+						class: 'mini-row clickable',
+						title: `Switch dashboard to ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+						onclick: () => setDashDevs('selected', [d.login])
+					},
+						h('span', { class: 'repo-name' }, d.name || `@${d.login}`, d.isMe ? h('span', { class: 'dash-dev-you', style: 'margin-left:6px' }, 'You') : null),
+						h('span', { class: 'num' }, d.prsCreated),
+						h('span', { class: 'num hi' }, d.prsMerged),
+						h('span', { class: 'num' }, d.reviewsDone)
+					)
+				)
+			)
+		) : null,
 		showRepos ? h('div', { style: 'padding-top:12px;border-top:1px solid var(--border)' },
 			h('div', { class: 'mini-table' },
 				h('div', { class: 'mini-row head' },
@@ -4776,14 +5733,207 @@ function buildDeliveryHealthCard(data) {
 	)
 }
 
+function buildDashDevPicker(data) {
+	const viewer = data?.developerFilter?.viewer || null
+	const devs = Array.isArray(data?.developers) ? data.developers : []
+	const groups = Array.isArray(data?.developerGroups) ? data.developerGroups : []
+	const parsed = parseDashDevsSpec(dashDevs, viewer)
+	const activeGroup = matchedDashDevGroup(dashDevs, data)
+	const label = dashDevLabel(dashDevs, data)
+	const isNonDefault = parsed.mode !== 'me'
+	const selectedSet = new Set(parsed.selected)
+	const btnIcon = parsed.mode === 'all' ? 'globe' : activeGroup || (parsed.mode === 'selected' && parsed.selected.length > 1) ? 'users' : 'user'
+
+	const isDevChecked = (d) => {
+		const lk = String(d.login || '').toLowerCase()
+		if (parsed.mode === 'me') return d.isMe || (!!viewer && lk === String(viewer).toLowerCase())
+		if (parsed.mode === 'selected') return selectedSet.has(lk)
+		return false
+	}
+
+	const renderDevRows = (query) => {
+		const q = String(query || '').trim().toLowerCase()
+		const filtered = q
+			? devs.filter((d) => String(d.login || '').toLowerCase().includes(q) || String(d.name || '').toLowerCase().includes(q))
+			: devs
+		if (!filtered.length) {
+			return [h('div', { class: 'dash-dev-hint' }, devs.length ? 'No matching developers' : 'No contributors discovered yet')]
+		}
+		return filtered.map((d) => {
+			const checked = isDevChecked(d)
+			const statParts = []
+			if (d.prsMerged > 0) statParts.push(`${d.prsMerged}m`)
+			else if (d.prsCreated > 0) statParts.push(`${d.prsCreated} PR`)
+			if (d.reviewsDone > 0) statParts.push(`${d.reviewsDone} rev`)
+			return h('div', { class: `dash-dev-row${checked ? ' on' : ''}` },
+				h('button', {
+					type: 'button',
+					class: 'dash-dev-chk',
+					role: 'menuitemcheckbox',
+					'aria-checked': checked ? 'true' : 'false',
+					'aria-label': `Toggle ${d.name || d.login} in selection`,
+					title: checked ? `Remove @${d.login} from selection` : `Add @${d.login} to selection`,
+					onclick: (e) => { e.stopPropagation(); toggleDashDev(d.login) }
+				}, h('span', { class: 'dash-dev-chk-box' }, checked ? icon('check', 'sm') : null)),
+				h('button', {
+					type: 'button',
+					class: 'dash-dev-pick',
+					role: 'menuitem',
+					title: `View only ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: (e) => { e.stopPropagation(); setDashDevs('selected', [d.login]) }
+				},
+					h('span', { class: 'dash-dev-name' }, d.name || `@${d.login}`),
+					d.name ? h('span', { class: 'dash-dev-handle' }, `@${d.login}`) : null,
+					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
+					statParts.length ? h('span', { class: 'dash-dev-stat' }, statParts.join(' · ')) : null
+				)
+			)
+		})
+	}
+
+	let menu = null
+	if (dashState.devMenuOpen) {
+		const listEl = h('div', { class: 'dash-dev-list' }, ...renderDevRows(dashState.devSearch))
+		const searchInput = devs.length > 6 ? h('input', {
+			type: 'search',
+			class: 'dash-dev-search',
+			placeholder: 'Filter developers...',
+			value: dashState.devSearch,
+			'aria-label': 'Filter developers',
+			onclick: (e) => e.stopPropagation(),
+			oninput: (e) => {
+				dashState.devSearch = e.target.value
+				listEl.replaceChildren(...renderDevRows(dashState.devSearch))
+			}
+		}) : null
+
+		const saveLogins = parsed.mode === 'selected' ? parsed.selected : []
+		let saveForm = null
+		if (saveLogins.length > 0 && !activeGroup) {
+			const nameInp = h('input', {
+				type: 'text',
+				class: 'dash-dev-save-inp',
+				placeholder: `Save ${saveLogins.length === 1 ? 'selection' : `${saveLogins.length} devs`} as list...`,
+				maxlength: '48',
+				'aria-label': 'Saved developer list name',
+				onclick: (e) => e.stopPropagation()
+			})
+			const saveBtn = h('button', { type: 'submit', class: 'btn sm primary' }, 'Save')
+			saveForm = h('form', {
+				class: 'dash-dev-save',
+				onclick: (e) => e.stopPropagation(),
+				onsubmit: async (e) => {
+					e.preventDefault()
+					e.stopPropagation()
+					saveBtn.disabled = true
+					const ok = await saveDashDevGroup(nameInp.value, saveLogins)
+					saveBtn.disabled = false
+					if (ok) nameInp.value = ''
+				}
+			}, nameInp, saveBtn)
+		}
+
+		menu = h('div', { class: 'dash-dev-menu', role: 'menu', 'aria-label': 'Developer filter', onclick: (e) => e.stopPropagation() },
+			searchInput,
+			h('button', {
+				type: 'button',
+				class: `scope-opt${parsed.mode === 'me' ? ' on' : ''}`,
+				role: 'menuitemradio',
+				'aria-checked': parsed.mode === 'me' ? 'true' : 'false',
+				onclick: () => setDashDevs('me')
+			},
+				icon('user', 'sm'),
+				h('span', {}, viewer ? `Me (@${viewer})` : 'Me'),
+				parsed.mode === 'me' ? h('span', { class: 'scope-cnt' }, 'default') : null
+			),
+			h('button', {
+				type: 'button',
+				class: `scope-opt${parsed.mode === 'all' ? ' on' : ''}`,
+				role: 'menuitemradio',
+				'aria-checked': parsed.mode === 'all' ? 'true' : 'false',
+				onclick: () => setDashDevs('all')
+			},
+				icon('globe', 'sm'),
+				h('span', {}, 'Global (All developers)'),
+				devs.length > 1 ? h('span', { class: 'scope-cnt' }, devs.length) : null
+			),
+			...(groups.length ? [
+				h('div', { class: 'dash-dev-sep' }, h('span', {}, 'Saved lists'), h('span', {}, groups.length)),
+				...groups.map((g) => {
+					const isOn = activeGroup?.id === g.id
+					return h('div', { class: `dash-dev-grp-row${isOn ? ' on' : ''}` },
+						h('button', {
+							type: 'button',
+							class: `scope-opt${isOn ? ' on' : ''}`,
+							role: 'menuitemradio',
+							'aria-checked': isOn ? 'true' : 'false',
+							title: `${g.name}: ${g.logins.map((l) => `@${l}`).join(', ')}`,
+							onclick: () => setDashDevs('selected', g.logins)
+						},
+							icon('users', 'sm'),
+							h('span', { class: 'dash-dev-name' }, g.name),
+							h('span', { class: 'scope-cnt' }, g.logins.length)
+						),
+						h('button', {
+							type: 'button',
+							class: 'dash-dev-grp-del',
+							title: `Delete list "${g.name}"`,
+							'aria-label': `Delete list ${g.name}`,
+							onclick: (e) => { e.stopPropagation(); deleteDashDevGroup(g) }
+						}, icon('trash', 'sm'))
+					)
+				})
+			] : []),
+			devs.length ? h('div', { class: 'dash-dev-sep' },
+				h('span', {}, 'Developers'),
+				parsed.mode === 'selected' && parsed.selected.length > 1 ? h('span', {}, `${parsed.selected.length} selected`) : null
+			) : null,
+			devs.length ? listEl : null,
+			saveForm,
+			!saveForm && devs.length > 1
+				? h('div', { class: 'dash-dev-hint' }, activeGroup ? `Using saved list "${activeGroup.name}".` : 'Click a name to switch, or check boxes to combine and save a list.')
+				: null
+		)
+	}
+
+	return h('div', { class: 'dash-dev-wrap' },
+		h('button', {
+			type: 'button',
+			class: `dash-dev-btn${isNonDefault ? ' active' : ''}`,
+			'aria-haspopup': 'menu',
+			'aria-expanded': dashState.devMenuOpen ? 'true' : 'false',
+			title: parsed.mode === 'me'
+				? `Showing your stats${viewer ? ` (@${viewer})` : ''} · click to switch developers or view global`
+				: parsed.mode === 'all'
+					? 'Showing global stats across all developers'
+					: `Showing stats for ${parsed.selected.map((s) => `@${s}`).join(', ')}`,
+			onclick: (e) => {
+				e.stopPropagation()
+				dashState.devMenuOpen = !dashState.devMenuOpen
+				if (!dashState.devMenuOpen) dashState.devSearch = ''
+				dashState.rev++
+				drawDashboard()
+			}
+		},
+			icon(btnIcon, 'sm'),
+			h('span', { class: 'dash-dev-lbl' }, label),
+			h('span', { class: 'dash-dev-chev' }, icon('chevUD', 'sm'))
+		),
+		menu
+	)
+}
+
 async function drawDashboard() {
 	const scope = repoScope || ''
+	const devs = dashDevs || 'me'
 	drawBreadcrumb(repoScope ? [{ label: 'Dashboard', href: '#/dashboard', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
 
-	// A scope or range switch paints at once from what this tab read before, then reads again.
-	const read = readSlot(dashReadKey(scope, dashDays))
-	if (dashState.scope !== scope || dashState.days !== dashDays) {
-		Object.assign(dashState, { data: read.data, scope, days: dashDays, error: null })
+	// A scope, range, or developer switch paints at once from what this tab read before, then reads again.
+	const read = readSlot(dashReadKey(scope, dashDays, devs))
+	if (dashState.scope !== scope || dashState.days !== dashDays || dashState.devs !== devs) {
+		// Keep previous data on screen while the developer picker stays open so multi-select checkboxes never flicker.
+		const nextData = read.data || (dashState.devMenuOpen && dashState.scope === scope ? dashState.data : null)
+		Object.assign(dashState, { data: nextData, scope, days: dashDays, devs, error: null })
 		dashState.rev++
 	}
 	if ((!read.data || read.dirty) && !read.inflight && !dashState.error) {
@@ -4816,12 +5966,20 @@ async function drawDashboard() {
 
 	const k = data.kpis
 	const isSyncing = dashState.manualSyncing || data.refreshing
-	const newestFetch = Math.max(
-		data.sources.github.fetchedAt || 0,
-		data.sources.linear.fetchedAt || 0,
-		data.sources.t3.fetchedAt || 0
-	)
+	const isTeam = data.developerFilter && data.developerFilter.mode !== 'me'
+	const newestFetch = isTeam
+		? Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0)
+		: Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0, data.sources.t3.fetchedAt || 0)
 	const notice = dashSourceNotice(data)
+	const devSubTag = data.developerFilter?.mode === 'all'
+		? 'All developers'
+		: data.developerFilter?.mode === 'selected'
+			? dashDevLabel(devs, data)
+			: null
+	const subBase = repoScope
+		? `${isTeam ? 'Team delivery' : 'Delivery'} and review statistics for ${scopeLabel(repoScope)}`
+		: `${isTeam ? 'Team delivery' : 'Delivery'} and review statistics across all repositories`
+	const subText = [subBase, devSubTag, `Last ${data.days} days`].filter(Boolean).join(' · ')
 
 
 	const prMergedSub = [
@@ -4854,12 +6012,11 @@ async function drawDashboard() {
 		h('div', { class: 'page-head' },
 			h('div', {},
 				h('h1', {}, 'Dashboard'),
-				h('p', { class: 'sub' }, repoScope
-					? `Delivery and review statistics for ${scopeLabel(repoScope)} · Last ${data.days} days`
-					: `Delivery and review statistics across all repositories · Last ${data.days} days`)
+				h('p', { class: 'sub' }, subText)
 			),
 			h('div', { class: 'dash-controls' },
 				newestFetch ? h('span', { class: 'dash-fresh' }, isSyncing ? 'Syncing...' : ['Updated ', when(newestFetch)]) : null,
+				buildDashDevPicker(data),
 				h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' },
 					...[7, 14, 30, 90].map((d) => h('button', {
 						type: 'button',
@@ -4889,10 +6046,17 @@ async function drawDashboard() {
 			statTile({ label: 'Ideas created', dot: 'var(--accent)', value: k.ideasCreated.value, delta: formatDashDelta(k.ideasCreated.delta, data.days), sub: ideasSub }),
 			statTile({ label: 'Median PR lead time', value: formatDashDuration(k.prLeadTime.medianMs), delta: leadDelta, sub: leadSub })
 		),
+		Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+			? h('div', { class: 'dash-grid-2 dash-section', style: 'margin-bottom:16px' },
+				buildDevComparisonCard(data),
+				buildDevVelocityCard(data)
+			)
+			: null,
 		h('div', { class: 'dash-hero' },
 			buildVelocityCard(data),
 			buildReviewsCard(data)
 		),
+		buildCodeChangesCard(data),
 		h('div', { class: 'dash-grid-2 dash-section' },
 			buildPrReadinessCard(data),
 			buildPrCommentsCard(data)
@@ -13937,9 +15101,15 @@ if (EMBED) {
 
 setInterval(() => { if (document.visibilityState === 'visible') refreshTimeNodes(document) }, 20000)
 
-// Close repo scope, inbox, agentgate, and row menus when clicking outside
+// Close repo scope, developer picker, inbox, agentgate, and row menus when clicking outside
 window.addEventListener('click', (e) => {
 	if (scopeMenuOpen && !e.target.closest('.scope-wrap')) { scopeMenuOpen = false; drawSidebar() }
+	if (dashState.devMenuOpen && !e.target.closest('.dash-dev-wrap')) {
+		dashState.devMenuOpen = false
+		dashState.devSearch = ''
+		dashState.rev++
+		if (route().page === 'dashboard') drawDashboard()
+	}
 	if (cockpitState.inboxOpen && !e.target.closest('.ck-inbox-wrap')) closeCockpitPopovers({ except: 'none' })
 	if (cockpitState.agOpen && !e.target.closest('.ck-ag-wrap')) closeCockpitPopovers({ except: 'none' })
 	if (cockpitState.openMenuKey && !e.target.closest('.ck-more-wrap')) closeCockpitPopovers({ except: 'none' })
@@ -13949,6 +15119,13 @@ window.addEventListener('click', (e) => {
 let chord = null
 let chordTimer = null
 window.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && dashState.devMenuOpen) {
+		dashState.devMenuOpen = false
+		dashState.devSearch = ''
+		dashState.rev++
+		if (route().page === 'dashboard') drawDashboard()
+		return
+	}
 	if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 		e.preventDefault(); openCmdPalette(); return
 	}

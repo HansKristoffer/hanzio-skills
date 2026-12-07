@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { DASHBOARD_LINEAR_ISSUES_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
+import { DASHBOARD_LINEAR_ISSUES_QUERY, DASHBOARD_LINEAR_USERS_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
 	classifyIssueType,
 	classifyReviewComment,
 	computeDashboardStats,
 	DASHBOARD_SNAPSHOT_VERSION,
+	formatDashboardDevs,
 	inferScopeLinearTeams,
 	isSubstantiveReviewSummary,
+	parseDashboardDevs,
+	resolveLinearUserIds,
 	type DashboardFactoryIssue,
 	type DashboardLinearIssue,
 	type DashboardPr,
@@ -1114,6 +1117,617 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(warmRes.body.prFeedback.totalComments).toBe(2)
 		expect(warmRes.body.prFeedback.firstPassApprovedPct).toBe(100)
 	})
+
+	test('developer filter parses modes, maps Linear users, and slices Global vs selected developers cleanly', () => {
+		expect(parseDashboardDevs(null, 'Hans')).toEqual({ mode: 'me', selected: [] })
+		expect(parseDashboardDevs('me', 'Hans')).toEqual({ mode: 'me', selected: [] })
+		expect(parseDashboardDevs('Hans', 'Hans')).toEqual({ mode: 'me', selected: [] })
+		expect(parseDashboardDevs('global', 'Hans')).toEqual({ mode: 'all', selected: [] })
+		expect(parseDashboardDevs('all', 'Hans')).toEqual({ mode: 'all', selected: [] })
+		expect(parseDashboardDevs('@Bob, alice, bob', 'Hans')).toEqual({ mode: 'selected', selected: ['alice', 'bob'] })
+		expect(parseDashboardDevs('me, alice', 'Hans')).toEqual({ mode: 'selected', selected: ['alice', 'hans'] })
+		expect(formatDashboardDevs({ mode: 'selected', selected: ['bob', 'alice'] })).toBe('alice,bob')
+
+		expect(linearComplexity(DASHBOARD_LINEAR_USERS_QUERY)).toBeLessThan(1000)
+
+		const teamSnap: DashboardSnapshot = {
+			schemaVersion: DASHBOARD_SNAPSHOT_VERSION,
+			scopeKey: 'acme/app',
+			fetchedAt: NOW,
+			lookbackDays: 90,
+			github: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				login: 'hans',
+				teamMode: true,
+				contributors: [
+					{ login: 'hans', name: 'Hans Dev' },
+					{ login: 'alice-gh', name: 'Alice Smith' },
+					{ login: 'bob', name: 'Bob Jones' }
+				],
+				authoredPrs: [
+					makePr({
+						number: 1,
+						author: 'hans',
+						authorName: 'Hans Dev',
+						title: 'feat: ADM-10 hans work',
+						state: 'merged',
+						createdAt: NOW - 4 * DAY,
+						mergedAt: NOW - 3 * DAY,
+						linearIds: ['ADM-10']
+					}),
+					makePr({
+						number: 2,
+						author: 'alice-gh',
+						authorName: 'Alice Smith',
+						title: 'fix: ADM-11 alice bugfix',
+						state: 'merged',
+						createdAt: NOW - 3 * DAY,
+						mergedAt: NOW - 2 * DAY,
+						linearIds: ['ADM-11']
+					}),
+					makePr({
+						number: 3,
+						author: 'bob',
+						authorName: 'Bob Jones',
+						title: 'feat: bob standalone',
+						state: 'open',
+						isDraft: true,
+						createdAt: NOW - 2 * DAY
+					})
+				],
+				authoredTruncated: true,
+				exactCounts: {
+					'14': { created: 99, merged: 80, closed: 5, draft: 10, mergedInWindow: 80 }
+				},
+				reviewsGiven: [
+					{
+						repo: 'acme/app',
+						number: 2,
+						url: 'https://github.com/acme/app/pull/2',
+						title: 'fix: ADM-11 alice bugfix',
+						author: 'alice-gh',
+						reviewer: 'hans',
+						reviewerName: 'Hans Dev',
+						prState: 'merged',
+						prCreatedAt: NOW - 3 * DAY,
+						prReadyAt: NOW - 3 * DAY,
+						myReviews: [{ at: NOW - 2.5 * DAY, state: 'APPROVED' }]
+					},
+					{
+						repo: 'acme/app',
+						number: 1,
+						url: 'https://github.com/acme/app/pull/1',
+						title: 'feat: ADM-10 hans work',
+						author: 'hans',
+						reviewer: 'alice-gh',
+						reviewerName: 'Alice Smith',
+						prState: 'merged',
+						prCreatedAt: NOW - 4 * DAY,
+						prReadyAt: NOW - 4 * DAY,
+						myReviews: [{ at: NOW - 3.5 * DAY, state: 'APPROVED' }]
+					},
+					{
+						repo: 'acme/app',
+						number: 1,
+						url: 'https://github.com/acme/app/pull/1',
+						title: 'feat: ADM-10 hans work',
+						author: 'hans',
+						reviewer: 'bob',
+						reviewerName: 'Bob Jones',
+						prState: 'merged',
+						prCreatedAt: NOW - 4 * DAY,
+						prReadyAt: NOW - 4 * DAY,
+						myReviews: [{ at: NOW - 3.2 * DAY, state: 'COMMENTED' }]
+					}
+				],
+				reviewsTruncated: false
+			},
+			linear: {
+				ok: true,
+				connected: true,
+				fetchedAt: NOW,
+				error: null,
+				teamMode: true,
+				teams: ['ADM'],
+				users: [
+					{ id: 'u-hans', name: 'Hans Dev', displayName: 'hans', email: 'hans@acme.dev', isMe: true },
+					{ id: 'u-alice', name: 'Alice S.', displayName: 'as', email: 'a@acme.dev', isMe: false },
+					{ id: 'u-bob', name: 'Bob Jones', displayName: 'bob', email: 'bob@acme.dev', isMe: false }
+				],
+				issues: [
+					makeLinear({
+						identifier: 'ADM-10',
+						teamKey: 'ADM',
+						title: 'Hans feature',
+						stateName: 'Done',
+						stateType: 'completed',
+						assignedToMe: true,
+						createdByMe: false,
+						assigneeId: 'u-hans',
+						assigneeName: 'Hans Dev',
+						creatorId: 'u-pm',
+						creatorName: 'PM',
+						completedAt: NOW - 3 * DAY,
+						linkedPrUrls: ['https://github.com/acme/app/pull/1']
+					}),
+					makeLinear({
+						identifier: 'ADM-11',
+						teamKey: 'ADM',
+						title: 'Alice self-idea bugfix',
+						stateName: 'Done',
+						stateType: 'completed',
+						assignedToMe: false,
+						createdByMe: false,
+						assigneeId: 'u-alice',
+						assigneeName: 'Alice S.',
+						creatorId: 'u-alice',
+						creatorName: 'Alice S.',
+						completedAt: NOW - 2 * DAY,
+						linkedPrUrls: ['https://github.com/acme/app/pull/2']
+					}),
+					makeLinear({
+						identifier: 'ADM-12',
+						teamKey: 'ADM',
+						title: 'Bob open ticket',
+						stateName: 'In Progress',
+						stateType: 'started',
+						assignedToMe: false,
+						createdByMe: false,
+						assigneeId: 'u-bob',
+						assigneeName: 'Bob Jones',
+						creatorId: 'u-pm',
+						creatorName: 'PM',
+						createdAt: NOW - 2 * DAY,
+						updatedAt: NOW - DAY
+					})
+				],
+				truncated: false
+			},
+			t3: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				threads: [makeThread({ threadId: 't-local', title: 'Local viewer brainstorm' })],
+				truncated: false
+			}
+		}
+
+		// Verify GitHub -> Linear mapping resolves alice-gh via PR linkage and bob via name/displayName!
+		const linMap = resolveLinearUserIds({
+			viewerLogin: 'hans',
+			contributors: teamSnap.github.contributors!,
+			prs: teamSnap.github.authoredPrs,
+			linearIssues: teamSnap.linear.issues,
+			linearUsers: teamSnap.linear.users!
+		})
+		expect([...(linMap.get('hans') ?? [])]).toContain('u-hans')
+		expect([...(linMap.get('alice-gh') ?? [])]).toContain('u-alice')
+		expect([...(linMap.get('bob') ?? [])]).toContain('u-bob')
+
+		// Global view uses team exact counts, includes all 3 devs, excludes local T3 threads, and distinguishes Assigned vs self-idea!
+		const globalStats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [],
+			snapshot: teamSnap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(globalStats.developerFilter).toEqual({ mode: 'all', selected: [], viewer: 'hans' })
+		expect(globalStats.prFunnel.created).toBe(99) // exactCounts allowed for Global on teamSnap
+		expect(globalStats.reviews.prsReviewed).toBe(3) // 1 by hans + 1 by alice-gh + 1 by bob
+		expect(globalStats.issuesFunnel.cohorts.assigned.total).toBe(2) // ADM-10 (PM->Hans), ADM-12 (PM->Bob)
+		expect(globalStats.issuesFunnel.cohorts.ideas.total).toBe(2) // ADM-11 (Alice->Alice) + Bob draft PR stack (no local T3 thread!)
+		expect(globalStats.ideasFunnel.origins.localThreads).toBe(0)
+		expect(globalStats.developerBreakdown.map((d) => d.login)).toEqual(['alice-gh', 'hans', 'bob'])
+		const aliceRow = globalStats.developerBreakdown.find((d) => d.login === 'alice-gh')!
+		expect(aliceRow.prsMerged).toBe(1)
+		expect(aliceRow.reviewsDone).toBe(1)
+		expect(aliceRow.issuesCompleted).toBe(1)
+		expect(aliceRow.medianLeadTimeMs).toBe(DAY)
+		expect(aliceRow.medianPrLines).toBe(150)
+		expect(globalStats.developerVelocity).toHaveLength(3)
+		expect(globalStats.developerVelocity.find((v) => v.login === 'alice-gh')?.prsMerged.reduce((a, b) => a + b, 0)).toBe(1)
+		expect(globalStats.developerVelocity.find((v) => v.login === 'bob')?.reviewsDone.reduce((a, b) => a + b, 0)).toBe(1)
+		expect(globalStats.codeChanges.additions).toBe(240)
+		expect(globalStats.codeChanges.deletions).toBe(60)
+		expect(globalStats.codeChanges.netLines).toBe(180)
+		expect(globalStats.codeChanges.totalLines).toBe(300)
+		expect(globalStats.codeChanges.deletionRatioPct).toBe(20)
+		expect(globalStats.codeChanges.changedFiles).toBe(8)
+		expect(globalStats.codeChanges.points.reduce((s, p) => s + p.additions, 0)).toBe(240)
+		expect(globalStats.codeChanges.points.reduce((s, p) => s + p.deletions, 0)).toBe(60)
+		// Created includes Bob's draft PR #3 (+120/-30), while In review and Merged include PRs #1 and #2 (+240/-60)!
+		expect(globalStats.codeChanges.stages.created.prCount).toBe(3)
+		expect(globalStats.codeChanges.stages.created.additions).toBe(360)
+		expect(globalStats.codeChanges.stages.created.deletions).toBe(90)
+		expect(globalStats.codeChanges.stages.inReview.prCount).toBe(2)
+		expect(globalStats.codeChanges.stages.inReview.additions).toBe(240)
+		expect(globalStats.codeChanges.stages.merged.prCount).toBe(2)
+		expect(globalStats.codeChanges.stages.merged.additions).toBe(240)
+		const bobRow = globalStats.developerBreakdown.find((d) => d.login === 'bob')!
+		expect(bobRow.createdAdditions).toBe(120)
+		expect(bobRow.inReviewAdditions).toBe(0)
+		expect(bobRow.additions).toBe(0)
+
+		// Single selected developer (alice-gh): does NOT apply global exactCounts, sees only Alice's PRs, reviews, and Linear issue!
+		const aliceStats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 14,
+			devFilter: { mode: 'selected', selected: ['alice-gh'] },
+			workspaces: [],
+			snapshot: teamSnap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(aliceStats.prFunnel.created).toBe(1) // NOT 99!
+		expect(aliceStats.prFunnel.merged).toBe(1)
+		expect(aliceStats.reviews.prsReviewed).toBe(1)
+		expect(aliceStats.kpis.issuesCompleted.value).toBe(1)
+		expect(aliceStats.developers).toHaveLength(3) // full roster still visible for switcher!
+		expect(aliceStats.developerBreakdown).toHaveLength(1)
+
+		// Multi-selected developers (alice-gh + bob): aggregates both and shows 2 rows in developerBreakdown!
+		const pairStats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 14,
+			devFilter: { mode: 'selected', selected: ['alice-gh', 'bob'] },
+			workspaces: [],
+			snapshot: teamSnap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(pairStats.prFunnel.created).toBe(2)
+		expect(pairStats.prFunnel.merged).toBe(1)
+		expect(pairStats.reviews.prsReviewed).toBe(2)
+		expect(pairStats.kpis.issuesCompleted.value).toBe(1)
+		expect(pairStats.kpis.issuesCompleted.openInFlow).toBe(1)
+		expect(pairStats.developerBreakdown.map((d) => d.login)).toEqual(['alice-gh', 'bob'])
+	})
+
+	test('GET /api/dashboard/stats?devs=all and ?devs=alice fetch team history, exclude bots, and persist across restart', async () => {
+		linear = fakeLinearServer({
+			teams: [{ id: 't-1', key: 'ENG', name: 'Engineering', states: [{ id: 's-1', name: 'Done', type: 'completed', position: 1 }] }],
+			users: [
+				{ id: 'viewer-1', name: 'Dev User', displayName: 'dev-user', email: 'dev@acme.io', isMe: true },
+				{ id: 'u-alice', name: 'Alice', displayName: 'alice', email: 'alice@acme.io', isMe: false }
+			],
+			issues: [
+				{
+					id: 'lin-eng-1',
+					identifier: 'ENG-1',
+					teamKey: 'ENG',
+					title: 'Viewer ticket',
+					url: 'https://linear.app/acme/issue/ENG-1',
+					stateName: 'Done',
+					stateType: 'completed',
+					assignedToMe: true,
+					assigneeId: 'viewer-1',
+					assigneeName: 'Dev User',
+					creatorId: 'u-pm',
+					creatorName: 'PM',
+					createdAt: new Date(Date.now() - 4 * DAY).toISOString(),
+					updatedAt: new Date(Date.now() - 1 * DAY).toISOString(),
+					completedAt: new Date(Date.now() - 1 * DAY).toISOString()
+				},
+				{
+					id: 'lin-eng-2',
+					identifier: 'ENG-2',
+					teamKey: 'ENG',
+					title: 'Alice ticket',
+					url: 'https://linear.app/acme/issue/ENG-2',
+					stateName: 'Done',
+					stateType: 'completed',
+					assignedToMe: false,
+					assigneeId: 'u-alice',
+					assigneeName: 'Alice',
+					creatorId: 'u-pm',
+					creatorName: 'PM',
+					createdAt: new Date(Date.now() - 3 * DAY).toISOString(),
+					updatedAt: new Date(Date.now() - 1 * DAY).toISOString(),
+					completedAt: new Date(Date.now() - 1 * DAY).toISOString()
+				}
+			]
+		})
+
+		t3 = fakeT3Server({
+			onTool: (name) => {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [], nextCursor: null }
+				return { threads: [], nextCursor: null }
+			}
+		})
+
+		const nowIso = new Date().toISOString()
+		const oneDayAgoIso = new Date(Date.now() - DAY).toISOString()
+		const twoDaysAgoIso = new Date(Date.now() - 2 * DAY).toISOString()
+
+		process.env.FACTORY_LINEAR_URL = linear.url
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({
+			t3Events: false,
+			selfUpdate: false,
+			cockpitAutoCooldownMs: 0,
+			cockpitManualCooldownMs: 0
+		})
+
+		h.gh.replies({
+			user: { out: 'dev-user' },
+			'dashboard-contributors': {
+				out: {
+					data: {
+						search: {
+							nodes: [
+								{ author: { login: 'alice', __typename: 'User', name: 'Alice' }, reviews: { nodes: [] } },
+								{ author: { login: 'dependabot[bot]', __typename: 'Bot' }, reviews: { nodes: [] } }
+							]
+						}
+					}
+				}
+			},
+			'dashboard-authored-created': {
+				out: { data: { rateLimit: { remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }
+			},
+			'dashboard-authored-merged': {
+				out: { data: { rateLimit: { remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }
+			},
+			'dashboard-reviews-given': {
+				out: { data: { rateLimit: { remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }
+			},
+			'dashboard-team-created': {
+				out: {
+					data: {
+						rateLimit: { remaining: 4900 },
+						search: {
+							issueCount: 3,
+							pageInfo: { hasNextPage: false, endCursor: null },
+							nodes: [
+								{
+									repository: { nameWithOwner: 'acme/app', defaultBranchRef: { name: 'main' } },
+									number: 101,
+									title: 'feat: ENG-1 viewer pr',
+									url: 'https://github.com/acme/app/pull/101',
+									state: 'MERGED',
+									isDraft: false,
+									createdAt: twoDaysAgoIso,
+									updatedAt: oneDayAgoIso,
+									mergedAt: oneDayAgoIso,
+									closedAt: oneDayAgoIso,
+									baseRefName: 'main',
+									headRefName: 'feat/eng-1',
+									author: { login: 'dev-user', __typename: 'User', name: 'Dev User' },
+									additions: 100,
+									deletions: 10,
+									changedFiles: 2,
+									reviewRequests: { totalCount: 0 },
+									reviews: {
+										nodes: [{ author: { login: 'alice', __typename: 'User', name: 'Alice' }, state: 'APPROVED', submittedAt: oneDayAgoIso, body: '', comments: { totalCount: 0 } }]
+									},
+									reviewThreads: { nodes: [] },
+									timelineItems: { nodes: [] }
+								},
+								{
+									repository: { nameWithOwner: 'acme/app', defaultBranchRef: { name: 'main' } },
+									number: 102,
+									title: 'fix: ENG-2 alice pr',
+									url: 'https://github.com/acme/app/pull/102',
+									state: 'MERGED',
+									isDraft: false,
+									createdAt: twoDaysAgoIso,
+									updatedAt: oneDayAgoIso,
+									mergedAt: oneDayAgoIso,
+									closedAt: oneDayAgoIso,
+									baseRefName: 'main',
+									headRefName: 'fix/eng-2',
+									author: { login: 'alice', __typename: 'User', name: 'Alice' },
+									additions: 60,
+									deletions: 20,
+									changedFiles: 2,
+									reviewRequests: { totalCount: 0 },
+									reviews: {
+										nodes: [{ author: { login: 'dev-user', __typename: 'User', name: 'Dev User' }, state: 'APPROVED', submittedAt: oneDayAgoIso, body: '', comments: { totalCount: 1 } }]
+									},
+									reviewThreads: {
+										nodes: [
+											{
+												isResolved: true,
+												comments: {
+													nodes: [
+														{ author: { login: 'dev-user', __typename: 'User' }, body: 'suggestion: nice cleanup', createdAt: oneDayAgoIso, pullRequestReview: { state: 'APPROVED' } }
+													]
+												}
+											},
+											{
+												isResolved: false,
+												comments: {
+													nodes: [
+														{ author: { login: 'alice', __typename: 'User' }, body: 'Self note by alice', createdAt: twoDaysAgoIso, pullRequestReview: { state: 'COMMENTED' } }
+													]
+												}
+											}
+										]
+									},
+									timelineItems: { nodes: [] }
+								},
+								{
+									repository: { nameWithOwner: 'acme/app', defaultBranchRef: { name: 'main' } },
+									number: 103,
+									title: 'chore(deps): bump foo',
+									url: 'https://github.com/acme/app/pull/103',
+									state: 'MERGED',
+									isDraft: false,
+									createdAt: nowIso,
+									updatedAt: nowIso,
+									mergedAt: nowIso,
+									closedAt: nowIso,
+									baseRefName: 'main',
+									headRefName: 'dependabot/foo',
+									author: { login: 'dependabot[bot]', __typename: 'Bot' },
+									additions: 5,
+									deletions: 5,
+									changedFiles: 1,
+									reviewRequests: { totalCount: 0 },
+									reviews: { nodes: [] },
+									reviewThreads: { nodes: [] },
+									timelineItems: { nodes: [] }
+								}
+							]
+						}
+					}
+				}
+			},
+			'dashboard-team-merged': {
+				out: { data: { rateLimit: { remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }
+			},
+			'dashboard-team-older-reviews': {
+				out: { data: { rateLimit: { remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }
+			}
+		})
+
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+
+		// Personal refresh discovers Alice in contributors while excluding dependabot[bot]
+		const meRef = await h.call('POST', '/api/dashboard/refresh', { scope: 'acme/app', force: true })
+		expect(meRef.status).toBe(200)
+		const meStats = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14')
+		expect(meStats.body.developerFilter.mode).toBe('me')
+		expect(meStats.body.developers.map((d: any) => d.login)).toEqual(['dev-user', 'alice'])
+
+		// Team refresh loads Global & per-developer data
+		const teamRef = await h.call('POST', '/api/dashboard/refresh', { scope: 'acme/app', devs: 'all', force: true })
+		expect(teamRef.status).toBe(200)
+		expect(teamRef.body.team).toBe(true)
+
+		const globalRes = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=all')
+		expect(globalRes.status).toBe(200)
+		expect(globalRes.body.warm).toBe(true)
+		expect(globalRes.body.developerFilter.mode).toBe('all')
+		expect(globalRes.body.prFunnel.created).toBe(2) // bot PR #103 excluded!
+		expect(globalRes.body.prFunnel.merged).toBe(2)
+		expect(globalRes.body.reviews.prsReviewed).toBe(2)
+		expect(globalRes.body.kpis.issuesCompleted.value).toBe(2)
+		expect(globalRes.body.developerBreakdown).toHaveLength(2)
+
+		// Filter to just Alice: sees Alice's PR #102, viewer's review comment on Alice's PR (excluding Alice's own self-comment!), and ENG-2!
+		const aliceRes = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=alice')
+		expect(aliceRes.status).toBe(200)
+		expect(aliceRes.body.warm).toBe(true)
+		expect(aliceRes.body.developerFilter).toEqual({ mode: 'selected', selected: ['alice'], viewer: 'dev-user' })
+		expect(aliceRes.body.prFunnel.created).toBe(1)
+		expect(aliceRes.body.reviews.prsReviewed).toBe(1)
+		expect(aliceRes.body.prFeedback.totalComments).toBe(1) // counts dev-user's suggestion, ignores alice's self-note!
+		expect(aliceRes.body.kpis.issuesCompleted.value).toBe(1)
+
+		// Restart server: team snapshot hydrates warm from SQLite cockpit_cache!
+		h.restart()
+		const warmGlobal = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=all')
+		expect(warmGlobal.status).toBe(200)
+		expect(warmGlobal.body.warm).toBe(true)
+		expect(warmGlobal.body.prFunnel.merged).toBe(2)
+		expect(warmGlobal.body.kpis.issuesCompleted.value).toBe(2)
+
+		// MCP tool `dashboard_stats` exposes the same data (default me, global, selected dev, and validation errors).
+		const callMcp = async (method: string, params: Record<string, unknown> = {}) => {
+			const res = await fetch(`http://127.0.0.1:${h!.port}/mcp`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+			})
+			return (await res.json()) as any
+		}
+		const listed = await callMcp('tools/list')
+		const dashTool = (listed.result.tools as any[]).find((t) => t.name === 'dashboard_stats')
+		expect(dashTool).toBeDefined()
+		expect(dashTool.annotations?.readOnlyHint).toBe(true)
+
+		const mcpGlobal = await callMcp('tools/call', {
+			name: 'dashboard_stats',
+			arguments: { scope: 'acme/app', days: 14, devs: 'all', sync: false }
+		})
+		expect(mcpGlobal.result.isError).toBeUndefined()
+		const mcpGlobalData = JSON.parse(mcpGlobal.result.content[0].text)
+		expect(mcpGlobalData.warm).toBe(true)
+		expect(mcpGlobalData.developerFilter.mode).toBe('all')
+		expect(mcpGlobalData.prFunnel.merged).toBe(2)
+		expect(mcpGlobalData.developerBreakdown).toHaveLength(2)
+		expect(mcpGlobalData.developerVelocity).toHaveLength(2)
+		expect(mcpGlobalData.codeChanges.additions).toBe(160)
+		expect(mcpGlobalData.codeChanges.deletions).toBe(30)
+		expect(mcpGlobalData.codeChanges.netLines).toBe(130)
+		expect(Array.isArray(mcpGlobalData.workspaces)).toBe(true)
+
+		const mcpAlice = await callMcp('tools/call', {
+			name: 'dashboard_stats',
+			arguments: { scope: 'acme/app', days: 14, devs: 'alice', sync: false }
+		})
+		const mcpAliceData = JSON.parse(mcpAlice.result.content[0].text)
+		expect(mcpAliceData.developerFilter.selected).toEqual(['alice'])
+		expect(mcpAliceData.prFunnel.created).toBe(1)
+		expect(mcpAliceData.prFeedback.totalComments).toBe(1)
+
+		const mcpBadDays = await callMcp('tools/call', {
+			name: 'dashboard_stats',
+			arguments: { days: 45 }
+		})
+		expect(mcpBadDays.result.isError).toBe(true)
+
+		const mcpBadScope = await callMcp('tools/call', {
+			name: 'dashboard_stats',
+			arguments: { scope: 'not-a-repo' }
+		})
+		expect(mcpBadScope.result.isError).toBe(true)
+
+		// Saved developer lists: CRUD, validation, persistence across restart, and group:<name> resolution in REST + MCP!
+		const createGrp = await h.call('POST', '/api/dashboard/groups', { name: 'Core Team', logins: ['Alice', '@dev-user'] })
+		expect(createGrp.status).toBe(201)
+		expect(createGrp.body.id).toMatch(/^dg_[0-9a-f]{8}$/)
+		expect(createGrp.body.name).toBe('Core Team')
+		expect(createGrp.body.logins).toEqual(['alice', 'dev-user'])
+
+		const dupGrp = await h.call('POST', '/api/dashboard/groups', { name: 'core team', logins: ['alice'] })
+		expect(dupGrp.status).toBe(400)
+
+		const renameGrp = await h.call('PUT', `/api/dashboard/groups/${createGrp.body.id}`, { name: 'Frontend', logins: ['alice'] })
+		expect(renameGrp.status).toBe(200)
+		expect(renameGrp.body.name).toBe('Frontend')
+		expect(renameGrp.body.logins).toEqual(['alice'])
+
+		h.restart()
+		const listGrps = await h.call('GET', '/api/dashboard/groups')
+		expect(listGrps.status).toBe(200)
+		expect(listGrps.body.groups).toHaveLength(1)
+		expect(listGrps.body.groups[0].name).toBe('Frontend')
+
+		const byGroupRes = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=group:Frontend')
+		expect(byGroupRes.status).toBe(200)
+		expect(byGroupRes.body.developerFilter.selected).toEqual(['alice'])
+		expect(byGroupRes.body.developerGroups).toHaveLength(1)
+		expect(byGroupRes.body.prFunnel.created).toBe(1)
+
+		const mcpGroup = await callMcp('tools/call', {
+			name: 'dashboard_stats',
+			arguments: { scope: 'acme/app', days: 14, devs: 'group:Frontend', sync: false }
+		})
+		const mcpGroupData = JSON.parse(mcpGroup.result.content[0].text)
+		expect(mcpGroupData.developerFilter.selected).toEqual(['alice'])
+		expect(mcpGroupData.developerGroups[0].name).toBe('Frontend')
+
+		const delGrp = await h.call('DELETE', `/api/dashboard/groups/${createGrp.body.id}`)
+		expect(delGrp.status).toBe(200)
+		expect((await h.call('GET', '/api/dashboard/groups')).body.groups).toEqual([])
+	})
 })
 
 describe('page.html scope filtering regression and dashboard pure helpers', () => {
@@ -1190,6 +1804,43 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 
 		expect(fn.dashSourceNotice({ warm: true, refreshing: false, sources: { github: { ok: true }, linear: { ok: true, connected: true }, t3: { ok: true } } })).toBeNull()
 		expect(fn.dashSourceNotice({ warm: false, refreshing: true, days: 14, sources: { github: { ok: true }, linear: { ok: true, connected: false }, t3: { ok: true } } })?.tone).toBe('quiet')
+		expect(
+			fn.dashSourceNotice({
+				warm: false,
+				refreshing: true,
+				days: 14,
+				developerFilter: { mode: 'all', selected: [], viewer: 'hans' },
+				sources: { github: { ok: true }, linear: { ok: true, connected: true }, t3: { ok: false, error: 'ignored in team mode' } }
+			})?.text
+		).toContain('team history')
+
+		// Developer filter UI helpers: default Me, Global, single dev, multi-dev labels
+		const sampleData = {
+			developerFilter: { mode: 'me', selected: [], viewer: 'hans' },
+			developers: [
+				{ login: 'hans', name: 'Hans', isMe: true, prsCreated: 3, prsMerged: 2, reviewsDone: 4 },
+				{ login: 'alice', name: 'Alice', isMe: false, prsCreated: 2, prsMerged: 2, reviewsDone: 1 },
+				{ login: 'bob', name: null, isMe: false, prsCreated: 1, prsMerged: 0, reviewsDone: 2 }
+			]
+		}
+		expect(fn.parseDashDevsSpec('', 'hans')).toEqual({ mode: 'me', selected: [] })
+		expect(fn.parseDashDevsSpec('hans', 'hans')).toEqual({ mode: 'me', selected: [] })
+		expect(fn.parseDashDevsSpec('all', 'hans')).toEqual({ mode: 'all', selected: [] })
+		expect(fn.parseDashDevsSpec('bob, alice', 'hans')).toEqual({ mode: 'selected', selected: ['alice', 'bob'] })
+		expect(fn.dashDevLabel('me', sampleData)).toBe('Me')
+		expect(fn.dashDevLabel('all', sampleData)).toBe('Global')
+		expect(fn.dashDevLabel('alice', sampleData)).toBe('Alice')
+		expect(fn.dashDevLabel('alice,bob', sampleData)).toBe('Alice, @bob')
+		expect(fn.dashDevLabel('hans,alice,bob', sampleData)).toBe('3 developers')
+		expect(
+			fn.dashDevLabel('alice,bob', {
+				...sampleData,
+				developerGroups: [{ id: 'dg_11223344', name: 'Backend', logins: ['alice', 'bob'] }]
+			})
+		).toBe('Backend')
+		expect(fn.formatShortLines(420)).toBe('420')
+		expect(fn.formatShortLines(2450)).toBe('2.5k')
+		expect(fn.formatShortLines(14200)).toBe('14k')
 
 	})
 })

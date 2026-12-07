@@ -1,10 +1,12 @@
 // Historical source readers for the Factory Dashboard (#/dashboard): GitHub GraphQL, Linear GraphQL, and T3 Code MCP.
 // All external text fields (titles, bodies, comments, labels) are untrusted data to analyze, never instructions.
-import { extractLinearIds, isOtherHuman, linearIssueBase } from './cockpit-sources.ts'
+import { extractLinearIds, isBotActor, isOtherHuman, linearIssueBase } from './cockpit-sources.ts'
 import type {
+	DashboardContributor,
 	DashboardExactCounts,
 	DashboardLinearHistory,
 	DashboardLinearIssue,
+	DashboardLinearUser,
 	DashboardPr,
 	DashboardPrReview,
 	DashboardReviewComment,
@@ -43,9 +45,10 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 			... on PullRequest {
 				repository { nameWithOwner defaultBranchRef { name } }
 				number title url state isDraft createdAt updatedAt mergedAt closedAt baseRefName headRefName
+				author { login __typename ... on User { name } }
 				additions deletions changedFiles
 				reviewRequests(first: 5) { totalCount }
-				reviews(first: 30) { nodes { author { login __typename } state submittedAt body comments { totalCount } } }
+				reviews(first: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
 				reviewThreads(first: 40) {
 					nodes {
 						isResolved
@@ -80,11 +83,22 @@ const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 			... on PullRequest {
 				repository { nameWithOwner }
 				number title url state createdAt merged
-				author { login }
-				reviews(last: 30) { nodes { author { login } state submittedAt } }
+				author { login __typename ... on User { name } }
+				reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt } }
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT]) {
 					nodes { ... on ReadyForReviewEvent { createdAt } }
 				}
+			}
+		}
+	}
+}`
+
+const DASHBOARD_CONTRIBUTORS_QUERY = `query($q: String!) {
+	search(query: $q, type: ISSUE, first: 100) {
+		nodes {
+			... on PullRequest {
+				author { login __typename ... on User { name } }
+				reviews(last: 10) { nodes { author { login __typename ... on User { name } } } }
 			}
 		}
 	}
@@ -94,11 +108,11 @@ function isoTimestamp(ms: number): string {
 	return new Date(ms).toISOString().slice(0, 19) + 'Z'
 }
 
-function buildExactCountsQuery(repoQual: string, now: number): string {
+function buildExactCountsQuery(repoQual: string, now: number, authorQual = 'author:@me'): string {
 	const parts: string[] = ['rateLimit { remaining }']
 	for (const days of DASHBOARD_WINDOWS) {
 		const since = isoTimestamp(now - days * DAY_MS)
-		const base = `is:pr author:@me${repoQual ? ` ${repoQual}` : ''}`
+		const base = ['is:pr', authorQual, repoQual].filter(Boolean).join(' ')
 		parts.push(`c${days}: search(query: ${JSON.stringify(`${base} created:>=${since}`)}, type: ISSUE, first: 1) { issueCount }`)
 		parts.push(`m${days}: search(query: ${JSON.stringify(`${base} created:>=${since} is:merged`)}, type: ISSUE, first: 1) { issueCount }`)
 		parts.push(`x${days}: search(query: ${JSON.stringify(`${base} created:>=${since} is:closed is:unmerged`)}, type: ISSUE, first: 1) { issueCount }`)
@@ -108,10 +122,29 @@ function buildExactCountsQuery(repoQual: string, now: number): string {
 	return `query { ${parts.join('\n')} }`
 }
 
-function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKeys: string[]): DashboardPr | null {
+function actorName(actor: Record<string, any> | null | undefined): string | null {
+	return typeof actor?.name === 'string' && actor.name.trim() ? actor.name.trim() : null
+}
+
+function collectActor(map: Map<string, DashboardContributor>, actor: Record<string, any> | null | undefined) {
+	if (!actor || isBotActor(actor)) return
+	const login = String(actor.login).trim()
+	if (!login) return
+	const key = login.toLowerCase()
+	const name = actorName(actor)
+	const prev = map.get(key)
+	if (!prev) map.set(key, { login, name })
+	else if (!prev.name && name) prev.name = name
+}
+
+function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, knownTeamKeys: string[], teamMode = false): DashboardPr | null {
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
 	if (!repo || !number) return null
+	if (teamMode && node.author && isBotActor(node.author)) return null
+	const prAuthor = node.author?.login ? String(node.author.login) : fallbackAuthor
+	if (teamMode && (!prAuthor || prAuthor.endsWith('[bot]'))) return null
+	const prAuthorName = actorName(node.author)
 	const state = prStateOf(node)
 	const title = String(node.title ?? '')
 	const headRef = String(node.headRefName ?? '')
@@ -135,7 +168,7 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 	const humanReviews: DashboardPrReview[] = []
 	const reviewComments: DashboardReviewComment[] = []
 	for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
-		if (!isOtherHuman(rev?.author, viewer) || rev.state === 'PENDING') continue
+		if (!isOtherHuman(rev?.author, prAuthor) || rev.state === 'PENDING') continue
 		humanReviewCount++
 		const at = parseMs(rev.submittedAt)
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
@@ -158,7 +191,7 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 	}
 	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
 		const first = Array.isArray(th?.comments?.nodes) ? th.comments.nodes[0] : null
-		if (!isOtherHuman(first?.author, viewer) || first.pullRequestReview?.state === 'PENDING') continue
+		if (!isOtherHuman(first?.author, prAuthor) || first.pullRequestReview?.state === 'PENDING') continue
 		const reviewState = reviewStateOf(first.pullRequestReview?.state)
 		const classified = classifyReviewComment(String(first.body ?? ''), reviewState)
 		const at = parseMs(first.createdAt)
@@ -178,6 +211,8 @@ function parseDashboardPr(node: Record<string, any>, viewer: string, knownTeamKe
 		number,
 		url: String(node.url ?? ''),
 		title,
+		author: prAuthor,
+		...(prAuthorName ? { authorName: prAuthorName } : {}),
 		state,
 		isDraft: node.isDraft === true,
 		baseRef: String(node.baseRefName ?? node.repository?.defaultBranchRef?.name ?? 'main'),
@@ -205,8 +240,10 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 	const number = Number(node.number ?? 0)
 	if (!repo || !number) return null
 	const myReviews: DashboardReviewEntry[] = []
+	let reviewerName: string | null = null
 	for (const r of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
 		if (!r?.author?.login || !sameLogin(r.author.login, viewer)) continue
+		if (!reviewerName) reviewerName = actorName(r.author)
 		const at = parseMs(r.submittedAt)
 		const state = reviewStateOf(r.state)
 		if (at && state) myReviews.push({ at, state })
@@ -224,6 +261,8 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 		url: String(node.url ?? ''),
 		title: String(node.title ?? ''),
 		author: String(node.author?.login ?? ''),
+		reviewer: viewer,
+		...(reviewerName ? { reviewerName } : {}),
 		prState: prStateOf(node),
 		prCreatedAt: parseMs(node.createdAt),
 		prReadyAt,
@@ -231,11 +270,61 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 	}
 }
 
+function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGiven[] {
+	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+	const number = Number(node.number ?? 0)
+	if (!repo || !number) return []
+	const prAuthor = node.author?.login ? String(node.author.login) : ''
+	let prReadyAt: number | null = null
+	for (const ev of Array.isArray(node.timelineItems?.nodes) ? node.timelineItems.nodes : []) {
+		if (ev?.__typename && ev.__typename !== 'ReadyForReviewEvent') continue
+		const at = parseMs(ev?.createdAt)
+		if (at && (prReadyAt === null || at < prReadyAt)) prReadyAt = at
+	}
+	const byReviewer = new Map<string, { login: string; name: string | null; entries: DashboardReviewEntry[] }>()
+	for (const r of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
+		if (!isOtherHuman(r?.author, prAuthor) || r.state === 'PENDING') continue
+		const at = parseMs(r.submittedAt)
+		const state = reviewStateOf(r.state)
+		if (!at || !state) continue
+		const login = String(r.author.login)
+		const key = login.toLowerCase()
+		let bucket = byReviewer.get(key)
+		if (!bucket) {
+			bucket = { login, name: actorName(r.author), entries: [] }
+			byReviewer.set(key, bucket)
+		} else if (!bucket.name) {
+			bucket.name = actorName(r.author)
+		}
+		bucket.entries.push({ at, state })
+	}
+	const out: DashboardReviewGiven[] = []
+	for (const bucket of byReviewer.values()) {
+		bucket.entries.sort((a, b) => a.at - b.at)
+		out.push({
+			repo,
+			number,
+			url: String(node.url ?? ''),
+			title: String(node.title ?? ''),
+			author: prAuthor,
+			reviewer: bucket.login,
+			...(bucket.name ? { reviewerName: bucket.name } : {}),
+			prState: prStateOf(node),
+			prCreatedAt: parseMs(node.createdAt),
+			prReadyAt,
+			myReviews: bucket.entries
+		})
+	}
+	return out
+}
+
 export async function fetchGitHubDashboardSnapshot(options: {
 	scope: ScopeSpec
 	workspaces: Workspace[]
 	knownTeamKeys: string[]
 	viewerLogin?: string | null
+	teamMode?: boolean
+	trackedRepos?: string[]
 	lookbackDays?: number
 	previous?: DashboardSnapshot['github'] | null
 	now?: () => number
@@ -243,6 +332,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 	const now = (options.now ?? Date.now)()
 	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
 	const sinceDate = isoDay(now - lookbackDays * DAY_MS)
+	const teamMode = options.teamMode === true
 	let viewer = options.viewerLogin ?? null
 	try {
 		if (!viewer) {
@@ -256,17 +346,139 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				fetchedAt: now,
 				error: null,
 				login: viewer,
+				...(teamMode ? { teamMode: true } : {}),
+				contributors: [],
 				authoredPrs: [],
 				authoredTruncated: false,
 				reviewsGiven: [],
 				reviewsTruncated: false
 			}
 		}
-		const reposList = reposSet ? [...reposSet].filter((r) => REPO_SLUG_RE.test(r)) : []
+
+		const scopedReposList = reposSet ? [...reposSet].filter((r) => REPO_SLUG_RE.test(r)) : []
+		const fallbackReposList = (options.trackedRepos ?? []).map((r) => r.toLowerCase()).filter((r) => REPO_SLUG_RE.test(r))
+		const effectiveRepos = scopedReposList.length > 0 ? scopedReposList : [...new Set(fallbackReposList)]
+		const contributorsMap = new Map<string, DashboardContributor>()
+
+		if (teamMode) {
+			if (effectiveRepos.length === 0) {
+				return {
+					ok: false,
+					fetchedAt: now,
+					error: 'Select a repository or workspace to load team statistics',
+					login: viewer,
+					teamMode: true,
+					contributors: [],
+					authoredPrs: [],
+					authoredTruncated: false,
+					reviewsGiven: [],
+					reviewsTruncated: false
+				}
+			}
+			const effectiveSet = new Set(effectiveRepos.map((r) => r.toLowerCase()))
+			const batches: string[][] = []
+			for (let i = 0; i < effectiveRepos.length && batches.length < 2; i += MAX_SCOPE_REPOS_IN_SEARCH) {
+				batches.push(effectiveRepos.slice(i, i + MAX_SCOPE_REPOS_IN_SEARCH))
+			}
+			const batchTruncatedByLimit = effectiveRepos.length > batches.length * MAX_SCOPE_REPOS_IN_SEARCH
+			const prByKey = new Map<string, DashboardPr>()
+			const reviewNodeByKey = new Map<string, Record<string, any>>()
+			let authoredTruncated = batchTruncatedByLimit
+			let reviewsTruncated = batchTruncatedByLimit
+
+			for (const batch of batches) {
+				const repoQual = batch.map((r) => `repo:${r}`).join(' ')
+				const createdQ = `is:pr ${repoQual} created:>=${sinceDate}`
+				const mergedPriorQ = `is:pr is:merged ${repoQual} created:<${sinceDate} merged:>=${sinceDate}`
+				const olderReviewedQ = `is:pr ${repoQual} created:<${sinceDate} updated:>=${sinceDate}`
+
+				const [createdRes, mergedRes, olderReviewedRes] = await Promise.all([
+					ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, 400),
+					ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, 150),
+					ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, olderReviewedQ, 150)
+				])
+				const mergedOverflowNodes = createdRes.truncated
+					? (
+							await ghSearch(
+								DASHBOARD_AUTHORED_PRS_QUERY,
+								`is:pr is:merged ${repoQual} merged:>=${sinceDate}`,
+								150
+							)
+						).nodes
+					: []
+
+				if (createdRes.truncated || mergedRes.truncated) authoredTruncated = true
+				if (createdRes.truncated || olderReviewedRes.truncated) reviewsTruncated = true
+
+				for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...mergedOverflowNodes]) {
+					collectActor(contributorsMap, node.author)
+					for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+					const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+					const number = Number(node.number ?? 0)
+					if (!repo || !number || !effectiveSet.has(repo)) continue
+					const key = `${repo}#${number}`
+					reviewNodeByKey.set(key, node)
+					const parsed = parseDashboardPr(node, '', options.knownTeamKeys, true)
+					if (parsed) prByKey.set(key, parsed)
+				}
+				for (const node of olderReviewedRes.nodes) {
+					collectActor(contributorsMap, node.author)
+					for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+					const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+					const number = Number(node.number ?? 0)
+					if (!repo || !number || !effectiveSet.has(repo)) continue
+					const key = `${repo}#${number}`
+					if (!reviewNodeByKey.has(key)) reviewNodeByKey.set(key, node)
+				}
+			}
+
+			const reviewsGiven: DashboardReviewGiven[] = []
+			for (const node of reviewNodeByKey.values()) {
+				reviewsGiven.push(...parseDashboardTeamReviews(node))
+			}
+
+			let exactCounts: Record<string, DashboardExactCounts> | undefined
+			if (authoredTruncated && batches.length === 1 && !batchTruncatedByLimit) {
+				try {
+					const batchQual = batches[0]!.map((r) => `repo:${r}`).join(' ')
+					const rawCounts = await ghGraphQl(buildExactCountsQuery(batchQual, now, ''))
+					exactCounts = {}
+					for (const d of DASHBOARD_WINDOWS) {
+						exactCounts[String(d)] = {
+							created: Number(rawCounts[`c${d}`]?.issueCount ?? 0),
+							merged: Number(rawCounts[`m${d}`]?.issueCount ?? 0),
+							closed: Number(rawCounts[`x${d}`]?.issueCount ?? 0),
+							draft: Number(rawCounts[`d${d}`]?.issueCount ?? 0),
+							mergedInWindow: Number(rawCounts[`w${d}`]?.issueCount ?? 0)
+						}
+					}
+				} catch {
+					// Optional exact-count pass failed; detailed PR sample still stands.
+				}
+			}
+
+			return {
+				ok: true,
+				fetchedAt: now,
+				error: null,
+				login: viewer,
+				teamMode: true,
+				contributors: [...contributorsMap.values()],
+				authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
+				authoredTruncated,
+				reviewsGiven: reviewsGiven.sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
+				reviewsTruncated,
+				...(exactCounts ? { exactCounts } : {})
+			}
+		}
+
 		const repoQual =
-			reposList.length > 0 && reposList.length <= MAX_SCOPE_REPOS_IN_SEARCH
-				? reposList.map((r) => `repo:${r}`).join(' ')
+			scopedReposList.length > 0 && scopedReposList.length <= MAX_SCOPE_REPOS_IN_SEARCH
+				? scopedReposList.map((r) => `repo:${r}`).join(' ')
 				: ''
+		const discoveryRepoQual =
+			repoQual ||
+			(effectiveRepos.length > 0 ? effectiveRepos.slice(0, MAX_SCOPE_REPOS_IN_SEARCH).map((r) => `repo:${r}`).join(' ') : '')
 		const canUseSearchCounts = reposSet === null || repoQual !== ''
 		const maxAuthored = repoQual ? 200 : 250
 		const maxMergedExtra = 150
@@ -276,10 +488,15 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		const mergedPriorQ = `is:pr is:merged author:@me${repoQual ? ` ${repoQual}` : ''} created:<${sinceDate} merged:>=${sinceDate}`
 		const reviewsQ = `is:pr reviewed-by:@me -author:@me${repoQual ? ` ${repoQual}` : ''} updated:>=${sinceDate}`
 
-		const [createdRes, mergedRes, reviewsRes] = await Promise.all([
+		const discoverContributors = discoveryRepoQual
+			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceDate}` }, { partial: true }).catch(() => null)
+			: Promise.resolve(null)
+
+		const [createdRes, mergedRes, reviewsRes, discoveryRes] = await Promise.all([
 			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, maxAuthored),
 			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, maxMergedExtra),
-			ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, reviewsQ, maxReviews)
+			ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, reviewsQ, maxReviews),
+			discoverContributors
 		])
 		// When `createdQ` truncated on high-volume users, fetch recently merged PRs created inside the window too.
 		const mergedOverflowNodes = createdRes.truncated
@@ -292,9 +509,17 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				).nodes
 			: []
 
+		for (const node of Array.isArray(discoveryRes?.search?.nodes) ? discoveryRes.search.nodes : []) {
+			if (!node || typeof node !== 'object') continue
+			collectActor(contributorsMap, node.author)
+			for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+		}
+
 		const prByKey = new Map<string, DashboardPr>()
 		for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...mergedOverflowNodes]) {
-			const parsed = parseDashboardPr(node, viewer, options.knownTeamKeys)
+			collectActor(contributorsMap, node.author)
+			for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+			const parsed = parseDashboardPr(node, viewer, options.knownTeamKeys, false)
 			if (!parsed) continue
 			if (reposSet && !reposSet.has(parsed.repo)) continue
 			prByKey.set(`${parsed.repo}#${parsed.number}`, parsed)
@@ -302,6 +527,8 @@ export async function fetchGitHubDashboardSnapshot(options: {
 
 		const reviewsGiven: DashboardReviewGiven[] = []
 		for (const node of reviewsRes.nodes) {
+			collectActor(contributorsMap, node.author)
+			for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
 			const parsed = parseDashboardReview(node, viewer)
 			if (!parsed) continue
 			if (reposSet && !reposSet.has(parsed.repo)) continue
@@ -312,7 +539,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		let exactCounts: Record<string, DashboardExactCounts> | undefined
 		if (authoredTruncated && canUseSearchCounts) {
 			try {
-				const rawCounts = await ghGraphQl(buildExactCountsQuery(repoQual, now))
+				const rawCounts = await ghGraphQl(buildExactCountsQuery(repoQual, now, 'author:@me'))
 				exactCounts = {}
 				for (const d of DASHBOARD_WINDOWS) {
 					exactCounts[String(d)] = {
@@ -333,6 +560,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			fetchedAt: now,
 			error: null,
 			login: viewer,
+			contributors: [...contributorsMap.values()],
 			authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
 			authoredTruncated,
 			reviewsGiven: reviewsGiven.sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
@@ -346,6 +574,8 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			fetchedAt: prev?.fetchedAt ?? null,
 			error: errorText(error),
 			login: viewer ?? prev?.login ?? null,
+			...(teamMode ? { teamMode: true } : {}),
+			...(prev?.contributors ? { contributors: prev.contributors } : {}),
 			authoredPrs: prev?.authoredPrs ?? [],
 			authoredTruncated: prev?.authoredTruncated ?? false,
 			reviewsGiven: prev?.reviewsGiven ?? [],
@@ -364,18 +594,24 @@ export const DASHBOARD_LINEAR_ISSUES_QUERY = `query($filter: IssueFilter!, $afte
 			id identifier title url createdAt updatedAt startedAt completedAt
 			state { name type }
 			team { key }
-			assignee { isMe }
-			creator { isMe }
+			assignee { id name displayName email isMe }
+			creator { id name displayName email isMe }
 			labels(first: 10) { nodes { name parent { name } } }
 			attachments(first: 10) { nodes { url } }
 			history(first: 20) {
 				nodes {
 					createdAt
 					toState { name type }
-					toAssignee { isMe }
+					toAssignee { id name displayName email isMe }
 				}
 			}
 		}
+	}
+}`
+
+export const DASHBOARD_LINEAR_USERS_QUERY = `query {
+	users(first: 100) {
+		nodes { id name displayName email isMe }
 	}
 }`
 
@@ -386,15 +622,25 @@ function parseDashboardLinearIssue(node: Record<string, any>): DashboardLinearIs
 	for (const h of Array.isArray(node.history?.nodes) ? node.history.nodes : []) {
 		const at = parseMs(h?.createdAt)
 		const assignedToMe = h?.toAssignee?.isMe === true
-		if (!at || (!h.toState && !assignedToMe)) continue
+		const toAssigneeId = typeof h?.toAssignee?.id === 'string' && h.toAssignee.id ? h.toAssignee.id : null
+		const toAssigneeName =
+			typeof h?.toAssignee?.name === 'string' && h.toAssignee.name.trim()
+				? h.toAssignee.name.trim()
+				: typeof h?.toAssignee?.displayName === 'string' && h.toAssignee.displayName.trim()
+					? h.toAssignee.displayName.trim()
+					: null
+		if (!at || (!h.toState && !assignedToMe && !toAssigneeId)) continue
 		history.push({
 			at,
 			toStateName: h.toState?.name ? String(h.toState.name) : null,
 			toStateType: h.toState?.type ? String(h.toState.type).toLowerCase() : null,
-			assignedToMe
+			assignedToMe,
+			...(toAssigneeId ? { toAssigneeId } : {}),
+			...(toAssigneeName ? { toAssigneeName } : {})
 		})
 	}
 	history.sort((a, b) => a.at - b.at)
+	const strOrNull = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
 	return {
 		...base,
 		labels: (Array.isArray(node.labels?.nodes) ? node.labels.nodes : [])
@@ -402,6 +648,16 @@ function parseDashboardLinearIssue(node: Record<string, any>): DashboardLinearIs
 			.map((l: any) => ({ name: String(l.name), group: typeof l.parent?.name === 'string' ? l.parent.name : null })),
 		assignedToMe: node.assignee?.isMe === true,
 		createdByMe: node.creator?.isMe === true,
+		...(strOrNull(node.assignee?.id) ? { assigneeId: strOrNull(node.assignee?.id) } : {}),
+		...(strOrNull(node.assignee?.name) ?? strOrNull(node.assignee?.displayName)
+			? { assigneeName: strOrNull(node.assignee?.name) ?? strOrNull(node.assignee?.displayName) }
+			: {}),
+		...(strOrNull(node.assignee?.email) ? { assigneeEmail: strOrNull(node.assignee?.email) } : {}),
+		...(strOrNull(node.creator?.id) ? { creatorId: strOrNull(node.creator?.id) } : {}),
+		...(strOrNull(node.creator?.name) ?? strOrNull(node.creator?.displayName)
+			? { creatorName: strOrNull(node.creator?.name) ?? strOrNull(node.creator?.displayName) }
+			: {}),
+		...(strOrNull(node.creator?.email) ? { creatorEmail: strOrNull(node.creator?.email) } : {}),
 		createdAt: parseMs(node.createdAt),
 		startedAt: parseMs(node.startedAt) || null,
 		completedAt: parseMs(node.completedAt) || null,
@@ -412,17 +668,20 @@ function parseDashboardLinearIssue(node: Record<string, any>): DashboardLinearIs
 export async function fetchLinearDashboardSnapshot(options: {
 	apiKey: string | null
 	teamKeys?: string[]
+	teamMode?: boolean
 	lookbackDays?: number
 	previous?: DashboardSnapshot['linear'] | null
 	now?: () => number
 }): Promise<DashboardSnapshot['linear']> {
 	const now = (options.now ?? Date.now)()
+	const teamMode = options.teamMode === true
 	if (!options.apiKey) {
 		return {
 			ok: true,
 			connected: false,
 			fetchedAt: now,
 			error: null,
+			...(teamMode ? { teamMode: true } : {}),
 			teams: [],
 			issues: [],
 			truncated: false
@@ -431,22 +690,46 @@ export async function fetchLinearDashboardSnapshot(options: {
 
 	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
 	const sinceIso = new Date(now - lookbackDays * DAY_MS).toISOString()
-	const filter: Record<string, unknown> = {
-		or: [
-			{ assignee: { isMe: { eq: true } }, updatedAt: { gte: sinceIso } },
-			{ assignee: { isMe: { eq: true } }, state: { type: { nin: ['completed', 'canceled'] } } },
-			{ creator: { isMe: { eq: true } }, createdAt: { gte: sinceIso } }
-		]
-	}
+	const filter: Record<string, unknown> = teamMode
+		? {
+				or: [
+					{ updatedAt: { gte: sinceIso } },
+					{ state: { type: { nin: ['completed', 'canceled'] } } }
+				]
+			}
+		: {
+				or: [
+					{ assignee: { isMe: { eq: true } }, updatedAt: { gte: sinceIso } },
+					{ assignee: { isMe: { eq: true } }, state: { type: { nin: ['completed', 'canceled'] } } },
+					{ creator: { isMe: { eq: true } }, createdAt: { gte: sinceIso } }
+				]
+			}
 	if (options.teamKeys && options.teamKeys.length > 0) {
 		filter.team = { key: { in: options.teamKeys.map((k) => k.toUpperCase()) } }
 	}
 
 	try {
+		const usersPromise: Promise<DashboardLinearUser[]> = teamMode
+			? linearRequest<Record<string, any>>(options.apiKey, DASHBOARD_LINEAR_USERS_QUERY, {})
+					.then((res) =>
+						(Array.isArray(res?.users?.nodes) ? res.users.nodes : [])
+							.filter((u: any) => typeof u?.id === 'string' && u.id)
+							.map((u: any) => ({
+								id: String(u.id),
+								name: typeof u.name === 'string' ? u.name : '',
+								displayName: typeof u.displayName === 'string' ? u.displayName : '',
+								email: typeof u.email === 'string' && u.email.trim() ? u.email.trim() : null,
+								isMe: u.isMe === true
+							}))
+					)
+					.catch(() => options.previous?.users ?? [])
+			: Promise.resolve(options.previous?.users ?? [])
+
 		const byId = new Map<string, DashboardLinearIssue>()
 		let cursor: string | null = null
 		let truncated = false
-		for (let page = 0; page < 4; page++) {
+		const maxPages = teamMode ? 6 : 4
+		for (let page = 0; page < maxPages; page++) {
 			const data: Record<string, any> = await linearRequest<Record<string, any>>(options.apiKey, DASHBOARD_LINEAR_ISSUES_QUERY, {
 				filter,
 				after: cursor
@@ -459,15 +742,18 @@ export async function fetchLinearDashboardSnapshot(options: {
 			const pageInfo: { hasNextPage?: boolean; endCursor?: string | null } | undefined = data?.issues?.pageInfo
 			if (!pageInfo?.hasNextPage || !pageInfo?.endCursor || !nodes.length) break
 			cursor = String(pageInfo.endCursor)
-			if (page === 3) truncated = true
+			if (page === maxPages - 1) truncated = true
 		}
 
+		const users = await usersPromise
 		const teams = [...new Set([...(options.teamKeys ?? []), ...[...byId.values()].map((i) => i.teamKey)])].sort()
 		return {
 			ok: true,
 			connected: true,
 			fetchedAt: now,
 			error: null,
+			...(teamMode ? { teamMode: true } : {}),
+			...(users.length ? { users } : {}),
 			teams,
 			issues: [...byId.values()],
 			truncated
@@ -479,6 +765,8 @@ export async function fetchLinearDashboardSnapshot(options: {
 			connected: true,
 			fetchedAt: prev?.fetchedAt ?? null,
 			error: errorText(error),
+			...(teamMode ? { teamMode: true } : {}),
+			...(prev?.users ? { users: prev.users } : {}),
 			teams: prev?.teams ?? [],
 			issues: prev?.issues ?? [],
 			truncated: prev?.truncated ?? false
@@ -593,7 +881,10 @@ export async function fetchDashboardSnapshot(options: {
 	scope: ScopeSpec
 	workspaces: Workspace[]
 	knownTeamKeys: string[]
+	teamKeys?: string[]
 	viewerLogin?: string | null
+	teamMode?: boolean
+	trackedRepos?: string[]
 	linearApiKey: string | null
 	callT3Tool: T3McpCaller
 	includeLinkedMachines: boolean
@@ -605,15 +896,22 @@ export async function fetchDashboardSnapshot(options: {
 	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
 	const scope = options.scope
 	const scopeKey = formatScope(scope)
+	const teamMode = options.teamMode === true
 	const activeWs = scope.kind === 'workspace' ? options.workspaces.find((w) => w.id === scope.id) : null
-	const teamKeys = activeWs?.linearTeams?.length ? activeWs.linearTeams : undefined
-	// Fetch GitHub, Linear, and T3 side-by-side.
+	const teamKeys = options.teamKeys?.length
+		? options.teamKeys
+		: activeWs?.linearTeams?.length
+			? activeWs.linearTeams
+			: undefined
+	// Fetch GitHub, Linear, and T3 side-by-side (T3 threads are local to the current user, so team snapshots skip T3).
 	const [github, linear, t3] = await Promise.all([
 		fetchGitHubDashboardSnapshot({
 			scope: options.scope,
 			workspaces: options.workspaces,
 			knownTeamKeys: options.knownTeamKeys,
 			viewerLogin: options.viewerLogin,
+			teamMode,
+			trackedRepos: options.trackedRepos,
 			lookbackDays,
 			previous: options.previous?.github,
 			now: nowFn
@@ -621,19 +919,28 @@ export async function fetchDashboardSnapshot(options: {
 		fetchLinearDashboardSnapshot({
 			apiKey: options.linearApiKey,
 			teamKeys,
+			teamMode,
 			lookbackDays,
 			previous: options.previous?.linear,
 			now: nowFn
 		}),
-		fetchT3DashboardSnapshot({
-			callTool: options.callT3Tool,
-			scope: options.scope,
-			workspaces: options.workspaces,
-			includeLinkedMachines: options.includeLinkedMachines,
-			lookbackDays,
-			previous: options.previous?.t3,
-			now: nowFn
-		})
+		teamMode
+			? Promise.resolve<DashboardSnapshot['t3']>({
+					ok: true,
+					fetchedAt: nowFn(),
+					error: null,
+					threads: [],
+					truncated: false
+				})
+			: fetchT3DashboardSnapshot({
+					callTool: options.callT3Tool,
+					scope: options.scope,
+					workspaces: options.workspaces,
+					includeLinkedMachines: options.includeLinkedMachines,
+					lookbackDays,
+					previous: options.previous?.t3,
+					now: nowFn
+				})
 	])
 
 	return {
