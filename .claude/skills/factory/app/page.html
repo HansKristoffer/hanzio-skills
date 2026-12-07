@@ -769,8 +769,8 @@
 	.dash-dev-btn .dash-dev-chev { color: var(--fg-subtle); flex: none; display: inline-flex; }
 	.dash-dev-menu {
 		position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
-		min-width: 304px; max-width: 368px; max-height: 380px; overflow-y: auto; overscroll-behavior: contain;
-		padding: 5px; border: 1px solid var(--border-strong); border-radius: 10px;
+		min-width: 348px; max-width: 416px; max-height: 440px; overflow-y: auto; overscroll-behavior: contain;
+		padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px;
 		box-shadow: var(--shadow-md);
 	}
 	.dash-dev-search {
@@ -780,10 +780,22 @@
 	}
 	.dash-dev-search:focus { outline: none; border-color: var(--accent); }
 	.dash-dev-sep {
-		padding: 6px 8px 3px; margin-top: 3px; border-top: 1px solid var(--border);
+		padding: 6px 8px 4px; margin-top: 3px; border-top: 1px solid var(--border);
 		font: 500 var(--text-2xs)/1 var(--sans); letter-spacing: 0.04em; text-transform: uppercase;
-		color: var(--fg-subtle); display: flex; align-items: center; justify-content: space-between;
+		color: var(--fg-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px;
 	}
+	.dash-dev-sort {
+		display: inline-flex; align-items: center; gap: 2px;
+		padding: 2px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+		text-transform: none; letter-spacing: 0;
+	}
+	.dash-dev-sort button {
+		height: 18px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent;
+		color: var(--fg-subtle); font: 500 10.5px/1 var(--sans); cursor: pointer;
+		transition: background-color .12s var(--ease), color .12s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-sort button:hover { color: var(--fg); } }
+	.dash-dev-sort button.on { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); }
 	.dash-dev-row {
 		display: flex; align-items: center; gap: 4px; border-radius: 6px;
 		transition: background-color .12s var(--ease);
@@ -792,7 +804,7 @@
 	.dash-dev-row.on { background: color-mix(in srgb, var(--hover) 72%, transparent); }
 	.dash-dev-chk {
 		display: inline-flex; align-items: center; justify-content: center;
-		width: 26px; height: 28px; padding: 0; border: 0; background: transparent; flex: none;
+		width: 28px; height: 34px; padding: 0; border: 0; background: transparent; flex: none;
 		color: var(--fg-subtle); border-radius: 6px;
 	}
 	.dash-dev-chk-box {
@@ -805,18 +817,27 @@
 		background: var(--accent); border-color: var(--accent);
 	}
 	.dash-dev-pick {
-		display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+		display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0;
 		padding: 5px 8px 5px 2px; border: 0; background: transparent; color: var(--fg-muted);
-		font: 12.5px/1.3 var(--sans); text-align: left;
+		font: 12.5px/1.25 var(--sans); text-align: left;
 	}
-	.dash-dev-row.on .dash-dev-pick { color: var(--fg); font-weight: 500; }
-	.dash-dev-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.dash-dev-handle { font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dash-dev-line { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+	.dash-dev-row.on .dash-dev-name { color: var(--fg); font-weight: 500; }
+	.dash-dev-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.dash-dev-handle { font: 400 11px/1.1 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.dash-dev-you {
 		padding: 1px 5px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text);
 		font: 500 10px/1.3 var(--sans); flex: none;
 	}
-	.dash-dev-stat { margin-left: auto; font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+	.dash-dev-stat {
+		margin-left: auto; display: inline-flex; align-items: center; gap: 5px;
+		font: 500 11px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+		white-space: nowrap; flex: none;
+	}
+	.dash-dev-stat.sub { font-weight: 400; font-size: 10.5px; color: var(--fg-subtle); }
+	.dash-dev-stat .pr-cnt { color: var(--fg); font-weight: 600; }
+	.dash-dev-stat .add { color: var(--ok); }
+	.dash-dev-stat .del { color: var(--bad); }
 	.dash-dev-hint { padding: 5px 8px 2px; font-size: 11px; color: var(--fg-subtle); }
 	.dash-dev-grp-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; transition: background-color .12s var(--ease); }
 	@media (hover: hover) { .dash-dev-grp-row:hover { background: var(--hover); } }
@@ -2640,6 +2661,10 @@ const dashState = {
 	autoTriggeredFor: new Map(), // scope|mode -> timestamp
 	devMenuOpen: false,
 	devSearch: '',
+	devSort: (() => {
+		const s = readStore('factory-dash-dev-sort', 'prs')
+		return s === 'prs' || s === 'lines' || s === 'reviews' || s === 'name' ? s : 'prs'
+	})(),
 	rev: 0
 }
 let dashRefetchTimer = null
@@ -4168,7 +4193,7 @@ async function triggerDashboardRefresh() {
 }
 
 function dashboardViewSig(scope = repoScope || '') {
-	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -5733,6 +5758,25 @@ function buildDeliveryHealthCard(data) {
 	)
 }
 
+function sortDashDevelopers(devs, sortKey = 'prs') {
+	const list = [...(devs || [])]
+	const nameKey = (d) => String(d.name || d.login || '').toLowerCase()
+	const linesOf = (d) => Number(d.mergedLines ?? ((d.mergedAdditions || 0) + (d.mergedDeletions || 0)))
+	list.sort((a, b) => {
+		if (sortKey === 'lines') {
+			return linesOf(b) - linesOf(a) || (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0) || nameKey(a).localeCompare(nameKey(b))
+		}
+		if (sortKey === 'reviews') {
+			return (b.reviewsDone || 0) - (a.reviewsDone || 0) || (b.prsMerged || 0) - (a.prsMerged || 0) || linesOf(b) - linesOf(a) || nameKey(a).localeCompare(nameKey(b))
+		}
+		if (sortKey === 'name') {
+			return nameKey(a).localeCompare(nameKey(b))
+		}
+		return (b.prsMerged || 0) - (a.prsMerged || 0) || linesOf(b) - linesOf(a) || (b.reviewsDone || 0) - (a.reviewsDone || 0) || nameKey(a).localeCompare(nameKey(b))
+	})
+	return list
+}
+
 function buildDashDevPicker(data) {
 	const viewer = data?.developerFilter?.viewer || null
 	const devs = Array.isArray(data?.developers) ? data.developers : []
@@ -5751,20 +5795,32 @@ function buildDashDevPicker(data) {
 		return false
 	}
 
-	const renderDevRows = (query) => {
+	const renderDevRows = (query, sortKey = dashState.devSort) => {
 		const q = String(query || '').trim().toLowerCase()
-		const filtered = q
-			? devs.filter((d) => String(d.login || '').toLowerCase().includes(q) || String(d.name || '').toLowerCase().includes(q))
-			: devs
+		const filtered = sortDashDevelopers(
+			q ? devs.filter((d) => String(d.login || '').toLowerCase().includes(q) || String(d.name || '').toLowerCase().includes(q)) : devs,
+			sortKey
+		)
 		if (!filtered.length) {
 			return [h('div', { class: 'dash-dev-hint' }, devs.length ? 'No matching developers' : 'No contributors discovered yet')]
 		}
 		return filtered.map((d) => {
 			const checked = isDevChecked(d)
-			const statParts = []
-			if (d.prsMerged > 0) statParts.push(`${d.prsMerged}m`)
-			else if (d.prsCreated > 0) statParts.push(`${d.prsCreated} PR`)
-			if (d.reviewsDone > 0) statParts.push(`${d.reviewsDone} rev`)
+			const mergedPrs = d.prsMerged || 0
+			const mergedAdd = d.mergedAdditions || 0
+			const mergedDel = d.mergedDeletions || 0
+			const mergedLines = d.mergedLines ?? (mergedAdd + mergedDel)
+			const revCount = d.reviewsDone || 0
+			const hasPrStat = mergedPrs > 0 || mergedLines > 0
+			const subStatParts = []
+			if (mergedLines > 0) subStatParts.push(`${formatShortLines(mergedLines)} lines`)
+			if (revCount > 0) subStatParts.push(`${revCount} rev`)
+			const exactTip = [
+				d.name ? `${d.name} (@${d.login})` : `@${d.login}`,
+				`${count(mergedPrs, 'merged PR')}`,
+				mergedLines > 0 ? `+${mergedAdd.toLocaleString('en')} / -${mergedDel.toLocaleString('en')} lines (${mergedLines.toLocaleString('en')} total)` : null,
+				revCount > 0 ? `${count(revCount, 'review')}` : null
+			].filter(Boolean).join(' · ')
 			return h('div', { class: `dash-dev-row${checked ? ' on' : ''}` },
 				h('button', {
 					type: 'button',
@@ -5779,13 +5835,22 @@ function buildDashDevPicker(data) {
 					type: 'button',
 					class: 'dash-dev-pick',
 					role: 'menuitem',
-					title: `View only ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					title: exactTip,
 					onclick: (e) => { e.stopPropagation(); setDashDevs('selected', [d.login]) }
 				},
-					h('span', { class: 'dash-dev-name' }, d.name || `@${d.login}`),
-					d.name ? h('span', { class: 'dash-dev-handle' }, `@${d.login}`) : null,
-					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
-					statParts.length ? h('span', { class: 'dash-dev-stat' }, statParts.join(' · ')) : null
+					h('div', { class: 'dash-dev-line' },
+						h('span', { class: 'dash-dev-name' }, d.name || `@${d.login}`),
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
+						hasPrStat ? h('span', { class: 'dash-dev-stat' },
+							h('span', { class: 'pr-cnt' }, `${mergedPrs} ${mergedPrs === 1 ? 'PR' : 'PRs'}`),
+							mergedLines > 0 ? h('span', { class: 'add' }, `+${formatShortLines(mergedAdd)}`) : null,
+							mergedDel > 0 ? h('span', { class: 'del' }, `-${formatShortLines(mergedDel)}`) : null
+						) : null
+					),
+					(d.name || subStatParts.length) ? h('div', { class: 'dash-dev-line' },
+						d.name ? h('span', { class: 'dash-dev-handle' }, `@${d.login}`) : null,
+						subStatParts.length ? h('span', { class: 'dash-dev-stat sub' }, subStatParts.join(' · ')) : null
+					) : null
 				)
 			)
 		})
@@ -5793,7 +5858,35 @@ function buildDashDevPicker(data) {
 
 	let menu = null
 	if (dashState.devMenuOpen) {
-		const listEl = h('div', { class: 'dash-dev-list' }, ...renderDevRows(dashState.devSearch))
+		const listEl = h('div', { class: 'dash-dev-list' }, ...renderDevRows(dashState.devSearch, dashState.devSort))
+		const sortOpts = [
+			['prs', 'PRs', 'Sort by merged PR count'],
+			['lines', 'Lines', 'Sort by merged PR lines'],
+			['reviews', 'Rev', 'Sort by reviews done'],
+			['name', 'A-Z', 'Sort alphabetically']
+		]
+		const sortBtns = sortOpts.map(([k, lbl, tip]) => {
+			const btn = h('button', {
+				type: 'button',
+				class: dashState.devSort === k ? 'on' : '',
+				title: tip,
+				'aria-pressed': dashState.devSort === k ? 'true' : 'false',
+				onclick: (e) => {
+					e.stopPropagation()
+					dashState.devSort = k
+					writeStore('factory-dash-dev-sort', k)
+					for (const b of sortBtns) {
+						const active = b.dataset.sort === k
+						b.classList.toggle('on', active)
+						b.setAttribute('aria-pressed', active ? 'true' : 'false')
+					}
+					listEl.replaceChildren(...renderDevRows(dashState.devSearch, dashState.devSort))
+					syncDashboardCacheSig()
+				}
+			}, lbl)
+			btn.dataset.sort = k
+			return btn
+		})
 		const searchInput = devs.length > 6 ? h('input', {
 			type: 'search',
 			class: 'dash-dev-search',
@@ -5803,7 +5896,7 @@ function buildDashDevPicker(data) {
 			onclick: (e) => e.stopPropagation(),
 			oninput: (e) => {
 				dashState.devSearch = e.target.value
-				listEl.replaceChildren(...renderDevRows(dashState.devSearch))
+				listEl.replaceChildren(...renderDevRows(dashState.devSearch, dashState.devSort))
 			}
 		}) : null
 
@@ -5885,8 +5978,8 @@ function buildDashDevPicker(data) {
 				})
 			] : []),
 			devs.length ? h('div', { class: 'dash-dev-sep' },
-				h('span', {}, 'Developers'),
-				parsed.mode === 'selected' && parsed.selected.length > 1 ? h('span', {}, `${parsed.selected.length} selected`) : null
+				h('span', {}, parsed.mode === 'selected' && parsed.selected.length > 1 ? `Developers (${parsed.selected.length} selected)` : 'Developers'),
+				devs.length > 1 ? h('div', { class: 'dash-dev-sort', role: 'group', 'aria-label': 'Sort developers' }, ...sortBtns) : null
 			) : null,
 			devs.length ? listEl : null,
 			saveForm,
