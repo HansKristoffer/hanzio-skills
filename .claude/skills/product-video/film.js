@@ -18,8 +18,8 @@
 	// and skips the next, so a smooth scroll in the clip would strobe in the film.
 	const seekVideo = (video, time) =>
 		new Promise((resolve) => {
-			// A hidden clip is not seeked: it presents no frame, so the wait would only time out.
-			if (video.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return resolve()
+			// A hidden clip is not seeked unless a visible stage3d canvas textures from it.
+			if (video.dataset.stage3dSource !== '1' && video.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return resolve()
 			const target = Math.min(Math.max(time, 0) + 0.001, Math.max((video.duration || 0) - 0.001, 0))
 			if (Math.abs(video.currentTime - target) < 0.0005) return resolve()
 			const presented = () => {
@@ -124,8 +124,8 @@
 					if (film.beats?.bars?.[n] !== undefined) return film.beats.bars[n]
 					return film.beat(n * 4)
 				},
-				/** `clips: false` leaves the videos where they are, for a pass that only reads the layout. */
-				async seek(t, { clips = true } = {}) {
+				/** `clips: false` leaves videos and WebGL 3D stages untouched, for layout-only lint passes. */
+				async seek(t, { clips = true, render3d = clips } = {}) {
 					// A hair past the requested time, so a set placed exactly there (or at 0) applies.
 					tl.time(Math.min(t, film.duration) + 1e-6, false)
 					// Stray CSS animations follow the same clock; prefer GSAP for anything that matters.
@@ -153,6 +153,9 @@
 							return seekVideo(video, Math.min(time, until))
 						})
 					)
+					if (render3d && film._stages3d?.length) {
+						for (const stage of film._stages3d) stage.render(t)
+					}
 				}
 			}
 			window.film = film
@@ -617,8 +620,9 @@
 		activeSpans() {
 			const film = window.film
 			if (!film) return { eligible: false, spans: [], cuts: [] }
-			// Canvas, iframe or non-GSAP CSS animations can change pixels outside GSAP's timeline.
-			if (document.querySelector('canvas, iframe')) return { eligible: false, spans: [], cuts: [] }
+			// Unmanaged canvas, iframe or non-GSAP CSS animations can change pixels outside GSAP's timeline.
+			// Managed `Film.stage3d` canvases declare their own spans/cuts below so holds still reuse frames.
+			if (document.querySelector('canvas:not([data-stage3d]), iframe')) return { eligible: false, spans: [], cuts: [] }
 			if (document.getAnimations().length > 0) return { eligible: false, spans: [], cuts: [] }
 
 			const spans = []
@@ -665,6 +669,12 @@
 				const until = Math.min(Number(el.dataset.until ?? Infinity), anim.totalFrames / anim.frameRate)
 				const end = 'loop' in el.dataset || rate <= 0 ? film.duration : start + Math.max(0, (until - from) / rate)
 				spans.push([Math.max(0, start), Math.min(film.duration, end)])
+			}
+			// A managed 3D stage contributes cuts/crossfades and animated grain spans.
+			for (const stage of film._stages3d ?? []) {
+				const extra = stage.activeSpans?.(film.duration)
+				if (extra?.spans) spans.push(...extra.spans)
+				if (extra?.cuts) cuts.push(...extra.cuts)
 			}
 			return { eligible: true, spans, cuts }
 		}

@@ -6,7 +6,7 @@ import { $ } from 'bun'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, homedir, tmpdir, totalmem, uptime } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { KIT_SOUNDS, REFERENCE_LEVEL, analyzeBeats, atLevel, describeBeats, describeSound, kitSound, levelBetween, readAudio, soundCard, trimmed, wav, withoutRumble, type BeatAnalysis, type SoundCard, type Stereo } from './sound.ts'
 import { addMarker, annotateMarkerFrame, buildReviewHtml, cleanDir, formatMarkerReport, readMarkers, removeMarkers, resolveCompositionFor, resolveMarkersPath, resolveVideoFor, startReviewServer, type MediaMeta } from './review.ts'
@@ -533,7 +533,7 @@ async function stills(file: string, ...rest: string[]) {
 	await rm(out, { recursive: true, force: true })
 	await mkdir(out, { recursive: true })
 
-	const prep = await prepareComposition(file, { safe })
+	const prep = await prepareComposition(file, { safe, renderMode: { stills: true, fps: 60 } })
 	const first = await openPrepared(prep, 1)
 	const plan = values.review ? planReviewTimes(first.film.duration, first.film.sections) : null
 	const times = plan ? [...new Set([...plan.beats, ...plan.seams])].sort((a, b) => a - b) : stillTimes(values, first.film.duration)
@@ -583,7 +583,7 @@ async function lint(htmlFile: string, ...rest: string[]) {
 	const { values } = parseArgs({ args: rest, options: { safe: { type: 'string' } } })
 	const safe = resolveSafeZone(values.safe)
 	if (safe && !SAFE_ZONES[safe]) throw new Error(`unknown --safe preset "${values.safe}"; choose one of: ${Object.keys(SAFE_ZONES).join(', ')}`)
-	const prep = await prepareComposition(htmlFile, { safe })
+	const prep = await prepareComposition(htmlFile, { safe, renderMode: { lint: true, fps: 60 } })
 	const { browser, page, film } = await openPrepared(prep, 1)
 	const findings = await lintFindings(page, film)
 	await browser.close()
@@ -613,8 +613,24 @@ function printLint(findings: string[]) {
 async function preview(htmlFile: string, ...rest: string[]) {
 	if (!htmlFile) throw new Error('usage: preview <part>.html [--out path.html]')
 	const { values } = parseArgs({ args: rest, options: { out: { type: 'string' } } })
-	const prep = await prepareComposition(htmlFile)
-	const built = await readFile(prep.built, 'utf8')
+	const prep = await prepareComposition(htmlFile, { renderMode: { preview: true, fps: 60 } })
+	let built = await readFile(prep.built, 'utf8')
+	if (prep.usesStage3d) {
+		// Desktop browsers treat file:// sibling images as cross-origin for WebGL texImage2D;
+		// inline local images as data URLs so double-clicking the preview HTML works without a server.
+		const baseDir = dirname(resolve(htmlFile))
+		const mimes: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml' }
+		for (const match of [...built.matchAll(/<img\b[^>]*\ssrc="([^"]+)"/g)]) {
+			const src = match[1]
+			if (/^(?:data:|https?:|file:)/i.test(src)) continue
+			const mime = mimes[extname(src).toLowerCase()]
+			const full = join(baseDir, src)
+			if (!mime || !existsSync(full)) continue
+			const bytes = await readFile(full)
+			if (bytes.length > 16 * 1024 * 1024) continue
+			built = built.replaceAll(`src="${src}"`, `src="data:${mime};base64,${bytes.toString('base64')}"`)
+		}
+	}
 	const out = resolve(values.out ?? htmlFile.replace(/\.html$/, '.preview.html'))
 	const { width, height } = prep.size
 
@@ -978,7 +994,7 @@ async function render(htmlFile: string, ...rest: string[]) {
 	const dir = htmlFile.replace(/\.html$/, '')
 	await mkdir(dir, { recursive: true })
 
-	const prep = await prepareComposition(htmlFile)
+	const prep = await prepareComposition(htmlFile, { renderMode: { draft, scale, fps } })
 	const wantBeginFrame = !values['no-beginframe'] && process.env.PV_BEGINFRAME !== '0'
 	const opened = await openPrepared(prep, scale, { beginFrame: wantBeginFrame })
 	const { film, size } = opened
@@ -1558,6 +1574,7 @@ type PreparedComposition = {
 	built: string
 	size: { width: number; height: number }
 	source: string
+	usesStage3d: boolean
 }
 
 /**
@@ -1596,7 +1613,10 @@ let cachedH264: boolean | null = null
  * paths resolve): injects GSAP, `film.js`, `lint.js`, narration timing, clip marks, seekable
  * clip copies, and measured beat data (`.beats.json` beside the music track when present).
  */
-async function prepareComposition(htmlFile: string, options: { safe?: string } = {}): Promise<PreparedComposition> {
+async function prepareComposition(
+	htmlFile: string,
+	options: { safe?: string; renderMode?: { draft?: boolean; preview?: boolean; stills?: boolean; lint?: boolean; scale?: number; fps?: number } } = {}
+): Promise<PreparedComposition> {
 	const source = resolve(htmlFile)
 	const html = await readFile(source, 'utf8')
 	const sizeMatch = html.match(/name="film-size"\s+content="(\d+)x(\d+)"/)
@@ -1648,18 +1668,19 @@ async function prepareComposition(htmlFile: string, options: { safe?: string } =
 	// JSON inside a <script>: a `</script>` in a caption or a Lottie text layer must not end it.
 	const data = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
 	const gsapDir = join(SKILL_DIR, 'node_modules/gsap/dist')
+	const usesStage3d = /\bFilm\.stage3d\b|data-stage3d/.test(html)
 	const head = [
-		`<script>window.TIMING = ${data(timing.map(({ id, dur }) => ({ id, dur })))}; window.CAPTIONS = ${data(captionCues(timing))}; window.CLIPS = ${data(clips)}; window.BEATS = ${data(beatData)}; window.LOTTIES = ${data(lotties)}; window.LINT_SAFE = ${data(options.safe ?? null)}</script>`,
+		`<script>window.TIMING = ${data(timing.map(({ id, dur }) => ({ id, dur })))}; window.CAPTIONS = ${data(captionCues(timing))}; window.CLIPS = ${data(clips)}; window.BEATS = ${data(beatData)}; window.LOTTIES = ${data(lotties)}; window.LINT_SAFE = ${data(options.safe ?? null)}; window.FILM_RENDER_MODE = ${data(options.renderMode ?? {})}</script>`,
 		...['gsap.min.js', 'SplitText.min.js', 'CustomEase.min.js'].map((file) => `<script src="file://${join(gsapDir, file)}"></script>`),
 		...(Object.keys(lotties).length ? [`<script src="file://${join(SKILL_DIR, 'node_modules/lottie-web/build/player/lottie_svg.min.js')}"></script>`] : []),
-		...['film.js', 'lint.js'].map((file) => `<script src="file://${join(SKILL_DIR, file)}"></script>`),
+		...['film.js', 'lint.js', ...(usesStage3d ? ['stage3d.js'] : [])].map((file) => `<script src="file://${join(SKILL_DIR, file)}"></script>`),
 		`<style>html, body { width: ${size.width}px; height: ${size.height}px; margin: 0; overflow: hidden; }</style>`
 	].join('\n')
 
 	const built = join(dirname(source), `.${basename(source, '.html')}.build.html`)
 	const output = body.replace(/<head>/i, `<head>\n${head}`)
 	await writeFile(built, output)
-	return { built, size, source: Bun.hash(output).toString(36) }
+	return { built, size, source: Bun.hash(output).toString(36), usesStage3d }
 }
 
 /**
@@ -1675,7 +1696,8 @@ function waitForFilm(page: { waitForFunction(fn: () => unknown, arg: undefined, 
 /** Opens one worker browser on an already-prepared composition, optionally with BeginFrame enabled. */
 async function openPrepared(prep: PreparedComposition, scale = 1, options: { beginFrame?: boolean } = {}) {
 	const own = { args: options.beginFrame ? BEGINFRAME_ARGS : [], used: false }
-	const browser = await launchBrowser(nativeScale(prep.size, scale), own)
+	const launchArgs = [...nativeScale(prep.size, scale), ...(prep.usesStage3d ? ['--allow-file-access-from-files'] : [])]
+	const browser = await launchBrowser(launchArgs, own)
 	let page = await browser.newPage({ viewport: null })
 	if (!(await fills(page, prep.size, scale))) {
 		await page.close()
@@ -1686,9 +1708,10 @@ async function openPrepared(prep: PreparedComposition, scale = 1, options: { beg
 	page.on('pageerror', (error: Error) => errors.push(error.message))
 	const warned = new Set<string>()
 	page.on('console', (message: { type(): string; text(): string }) => {
-		if (message.type() !== 'warning' || warned.has(message.text())) return
-		warned.add(message.text())
-		console.warn(message.text())
+		const text = message.text()
+		if (message.type() !== 'warning' || warned.has(text) || /GPU stall due to ReadPixels/.test(text)) return
+		warned.add(text)
+		console.warn(text)
 	})
 	await page.goto(`file://${prep.built}`)
 	try {
@@ -2697,7 +2720,7 @@ async function review(target: string, ...rest: string[]) {
 	let mediaFile: string
 	const assetRoot = dirname(abs)
 	if (abs.endsWith('.html')) {
-		const prep = await prepareComposition(abs)
+		const prep = await prepareComposition(abs, { renderMode: { preview: true, fps: 60 } })
 		const opened = await openPrepared(prep, 1)
 		const dur = round(opened.film.duration)
 		await opened.browser.close()

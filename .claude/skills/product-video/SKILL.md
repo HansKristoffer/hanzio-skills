@@ -9,7 +9,7 @@ Read the target repository's `AGENTS.md` or `CLAUDE.md` first and let it win ove
 
 Every video is one or more **parts** joined in order:
 
-- **Composition**: an HTML page animated with GSAP on one timeline and rendered frame by frame, so every frame is exact. It can be music-led (a launch film) or timed to narration (an explainer), and it can embed real screenshots, recorded clips and the brand's own Lottie animations.
+- **Composition**: an HTML page animated with GSAP on one timeline and rendered frame by frame, so every frame is exact. It can be music-led (a launch film) or timed to narration (an explainer), and it can embed real screenshots, recorded clips, the brand's own Lottie animations, and macro 3D optical display shots (`Film.stage3d`).
 - **Live**: a scripted Chrome session on the real product, recorded while the narration plays (`references/walkthrough.md`).
 
 `SKILL` below means the absolute path of the folder holding this file, for example `~/.claude/skills/product-video`. Every command is `bun $SKILL/video.ts <command>`.
@@ -20,6 +20,7 @@ Read only the reference the current step needs:
 | --- | --- |
 | Brand, logo, colors, fonts, real product imagery, a product from the internet | `references/assets.md` |
 | Story spine, clarity, storyboard and building a composition | `references/motion.md` |
+| Macro 3D optical display shots (subpixels, shallow DoF, glass sheen, focus racks) | `references/stage3d.md` |
 | Music, beat detection, sound effects, narration mix | `references/audio.md` |
 | The quality bar, the critic loop, delivering | `references/review.md` |
 | Recording the real product, demos, a chaptered written script, a silent clip for a pull request | `references/walkthrough.md` |
@@ -46,7 +47,7 @@ How the pieces combine: record a silent clip as a live part, then play it inside
 
 ## What good looks like
 
-A modern, easy-to-understand product video has one concrete story spine (one viewer, one task, one piece of real data), the brand's own visual identity, crisp typography readable on a phone, clean holds so every line can be read, cause-and-effect motion, sound locked to the beat and the action, and every claim true. Avoid AI-slop defaults: drifting purple gradient blobs, gradient text, neon glows, 3D-tilted UI, generic 3-card feature rows, overlapping callouts, and hype copy. Every film goes through `stills --review`, measurement (`lint`, `check`) and an independent critic before delivery.
+A modern, easy-to-understand product video has one concrete story spine (one viewer, one task, one piece of real data), the brand's own visual identity, crisp typography readable on a phone, clean holds so every line can be read, cause-and-effect motion, sound locked to the beat and the action, and every claim true. Avoid AI-slop defaults: drifting purple gradient blobs, gradient text, neon glows, CSS 3D-tilted UI cards (`Film.tilt`), generic 3-card feature rows, overlapping callouts, and hype copy. Save 3D for intentional macro optical shots (`Film.stage3d` in `references/stage3d.md`) that land flat before the viewer reads UI. Every film goes through `stills --review`, measurement (`lint`, `check`) and an independent critic before delivery.
 
 ## See what you made
 
