@@ -905,6 +905,16 @@
 	.dev-comp-nums .del { color: var(--bad); font-weight: 600; }
 
 	/* Developer Leaderboard Card */
+	.lb-toolbar {
+		display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+	}
+	.lb-shown { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--fg-muted); }
+	.lb-chart-wrap {
+		position: relative; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border); background: var(--surface);
+		padding: 10px 8px 6px;
+	}
+	.lb-chart-svg { display: block; width: 100%; height: auto; overflow: visible; }
 	.lb-list { display: flex; flex-direction: column; gap: 6px; }
 	.lb-row {
 		display: grid; grid-template-columns: 30px minmax(150px, 1.15fr) minmax(80px, 1fr) auto;
@@ -2694,6 +2704,8 @@ const dashState = {
 	devCompMode: 'output', // 'output' | 'speed' | 'quality' | 'code'
 	devVelMetric: 'prsMerged', // 'prsMerged' | 'reviewsDone' | 'prsCreated'
 	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
+	lbScale: 'cumulative', // 'daily' | 'cumulative'
+	lbSelected: null, // null = top 8; Set<string> of lowercase logins (max 8)
 	codeStage: 'merged', // 'created' | 'inReview' | 'merged'
 	hiddenSeries: new Set(),
 	hiddenDevVel: new Set(),
@@ -4232,7 +4244,7 @@ async function triggerDashboardRefresh() {
 }
 
 function dashboardViewSig(scope = repoScope || '') {
-	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.lbSort}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top8'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -5719,14 +5731,20 @@ function buildCodeChangesCard(data) {
 
 function buildLeaderboardCard(data) {
 	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const velAll = Array.isArray(data.developerVelocity) ? data.developerVelocity : []
+	const pts = Array.isArray(data.velocity && data.velocity.points) ? data.velocity.points : []
 	const sortKey = dashState.lbSort || 'prs'
+	const scaleMode = dashState.lbScale || 'cumulative'
+	const MAX_LINES = 8
+	const PALETTE = ['#3b82f6', '#f97316', '#10b981', '#eab308', '#ec4899', '#8b5cf6', '#06b6d4', '#ef4444']
+
 	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
 	const metricOf = (d) =>
 		sortKey === 'lines' ? linesOf(d) : sortKey === 'reviews' ? (d.reviewsDone || 0) : sortKey === 'issues' ? (d.issuesCompleted || 0) : (d.prsMerged || 0)
 	const barColor =
 		sortKey === 'lines' ? 'var(--ok)' : sortKey === 'reviews' ? 'var(--series-5)' : sortKey === 'issues' ? 'var(--series-1)' : 'var(--series-3)'
 	const sortLabel =
-		sortKey === 'lines' ? 'merged lines' : sortKey === 'reviews' ? 'peer reviews' : sortKey === 'issues' ? 'issues completed' : 'merged PRs'
+		sortKey === 'lines' ? 'Lines' : sortKey === 'reviews' ? 'Reviews' : sortKey === 'issues' ? 'Issues' : 'PRs'
 
 	const sorted = [...rows].sort((a, b) => {
 		const diff = metricOf(b) - metricOf(a)
@@ -5735,32 +5753,184 @@ function buildLeaderboardCard(data) {
 	})
 	const maxVal = Math.max(1, ...sorted.map(metricOf))
 
-	const switchSort = (next) => {
-		if (dashState.lbSort === next) return
-		dashState.lbSort = next
-		rebuildCard(card, () => buildLeaderboardCard(data))
+	const velByLogin = new Map(velAll.map((s) => [String(s.login).toLowerCase(), s]))
+	const keyOf = (d) => String(d.login).toLowerCase()
+	const activeSet = dashState.lbSelected === null
+		? new Set(sorted.slice(0, MAX_LINES).map(keyOf))
+		: new Set([...dashState.lbSelected].filter((k) => sorted.some((d) => keyOf(d) === k)).slice(0, MAX_LINES))
+
+	const colorByLogin = new Map()
+	let colorIdx = 0
+	for (const d of sorted) {
+		const k = keyOf(d)
+		if (activeSet.has(k)) {
+			colorByLogin.set(k, PALETTE[colorIdx % PALETTE.length])
+			colorIdx++
+		}
 	}
 
-	const card = chartCard({
-		title: 'Leaderboard',
-		sub: `Ranked by ${sortLabel} across ${count(sorted.length, 'developer')} in the last ${data.days} days · click a developer to focus`,
-		cls: 'dash-section',
-		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Leaderboard sort' },
-			...[
-				['prs', 'PRs'],
-				['lines', 'Lines'],
-				['reviews', 'Rev'],
-				['issues', 'Issues']
-			].map(([k, lbl]) => h('button', {
-				type: 'button',
-				class: sortKey === k ? 'on' : '',
-				onclick: () => switchSort(k)
-			}, lbl))
-		)
-	},
-		h('div', { class: 'lb-list' }, ...sorted.map((d, idx) => {
+	const rebuild = () => rebuildCard(card, () => buildLeaderboardCard(data))
+	const switchSort = (next) => { if (dashState.lbSort !== next) { dashState.lbSort = next; rebuild() } }
+	const switchScale = (next) => { if (dashState.lbScale !== next) { dashState.lbScale = next; rebuild() } }
+	const toggleLine = (loginKey) => {
+		const next = new Set(activeSet)
+		if (next.has(loginKey)) next.delete(loginKey)
+		else if (next.size < MAX_LINES) next.add(loginKey)
+		else return
+		dashState.lbSelected = next
+		rebuild()
+	}
+
+	const initialsOf = (d) => {
+		const src = String(d.name || d.login || '?').trim()
+		const parts = src.split(/[\s._-]+/).filter(Boolean)
+		return (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : src.slice(0, 2)).toUpperCase()
+	}
+	const fmtVal = (v) => (sortKey === 'lines' ? formatShortLines(v) : String(v))
+	const pillValOf = (d) => {
+		const v = metricOf(d)
+		if (sortKey === 'lines') return formatShortLines(v)
+		if (sortKey === 'reviews') return `${v} rev`
+		if (sortKey === 'issues') return `${v} iss`
+		return `${v} ${v === 1 ? 'PR' : 'PRs'}`
+	}
+	const bucketValuesFor = (d) => {
+		const v = velByLogin.get(keyOf(d))
+		const raw = v
+			? (sortKey === 'lines' ? v.mergedLines : sortKey === 'reviews' ? v.reviewsDone : sortKey === 'issues' ? v.issuesCompleted : v.prsMerged) || []
+			: []
+		const arr = Array.from({ length: pts.length }, (_, i) => Number(raw[i] || 0))
+		if (scaleMode === 'daily') return arr
+		let run = 0
+		return arr.map((x) => { run += x; return run })
+	}
+
+	const toolbar = h('div', { class: 'lb-toolbar' },
+		h('div', { class: 'lb-shown' },
+			h('span', {}, 'Shown as'),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
+				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, 'Per day'),
+				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total')
+			)
+		),
+		h('span', { class: 'lb-shown' }, `${count(sorted.length, 'developer')} · click a row below to focus`)
+	)
+
+	const activeDevs = sorted.filter((d) => activeSet.has(keyOf(d))).map((d) => ({
+			dev: d,
+			key: keyOf(d),
+			color: colorByLogin.get(keyOf(d)),
+			values: bucketValuesFor(d)
+		}))
+
+		const W = 740, H = 236, padL = 44, padR = 54, padT = 14, padB = 26
+		const plotW = W - padL - padR, plotH = H - padT - padB
+		const n = Math.max(1, pts.length)
+		const rawMax = Math.max(1, ...activeDevs.flatMap((s) => s.values))
+		const yMax = rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
+		const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
+		const yAt = (v) => padT + plotH - (v / yMax) * plotH
+
+		const svg = svgNode('svg', { class: 'lb-chart-svg', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Leaderboard ${sortLabel} ${scaleMode === 'cumulative' ? 'running total' : 'per day'} chart` })
+		for (let t = 0; t <= 4; t++) {
+			const val = Math.round((yMax * t) / 4)
+			const y = yAt(val)
+			svg.append(svgNode('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-width': 1 }))
+			const lbl = svgNode('text', { x: padL - 8, y: y + 3.5, 'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+			lbl.textContent = fmtVal(val)
+			svg.append(lbl)
+		}
+		if (pts.length) {
+			const tickCount = Math.min(5, pts.length)
+			const shownIdx = new Set()
+			for (let t = 0; t < tickCount; t++) {
+				const idx = tickCount === 1 ? 0 : Math.round((t * (pts.length - 1)) / (tickCount - 1))
+				if (shownIdx.has(idx)) continue
+				shownIdx.add(idx)
+				const lbl = svgNode('text', { x: xAt(idx), y: H - 6, 'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+				lbl.textContent = idx === pts.length - 1 ? 'Today' : pts[idx].label
+				svg.append(lbl)
+			}
+		}
+
+		// Lines
+		for (const s of activeDevs) {
+			if (!pts.length) continue
+			const dAttr = s.values.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ')
+			svg.append(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
+		}
+
+		// Right-side endpoint badges with vertical collision spacing + dotted leader lines
+		const badgeX = W - 20
+		const lastX = xAt(Math.max(0, pts.length - 1))
+		const badges = activeDevs.map((s) => ({
+			...s,
+			endY: yAt(s.values[s.values.length - 1] || 0),
+			y: yAt(s.values[s.values.length - 1] || 0)
+		})).sort((a, b) => a.endY - b.endY)
+		const minGap = 22
+		const minY = padT + 9, maxY = padT + plotH - 9
+		for (let i = 1; i < badges.length; i++) {
+			if (badges[i].y - badges[i - 1].y < minGap) badges[i].y = badges[i - 1].y + minGap
+		}
+		if (badges.length && badges[badges.length - 1].y > maxY) {
+			badges[badges.length - 1].y = maxY
+			for (let i = badges.length - 2; i >= 0; i--) {
+				if (badges[i + 1].y - badges[i].y < minGap) badges[i].y = badges[i + 1].y - minGap
+			}
+		}
+		for (const b of badges) {
+			const cy = Math.max(minY, Math.min(maxY, b.y))
+			svg.append(svgNode('line', {
+				x1: lastX + 2, y1: b.endY, x2: badgeX - 10, y2: cy,
+				stroke: b.color, 'stroke-width': 1.1, 'stroke-dasharray': '2 2', opacity: 0.7
+			}))
+			const g = svgNode('g', {})
+			g.append(svgNode('circle', { cx: badgeX, cy, r: 9.5, fill: 'var(--panel)', stroke: b.color, 'stroke-width': 1.8 }))
+			const tx = svgNode('text', { x: badgeX, y: cy + 3.2, 'text-anchor': 'middle', fill: 'var(--fg)', 'font-size': 8.5, 'font-weight': 600, 'font-family': 'var(--sans)' })
+			tx.textContent = initialsOf(b.dev)
+			g.append(tx)
+			svg.append(g)
+		}
+
+		// Interactive hover crosshair + tooltip
+		const hoverLine = svgNode('line', { x1: padL, x2: padL, y1: padT, y2: padT + plotH, stroke: 'var(--border-strong)', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' })
+		svg.append(hoverLine)
+		const tip = h('div', { class: 'vel-tip', style: 'display:none' })
+		const chartWrap = h('div', { class: 'lb-chart-wrap' }, svg, tip)
+
+		if (pts.length && activeDevs.length) {
+			const hit = svgNode('rect', { x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair' })
+			hit.addEventListener('mousemove', (e) => {
+				const rect = svg.getBoundingClientRect()
+				const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W
+				const idx = Math.max(0, Math.min(pts.length - 1, Math.round(((relX - padL) / Math.max(1, plotW)) * (pts.length - 1))))
+				const cx = xAt(idx)
+				hoverLine.setAttribute('x1', cx.toFixed(1))
+				hoverLine.setAttribute('x2', cx.toFixed(1))
+				hoverLine.setAttribute('visibility', 'visible')
+				const rankedAt = [...activeDevs].sort((a, b) => (b.values[idx] || 0) - (a.values[idx] || 0))
+				tip.replaceChildren(
+					h('div', { class: 'vel-tip-h' }, pts[idx].label),
+					...rankedAt.map((s) => h('div', { class: 'vel-tip-r' },
+						h('span', { class: 'vel-tip-k' }, h('i', { style: `background:${s.color}` }), s.dev.name || `@${s.dev.login}`),
+						h('span', { class: 'vel-tip-v' }, fmtVal(s.values[idx] || 0))
+					))
+				)
+				tip.style.display = 'block'
+				const leftPct = Math.min(72, Math.max(2, ((cx - padL) / Math.max(1, plotW)) * 100))
+				tip.style.left = `${leftPct}%`
+				tip.style.top = '10px'
+			})
+			hit.addEventListener('mouseleave', () => {
+				hoverLine.setAttribute('visibility', 'hidden')
+				tip.style.display = 'none'
+			})
+			svg.append(hit)
+		}
+
+		const boardList = h('div', { class: 'lb-list' }, ...sorted.map((d, idx) => {
 			const rank = idx + 1
-			const rankCls = rank === 1 ? 'r1' : rank === 2 ? 'r2' : rank === 3 ? 'r3' : ''
 			const mergedPrs = d.prsMerged || 0
 			const add = d.additions || 0
 			const del = d.deletions || 0
@@ -5780,7 +5950,7 @@ function buildLeaderboardCard(data) {
 				title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
 				onclick: () => setDashDevs('selected', [d.login])
 			},
-				h('span', { class: `lb-rank${rankCls ? ` ${rankCls}` : ''}` }, rank),
+				h('span', { class: `lb-rank${rank <= 3 ? ` r${rank}` : ''}` }, rank),
 				h('div', { class: 'lb-who' },
 					h('div', { class: 'lb-name-line' },
 						h('span', { class: 'lb-name' }, d.name || `@${d.login}`),
@@ -5790,7 +5960,7 @@ function buildLeaderboardCard(data) {
 				),
 				h('div', { class: 'lb-bar-wrap' },
 					h('div', { class: 'lb-bar-track' },
-						h('div', { class: 'lb-bar-fill', style: `width:${pctW}%;background:${barColor}` })
+						h('div', { class: 'lb-bar-fill', style: `width:${pctW}%;background:${colorByLogin.get(keyOf(d)) || barColor}` })
 					)
 				),
 				h('div', { class: 'lb-stats' },
@@ -5803,7 +5973,26 @@ function buildLeaderboardCard(data) {
 				)
 			)
 		}))
-	)
+
+		const bodyNodes = [toolbar, chartWrap, boardList]
+
+	const card = chartCard({
+		title: 'Leaderboard',
+		sub: `${sortLabel}, last ${data.days} days`,
+		cls: 'dash-section',
+		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Leaderboard metric' },
+			...[
+				['prs', 'PRs'],
+				['lines', 'Lines'],
+				['reviews', 'Rev'],
+				['issues', 'Issues']
+			].map(([k, lbl]) => h('button', {
+				type: 'button',
+				class: sortKey === k ? 'on' : '',
+				onclick: () => switchSort(k)
+			}, lbl))
+		)
+	}, ...bodyNodes)
 	return card
 }
 
