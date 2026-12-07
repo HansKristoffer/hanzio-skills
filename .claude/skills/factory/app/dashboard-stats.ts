@@ -74,7 +74,9 @@ export type DashboardDeveloperVelocity = {
 	isMe: boolean
 	prsCreated: number[]
 	prsMerged: number[]
+	mergedLines: number[]
 	reviewsDone: number[]
+	issuesCompleted: number[]
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -2757,7 +2759,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		inReviewDeletions: number
 		velCreated: number[]
 		velMerged: number[]
+		velMergedLines: number[]
 		velReviews: number[]
+		velIssues: number[]
 	}
 	const byDev = new Map<string, DevAccum>()
 	const ensureDevAccum = (rawLogin: string | null | undefined, name?: string | null): DevAccum | null => {
@@ -2789,7 +2793,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				inReviewDeletions: 0,
 				velCreated: Array(numBuckets).fill(0),
 				velMerged: Array(numBuckets).fill(0),
-				velReviews: Array(numBuckets).fill(0)
+				velMergedLines: Array(numBuckets).fill(0),
+				velReviews: Array(numBuckets).fill(0),
+				velIssues: Array(numBuckets).fill(0)
 			}
 			byDev.set(key, acc)
 		}
@@ -2836,7 +2842,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const revAt = prReviewEnteredAt(p)
 		if (revAt && mergedAt >= revAt) acc.reviewTimes.push(mergedAt - revAt)
 		const idx = bucketIdx(mergedAt)
-		if (idx >= 0) acc.velMerged[idx]!++
+		if (idx >= 0) {
+			acc.velMerged[idx]!++
+			acc.velMergedLines[idx]! += p.additions + p.deletions
+		}
 	}
 	for (const p of sizePool) {
 		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
@@ -2878,7 +2887,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			ownerLogin = viewerLogin
 		}
 		const acc = ensureDevAccum(ownerLogin)
-		if (acc) acc.issuesCompleted++
+		if (acc) {
+			acc.issuesCompleted++
+			const idx = bucketIdx(f.mergedAt)
+			if (idx >= 0) acc.velIssues[idx]!++
+		}
 	}
 
 	const sortedDevAccums = [...byDev.values()]
@@ -2920,13 +2933,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 
 	const developerVelocity: DashboardDeveloperVelocity[] =
 		sortedDevAccums.length > 1
-			? sortedDevAccums.slice(0, 8).map((acc) => ({
+			? sortedDevAccums.map((acc) => ({
 					login: acc.login,
 					name: acc.name,
 					isMe: acc.isMe,
 					prsCreated: acc.velCreated,
 					prsMerged: acc.velMerged,
-					reviewsDone: acc.velReviews
+					mergedLines: acc.velMergedLines,
+					reviewsDone: acc.velReviews,
+					issuesCompleted: acc.velIssues
 				}))
 			: []
 
