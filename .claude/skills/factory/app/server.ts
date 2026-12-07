@@ -583,6 +583,9 @@ export function startServer(options: ServerOptions) {
 		return false
 	}
 	const blockingOpen = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional)
+	/** Answers go to the thread together once no open question, plan or block is left. An open merge decision holds
+	 * none: it waits for the user, not for the thread, and the thread needs the answers before the head is merged. */
+	const holdsAnswers = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional && d.kind !== 'merge')
 
 	const base = () => `http://${tailnet?.name ?? tailnet?.ip ?? '127.0.0.1'}:${options.port}`
 	const pageUrl = (id: string) => `${base()}/#/issue/${id}`
@@ -1293,7 +1296,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	async function deliver(issueId: string) {
-		if (blockingOpen(issueId)) return { delivered: 0, held: true }
+		if (holdsAnswers(issueId)) return { delivered: 0, held: true }
 		const ready = decisionsOf(issueId).filter(
 			(d) => d.answered_via === 'page' && (d.delivery === 'held' || d.delivery === 'failed')
 		)
@@ -5455,7 +5458,7 @@ export function startServer(options: ServerOptions) {
 
 	const deliveryOf = (result: { delivered: number; held: boolean; error?: string }) => ({
 		delivered: result.delivered,
-		...(result.held && { held: 'The answers given so far are kept until every blocking decision of this issue is answered, then sent to the thread together.' }),
+		...(result.held && { held: 'The answers given so far are kept until every blocking question, plan and block of this issue is answered, then sent to the thread together. An open merge decision holds none.' }),
 		...(!result.held && !result.delivered && !result.error && { note: 'Nothing was waiting to be delivered.' }),
 		...(result.error && { error: result.error })
 	})
