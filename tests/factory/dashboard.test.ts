@@ -1898,6 +1898,28 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(fn.buildGivenCommentsBlock({ ...comments, total: 0 }, { days: 14 })).toBeNull()
 	})
 
+	test('per-developer breakdown and velocity list every active developer, past ten', () => {
+		const logins = Array.from({ length: 12 }, (_, i) => `dev${String(i + 1).padStart(2, '0')}`)
+		const stats = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: makeSnapshot({
+				prs: logins.map((author, i) =>
+					makePr({ number: i + 1, title: `feat: ${author}`, author, state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 2 * DAY })
+				)
+			}),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(stats.developerBreakdown.map((d) => d.login)).toEqual(logins)
+		expect(stats.developerVelocity.map((d) => d.login)).toEqual(logins)
+	})
+
 	test('per-developer breakdown computes review response time and inline comment acted-on outcomes', () => {
 		const stats = computeDashboardStats({
 			scope: { kind: 'all' },
@@ -1967,7 +1989,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 	})
 
 	test('Dashboard Reviews, Flow, and unified Team lens cards render clean breakdowns and fixed trend tooltips', () => {
-		const fn = loadPage().window
+		const page = loadPage()
+		const fn = page.window
 		const sample = {
 			days: 14,
 			developerFilter: { mode: 'all', selected: [], viewer: 'alice' },
@@ -2043,6 +2066,23 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(scorecard.textContent).toContain('Acted on')
 		expect(scorecard.textContent).toContain('75%')
 		expect(scorecard.textContent).toContain('1 ign / 4')
+
+		// Its view tabs swap the mounted card in place, from the table view and back to it
+		fn.document.body.appendChild(scorecard)
+		const mounted = () => fn.document.querySelector('.dash-section')
+		const tab = (label: string) => mounted().querySelectorAll('.seg button').find((b: any) => b.textContent === label)
+		tab('Output').click()
+		expect(page.run('dashState').teamView).toBe('output')
+		expect(mounted()).not.toBe(scorecard)
+		expect(mounted().querySelector('.dev-comp-list')).not.toBeNull()
+		tab('Code').click()
+		mounted().querySelectorAll('.dev-code-sub .seg button').find((b: any) => b.textContent === 'Created').click()
+		expect(page.run('dashState').codeStage).toBe('created')
+		tab('Scorecard').click()
+		expect(page.run('dashState').teamView).toBe('table')
+		expect(mounted().querySelector('.sc-table')).not.toBeNull()
+		mounted().querySelectorAll('.sc-sort-btn').find((b: any) => b.textContent.startsWith('Lines')).click()
+		expect(page.run('dashState').teamTableSort).toBe('mergedLines')
 	})
 
 	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {
