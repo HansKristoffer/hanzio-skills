@@ -3,6 +3,7 @@ import { $ } from 'bun'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { launchBrowser } from './video.ts'
 
 const SKILL_DIR = import.meta.dir
 
@@ -191,8 +192,7 @@ Film.create({ duration: 1, build() { Film.stage3d('#stage', { source: '#missing'
 		expect(out).toContain('broken stage3d')
 
 		// Verify managed stage3d canvases stay eligible for static-frame reuse during holds.
-		const { chromium } = await import(join(SKILL_DIR, 'node_modules/playwright-core/index.mjs'))
-		const browser = await chromium.launch({ args: ['--allow-file-access-from-files'] })
+		const browser = await launchBrowser(['--allow-file-access-from-files'])
 		try {
 			const page = await browser.newPage()
 			await page.goto(`file://${join(dir, '.broken.build.html')}`)
