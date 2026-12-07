@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { KIT_SOUNDS, RATE, analyzeBeats, atLevel, kitSound, loudest, soundCard, trimmed, wav, type Stereo } from './sound.ts'
+import { KIT_SOUNDS, RATE, analyzeBeats, atLevel, kitSound, levelBetween, loudest, soundCard, trimmed, wav, type Stereo } from './sound.ts'
 
 const names = Object.keys(KIT_SOUNDS)
 
@@ -30,6 +30,15 @@ describe('the kit', () => {
 		const level = (name: string) => soundCard(kitSound(name)).level
 		expect(level('hit')).toBeGreaterThan(level('whoosh') + 4)
 		expect(level('whoosh')).toBeGreaterThan(level('tick') + 3)
+	})
+
+	test.each(names)('%s has silky highs (no harsh hiss), balanced low end, and decays cleanly without a tail cutoff', (name) => {
+		const sound = kitSound(name)
+		const card = soundCard(sound)
+		expect(card.high).toBeLessThan(0.05)
+		expect(card.low).toBeLessThan(0.72)
+		const tailLevel = levelBetween(sound, card.seconds * 0.92, card.seconds)
+		expect(tailLevel).toBeLessThan(card.level - 35)
 	})
 })
 

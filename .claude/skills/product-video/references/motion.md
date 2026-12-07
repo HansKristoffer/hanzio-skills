@@ -17,7 +17,7 @@ Avoid these patterns unless the product's own brand explicitly uses them:
 
 - Giant drifting purple/pink/blue radial blobs behind every scene (they look synthetic and force software rendering to repaint full-screen gradients every frame).
 - Purple-to-magenta gradient headlines (`background-clip: text`) and neon glow drop-shadows.
-- 3D-tilted product windows (`Film.tilt`) floating in void space. Present product UI crisp and flat (`0deg`) so text stays razor-sharp and readable.
+- CSS 3D-tilted product windows (`Film.tilt`) floating in void space. Present readable product UI crisp and flat (`0deg`); for cinematic macro close-ups, focus racks or hero pullbacks, use the WebGL2 optical stage (`Film.stage3d`, see [`stage3d.md`](stage3d.md)) and land flat before the viewer reads UI text.
 - Generic "heading above 3 identical feature cards" rows. Show a concrete before/after, a real state change, or one focused close-up instead.
 - Creeping scale drift on titles while viewers are reading them, or on product UI/footage.
 - Floating callout pills parked on top of the UI rows they describe. Use `Film.callout` to place callouts cleanly beside the focused element.
@@ -34,6 +34,7 @@ Avoid these patterns unless the product's own brand explicitly uses them:
 - Mark HTML product mocks with `data-lint="ui"` so interface-sized labels are exempt from the 28 px title rule. Mark intentional long holds (over 2.5 s) with `data-hold`.
 - `<video data-start="3.2" src="assets/clip.mp4">` plays from 3.2 s on the film clock, seeked frame by frame.
 - `<div data-lottie="assets/logo.json" data-start="3.2">` plays a Lottie the same way (**Brand motion from Lottie**).
+- `<canvas data-stage3d>` with `Film.stage3d` renders macro 3D optical display shots (subpixels, thin-lens DoF, glass sheen, bloom) synchronously inside `film.seek(t)` ([`stage3d.md`](stage3d.md)).
 - Size comes from `<meta name="film-size" content="1920x1080">`. Use `1080x1920` for vertical 9:16 social cuts (or `init <slug> --vertical`) and `1080x1080` for square.
 
 ## Vertical 9:16 safe zones
@@ -127,6 +128,7 @@ The viewer reads the product, so the camera behaves like a calm editor:
 | `Film.stack(tl, cards, at, { gap, offset })` | Cards arrive and stack while earlier cards recede cleanly. |
 | `Film.counter(tl, el, at, { from, to, dur, decimals })` | Tabular count-up for quantities and shares (`font-variant-numeric: tabular-nums`). |
 | `Film.drift(tl, el, from, to, { scale, x, y })` | Subtle slow push for an abstract backdrop or ambient emblem only; never on readable titles or product footage. |
+| `Film.stage3d(canvas, opts)` | WebGL2 3D optical display stage (RGB/OLED subpixels, shallow DoF, studio glass sheen, Karis bloom, screen crossfades, camera presets); see [`stage3d.md`](stage3d.md). |
 | `film.beat(n)` / `film.bar(n)` | Drift-free beat and 4-beat bar times from `<music>.beats.json` or `bpm`/`beatOffset`. |
 | `film.cue(t, sound, gainDb, { pitch, pan, at })` | Sound effect from `sfx/` whose peak lands on `t` (`audio.md`). |
 | `film.dip(from, to, gainDb)` | Ramped music dip (e.g. breath under a key line or dead stop before the end hit). |

@@ -26,16 +26,54 @@ export type SoundCard = {
 const samples = (seconds: number) => Math.round(seconds * RATE)
 const db = (ratio: number) => 20 * Math.log10(Math.max(ratio, 1e-9))
 
-/** Deterministic white noise in [-1, 1): the same seed gives the same sound. */
-function noise(seconds: number, seed: number) {
-	const out = new Float32Array(samples(seconds))
+/**
+ * Deterministic pink noise (-3 dB/oct via Paul Kellet's 7-stage filter), normalized to unit RMS.
+ * Sounds like warm natural air instead of fizzy white static.
+ */
+function pinkNoise(seconds: number, seed: number) {
+	const warmup = 512
+	const len = samples(seconds)
+	const out = new Float32Array(len)
 	let state = seed
-	for (let i = 0; i < out.length; i++) {
+	let b0 = 0
+	let b1 = 0
+	let b2 = 0
+	let b3 = 0
+	let b4 = 0
+	let b5 = 0
+	let b6 = 0
+	let sumSq = 0
+	for (let i = -warmup; i < len; i++) {
 		state = (state + 0x6d2b79f5) | 0
 		let t = Math.imul(state ^ (state >>> 15), 1 | state)
 		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-		out[i] = ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1
+		const w = ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1
+		b0 = 0.99886 * b0 + w * 0.0555179
+		b1 = 0.99332 * b1 + w * 0.0750759
+		b2 = 0.969 * b2 + w * 0.153852
+		b3 = 0.8665 * b3 + w * 0.3104856
+		b4 = 0.55 * b4 + w * 0.5329522
+		b5 = -0.7616 * b5 - w * 0.016898
+		const y = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11
+		b6 = w * 0.115926
+		if (i >= 0) {
+			out[i] = y
+			sumSq += y * y
+		}
 	}
+	const rms = Math.sqrt(sumSq / Math.max(1, len)) || 1
+	for (let i = 0; i < len; i++) out[i] /= rms
+	return out
+}
+
+/** Smooth brownian-tilted noise (-6 dB/oct), normalized to unit RMS, for deep silky air. */
+function brownNoise(seconds: number, seed: number) {
+	const pink = pinkNoise(seconds, seed)
+	const out = filter(pink, 'low', 420, 0.65)
+	let sumSq = 0
+	for (let i = 0; i < out.length; i++) sumSq += out[i] * out[i]
+	const rms = Math.sqrt(sumSq / Math.max(1, out.length)) || 1
+	for (let i = 0; i < out.length; i++) out[i] /= rms
 	return out
 }
 
@@ -51,8 +89,21 @@ function tone(seconds: number, freq: (t: number) => number, amp: (t: number) => 
 	return out
 }
 
-/** A smooth rise from 0 to 1 over `seconds`, so nothing starts with a digital click. */
+/** A smooth raised-cosine rise from 0 to 1 over `seconds`, so nothing starts with a digital click. */
 const attack = (t: number, seconds: number) => (t >= seconds ? 1 : 0.5 - 0.5 * Math.cos((Math.PI * t) / seconds))
+
+/** Smooth raised-cosine fade-out over the final `seconds` of a buffer so dry voices never step-click. */
+function fadeEnd(buf: Float32Array, seconds = 0.08) {
+	const n = Math.min(samples(seconds), buf.length)
+	for (let i = 0; i < n; i++) {
+		const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / n)
+		buf[buf.length - 1 - i] *= g
+	}
+	return buf
+}
+
+/** Gentle warm saturation that adds subtle harmonic richness without harsh fuzz. */
+const softSat = (x: number, drive: number) => Math.tanh(x * drive) / Math.tanh(drive)
 
 /**
  * A state-variable filter (Zavalishin's, stable while its cutoff moves): low, band or high pass at
@@ -68,14 +119,14 @@ function filter(input: Float32Array, mode: 'low' | 'band' | 'high', cutoff: numb
 	let a2 = 0
 	let a3 = 0
 	const tune = (hz: number) => {
-		g = Math.tan((Math.PI * Math.min(hz, RATE * 0.45)) / RATE)
+		g = Math.tan((Math.PI * Math.max(12, Math.min(hz, RATE * 0.45))) / RATE)
 		a1 = 1 / (1 + g * (g + k))
 		a2 = g * a1
 		a3 = g * a2
 	}
 	if (typeof cutoff === 'number') tune(cutoff)
 	for (let i = 0; i < input.length; i++) {
-		if (typeof cutoff === 'function' && i % 16 === 0) tune(cutoff(i))
+		if (typeof cutoff === 'function' && (i & 3) === 0) tune(cutoff(i))
 		const v3 = input[i] - ic2
 		const v1 = a1 * ic1 + a2 * v3
 		const v2 = ic2 + a2 * ic1 + a3 * v3
@@ -86,45 +137,9 @@ function filter(input: Float32Array, mode: 'low' | 'band' | 'high', cutoff: numb
 	return out
 }
 
-/**
- * A struck object: `strike` (a short burst) rings a set of resonances, each `{ hz, ring, gain }`
- * with `ring` the seconds it takes to fall to a third. A noise strike makes each hit a little
- * irregular, which is what separates a tap from a synthesizer beep.
- */
-function struck(seconds: number, strike: Float32Array, modes: { hz: number; ring: number; gain: number }[]) {
-	const out = new Float32Array(samples(seconds))
-	for (const { hz, ring, gain } of modes) {
-		const r = Math.exp(-1 / (ring * RATE))
-		const b1 = 2 * r * Math.cos((2 * Math.PI * hz) / RATE)
-		const b2 = -r * r
-		const mode = new Float32Array(out.length)
-		let y1 = 0
-		let y2 = 0
-		let top = 0
-		for (let i = 0; i < mode.length; i++) {
-			const y = (strike[i] ?? 0) + b1 * y1 + b2 * y2
-			y2 = y1
-			y1 = y
-			mode[i] = y
-			top = Math.max(top, Math.abs(y))
-		}
-		for (let i = 0; i < out.length; i++) out[i] += (mode[i] / (top || 1)) * gain
-	}
-	return out
-}
-
-/**
- * The burst that strikes: a rounded pulse `width` seconds wide plus `grit` of noise, `seconds`
- * long. A wider pulse and less grit is a softer mallet.
- */
-function strike(seconds: number, seed: number, grit = 0.5, width = 0.001) {
-	const hiss = noise(seconds, seed)
-	return hiss.map((value, i) => {
-		const t = i / RATE
-		const pulse = t < width ? 0.5 - 0.5 * Math.cos((2 * Math.PI * t) / width) : 0
-		return (pulse + value * grit) * Math.exp(-t / (seconds / 4))
-	})
-}
+/** 24 dB/oct cascaded SVF for clean spectral rolloff without harsh fizz or sub rumble. */
+const filter24 = (input: Float32Array, mode: 'low' | 'band' | 'high', cutoff: number | ((i: number) => number), q = 0.707) =>
+	filter(filter(input, mode, cutoff, q), mode, cutoff, q)
 
 /** Adds `source * gain` into `target` from `at` seconds on. */
 function add(target: Float32Array, source: Float32Array, gain = 1, at = 0) {
@@ -132,169 +147,442 @@ function add(target: Float32Array, source: Float32Array, gain = 1, at = 0) {
 	for (let i = 0; i < source.length && i + offset < target.length; i++) target[i + offset] += source[i] * gain
 }
 
+/** Deterministic PRNG in [0, 1) for building smooth velvet-noise impulse responses. */
+function nextRand(state: { s: number }) {
+	state.s = (state.s + 0x6d2b79f5) | 0
+	let t = Math.imul(state.s ^ (state.s >>> 15), 1 | state.s)
+	t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+	return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+
+/** Short smooth allpass diffuser that multiplies reflection density without metallic coloration. */
+function diffuse(input: Float32Array, delayMs: number, g: number) {
+	const delay = Math.max(1, Math.round((delayMs * RATE) / 1000))
+	const out = new Float32Array(input.length)
+	const buf = new Float32Array(delay)
+	for (let i = 0; i < input.length; i++) {
+		const idx = i % delay
+		const z = buf[idx]
+		const v = input[i] + z * g
+		buf[idx] = v
+		out[i] = z - v * g
+	}
+	return out
+}
+
 /**
- * A small room around a dry sound, which is what makes it sit in a film instead of on top of it:
- * four damped echoes and two diffusers per side, the right side slightly longer than the left so
- * the tail is wide. `seconds` is how long the tail takes to die (60 dB), `mix` how much of it.
+ * Smooth, coloration-free studio space using dual-band jittered velvet-noise convolution + prime
+ * allpass diffusion. Unlike short comb-filter reverbs, velvet noise has zero periodic flutter and
+ * naturally absorbs highs faster than lows; extends the output so tails never chop abruptly.
  */
-function room(dry: Float32Array, { seconds, mix, size = 1, damp = 0.35 }: { seconds: number; mix: number; size?: number; damp?: number }): Stereo {
-	const side = (spread: number) => {
-		const out = new Float32Array(dry.length)
-		for (const ms of [29.7, 37.1, 41.1, 43.7]) {
-			const delay = Math.round((ms * size * spread * RATE) / 1000)
-			const feedback = 10 ** ((-3 * delay) / RATE / seconds)
-			const line = new Float32Array(delay)
-			let held = 0
-			for (let i = 0; i < dry.length; i++) {
-				const echo = line[i % delay]
-				held = echo * (1 - damp) + held * damp
-				line[i % delay] = dry[i] + held * feedback
-				out[i] += echo * 0.25
+function velvetRoom(
+	dry: Stereo | Float32Array,
+	{
+		decay = 0.5,
+		mix = 0.16,
+		preDelayMs = 6,
+		highCut = 4200,
+		lowCut = 120,
+		seed = 101
+	}: { decay?: number; mix?: number; preDelayMs?: number; highCut?: number; lowCut?: number; seed?: number }
+): Stereo {
+	const dryL = fadeEnd((dry instanceof Float32Array ? dry : dry.left).slice(), 0.04)
+	const dryR = fadeEnd((dry instanceof Float32Array ? dry : dry.right).slice(), 0.04)
+	const tailPad = samples(decay * 1.25 + preDelayMs / 1000)
+	const outLen = dryL.length + tailPad
+
+	// Skip silent trailing samples of `dry` during sparse convolution so short taps stay fast.
+	let activeEnd = dryL.length
+	while (activeEnd > 0 && Math.abs(dryL[activeEnd - 1]) < 1e-6 && Math.abs(dryR[activeEnd - 1]) < 1e-6) activeEnd--
+
+	const renderSide = (src: Float32Array, chSeed: number, diffA: number, diffB: number) => {
+		const out = new Float32Array(outLen)
+		for (let i = 0; i < src.length; i++) out[i] = src[i]
+		if (mix <= 0 || activeEnd === 0) return out
+
+		// Split into warm body (full decay) and damped air (faster decay), like a real studio room.
+		const shaped = filter(src.subarray(0, activeEnd), 'high', lowCut, 0.707)
+		const warm = filter(shaped, 'low', highCut, 0.707)
+		const air = filter(shaped, 'low', Math.min(highCut * 1.9, 8500), 0.707)
+		for (let i = 0; i < air.length; i++) air[i] -= warm[i]
+
+		const wet = new Float32Array(outLen)
+		const rng = { s: chSeed }
+		const pre = Math.round((preDelayMs * RATE) / 1000)
+		const tapCount = Math.max(64, Math.min(180, Math.round(decay * 170)))
+		const grid = Math.max(1, Math.floor((decay * 1.1 * RATE) / tapCount))
+
+		let normWarm = 0
+		let normAir = 0
+		const taps: { offset: number; wWarm: number; wAir: number }[] = []
+		for (let k = 0; k < tapCount; k++) {
+			const offset = pre + k * grid + Math.floor(nextRand(rng) * grid * 0.92)
+			const tSec = (offset - pre) / RATE
+			const sign = nextRand(rng) < 0.5 ? -1 : 1
+			const envWarm = 10 ** ((-3 * tSec) / Math.max(0.04, decay))
+			const envAir = 10 ** ((-3 * tSec) / Math.max(0.025, decay * 0.42))
+			const wWarm = sign * envWarm
+			const wAir = sign * envAir * 0.65
+			normWarm += wWarm * wWarm
+			normAir += wAir * wAir
+			taps.push({ offset, wWarm, wAir })
+		}
+		const gainWarm = 1 / Math.sqrt(normWarm || 1)
+		const gainAir = 1 / Math.sqrt(normAir || 1)
+
+		for (const tap of taps) {
+			const off = tap.offset
+			const gw = tap.wWarm * gainWarm
+			const ga = tap.wAir * gainAir
+			const limit = Math.min(activeEnd, outLen - off)
+			for (let i = 0; i < limit; i++) {
+				wet[i + off] += warm[i] * gw + air[i] * ga
 			}
 		}
-		for (const ms of [5, 1.7]) {
-			const delay = Math.round((ms * size * spread * RATE) / 1000)
-			const line = new Float32Array(delay)
-			for (let i = 0; i < out.length; i++) {
-				const echo = line[i % delay]
-				const input = out[i]
-				line[i % delay] = input + echo * 0.5
-				out[i] = echo - input * 0.5
-			}
-		}
+
+		// Two short prime allpass diffusers turn discrete velvet taps into silky continuous air.
+		const diffused = filter(diffuse(diffuse(wet, diffA, 0.52), diffB, 0.48), 'low', Math.min(highCut * 1.6, 8000), 0.707)
+		for (let i = 0; i < outLen; i++) out[i] += diffused[i] * mix
 		return out
 	}
-	const left = side(1)
-	const right = side(1.07)
-	for (let i = 0; i < dry.length; i++) {
-		left[i] = dry[i] + left[i] * mix
-		right[i] = dry[i] + right[i] * mix
+
+	return {
+		left: renderSide(dryL, seed, 4.3, 9.7),
+		right: renderSide(dryR, seed + 137, 5.1, 11.3)
 	}
-	return { left, right }
 }
 
 /**
- * Air moving past: noise through a band that sweeps up to `high` Hz and back down while the
- * loudness swells and falls, peaking `peakAt` (0-1) of the way through. The pitch leads the
- * loudness, as a pass-by does. Mid and side noise keep it wide and still whole in mono.
+ * Silky air pass-by: pink/brown noise through cascaded 24 dB/oct log-frequency filters with a
+ * C2-continuous raised-cosine swell (zero slope kink at the peak, zero white-noise static hiss)
+ * and gentle stereo motion.
  */
-function sweep({ seconds, peakAt, low, high, tail, q, air, seed }: { seconds: number; peakAt: number; low: number; high: number; tail: number; q: number; air: number; seed: number }): Stereo {
-	const swell = (i: number) => {
-		const p = i / RATE / seconds
-		return p < peakAt ? (p / peakAt) ** 2.4 : Math.max(0, 1 - (p - peakAt) / (1 - peakAt)) ** 1.8
+function sweep({
+	seconds,
+	peakAt,
+	low,
+	high,
+	tail,
+	q,
+	warmth,
+	hp,
+	lpCap,
+	panDrift,
+	coreGain,
+	seed
+}: {
+	seconds: number
+	peakAt: number
+	low: number
+	high: number
+	tail: number
+	q: number
+	warmth: number
+	hp: number
+	lpCap: number
+	panDrift: number
+	coreGain: number
+	seed: number
+}): Stereo {
+	const len = samples(seconds)
+	// C2-smooth asymmetric bell: zero slope at start, peak, and end.
+	const swellAt = (tFrac: number) => {
+		if (tFrac <= 0 || tFrac >= 1) return 0
+		const u = tFrac < peakAt ? tFrac / peakAt : (1 - tFrac) / (1 - peakAt)
+		const c = 0.5 - 0.5 * Math.cos(Math.PI * u)
+		return tFrac < peakAt ? c ** 1.35 : c ** 1.65
 	}
-	const band = (i: number) => {
-		const from = i / RATE / seconds < peakAt ? low : tail
-		return from * (high / from) ** (swell(i) ** 0.6)
+	const env = new Float32Array(len)
+	for (let i = 0; i < len; i++) env[i] = swellAt(i / len)
+
+	const bodyCutoff = (i: number) => {
+		const frac = i / len
+		const from = frac < peakAt ? low : tail
+		const curve = env[i] ** 0.72
+		return from * (high / from) ** curve
 	}
-	const voice = (voiceSeed: number) => {
-		const body = filter(noise(seconds, voiceSeed), 'band', band, q)
-		const breath = filter(noise(seconds, voiceSeed + 101), 'high', 6500)
-		const out = body.map((value, i) => (value + breath[i] * air * swell(i) ** 0.6) * swell(i))
-		// Twice through the high-pass: 24 dB per octave under 150 Hz, so no rumble is left to mask the music.
-		return filter(filter(out, 'high', 150), 'high', 150)
+	const sheenCutoff = (i: number) => Math.min(lpCap, bodyCutoff(i) * 1.65)
+
+	const buildVoice = (voiceSeed: number) => {
+		const p = pinkNoise(seconds, voiceSeed)
+		const b = brownNoise(seconds, voiceSeed + 31)
+		const src = new Float32Array(len)
+		for (let i = 0; i < len; i++) src[i] = p[i] * (1 - warmth) + b[i] * warmth
+
+		const sweptBody = filter24(src, 'low', bodyCutoff, q)
+		const sweptBand = filter(src, 'band', sheenCutoff, 0.85)
+		const out = new Float32Array(len)
+		for (let i = 0; i < len; i++) {
+			out[i] = (sweptBody[i] * 0.85 + sweptBand[i] * 0.42) * env[i]
+		}
+		return filter24(filter24(out, 'high', hp, 0.707), 'low', lpCap, 0.707)
 	}
-	const mid = voice(seed)
-	const wide = voice(seed + 7)
-	const left = mid.map((value, i) => value + wide[i] * 0.45)
-	const right = mid.map((value, i) => value - wide[i] * 0.45)
+
+	const mid = buildVoice(seed)
+	const side = buildVoice(seed + 19)
+
+	// Optional whisper-soft warm tonal breath inside the center of a cinema whoosh.
+	if (coreGain > 0) {
+		const chord = new Float32Array(len)
+		for (const [hz, g] of [
+			[196.0, 0.45],
+			[293.66, 0.35],
+			[440.0, 0.2]
+		] as const) {
+			const t = tone(
+				seconds,
+				(sec) => hz * (0.94 + 0.1 * swellAt(sec / seconds)),
+				(sec) => swellAt(sec / seconds) ** 1.4
+			)
+			add(chord, t, g)
+		}
+		const softCore = filter24(chord, 'low', bodyCutoff, 0.707)
+		add(mid, softCore, coreGain)
+	}
+
+	const left = new Float32Array(len)
+	const right = new Float32Array(len)
+	for (let i = 0; i < len; i++) {
+		const p = (i / len) * 2 - 1 // -1 .. +1 subtle L->R pass-by motion
+		const lGain = 1 - p * panDrift
+		const rGain = 1 + p * panDrift
+		left[i] = mid[i] * lGain + side[i] * 0.38
+		right[i] = mid[i] * rGain - side[i] * 0.38
+	}
 	return { left, right }
 }
 
-/** Every kit sound: how it is built and the level its loudest 50 ms sits at, in dBFS. */
+/** Every kit sound: modern, smooth studio synthesis and the level its loudest 50 ms sits at, in dBFS. */
 const KIT: Record<string, { level: number; what: string; build: () => Stereo }> = {
 	click: {
 		level: -20,
-		what: 'a soft, close tap for a pointer click',
+		what: 'a clean, matte tactile tap for a pointer click',
 		build: () => {
-			// Short rings, so it reads as a tap and not as a note.
-			const tap = struck(0.2, strike(0.005, 11, 0.8), [
-				{ hz: 380, ring: 0.012, gain: 0.8 },
-				{ hz: 1250, ring: 0.008, gain: 0.6 },
-				{ hz: 2600, ring: 0.005, gain: 0.35 },
-				{ hz: 4300, ring: 0.003, gain: 0.2 }
-			])
-			return room(filter(tap, 'low', 9000), { seconds: 0.16, mix: 0.12, size: 0.4 })
+			// Tight damped micro-thump + rounded wooden-matte transient: close, dry, zero metallic ring.
+			const dur = 0.08
+			const out = new Float32Array(samples(dur))
+			const body = tone(
+				dur,
+				(t) => 115 + 240 * Math.exp(-t / 0.0045),
+				(t) => attack(t, 0.0012) * Math.exp(-t / 0.0085)
+			)
+			const snapNoise = pinkNoise(0.025, 11).map((v, i) => v * attack(i / RATE, 0.0006) * Math.exp(-i / RATE / 0.0024))
+			const snap = filter24(filter(snapNoise, 'band', 2350, 1.05), 'low', 5600, 0.707)
+			const skin = tone(
+				0.02,
+				(t) => 920 + 620 * Math.exp(-t / 0.002),
+				(t) => attack(t, 0.0008) * Math.exp(-t / 0.0032)
+			)
+			add(out, body, 1.0)
+			add(out, snap, 0.85)
+			add(out, skin, 0.35)
+			const shaped = filter24(filter(out, 'high', 85, 0.707), 'low', 6200, 0.707)
+			return velvetRoom(shaped, { decay: 0.09, mix: 0.06, preDelayMs: 3, highCut: 3400, lowCut: 180, seed: 11 })
 		}
 	},
 	tick: {
 		level: -25,
-		what: 'a tiny glassy tap for a value or status changing',
+		what: 'a crisp, subtle haptic tick for a value or status changing',
 		build: () => {
-			const tap = struck(0.16, strike(0.002, 23, 0.3), [
-				{ hz: 2200, ring: 0.011, gain: 1 },
-				{ hz: 3350, ring: 0.006, gain: 0.4 },
-				{ hz: 5200, ring: 0.003, gain: 0.18 }
-			])
-			return room(filter(tap, 'high', 900), { seconds: 0.14, mix: 0.1, size: 0.35 })
+			// Feather-light precision detent: ultra-short woody settle, no high-pitched squeak.
+			const dur = 0.055
+			const out = new Float32Array(samples(dur))
+			const detent = tone(
+				dur,
+				(t) => 660 + 640 * Math.exp(-t / 0.0028),
+				(t) => attack(t, 0.0011) * Math.exp(-t / 0.0046)
+			)
+			const tipNoise = pinkNoise(0.016, 23).map((v, i) => v * attack(i / RATE, 0.0007) * Math.exp(-i / RATE / 0.0018))
+			const tip = filter(tipNoise, 'band', 2900, 1.1)
+			add(out, detent, 1.0)
+			add(out, tip, 0.48)
+			const shaped = filter24(filter24(out, 'high', 420, 0.707), 'low', 5400, 0.707)
+			return velvetRoom(shaped, { decay: 0.07, mix: 0.05, preDelayMs: 2, highCut: 3600, lowCut: 420, seed: 23 })
 		}
 	},
 	pop: {
 		level: -21,
-		what: 'a round bubble for something appearing: a card, a row, a tooltip',
+		what: 'a smooth, rounded tactile pop for something appearing: a card, a row, a tooltip',
 		build: () => {
-			// A bubble's pitch rises as it opens.
-			const bubble = tone(0.3, (t) => 760 - 380 * Math.exp(-t / 0.022), (t) => attack(t, 0.002) * Math.exp(-t / 0.04))
-			const overtone = tone(0.3, (t) => 2 * (760 - 380 * Math.exp(-t / 0.022)), (t) => attack(t, 0.002) * Math.exp(-t / 0.022))
-			const out = new Float32Array(samples(0.3))
-			add(out, bubble)
-			add(out, overtone, 0.14)
-			add(out, filter(strike(0.003, 31), 'band', 3000, 1.2), 0.12)
-			return room(out, { seconds: 0.2, mix: 0.12, size: 0.45 })
+			// Restrained, velvety pitch-settled UI bubble: warm and matte, never a cartoon water-bloop.
+			const dur = 0.16
+			const out = new Float32Array(samples(dur))
+			const freq = (t: number) => 410 - 190 * Math.exp(-t / 0.011)
+			const body = tone(dur, freq, (t) => attack(t, 0.0018) * Math.exp(-t / 0.023))
+			const warmth = tone(
+				0.08,
+				(t) => 155 + 55 * Math.exp(-t / 0.008),
+				(t) => attack(t, 0.0015) * Math.exp(-t / 0.014)
+			)
+			const sheen = tone(dur, (t) => 2 * freq(t), (t) => attack(t, 0.002) * Math.exp(-t / 0.01))
+			const lipNoise = pinkNoise(0.02, 31).map((v, i) => v * attack(i / RATE, 0.0007) * Math.exp(-i / RATE / 0.0025))
+			const lip = filter(lipNoise, 'band', 1550, 1.0)
+			add(out, body, 1.0)
+			add(out, warmth, 0.34)
+			add(out, sheen, 0.1)
+			add(out, lip, 0.14)
+			const shaped = filter24(filter(out, 'high', 90, 0.707), 'low', 3600, 0.707)
+			return velvetRoom(shaped, { decay: 0.14, mix: 0.08, preDelayMs: 4, highCut: 3200, lowCut: 160, seed: 31 })
 		}
 	},
 	whoosh: {
 		level: -20,
-		what: 'soft air for a scene transition; it swells, peaks on the cut and falls away',
+		what: 'silky stereo air for a scene transition; it swells smoothly, peaks on the cut and dissolves',
 		build: () => {
-			const { left, right } = sweep({ seconds: 0.75, peakAt: 0.45, low: 320, high: 2400, tail: 520, q: 0.8, air: 0.16, seed: 41 })
-			// The room is fed the two sides separately, so the width survives it.
-			return { left: room(left, { seconds: 0.35, mix: 0.1 }).left, right: room(right, { seconds: 0.35, mix: 0.1 }).right }
+			const dry = sweep({
+				seconds: 0.78,
+				peakAt: 0.44,
+				low: 220,
+				high: 1850,
+				tail: 260,
+				q: 0.72,
+				warmth: 0.34,
+				hp: 165,
+				lpCap: 7200,
+				panDrift: 0.24,
+				coreGain: 0.08,
+				seed: 41
+			})
+			return velvetRoom(dry, { decay: 0.34, mix: 0.12, preDelayMs: 8, highCut: 4200, lowCut: 180, seed: 41 })
 		}
 	},
 	swipe: {
 		level: -23,
-		what: 'a short, light pass for a quick move: a camera pan, a card sliding',
-		build: () => sweep({ seconds: 0.34, peakAt: 0.4, low: 800, high: 4600, tail: 1400, q: 1, air: 0.22, seed: 53 })
+		what: 'a light, brisk silk brush for a quick move: a camera pan, a wipe, a card sliding',
+		build: () => {
+			const dry = sweep({
+				seconds: 0.35,
+				peakAt: 0.4,
+				low: 500,
+				high: 3000,
+				tail: 660,
+				q: 0.78,
+				warmth: 0.15,
+				hp: 240,
+				lpCap: 8400,
+				panDrift: 0.2,
+				coreGain: 0,
+				seed: 53
+			})
+			return velvetRoom(dry, { decay: 0.18, mix: 0.08, preDelayMs: 5, highCut: 5200, lowCut: 240, seed: 53 })
+		}
 	},
 	hit: {
 		level: -13,
-		what: 'a soft, deep impact for the logo or the one big moment',
+		what: 'a deep, clean studio impact for the logo or the one big moment',
 		build: () => {
-			const out = new Float32Array(samples(1.5))
-			const sub = tone(1.5, (t) => 46 + 70 * Math.exp(-t / 0.035), (t) => attack(t, 0.004) * Math.exp(-t / 0.22))
-			// Soft clipping adds harmonics above the sub. With the knock and the thud beside it, half the
-			// weight sits over 120 Hz, where a phone speaker can play it.
-			add(out, sub.map((value) => Math.tanh(value * 2.2) / Math.tanh(2.2)), 0.7)
-			add(out, struck(0.8, strike(0.006, 61, 0.8), [
-				{ hz: 132, ring: 0.09, gain: 1 },
-				{ hz: 264, ring: 0.05, gain: 0.7 },
-				{ hz: 520, ring: 0.025, gain: 0.35 }
-			]), 0.9)
-			add(out, filter(noise(0.5, 63), 'low', 700).map((value, i) => value * attack(i / RATE, 0.002) * Math.exp(-i / RATE / 0.05)), 0.8)
-			add(out, filter(noise(0.6, 67), 'band', 2600, 0.6).map((value, i) => value * Math.exp(-i / RATE / 0.09)), 0.1)
-			return room(filter(out, 'high', 28), { seconds: 1.3, mix: 0.2, damp: 0.55 })
+			// Modern cinema sub-boom + warm upper-bass punch (audible on phone speakers) + dark velvet hall.
+			const dur = 1.9
+			const out = new Float32Array(samples(dur))
+			const sub = tone(
+				dur,
+				(t) => 44 + 58 * Math.exp(-t / 0.034),
+				(t) => attack(t, 0.0035) * Math.exp(-t / 0.25)
+			)
+			// Warm saturation adds rich 2nd/3rd harmonics so laptop & phone speakers feel the weight.
+			add(out, sub.map((v) => softSat(v, 1.75)), 0.76)
+
+			// Tight warm chest punch (130-260 Hz): drops fast so it reads as solid weight, not a pitched tom.
+			const punch = tone(
+				0.4,
+				(t) => 126 + 145 * Math.exp(-t / 0.017),
+				(t) => attack(t, 0.002) * Math.exp(-t / 0.058)
+			)
+			add(out, punch.map((v) => softSat(v, 1.6)), 0.9)
+
+			// Damped low-passed felt impact right on t=0 for crisp transient clarity across all speakers.
+			const feltNoise = pinkNoise(0.22, 61).map((v, i) => v * attack(i / RATE, 0.0018) * Math.exp(-i / RATE / 0.016))
+			const felt = filter24(filter(feltNoise, 'high', 180, 0.707), 'low', 1450, 0.707)
+			add(out, felt, 0.95)
+
+			// Warm low-mid harmonic bloom nested smoothly behind the impact.
+			const pad = new Float32Array(samples(dur))
+			for (const [hz, g] of [
+				[146.83, 0.6],
+				[220.0, 0.48],
+				[293.66, 0.3],
+				[440.0, 0.14]
+			] as const) {
+				add(
+					pad,
+					tone(
+						dur,
+						() => hz,
+						(t) => attack(t, 0.014) * Math.exp(-t / 0.28)
+					),
+					g
+				)
+			}
+			add(out, filter24(pad, 'low', 920, 0.707), 0.36)
+
+			const shaped = fadeEnd(filter24(filter24(out, 'high', 30, 0.707), 'low', 4200, 0.707), 0.25)
+			return velvetRoom(shaped, { decay: 0.85, mix: 0.24, preDelayMs: 10, highCut: 1800, lowCut: 70, seed: 61 })
 		}
 	},
 	shimmer: {
 		level: -22,
-		what: 'a bright, short sparkle for a success state',
+		what: 'a warm, luminous glass chord for a success state',
 		build: () => {
-			const out = new Float32Array(samples(1.3))
-			// A rising major arpeggio of small bells, the first the loudest so the sparkle starts on the cue.
-			for (const [index, hz] of [1568, 2093, 2637, 3136, 4186].entries()) {
-				const ring = 0.2 - index * 0.02
-				const bell = struck(1.3 - index * 0.045, strike(0.004, 71 + index, 0.08, 0.003), [
-					{ hz, ring, gain: 1 },
-					{ hz: hz * 1.004, ring, gain: 0.5 },
-					{ hz: hz * 2.76, ring: ring * 0.3, gain: 0.1 }
-				])
-				add(out, bell, 1 - index * 0.16, index * 0.045)
+			// Cohesive Dmaj9 glass-chord bloom with soft stereo chorus detune and silky velvet hall.
+			const dur = 1.75
+			const left = new Float32Array(samples(dur))
+			const right = new Float32Array(samples(dur))
+			const notes = [
+				{ hz: 587.33, at: 0.0, ring: 0.26, gain: 0.92 }, // D5 root lands right on the cue
+				{ hz: 880.0, at: 0.002, ring: 0.24, gain: 0.66 }, // A5 fifth
+				{ hz: 1318.51, at: 0.016, ring: 0.22, gain: 0.42 }, // E6 luminous 9th
+				{ hz: 1479.98, at: 0.034, ring: 0.19, gain: 0.28 } // F#6 warm major 3rd sheen
+			]
+			const detune = 2 ** (2.5 / 1200) // subtle +-2.5 cent stereo width
+			for (const note of notes) {
+				const len = dur - note.at
+				const voice = (hz: number) => {
+					const v = new Float32Array(samples(len))
+					// Warm pure fundamental + whisper-soft 2nd harmonic (no clangy metallic overtone).
+					add(
+						v,
+						tone(
+							len,
+							() => hz,
+							(t) => attack(t, 0.0035) * Math.exp(-t / note.ring)
+						),
+						1.0
+					)
+					add(
+						v,
+						tone(
+							len,
+							() => hz * 2,
+							(t) => attack(t, 0.0025) * Math.exp(-t / (note.ring * 0.34))
+						),
+						0.12
+					)
+					return v
+				}
+				add(left, voice(note.hz / detune), note.gain, note.at)
+				add(right, voice(note.hz * detune), note.gain, note.at)
 			}
-			const air = filter(noise(0.7, 79), 'high', 9000).map((value, i) => value * attack(i / RATE, 0.08) * Math.exp(-i / RATE / 0.3))
-			add(out, air, 0.04)
-			// The strikes carry a thump the bells do not need.
-			return room(filter(filter(out, 'high', 800), 'high', 800), { seconds: 1.1, mix: 0.3, damp: 0.2 })
+			// Tiny soft felt-glass touch right on onset so it feels physical, never sterile.
+			const touchL = filter(
+				pinkNoise(0.03, 71).map((v, i) => v * attack(i / RATE, 0.0012) * Math.exp(-i / RATE / 0.0035)),
+				'band',
+				2200,
+				0.9
+			)
+			const touchR = filter(
+				pinkNoise(0.03, 73).map((v, i) => v * attack(i / RATE, 0.0012) * Math.exp(-i / RATE / 0.0035)),
+				'band',
+				2200,
+				0.9
+			)
+			add(left, touchL, 0.1)
+			add(right, touchR, 0.1)
+
+			const dry: Stereo = {
+				left: fadeEnd(filter24(filter24(left, 'high', 360, 0.707), 'low', 6800, 0.707), 0.25),
+				right: fadeEnd(filter24(filter24(right, 'high', 360, 0.707), 'low', 6800, 0.707), 0.25)
+			}
+			return velvetRoom(dry, { decay: 0.72, mix: 0.26, preDelayMs: 12, highCut: 4800, lowCut: 360, seed: 71 })
 		}
 	}
 }
@@ -305,7 +593,7 @@ export const KIT_SOUNDS = Object.fromEntries(Object.entries(KIT).map(([name, { w
 export function kitSound(name: string): Stereo {
 	const sound = KIT[name]
 	if (!sound) throw new Error(`no kit sound "${name}"; the kit has: ${Object.keys(KIT).join(', ')}`)
-	return atLevel(trimmed(sound.build()), sound.level)
+	return atLevel(trimmed(sound.build(), -74), sound.level)
 }
 
 /** The mean power of both sides per sample: what loudness is measured on. */
@@ -374,7 +662,7 @@ export function trimmed({ left, right }: Stereo, floorDb = -60, longest = Number
 	const cut = { left: left.slice(start, end), right: right.slice(start, end) }
 	const fade = Math.min(samples(0.03), cut.left.length)
 	for (let i = 0; i < fade; i++) {
-		const gain = i / fade
+		const gain = 0.5 - 0.5 * Math.cos((Math.PI * i) / fade)
 		cut.left[cut.left.length - 1 - i] *= gain
 		cut.right[cut.right.length - 1 - i] *= gain
 	}

@@ -22,13 +22,13 @@ Nobody in this loop hears the film. The mix is therefore placed and levelled by 
 
 | Sound | Use it for |
 | --- | --- |
-| `click` | A pointer click: a soft, close tap |
-| `tick` | A value or status changing: a tiny glassy tap |
-| `pop` | Something appearing: a card, a row, a tooltip |
-| `whoosh` | A scene transition: soft air that swells, peaks and falls away |
-| `swipe` | A quick move: a camera pan, a wipe, a card sliding |
-| `hit` | The logo, or the one big moment: a soft, deep impact |
-| `shimmer` | A success state: a short bright sparkle |
+| `click` | A pointer click: a clean, matte tactile tap |
+| `tick` | A value or status changing: a crisp, subtle haptic tick |
+| `pop` | Something appearing: a smooth, rounded tactile pop |
+| `whoosh` | A scene transition: silky stereo air that swells, peaks and dissolves |
+| `swipe` | A quick move: a light, brisk silk brush for a pan, wipe or slide |
+| `hit` | The logo, or the one big moment: a deep, clean studio impact |
+| `shimmer` | A success state: a warm, luminous glass chord |
 
 Place a sound with `film.cue(t, 'click')`, where `t` is **the time of the visual event**: the frame the pointer presses, the frame the cut happens, the frame the logo lands. The mix puts the sound's loudest moment on `t`, so a click sounds on the press and a whoosh, which swells first, peaks on the cut. Take `t` from the timeline directly rather than adding manual lead time.
 

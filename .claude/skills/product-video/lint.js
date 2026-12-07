@@ -167,6 +167,9 @@
 		for (const el of document.querySelectorAll('[data-lottie]')) {
 			if (el.dataset.lottieError || !el.lottie?.isLoaded) findings.push(`broken Lottie: ${el.dataset.lottie}: ${el.dataset.lottieError ?? 'did not load'}`)
 		}
+		for (const el of document.querySelectorAll('canvas[data-stage3d]')) {
+			if (el.dataset.stage3dError) findings.push(`broken stage3d: ${name(el)}: ${el.dataset.stage3dError}`)
+		}
 
 		// Text is anything with words of its own; SplitText pieces report as the block they came from,
 		// and a word of `Film.captions(..., { words: true })` as its caption line.
@@ -208,6 +211,12 @@
 				const { start, from = 0, rate = 1, until = Infinity } = video.dataset
 				const clipTime = Math.min((t - Number(start)) * Number(rate) + Number(from), Number(until), video.duration || Infinity)
 				if (look(video, frame, cache).visible) print += `clip${Math.max(clipTime, 0).toFixed(2)};`
+			}
+			// A moving 3D stage camera or screen swap changes the frame even when the canvas rect stays fixed.
+			for (const canvas of document.querySelectorAll('canvas[data-stage3d]')) {
+				if (look(canvas, frame, cache).visible && canvas._stage3d?.fingerprint) {
+					print += `s3d:${canvas._stage3d.fingerprint(t)};`
+				}
 			}
 			if (print === before && !held) still.push(t)
 			before = print
