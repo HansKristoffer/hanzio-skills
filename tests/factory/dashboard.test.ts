@@ -1790,6 +1790,78 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 	})
 })
 
+describe('Dashboard background sync and stale notes', () => {
+	let h: Harness | null = null
+	let t3: ReturnType<typeof fakeT3Server> | null = null
+
+	afterEach(() => {
+		h?.close()
+		t3?.stop()
+		h = null
+		t3 = null
+		delete process.env.FACTORY_T3_URL
+	})
+
+	const emptySearch = { out: { data: { rateLimit: { cost: 1, remaining: 4900 }, search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }
+
+	/** Moves the saved acme/app snapshot and its GitHub and T3 reads `ms` into the past, as a quiet weekend leaves it. */
+	function age(ms: number) {
+		const at = Date.now() - ms
+		h!.server.db
+			.query(
+				`update cockpit_cache set fetched_at = $at, payload_json = json_set(payload_json, '$.fetchedAt', $at, '$.github.fetchedAt', $at, '$.t3.fetchedAt', $at)
+				 where source = 'dashboard:acme/app'`
+			)
+			.run({ at })
+		h!.restart()
+	}
+
+	test('syncs snapshots older than half an hour on its own clock, and an MCP answer says where old stats end', async () => {
+		t3 = fakeT3Server({
+			onTool: (name) => {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [], nextCursor: null }
+				if (name === 't3_thread_list') return { threads: [], nextCursor: null }
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false, selfUpdate: false, cockpitAutoCooldownMs: 0, cockpitManualCooldownMs: 0 })
+		h.gh.replies({
+			user: { out: 'dev-user' },
+			'dashboard-authored-created': emptySearch,
+			'dashboard-authored-merged': emptySearch,
+			'dashboard-reviews-given': emptySearch
+		})
+		expect((await h.call('POST', '/api/dashboard/refresh', { scope: 'acme/app', force: true })).status).toBe(200)
+
+		const fresh = await h.tool('dashboard_stats', { scope: 'acme/app', sync: false })
+		expect(fresh.sources.github.ok).toBe(true)
+		expect(fresh.syncNote).toBeUndefined()
+		expect(await h.server.syncDashboards()).toEqual([])
+
+		age(3 * DAY)
+		const old = await h.tool('dashboard_stats', { scope: 'acme/app', sync: false })
+		expect(Date.parse(old.dataAt)).toBeLessThan(Date.now() - 3 * DAY + HOUR)
+		expect(old.syncNote).toContain('3 days ago')
+		expect(old.syncNote).toContain('sync: false')
+
+		expect(await h.server.syncDashboards()).toEqual([{ scope: 'acme/app', team: false }])
+		const synced = await h.tool('dashboard_stats', { scope: 'acme/app', sync: false })
+		expect(synced.dataAt).toBeUndefined()
+		expect(synced.syncNote).toBeUndefined()
+		expect(Date.parse(synced.sources.github.fetchedAt)).toBeGreaterThan(Date.now() - HOUR)
+
+		// GitHub fails: the sync lands with T3's new read but GitHub's old one, and the note names the failure.
+		age(5 * HOUR)
+		h.gh.replies({ user: { out: 'dev-user' }, 'dashboard-authored-created': { code: 1, err: 'API rate limit exceeded' } })
+		const failed = await h.tool('dashboard_stats', { scope: 'acme/app' })
+		expect(failed.sources.github.ok).toBe(false)
+		expect(failed.syncNote).toContain('5 hours ago')
+		expect(failed.syncNote).toContain('did not reach every source')
+	})
+})
+
 describe('page.html scope filtering regression and dashboard pure helpers', () => {
 	test('inScope respects selected repo and workspace even when passed directly to Array.prototype.filter', () => {
 		const page = loadPage()
