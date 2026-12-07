@@ -30,7 +30,9 @@ test.each([
 	['#/reviews', 'Reviews'],
 	['#/standup', 'Standup'],
 	['#/following', 'Following'],
-	['#/dashboard', 'Work flow and time per step'],
+	['#/dashboard', 'Delivery & code pace'],
+	['#/dashboard/reviews', 'Inline comment outcomes'],
+	['#/dashboard/flow', 'Work flow and time per step'],
 	['#/intake', 'Add source'],
 	['#/settings', 'All projects']
 ])('%s draws', async (hash, text) => {

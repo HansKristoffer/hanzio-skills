@@ -11,7 +11,7 @@ import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from '.
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 3
+export const DASHBOARD_SNAPSHOT_VERSION = 4
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -60,6 +60,10 @@ export type DashboardDeveloperComparison = DashboardDeveloper & {
 	medianPrLines: number | null
 	firstPassApprovedPct: number | null
 	avgCommentsPerPr: number | null
+	medianReviewResponseMs: number | null
+	reviewCommentsTotal: number
+	reviewCommentsActedOnPct: number | null
+	reviewCommentsIgnored: number
 	additions: number
 	deletions: number
 	createdAdditions: number
@@ -140,6 +144,59 @@ export type DashboardReviewEntry = {
 	state: ReviewState
 }
 
+/** One inline comment thread a reviewer started on someone else's PR. */
+export type DashboardGivenThread = {
+	at: number
+	resolved: boolean
+	/** The commented lines changed after the comment. */
+	outdated: boolean
+	/** The PR author answered in the thread. */
+	authorReplied: boolean
+}
+
+/**
+ * What happened to inline review threads a reviewer started on others' PRs.
+ * resolved: thread marked resolved. addressed: left open, but the lines changed or the author replied.
+ * ignored: PR merged with the thread open, untouched and unanswered. awaiting: PR still open. closedPr: PR closed unmerged.
+ */
+export type DashboardGivenCommentOutcomes = {
+	total: number
+	resolved: number
+	addressed: number
+	ignored: number
+	awaiting: number
+	closedPr: number
+	/** (resolved + addressed) out of settled threads (resolved + addressed + ignored). */
+	actedOnPct: number | null
+	ignoredPct: number | null
+}
+
+export function givenCommentOutcomes(items: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[]): DashboardGivenCommentOutcomes {
+	let resolved = 0
+	let addressed = 0
+	let ignored = 0
+	let awaiting = 0
+	let closedPr = 0
+	for (const { thread, prState } of items) {
+		if (thread.resolved) resolved++
+		else if (thread.outdated || thread.authorReplied) addressed++
+		else if (prState === 'merged') ignored++
+		else if (prState === 'open') awaiting++
+		else closedPr++
+	}
+	const settled = resolved + addressed + ignored
+	return {
+		total: items.length,
+		resolved,
+		addressed,
+		ignored,
+		awaiting,
+		closedPr,
+		actedOnPct: pct(resolved + addressed, settled),
+		ignoredPct: pct(ignored, settled)
+	}
+}
+
 export type DashboardReviewGiven = {
 	repo: string
 	number: number
@@ -152,6 +209,7 @@ export type DashboardReviewGiven = {
 	prCreatedAt: number
 	prReadyAt: number | null
 	myReviews: DashboardReviewEntry[]
+	threads?: DashboardGivenThread[]
 }
 
 export type DashboardLinearLabel = {
@@ -482,6 +540,11 @@ export type DashboardStatsResponse = {
 		verdicts: { approved: number; changesRequested: number; commented: number }
 		medianResponseMs: number | null
 		factoryAssisted: number
+		comments: DashboardGivenCommentOutcomes & {
+			prevActedOnPct: number | null
+			/** Threads on PRs a Factory review run worked; null outside the "me" view or when there are none. */
+			factoryAssisted: DashboardGivenCommentOutcomes | null
+		}
 	}
 	prFeedback: {
 		reviewedPrs: number
@@ -1685,6 +1748,26 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		}
 	}
 
+	type GivenThreadItem = { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState']; factory: boolean }
+	const givenThreadsNow: GivenThreadItem[] = []
+	const givenThreadsPrev: GivenThreadItem[] = []
+	for (const r of scopedReviews) {
+		const factory = isMeMode && input.factoryReviewedPrUrls.has(prUrlKey(r.url))
+		for (const thread of r.threads ?? []) {
+			if (thread.at >= startAt && thread.at <= now) givenThreadsNow.push({ thread, prState: r.prState, factory })
+			else if (thread.at >= prevStartAt && thread.at < startAt) givenThreadsPrev.push({ thread, prState: r.prState, factory })
+		}
+	}
+	const givenFactoryThreads = givenThreadsNow.filter((t) => t.factory)
+	const givenComments: DashboardStatsResponse['reviews']['comments'] = {
+		...givenCommentOutcomes(givenThreadsNow),
+		prevActedOnPct:
+			hasPrevCoverage && !input.snapshot.github.reviewsTruncated && givenThreadsPrev.length > 0
+				? givenCommentOutcomes(givenThreadsPrev).actedOnPct
+				: null,
+		factoryAssisted: givenFactoryThreads.length > 0 ? givenCommentOutcomes(givenFactoryThreads) : null
+	}
+
 	// ---- 3. Issues Funnel (Assigned -> Started -> Review -> Merged) + Step Times ----
 	type FunnelItem = {
 		id: string
@@ -2751,6 +2834,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		reviewTimes: number[]
 		prLines: number[]
 		feedbackPrs: DashboardPr[]
+		reviewResponseTimes: number[]
+		givenThreads: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[]
 		additions: number
 		deletions: number
 		createdAdditions: number
@@ -2785,6 +2870,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				reviewTimes: [],
 				prLines: [],
 				feedbackPrs: [],
+				reviewResponseTimes: [],
+				givenThreads: [],
 				additions: 0,
 				deletions: 0,
 				createdAdditions: 0,
@@ -2860,8 +2947,19 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (!acc) continue
 		acc.reviewsDone++
 		acc.reviewRounds += r.roundsInWin.length
+		const baseline = r.pr.prReadyAt ?? r.pr.prCreatedAt
+		if (baseline > 0 && r.firstReviewAt >= baseline && r.firstReviewAt - baseline <= 30 * DAY_MS) {
+			acc.reviewResponseTimes.push(r.firstReviewAt - baseline)
+		}
 		const idx = bucketIdx(r.firstReviewAt)
 		if (idx >= 0) acc.velReviews[idx]!++
+	}
+	for (const r of scopedReviews) {
+		const inWinThreads = (r.threads ?? []).filter((t) => t.at >= startAt && t.at <= now)
+		if (!inWinThreads.length) continue
+		const acc = ensureDevAccum(reviewerOf(r), r.reviewerName)
+		if (!acc) continue
+		for (const thread of inWinThreads) acc.givenThreads.push({ thread, prState: r.prState })
 	}
 	// Attribute completed issues in window to developers via Linear user mapping or linked PR author.
 	for (const f of activeFunnelItems) {
@@ -2904,6 +3002,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 
 	const developerBreakdown: DashboardDeveloperComparison[] = sortedDevAccums.map((acc) => {
 		const fb = acc.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(acc.feedbackPrs) : null
+		const given = givenCommentOutcomes(acc.givenThreads)
 		return {
 			login: acc.login,
 			name: acc.name,
@@ -2922,6 +3021,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			medianPrLines: median(acc.prLines),
 			firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
 			avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
+			medianReviewResponseMs: median(acc.reviewResponseTimes),
+			reviewCommentsTotal: given.total,
+			reviewCommentsActedOnPct: given.actedOnPct,
+			reviewCommentsIgnored: given.ignored,
 			additions: acc.additions,
 			deletions: acc.deletions,
 			createdAdditions: acc.createdAdditions,
@@ -3138,7 +3241,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				commented: verdictCommented
 			},
 			medianResponseMs: median(reviewResponseTimes),
-			factoryAssisted: reviewFactoryAssisted
+			factoryAssisted: reviewFactoryAssisted,
+			comments: givenComments
 		},
 		prFeedback: {
 			...prFeedbackNow,

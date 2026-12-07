@@ -27,6 +27,22 @@ const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 const NOW = Date.parse('2026-12-03T20:00:00Z')
 
+/** A GitHub review thread node started by `starter` a day ago, with an optional reply by `replier`. */
+function givenThread(flags: { isResolved?: boolean; isOutdated?: boolean }, starter: string, replier: string | null = null, reviewState = 'COMMENTED') {
+	const at = new Date(Date.now() - DAY).toISOString()
+	const author = (login: string) => ({ login, __typename: login.endsWith('[bot]') ? 'Bot' : 'User' })
+	return {
+		isResolved: flags.isResolved === true,
+		isOutdated: flags.isOutdated === true,
+		comments: {
+			nodes: [
+				{ author: author(starter), body: 'Consider a guard here', createdAt: at, pullRequestReview: { state: reviewState } },
+				...(replier ? [{ author: author(replier), body: 'Done', createdAt: at, pullRequestReview: { state: 'COMMENTED' } }] : [])
+			]
+		}
+	}
+}
+
 
 function makePr(over: Partial<DashboardPr> & { number: number; title: string }): DashboardPr {
 	const repo = over.repo ?? 'acme/app'
@@ -506,6 +522,11 @@ describe('dashboard-stats pure engine', () => {
 				myReviews: [
 					{ at: NOW - 3.5 * DAY, state: 'CHANGES_REQUESTED' },
 					{ at: NOW - 2.5 * DAY, state: 'APPROVED' }
+				],
+				threads: [
+					{ at: NOW - 3.5 * DAY, resolved: true, outdated: false, authorReplied: false },
+					{ at: NOW - 3.5 * DAY, resolved: false, outdated: false, authorReplied: false },
+					{ at: NOW - 40 * DAY, resolved: false, outdated: false, authorReplied: false }
 				]
 			},
 			{
@@ -518,7 +539,11 @@ describe('dashboard-stats pure engine', () => {
 				prCreatedAt: NOW - 2 * DAY,
 				prReadyAt: NOW - 2 * DAY,
 				prMergedAt: null,
-				myReviews: [{ at: NOW - 1.5 * DAY, state: 'CHANGES_REQUESTED' }]
+				myReviews: [{ at: NOW - 1.5 * DAY, state: 'CHANGES_REQUESTED' }],
+				threads: [
+					{ at: NOW - 1.5 * DAY, resolved: false, outdated: false, authorReplied: false },
+					{ at: NOW - 1.5 * DAY, resolved: false, outdated: false, authorReplied: true }
+				]
 			},
 			{
 				repo: 'acme/app',
@@ -530,7 +555,8 @@ describe('dashboard-stats pure engine', () => {
 				prCreatedAt: NOW - 5 * DAY,
 				prReadyAt: null,
 				prMergedAt: null,
-				myReviews: [{ at: NOW - 4.5 * DAY, state: 'COMMENTED' }]
+				myReviews: [{ at: NOW - 4.5 * DAY, state: 'COMMENTED' }],
+				threads: [{ at: NOW - 4.5 * DAY, resolved: false, outdated: false, authorReplied: false }]
 			}
 		]
 
@@ -555,6 +581,19 @@ describe('dashboard-stats pure engine', () => {
 		expect(stats.reviews.verdicts).toEqual({ approved: 1, changesRequested: 1, commented: 1 })
 		expect(stats.reviews.medianResponseMs).toBe(12 * HOUR)
 		expect(stats.reviews.factoryAssisted).toBe(1)
+		// The 40-day-old thread falls outside the window; awaiting and closed-PR threads are not settled.
+		expect(stats.reviews.comments).toEqual({
+			total: 5,
+			resolved: 1,
+			addressed: 1,
+			ignored: 1,
+			awaiting: 1,
+			closedPr: 1,
+			actedOnPct: 67,
+			ignoredPct: 33,
+			prevActedOnPct: null,
+			factoryAssisted: { total: 2, resolved: 1, addressed: 0, ignored: 1, awaiting: 0, closedPr: 0, actedOnPct: 50, ignoredPct: 50 }
+		})
 	})
 
 	test('builds flow-conserving Sankey graphs with Assigned + Ideas dual entry and Open/Merged/Closed outcomes', () => {
@@ -1069,6 +1108,17 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 									mergedAt: oneDayAgoIso,
 									author: { login: 'teammate' },
 									reviews: { nodes: [{ author: { login: 'dev-user' }, state: 'APPROVED', submittedAt: oneDayAgoIso }] },
+									reviewThreads: {
+										nodes: [
+											givenThread({ isResolved: true }, 'dev-user'),
+											givenThread({ isOutdated: true }, 'dev-user'),
+											givenThread({}, 'dev-user', 'teammate'),
+											givenThread({}, 'dev-user', 'dev-user'),
+											givenThread({}, 'teammate'),
+											givenThread({}, 'review-bot[bot]'),
+											givenThread({}, 'dev-user', null, 'PENDING')
+										]
+									},
 									timelineItems: { nodes: [] }
 								}
 							]
@@ -1096,6 +1146,9 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(stats.prFunnel.mergeRatePct).toBe(100)
 		expect(stats.reviews.prsReviewed).toBe(1)
 		expect(stats.reviews.merged).toBe(1)
+		// Resolved, outdated and author-replied threads count as acted on; the reviewer's own follow-up does not.
+		// Threads by the PR author, bots and pending reviews are skipped.
+		expect(stats.reviews.comments).toMatchObject({ total: 4, resolved: 1, addressed: 2, ignored: 1, actedOnPct: 75, ignoredPct: 25 })
 		expect(stats.prFeedback.reviewedPrs).toBe(1)
 		expect(stats.prFeedback.firstPassApproved).toBe(1)
 		expect(stats.prFeedback.firstPassApprovedPct).toBe(100)
@@ -1755,6 +1808,169 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		page.run(`repoScope = 'ws:${WS_ACME.id}'`)
 		const filteredWs = items.filter(ctx.inScope as any)
 		expect(filteredWs.map((i) => i.id)).toEqual(['3'])
+	})
+
+	test('the review comments block shows the acted-on share, a bar per outcome, and the Factory-assisted line', () => {
+		const fn = loadPage().window
+		const comments = {
+			total: 5, resolved: 1, addressed: 1, ignored: 1, awaiting: 2, closedPr: 0, actedOnPct: 67, ignoredPct: 33,
+			prevActedOnPct: 50,
+			factoryAssisted: { total: 2, resolved: 1, addressed: 0, ignored: 1, awaiting: 0, closedPr: 0, actedOnPct: 50, ignoredPct: 50 }
+		}
+		const block = fn.buildGivenCommentsBlock(comments, { days: 14, developerFilter: { mode: 'me' } })
+		expect(block.textContent).toContain('Your inline comments')
+		expect(block.textContent).toContain('67% acted on · 1 ignored of 5 comments')
+		expect(block.textContent).toContain('+17pt vs prev 14d')
+		expect(block.textContent).toContain('Factory-assisted: 50% acted on, 1 ignored of 2')
+		expect(block.querySelectorAll('.seg-bar-part')).toHaveLength(4) // PR closed has no threads, so no segment
+		expect(fn.buildGivenCommentsBlock({ ...comments, total: 0 }, { days: 14 })).toBeNull()
+	})
+
+	test('per-developer breakdown computes review response time and inline comment acted-on outcomes', () => {
+		const stats = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: makeSnapshot({
+				prs: [
+					makePr({ number: 1, title: 'feat: one', author: 'alice', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY }),
+					makePr({ number: 2, title: 'feat: two', author: 'bob', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY })
+				],
+				reviews: [
+					{
+						repo: 'acme/app',
+						number: 2,
+						url: 'https://github.com/acme/app/pull/2',
+						title: 'feat: two',
+						author: 'bob',
+						reviewer: 'alice',
+						reviewerName: 'Alice',
+						prState: 'merged',
+						prCreatedAt: NOW - 3 * DAY,
+						prReadyAt: NOW - 3 * DAY,
+						myReviews: [{ at: NOW - 3 * DAY + 4 * HOUR, state: 'APPROVED' }],
+						threads: [
+							{ at: NOW - 3 * DAY + 4 * HOUR, resolved: true, outdated: false, authorReplied: false },
+							{ at: NOW - 3 * DAY + 4 * HOUR, resolved: false, outdated: true, authorReplied: false },
+							{ at: NOW - 3 * DAY + 4 * HOUR, resolved: false, outdated: false, authorReplied: false }
+						]
+					},
+					{
+						repo: 'acme/app',
+						number: 1,
+						url: 'https://github.com/acme/app/pull/1',
+						title: 'feat: one',
+						author: 'alice',
+						reviewer: 'bob',
+						reviewerName: 'Bob',
+						prState: 'merged',
+						prCreatedAt: NOW - 4 * DAY,
+						prReadyAt: NOW - 4 * DAY,
+						myReviews: [{ at: NOW - 4 * DAY + 10 * HOUR, state: 'APPROVED' }],
+						threads: [{ at: NOW - 4 * DAY + 10 * HOUR, resolved: true, outdated: false, authorReplied: false }]
+					}
+				]
+			}),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const alice = stats.developerBreakdown.find((d) => d.login === 'alice')
+		const bob = stats.developerBreakdown.find((d) => d.login === 'bob')
+		expect(alice).toMatchObject({
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsTotal: 3,
+			reviewCommentsActedOnPct: 67,
+			reviewCommentsIgnored: 1
+		})
+		expect(bob).toMatchObject({
+			medianReviewResponseMs: 10 * HOUR,
+			reviewCommentsTotal: 1,
+			reviewCommentsActedOnPct: 100,
+			reviewCommentsIgnored: 0
+		})
+	})
+
+	test('Dashboard Reviews, Flow, and unified Team lens cards render clean breakdowns and fixed trend tooltips', () => {
+		const fn = loadPage().window
+		const sample = {
+			days: 14,
+			developerFilter: { mode: 'all', selected: [], viewer: 'alice' },
+			velocity: {
+				granularity: 'day',
+				points: [
+					{ startAt: NOW - 2 * DAY, endAt: NOW - DAY, label: 'Dec 1', prsCreated: 2, prsMerged: 2, reviewsDone: 1, additions: 120, deletions: 40 },
+					{ startAt: NOW - DAY, endAt: NOW, label: 'Dec 2', prsCreated: 1, prsMerged: 1, reviewsDone: 2, additions: 80, deletions: 20 }
+				],
+				totals: { prsCreated: 3, prsMerged: 3, reviewsDone: 3, additions: 200, deletions: 60, avgMergedPerWeek: 1.5, peakLabel: 'Dec 1', peakMerged: 2 }
+			},
+			reviews: {
+				prsReviewed: 3, totalRounds: 4, merged: 3, open: 0, closed: 0, mergedPct: 100,
+				verdicts: { approved: 3, changesRequested: 0, commented: 0 },
+				medianResponseMs: 4 * HOUR, factoryAssisted: 1,
+				comments: {
+					total: 6, resolved: 3, addressed: 1, ignored: 2, awaiting: 0, closedPr: 0, actedOnPct: 67, ignoredPct: 33, prevActedOnPct: 50,
+					factoryAssisted: { total: 2, resolved: 2, addressed: 0, ignored: 0, awaiting: 0, closedPr: 0, actedOnPct: 100, ignoredPct: 0 }
+				}
+			},
+			prFeedback: {
+				reviewedPrs: 4, totalComments: 5, blockingComments: 1, nonBlockingComments: 4, blockingCommentPct: 20, resolvedComments: 4, resolvedPct: 80,
+				avgCommentsPerPr: 1.3, prevAvgCommentsPerPr: 2.0, medianCommentsPerPr: 1, avgBlockingPerPr: 0.3,
+				firstPassApproved: 3, firstPassApprovedPct: 75, prevFirstPassApprovedPct: 50,
+				cleanApproved: 1, approvedWithComments: 2, neededRevision: 0, hadBlocking: 1, hadBlockingPct: 25,
+				commentsPerPrBuckets: [], types: []
+			},
+			developerBreakdown: [
+				{
+					login: 'alice', name: 'Alice', isMe: true, prsCreated: 3, prsMerged: 2, mergedAdditions: 120, mergedDeletions: 40, mergedLines: 160,
+					reviewsDone: 2, reviewRounds: 2, issuesCompleted: 2, medianLeadTimeMs: 8 * HOUR, medianReviewTimeMs: 4 * HOUR, medianPrLines: 80,
+					firstPassApprovedPct: 100, avgCommentsPerPr: 0.5, medianReviewResponseMs: 4 * HOUR, reviewCommentsTotal: 4, reviewCommentsActedOnPct: 75,
+					reviewCommentsIgnored: 1, additions: 120, deletions: 40, createdAdditions: 120, createdDeletions: 40, inReviewAdditions: 120, inReviewDeletions: 40
+				},
+				{
+					login: 'bob', name: 'Bob', isMe: false, prsCreated: 2, prsMerged: 1, mergedAdditions: 80, mergedDeletions: 20, mergedLines: 100,
+					reviewsDone: 1, reviewRounds: 1, issuesCompleted: 1, medianLeadTimeMs: 14 * HOUR, medianReviewTimeMs: 8 * HOUR, medianPrLines: 100,
+					firstPassApprovedPct: 50, avgCommentsPerPr: 2.0, medianReviewResponseMs: 9 * HOUR, reviewCommentsTotal: 2, reviewCommentsActedOnPct: 50,
+					reviewCommentsIgnored: 1, additions: 80, deletions: 20, createdAdditions: 80, createdDeletions: 20, inReviewAdditions: 80, inReviewDeletions: 20
+				}
+			],
+			developerVelocity: [
+				{ login: 'alice', name: 'Alice', isMe: true, prsCreated: [2, 1], prsMerged: [1, 1], mergedLines: [100, 60], reviewsDone: [1, 1], issuesCompleted: [1, 1] },
+				{ login: 'bob', name: 'Bob', isMe: false, prsCreated: [1, 0], prsMerged: [1, 0], mergedLines: [100, 0], reviewsDone: [0, 1], issuesCompleted: [1, 0] }
+			]
+		}
+
+		// Dedicated Inline comment outcomes card shows Factory-assisted vs Manual split without duplicating the subline
+		const givenCard = fn.buildGivenCommentsCard(sample)
+		expect(givenCard.textContent).toContain('Inline comment outcomes')
+		expect(givenCard.textContent).toContain('Factory-assisted 100% acted on (0 ign / 2)')
+		expect(givenCard.textContent).toContain('Manual 50% acted on (2 ign / 4)')
+		expect(givenCard.textContent).not.toContain('Factory-assisted: 100%')
+
+		// Peer reviews card never says "All resolved" when comments were ignored
+		const revCard = fn.buildReviewsCard(sample)
+		expect(revCard.textContent).not.toContain('All resolved')
+
+		// Review pulse combines both received and given reviews
+		const pulse = fn.buildReviewPulseCard(sample)
+		expect(pulse.textContent).toContain('75%')
+		expect(pulse.textContent).toContain('67%')
+
+		// Team trends renders interactive pills and tooltip container without broken inline display:none
+		const trends = fn.buildTeamTrendsCard(sample)
+		expect(trends.querySelectorAll('.dev-vel-pill')).toHaveLength(2)
+		const tipEl = trends.querySelector('.vel-tip')
+		expect(tipEl.getAttribute('style')).toBeNull()
+
+		// Team scorecard renders sortable columns including Acted on
+		const scorecard = fn.buildTeamScorecardCard(sample)
+		expect(scorecard.textContent).toContain('Developer scorecard')
+		expect(scorecard.textContent).toContain('Acted on')
+		expect(scorecard.textContent).toContain('75%')
+		expect(scorecard.textContent).toContain('1 ign / 4')
 	})
 
 	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {

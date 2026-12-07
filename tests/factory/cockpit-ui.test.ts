@@ -33,6 +33,9 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(ctx.cockpitRoute('#/following')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'following' })
 		expect(ctx.cockpitRoute('#/board')).toEqual({ page: 'board', id: null, tab: 'overview', lens: 'factory' })
 		expect(ctx.cockpitRoute('#/dashboard')).toEqual({ page: 'dashboard', id: null, tab: 'overview', lens: null })
+		expect(ctx.cockpitRoute('#/dashboard/reviews')).toEqual({ page: 'dashboard', id: null, tab: 'reviews', lens: null })
+		expect(ctx.cockpitRoute('#/dashboard/flow')).toEqual({ page: 'dashboard', id: null, tab: 'flow', lens: null })
+		expect(ctx.cockpitRoute('#/dashboard/team')).toEqual({ page: 'dashboard', id: null, tab: 'team', lens: null })
 		expect(ctx.cockpitRoute('#/issue/t1/checks')).toEqual({ page: 'issue', id: 't1', tab: 'checks', lens: null })
 	})
 
