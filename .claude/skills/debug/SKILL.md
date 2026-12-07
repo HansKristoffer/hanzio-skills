@@ -88,6 +88,7 @@ Find the **seam** where a test exercises the bug the way it happens in the app: 
 1. Turn the minimised repro into a test at that seam. Watch it go red for the same reason as the loop.
 2. Fix the cause, not the symptom: a guard at the call site for a wrong type upstream is the symptom.
 3. Watch the test go green, then rerun the original phase 1 loop, unminimised.
+4. **Sweep for twins.** Grep for sibling callers, screens, endpoints, or duplicate copies of the same rule or anti-pattern (create vs edit, single vs batch, clone/duplicate, client vs server). Fix in-scope twins in the same change with tests; list out-of-scope twins explicitly as follow-ups, and note any lint rule, type constraint, or shared primitive that would prevent the whole class.
 
 Put the new test through the authoring gate: call the Skill tool with `unslop` for tests.
 
@@ -97,6 +98,7 @@ Put the new test through the authoring gate: call the Skill tool with `unslop` f
 
 - [ ] The original loop is green. For a flaky bug, green means zero failures in at least 3 / p runs, where p is the failure rate before the fix: 60 runs for a 5% flake, 300 for 1%. Fewer clean runs than that cannot tell a fix from luck at about 95% confidence.
 - [ ] A regression test went red before the fix and green after, or the missing seam is written down.
+- [ ] Sibling callers and duplicate rules were swept for twins; in-scope twins are fixed and out-of-scope twins are listed as follow-ups.
 - [ ] Grepping the debug prefix returns nothing.
 - [ ] Throwaway scripts and harnesses are deleted, or moved somewhere clearly marked.
 - [ ] The commit or PR text names the cause that turned out true, so the next person learns it.

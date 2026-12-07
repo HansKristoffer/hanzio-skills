@@ -72,7 +72,7 @@ Write down what you hand the reviewers and build the summary from:
 - **Already raised** (PR mode only). One line per existing thread, bot or human. The review adds to these and repeats none.
 - **House style** (PR mode only). From the last command and recent PR reviews: the labels, language, directness, tone, and Request-changes bar this repository's human reviewers use.
 - **Earlier round** (PR mode only). A review by the user's login on an older commit makes this a re-review (last section).
-- **Browser.** Whether the diff touches UI or a user flow; if so, how the repository starts the app, the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
+- **Browser.** Whether the diff touches UI, a user flow, a shared UI package/component, or CSS/theme config; if so, how the repository starts the app (or Storybook), the kinds of user the change is for, and the PR's "Test manually" steps. In a stack child, the parent's `App:` line.
 - **Scope and ground truth.** Note whether the change is gated behind a feature flag or is a UI-only change over an untouched data model, plus any ADR paths, write schemas, or read-only data inspection commands named in repository rules or project notes.
 
 For a standalone PR past roughly 1,000 changed lines outside generated files, still review, and make where the change could split into stacked PRs the first finding. Skip that split finding when the PR is already one focused layer in a stack.
@@ -128,7 +128,7 @@ While they run, read the whole diff yourself (`git diff "$BASE_SHA"` plus untrac
 
 ### Test the feature in the browser
 
-When the diff touches UI, a user flow, a form or a picker, also test the feature in the running app while the reviewers run: use it as each kind of user it is for and try to break it. What you find is part of the review. Leave the browser out for backend or library changes with good tests, docs, and config, unless a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"); then step 3 needs the app anyway. This is **the browser rule**. Follow [references/browser.md](references/browser.md).
+When the diff touches UI, a user flow, a form, a picker, a shared UI package/hook, or CSS/theme config, also test the feature in the running app (or Storybook on a real consuming screen or story for shared UI primitives) while the reviewers run: use it as each kind of user it is for and try to break it. What you find is part of the review. Leave the browser out for backend or non-UI library changes with good tests, docs, and non-styling config, unless a finding's claim is about what a user sees or saves ("a scoped admin ends up saving locations outside their scope"); then step 3 needs the app anyway. This is **the browser rule**. Follow [references/browser.md](references/browser.md).
 
 Done when every available reviewer has started with the facts-only brief, you have read the full diff yourself, and any needed browser pass is under way.
 
