@@ -521,7 +521,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			name: 'redeliver_answers',
 			title: 'Redeliver answers',
 			description:
-				"Sends an issue's answers again when they did not reach its thread (the issue shows undelivered, or a decision's delivery is failed). Answers kept while another blocking decision waits stay kept.",
+				"Sends an issue's answers again when they did not reach its thread (the issue shows undelivered, or a decision's delivery is failed). Answers kept while a blocking question, plan or block waits stay kept.",
 			inputSchema: { type: 'object', properties: { issue: ISSUE }, required: ['issue'] },
 			run: (args) => api.deliver(args.issue as string)
 		},

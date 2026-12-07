@@ -34,6 +34,30 @@ test('answers wait until every blocking question is answered, then go as one mes
 	expect(board.body.needsYou).toBe(0)
 })
 
+test('an open merge decision does not hold the answers to questions', async () => {
+	const provisional = (await ask({ question: 'Keep the old field?', recommend: 'Keep it', provisional: true })).body.decision
+	expect((await ask({ kind: 'merge', question: 'Merge PR #1?', recommend: 'Merge', options: [], head: 'abc1234' })).status).toBe(200)
+	const res = await answer(provisional, 'Drop it')
+	expect(res.body.held).toBe(false)
+	expect(sends()).toHaveLength(1)
+	const first = (await ask({ question: 'Blue or green?' })).body.decision
+	const second = (await ask({ question: 'Round or square?', recommend: 'Round' })).body.decision
+	await h.call('POST', '/api/issues/t1/answers', { answers: [{ decision: first, answer: 'Green' }, { decision: second, answer: 'Square' }] })
+	expect(sends()).toHaveLength(2)
+	expect(sends()[1]!.stdin).toContain(`${first} ("Blue or green?"): Green`)
+	expect(sends()[1]!.stdin).toContain(`${second} ("Round or square?"): Square`)
+})
+
+test('a merge answer still waits for the open questions', async () => {
+	const question = (await ask({ question: 'Blue or green?' })).body.decision
+	const merge = (await ask({ kind: 'merge', question: 'Merge PR #1?', recommend: 'Merge', options: [], head: 'abc1234' })).body.decision
+	expect((await answer(merge, 'Do not merge: rename it first')).body.held).toBe(true)
+	expect(sends()).toHaveLength(0)
+	await answer(question, 'Green')
+	expect(sends()).toHaveLength(1)
+	expect(sends()[0]!.stdin).toContain('Do not merge: rename it first')
+})
+
 test('a provisional answer names what the work went on with', async () => {
 	const id = (await ask({ question: 'Keep the old field?', recommend: 'Keep it as an alias', provisional: true })).body.decision
 	await answer(id, 'Drop it')
