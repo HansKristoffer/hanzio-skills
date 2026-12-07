@@ -102,6 +102,9 @@ export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 /** How often GitHub and Linear are read again, by the server's own clock and by an open Cockpit page alike. */
 export const COCKPIT_POLL_MS = 2 * 60_000
 
+/** How old a saved Dashboard snapshot gets before the server's own clock syncs it, with no page or MCP client asking. */
+export const DASHBOARD_SYNC_MS = 30 * 60_000
+
 export const COCKPIT_SOURCES: readonly CockpitSourceName[] = ['github', 'linear', 't3', 'agentgate']
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -2684,6 +2687,32 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return 'throttled' in out && out.throttled ? [] : due
 	}
 
+	let syncingDashboards = false
+	/**
+	 * Syncs every saved Dashboard snapshot older than DASHBOARD_SYNC_MS, one at a time, so whoever asks after a quiet
+	 * weekend finds the latest days already there. Skips while GitHub's rate limit runs low. Returns the snapshots it
+	 * synced, as `scope` (empty for all) and whether it was the team snapshot.
+	 */
+	async function syncDashboards(now = Date.now()): Promise<{ scope: string; team: boolean }[]> {
+		const rate = cache.github?.rateRemaining
+		if (stopped || syncingDashboards || (typeof rate === 'number' && rate < 500)) return []
+		const due = [false, true].flatMap((team) =>
+			[...(team ? dashboardTeamSnapshots : dashboardSnapshots)]
+				.filter(([, snap]) => now - snap.fetchedAt >= DASHBOARD_SYNC_MS)
+				.map(([scope]) => ({ scope, team }))
+		)
+		syncingDashboards = true
+		try {
+			for (const { scope, team } of due) {
+				if (stopped) break
+				await refreshDashboard({ scope, team, auto: true }).catch(() => {})
+			}
+		} finally {
+			syncingDashboards = false
+		}
+		return due
+	}
+
 	function onThreadSettled(threadId: string | null | undefined, hasClients: boolean) {
 		if (stopped || !threadId || (!hasClients && cache.t3 === null)) return
 		clearTimeout(settleTimer)
@@ -2734,6 +2763,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		activeSnoozedPrNumbers,
 		onReviewSubmitted,
 		pollSources,
+		syncDashboards,
 		onThreadSettled,
 		stop
 	}

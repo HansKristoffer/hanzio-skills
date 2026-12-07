@@ -5675,31 +5675,65 @@ export function startServer(options: ServerOptions) {
 		return { raw, syncError }
 	}
 
+	/** Dashboard data this old is out of date enough to say so: dashboard_stats waits longer for its sync, and notes
+	 * where the stats end when the sync has not landed. */
+	const DASHBOARD_OLD_MS = 60 * 60_000
+	/** How long dashboard_stats waits for a sync of old data: long enough for most syncs, short of the minute an MCP
+	 * client gives a tool. */
+	const DASHBOARD_OLD_SYNC_WAIT_MS = 45_000
+
+	/** When the Dashboard's sources were last read: the oldest of them, so a note never claims days that are missing. */
+	function dashboardDataAt(sources: { github: { fetchedAt: number | null }; linear: { fetchedAt: number | null; connected?: boolean }; t3: { fetchedAt: number | null } }, team: boolean) {
+		const at = [sources.github.fetchedAt, sources.linear.connected === false ? null : sources.linear.fetchedAt, team ? null : sources.t3.fetchedAt]
+		const known = at.filter((t): t is number => !!t)
+		return known.length ? Math.min(...known) : null
+	}
+
 	/** Dashboard statistics for an MCP client, syncing historical snapshots when cold or stale. */
 	async function dashboardStatsMcp(scope: string | null, days: number | null, devs: string | null, sync: boolean | undefined) {
 		const raw = validateMcpScope(scope)
 		const initial = cockpit.dashboardStats(raw, days, devs)
 		const isTeam = initial.developerFilter.mode !== 'me'
-		const newest = isTeam
-			? Math.max(initial.sources.github.fetchedAt ?? 0, initial.sources.linear.fetchedAt ?? 0)
-			: Math.max(initial.sources.github.fetchedAt ?? 0, initial.sources.linear.fetchedAt ?? 0, initial.sources.t3.fetchedAt ?? 0)
+		const dataAt = dashboardDataAt(initial.sources, isTeam)
 		const staleAfterMs = options.cockpitMcpStaleMs ?? 5 * 60_000
-		const stale = !initial.warm || !newest || Date.now() - newest >= staleAfterMs
+		const stale = !initial.warm || !dataAt || Date.now() - dataAt >= staleAfterMs
 		let syncError: string | null = null
-		if (sync === true || (sync === undefined && stale)) {
+		const synced = sync === true || (sync === undefined && stale)
+		if (synced) {
 			const run = cockpit
 				.refreshDashboard({ scope: raw, devs, team: isTeam, force: sync === true, auto: sync !== true })
 				.catch((e: Error) => {
 					syncError = e.message
 				})
-			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
+			const old = !dataAt || Date.now() - dataAt >= DASHBOARD_OLD_MS
+			await Promise.race([run, Bun.sleep(old ? DASHBOARD_OLD_SYNC_WAIT_MS : COCKPIT_SYNC_WAIT_MS)])
 		}
 		const data = cockpit.dashboardStats(raw, days, devs)
 		return {
 			...data,
 			workspaces: loadWorkspaces().map((w) => ({ id: w.id, name: w.name, repos: w.repos, linearTeams: w.linearTeams })),
 			...(syncError && { syncError }),
-			...(data.refreshing && { syncNote: 'A dashboard sync is still running: call again in a few seconds for fresher stats.' })
+			...dashboardSyncNote(dashboardDataAt(data.sources, isTeam), data.refreshing, synced)
+		}
+	}
+
+	/** What an MCP client tells its reader about data that is not current: where the stats end, and why. */
+	function dashboardSyncNote(dataAt: number | null, refreshing: boolean, synced: boolean) {
+		const age = dataAt === null ? 0 : Date.now() - dataAt
+		if (dataAt === null || age < DASHBOARD_OLD_MS) {
+			return refreshing ? { syncNote: 'A dashboard sync is still running: call again in a few seconds for fresher stats.' } : {}
+		}
+		const hours = Math.floor(age / (60 * 60_000))
+		const ago = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} hours`
+		const why = refreshing
+			? 'A sync is running: call again in a minute for current stats.'
+			: synced
+				? 'The last sync did not reach every source: sources says which failed and why.'
+				: 'This call asked for no sync: call again without sync: false to sync.'
+		const at = new Date(dataAt).toISOString()
+		return {
+			dataAt: at,
+			syncNote: `These stats run until ${at}, ${ago} ago: anything since is missing, though the window reaches today. ${why} Until the stats are current, tell the reader where they end.`
 		}
 	}
 
@@ -6178,6 +6212,7 @@ export function startServer(options: ServerOptions) {
 		every(60 * 1000, () => cockpit.latchSnoozeWakes())
 		every(60 * 1000, () => cockpit.checkMorningDigest())
 		every(30 * 1000, () => cockpit.pollSources())
+		every(5 * 60 * 1000, () => cockpit.syncDashboards())
 		every(24 * 60 * 60 * 1000, () => {
 			pruneOld(db)
 			sweepEvidence()
@@ -6218,6 +6253,7 @@ export function startServer(options: ServerOptions) {
 		checkSources,
 		checkMorningDigest: cockpit.checkMorningDigest,
 		pollCockpit: cockpit.pollSources,
+		syncDashboards: cockpit.syncDashboards,
 		factoryCockpitIssues: collectFactoryCockpitIssues,
 		db,
 		webhook,
