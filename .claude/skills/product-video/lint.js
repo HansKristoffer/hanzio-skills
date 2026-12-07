@@ -168,8 +168,9 @@
 			if (el.dataset.lottieError || !el.lottie?.isLoaded) findings.push(`broken Lottie: ${el.dataset.lottie}: ${el.dataset.lottieError ?? 'did not load'}`)
 		}
 
-		// Text is anything with words of its own; SplitText pieces report as the block they came from.
-		const blockOf = (el) => (el.getAttribute('aria-hidden') === 'true' && el.closest('[aria-label]')) || el
+		// Text is anything with words of its own; SplitText pieces report as the block they came from,
+		// and a word of `Film.captions(..., { words: true })` as its caption line.
+		const blockOf = (el) => (el.getAttribute('aria-hidden') === 'true' && el.closest('[aria-label]')) || (el.classList.contains('caption-word') && el.closest('.caption-line')) || el
 		const media = [...document.querySelectorAll('img, video, svg, canvas')]
 		const all = [...document.body.querySelectorAll('*')].filter((el) => !['SCRIPT', 'STYLE'].includes(el.tagName))
 		const hasText = (el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())
@@ -217,7 +218,8 @@
 
 			const note = (map, key, text) => {
 				if (!map.has(key)) map.set(key, { text, times: [] })
-				map.get(key).times.push(t)
+				// Once per sample: a block of several pieces is seen once at each time.
+				if (map.get(key).times.at(-1) !== t) map.get(key).times.push(t)
 			}
 			const blocks = new Map()
 			for (const item of readable) {

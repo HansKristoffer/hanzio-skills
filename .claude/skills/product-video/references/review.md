@@ -12,7 +12,7 @@ Measured by `lint` and `check`:
 
 | Check | Target |
 | --- | --- |
-| Holds / dead stretches | Clean 1-2 s holds let headlines and UI read cleanly; no unintended motionless stretch over 2.5 s (except a deliberate `data-hold` or end card) |
+| Holds / dead stretches | Clean 1-2 s holds let headlines and UI read cleanly; no unintended motionless stretch over 2.5 s (except a deliberate `data-hold` or end card). `check` ends a hold at any visible change in one region of the frame (a row highlight, a chip, the pointer moving) and at a soft fade once it adds up; a blinking caret alone leaves it dead |
 | Lint | `lint` reports clean, or only findings you verified on stills and can defend |
 | Readability & contrast | Every block meets reading time (`>= 0.5s + 0.3s/word`), phone size (`>= 28 px` text, `>= 32 px` callouts), WCAG contrast (`>= 4.5:1` normal, `>= 3.0:1` large), and zero overflow clipping |
 | Safe zones (9:16) | On vertical videos, all text, UI focus targets and CTAs stay inside TikTok/Reels/Shorts safe bounds (`stills --safe tiktok`) |
@@ -48,7 +48,7 @@ Quality bar: <paste the quality bar above>.
 <For a verification round: the previous report is at <path>. For each item, give FIXED / PARTLY / STILL PRESENT.>
 
 Method:
-1. Run `bun <SKILL>/video.ts stills <video> --review` (add `--safe tiktok` for 9:16) to inspect beats and 360 px phone legibility, and `stills <video> --around <time>` on any key transition (<times>). Read every generated sheet and open full-size frames where text is small.
+1. Run `bun <SKILL>/video.ts stills <video> --review` (add `--safe tiktok` for 9:16) to inspect beats and 360 px phone legibility, and `stills <video> --around <time>` on any key transition (<times>). Read every generated sheet and open full-size frames where text is small. Measure text sizes only on the full-size frames in `<video>.stills/`: a 360 px phone tile shows a 1920 px frame at under a fifth, so 28 px text measures about 5 px there.
 2. Run `bun <SKILL>/video.ts check <video>` for holds, judder and loudness.
 
 Report in under 600 words, also written to <path>:
@@ -58,7 +58,7 @@ Report in under 600 words, also written to <path>:
 End with SHIP or ONE MORE PASS.
 ```
 
-Fix the largest gaps first; never average a weak opening away with strengths elsewhere. Re-render whole, then send the new cut and the previous report to a fresh critic for verification. Stop at SHIP, when remaining items are cosmetic, or after three rounds, and tell the user what is still open.
+Verify each critic claim against `lint` and the full-size frames before acting on it; a critic misreads scaled tiles as easily as you do. Fix the largest gaps first; never average a weak opening away with strengths elsewhere. Re-render whole, then send the new cut and the previous report to a fresh critic for verification. Stop at SHIP, when remaining items are cosmetic, or after three rounds, and tell the user what is still open.
 
 ## Human review website and spatial markers
 

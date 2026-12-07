@@ -221,10 +221,11 @@ export async function frameDriver(page) {
 
 /**
  * The element for a CSS selector, or for `text=Save as test` the smallest visible element
- * whose text is exactly that. Serialized into each document it searches, so it must stay
- * self-contained.
+ * whose text is exactly that, the first in page order. CSS before it scopes the search:
+ * `[role=dialog] text=Cancel` looks only inside visible matches of `[role=dialog]`. Serialized
+ * into each document it searches, so it must stay self-contained.
  */
-function find(selector) {
+export function find(selector) {
 	const visible = (el) => {
 		const rect = el.getBoundingClientRect()
 		// Left of the page is off-canvas (a closed drawer, a copy for small screens): no scroll
@@ -234,13 +235,17 @@ function find(selector) {
 		return rect.width > 0 && rect.height > 0 && onCanvas && getComputedStyle(el).visibility !== 'hidden'
 	}
 
-	if (selector.startsWith('text=') || selector.startsWith('text*=')) {
+	const [, scope = '', text] = selector.match(/^(?:(.+?)\s+)?(text\*?=.+)$/s) ?? []
+	// Brackets left open mean the text= sits inside the CSS (`[title="a text=b"]`): all CSS then.
+	const count = (pattern) => scope.match(pattern)?.length ?? 0
+	if (text && count(/\[/g) === count(/\]/g) && count(/\(/g) === count(/\)/g)) {
+		const roots = scope ? [...document.querySelectorAll(scope)].filter(visible) : [document.body]
 		// `text=` matches the whole text, `text*=` any part of it; the innermost match wins.
-		const partial = selector.startsWith('text*=')
-		const wanted = selector.slice(partial ? 6 : 5).trim().toLowerCase()
-		const matches = [...document.querySelectorAll('body *')].filter((node) => {
-			const text = node.textContent?.trim().toLowerCase() ?? ''
-			return visible(node) && (partial ? text.includes(wanted) : text === wanted)
+		const partial = text.startsWith('text*=')
+		const wanted = text.slice(partial ? 6 : 5).trim().toLowerCase()
+		const matches = roots.flatMap((root) => [...root.querySelectorAll('*')]).filter((node) => {
+			const content = node.textContent?.trim().toLowerCase() ?? ''
+			return visible(node) && (partial ? content.includes(wanted) : content === wanted)
 		})
 		return matches.find((node) => !matches.some((other) => other !== node && node.contains(other))) ?? null
 	}

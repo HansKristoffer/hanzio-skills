@@ -30,8 +30,8 @@ Start this while the reviewers run. Hunt for bugs instead of walking the happy p
 2. **Check what really happened.** After every save, read back what was stored (reload, open the record elsewhere, or query the local database) rather than trusting the toast. A list and its count, a preview and the saved result, one screen and another showing the same record: they agree.
 3. **Try to break it**, with the probes that match what the change risks:
    - permissions or scoping changed: the user with the narrowest scope, a user who should see none of it, a URL or id typed by hand;
-   - a form or a write: empty, many, very long text, a duplicate, a value removed elsewhere since the page loaded; a double click on submit, back and reload mid-flow, two tabs on one record, a failed request;
-   - a changed screen: its empty, loading and error states, a narrow width, keyboard only.
+   - a form or a write: empty, many, very long text, a duplicate, a value removed elsewhere since the page loaded; a double click on submit, triggering a follow-up action while an optimistic save is still in flight, acting right after changing a debounced search or filter input, back and reload mid-flow, two tabs on one record, a failed request;
+   - a changed screen: its empty, loading and error states, a narrow width, keyboard only, and consistency with adjacent controls (toggle-close behavior, destructive button color, active sort or filter indicators, scroll edges, and accurate disabled reasons).
 4. **Watch the console.** `console` and `errors --json` after each flow: an error behind a screen that looks right is a bug.
 
 Each bug joins the reviewers' findings at the start of step 3 of the skill, with the clicks as its example.
