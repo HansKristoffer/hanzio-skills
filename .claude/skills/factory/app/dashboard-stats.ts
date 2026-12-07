@@ -2998,7 +2998,6 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				b.prsMerged + b.prsCreated + b.reviewsDone + b.issuesCompleted - (a.prsMerged + a.prsCreated + a.reviewsDone + a.issuesCompleted) ||
 				a.login.localeCompare(b.login)
 		)
-		.slice(0, 10)
 
 	const developerBreakdown: DashboardDeveloperComparison[] = sortedDevAccums.map((acc) => {
 		const fb = acc.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(acc.feedbackPrs) : null

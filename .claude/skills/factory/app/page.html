@@ -6260,6 +6260,8 @@ function buildTeamScorecardCard(data) {
 	const hasIssues = rows.some((d) => (d.issuesCompleted || 0) > 0)
 	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
 
+	// Every control below rebuilds through this one binding, whichever view assigns it.
+	let card
 	const switchView = (next) => {
 		if (dashState.teamView === next) return
 		dashState.teamView = next
@@ -6319,7 +6321,7 @@ function buildTeamScorecardCard(data) {
 			)
 		}
 
-		const card = chartCard({
+		card = chartCard({
 			title: 'Developer scorecard',
 			sub: 'Click any column to sort · click a developer to inspect their dashboard',
 			cls: 'dash-section',
@@ -6557,7 +6559,7 @@ function buildTeamScorecardCard(data) {
 					? 'Peer reviews given, inline comments acted-on rate, and response time'
 					: `Lines added vs deleted in ${dashState.codeStage === 'created' ? 'created' : dashState.codeStage === 'inReview' ? 'in-review' : 'merged'} PRs`
 
-	const card = chartCard({
+	card = chartCard({
 		title: 'Developer scorecard',
 		sub: subCopy,
 		cls: 'dash-section',
