@@ -904,6 +904,44 @@
 	.dev-comp-nums .add { color: var(--ok); font-weight: 600; }
 	.dev-comp-nums .del { color: var(--bad); font-weight: 600; }
 
+	/* Developer Leaderboard Card */
+	.lb-list { display: flex; flex-direction: column; gap: 6px; }
+	.lb-row {
+		display: grid; grid-template-columns: 30px minmax(150px, 1.15fr) minmax(80px, 1fr) auto;
+		align-items: center; gap: 12px; width: 100%; padding: 8px 10px;
+		border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+		text-align: left; cursor: pointer;
+		transition: background-color .14s var(--ease), border-color .14s var(--ease);
+	}
+	@media (hover: hover) { .lb-row:hover { background: var(--hover); border-color: var(--border-strong); } }
+	@container (max-width: 640px) {
+		.lb-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
+		.lb-bar-wrap { display: none; }
+	}
+	.lb-rank {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 24px; height: 24px; border-radius: 6px;
+		font: 600 var(--text-2xs)/1 var(--mono); font-variant-numeric: tabular-nums;
+		color: var(--fg-subtle); background: var(--panel); border: 1px solid var(--border);
+	}
+	.lb-rank.r1 { color: #b45309; background: color-mix(in oklab, #f59e0b 16%, var(--panel)); border-color: color-mix(in oklab, #f59e0b 38%, var(--border)); }
+	.lb-rank.r2 { color: var(--fg); background: color-mix(in oklab, var(--fg-subtle) 14%, var(--panel)); border-color: var(--border-strong); }
+	.lb-rank.r3 { color: #9a3412; background: color-mix(in oklab, #ea580c 12%, var(--panel)); border-color: color-mix(in oklab, #ea580c 32%, var(--border)); }
+	.dark .lb-rank.r1 { color: #fbbf24; }
+	.dark .lb-rank.r3 { color: #fb923c; }
+	.lb-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+	.lb-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+	.lb-name { font: 500 13px/1.25 var(--sans); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.lb-handle { font: 400 11px/1.1 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.lb-bar-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+	.lb-bar-track { height: 7px; border-radius: 4px; background: var(--chart-empty); overflow: hidden; }
+	.lb-bar-fill { height: 100%; border-radius: 4px; transition: width .24s var(--ease); }
+	.lb-stats { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; white-space: nowrap; }
+	.lb-stats-top { display: inline-flex; align-items: baseline; gap: 6px; font: 600 12.5px/1.1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); }
+	.lb-stats-top .add { color: var(--ok); font-weight: 500; }
+	.lb-stats-top .del { color: var(--bad); font-weight: 500; }
+	.lb-stats-sub { font: 400 11px/1.1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-subtle); }
+
 	/* Code Changes (Added vs Deleted) Card */
 	.cc-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 	@container (max-width: 640px) { .cc-stages { grid-template-columns: minmax(0, 1fr); } }
@@ -2655,6 +2693,7 @@ const dashState = {
 	pieMode: 'workedOn', // 'assigned' | 'workedOn'
 	devCompMode: 'output', // 'output' | 'speed' | 'quality' | 'code'
 	devVelMetric: 'prsMerged', // 'prsMerged' | 'reviewsDone' | 'prsCreated'
+	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
 	codeStage: 'merged', // 'created' | 'inReview' | 'merged'
 	hiddenSeries: new Set(),
 	hiddenDevVel: new Set(),
@@ -4193,7 +4232,7 @@ async function triggerDashboardRefresh() {
 }
 
 function dashboardViewSig(scope = repoScope || '') {
-	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.lbSort}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -5678,6 +5717,96 @@ function buildCodeChangesCard(data) {
 	return card
 }
 
+function buildLeaderboardCard(data) {
+	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const sortKey = dashState.lbSort || 'prs'
+	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
+	const metricOf = (d) =>
+		sortKey === 'lines' ? linesOf(d) : sortKey === 'reviews' ? (d.reviewsDone || 0) : sortKey === 'issues' ? (d.issuesCompleted || 0) : (d.prsMerged || 0)
+	const barColor =
+		sortKey === 'lines' ? 'var(--ok)' : sortKey === 'reviews' ? 'var(--series-5)' : sortKey === 'issues' ? 'var(--series-1)' : 'var(--series-3)'
+	const sortLabel =
+		sortKey === 'lines' ? 'merged lines' : sortKey === 'reviews' ? 'peer reviews' : sortKey === 'issues' ? 'issues completed' : 'merged PRs'
+
+	const sorted = [...rows].sort((a, b) => {
+		const diff = metricOf(b) - metricOf(a)
+		if (diff !== 0) return diff
+		return (b.prsMerged || 0) - (a.prsMerged || 0) || linesOf(b) - linesOf(a) || (b.reviewsDone || 0) - (a.reviewsDone || 0) || String(a.login).localeCompare(String(b.login))
+	})
+	const maxVal = Math.max(1, ...sorted.map(metricOf))
+
+	const switchSort = (next) => {
+		if (dashState.lbSort === next) return
+		dashState.lbSort = next
+		rebuildCard(card, () => buildLeaderboardCard(data))
+	}
+
+	const card = chartCard({
+		title: 'Leaderboard',
+		sub: `Ranked by ${sortLabel} across ${count(sorted.length, 'developer')} in the last ${data.days} days · click a developer to focus`,
+		cls: 'dash-section',
+		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Leaderboard sort' },
+			...[
+				['prs', 'PRs'],
+				['lines', 'Lines'],
+				['reviews', 'Rev'],
+				['issues', 'Issues']
+			].map(([k, lbl]) => h('button', {
+				type: 'button',
+				class: sortKey === k ? 'on' : '',
+				onclick: () => switchSort(k)
+			}, lbl))
+		)
+	},
+		h('div', { class: 'lb-list' }, ...sorted.map((d, idx) => {
+			const rank = idx + 1
+			const rankCls = rank === 1 ? 'r1' : rank === 2 ? 'r2' : rank === 3 ? 'r3' : ''
+			const mergedPrs = d.prsMerged || 0
+			const add = d.additions || 0
+			const del = d.deletions || 0
+			const totalLines = linesOf(d)
+			const revCount = d.reviewsDone || 0
+			const issCount = d.issuesCompleted || 0
+			const val = metricOf(d)
+			const pctW = val > 0 ? Math.max(4, Math.round((val / maxVal) * 100)) : 0
+			const subParts = [
+				`${formatShortLines(totalLines)} lines`,
+				`${revCount} rev`,
+				issCount > 0 ? `${issCount} iss` : null
+			].filter(Boolean)
+			return h('button', {
+				type: 'button',
+				class: 'lb-row',
+				title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+				onclick: () => setDashDevs('selected', [d.login])
+			},
+				h('span', { class: `lb-rank${rankCls ? ` ${rankCls}` : ''}` }, rank),
+				h('div', { class: 'lb-who' },
+					h('div', { class: 'lb-name-line' },
+						h('span', { class: 'lb-name' }, d.name || `@${d.login}`),
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+					),
+					d.name ? h('span', { class: 'lb-handle' }, `@${d.login}`) : null
+				),
+				h('div', { class: 'lb-bar-wrap' },
+					h('div', { class: 'lb-bar-track' },
+						h('div', { class: 'lb-bar-fill', style: `width:${pctW}%;background:${barColor}` })
+					)
+				),
+				h('div', { class: 'lb-stats' },
+					h('div', { class: 'lb-stats-top' },
+						h('span', {}, `${mergedPrs} ${mergedPrs === 1 ? 'PR' : 'PRs'}`),
+						totalLines > 0 ? h('span', { class: 'add' }, `+${formatShortLines(add)}`) : null,
+						del > 0 ? h('span', { class: 'del' }, `-${formatShortLines(del)}`) : null
+					),
+					h('div', { class: 'lb-stats-sub' }, subParts.join(' · '))
+				)
+			)
+		}))
+	)
+	return card
+}
+
 function buildDeliveryHealthCard(data) {
 	const sz = data.prSizes
 	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
@@ -6145,7 +6274,10 @@ async function drawDashboard() {
 				buildDevVelocityCard(data)
 			)
 			: null,
-		h('div', { class: 'dash-hero' },
+		Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+			? buildLeaderboardCard(data)
+			: null,
+		h('div', { class: 'dash-hero', style: Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1 ? 'margin-top:16px' : '' },
 			buildVelocityCard(data),
 			buildReviewsCard(data)
 		),
