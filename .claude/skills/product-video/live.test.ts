@@ -1,6 +1,7 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 // @ts-expect-error a plain module without types
-import { frameDriver } from './live.mjs'
+import { find, frameDriver } from './live.mjs'
+import { launchBrowser } from './video.ts'
 
 type Frame = { at: number; shot: boolean }
 
@@ -98,5 +99,35 @@ describe('frameDriver', () => {
 		expect(Math.round(driver.now() * 60) - before).toBeGreaterThanOrEqual(8)
 		expect((await slept) - before).toBe(5)
 		await driver.close()
+	})
+})
+
+describe('find', () => {
+	// A table row and an open dialog both say "Cancel"; the table comes first in page order.
+	const html = `<table><tr><td id="cell">Cancel</td></tr></table>
+		<div role="dialog" id="dialog"><p>Discard changes?</p><button id="option">Cancel</button></div>
+		<div role="dialog" hidden><button id="hidden-option">Cancel</button></div>
+		<button title="a text=b" id="titled">Titled</button>`
+	let browser: Awaited<ReturnType<typeof launchBrowser>>
+	let page: Awaited<ReturnType<typeof browser.newPage>>
+	beforeAll(async () => {
+		browser = await launchBrowser()
+		page = await browser.newPage()
+		await page.setContent(html)
+	}, 60_000)
+	afterAll(() => browser?.close())
+	const found = (selector: string) => page.evaluate(`((${find})(${JSON.stringify(selector)}))?.id ?? null`)
+
+	test('text= takes the first visible match in page order', async () => {
+		expect(await found('text=Cancel')).toBe('cell')
+	})
+
+	test('CSS before text= scopes the search to its visible matches', async () => {
+		expect(await found('[role=dialog] text=Cancel')).toBe('option')
+		expect(await found('[role=dialog] text=Missing')).toBe(null)
+	})
+
+	test('a CSS selector that only contains text= stays CSS', async () => {
+		expect(await found('[title="a text=b"]')).toBe('titled')
 	})
 })

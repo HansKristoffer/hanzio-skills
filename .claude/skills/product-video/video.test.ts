@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { $ } from 'bun'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, elevenLabsKey, estimateWords, frameWatchdog, frozenStretches, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from './video.ts'
+import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from './video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -79,6 +80,67 @@ describe('buildStaticFrameSet', () => {
 	})
 })
 
+describe('contactSheets', () => {
+	let dir: string
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), 'video-sheet-'))
+	})
+	afterEach(() => rm(dir, { recursive: true, force: true }))
+
+	/** Two white 1920x1080 frames with a black badge in the top-left corner, where a label once sat. */
+	async function badgeFrames() {
+		const frames = [0.5, 1].map((t) => ({ t, file: join(dir, `${t}.png`) }))
+		for (const { file } of frames) await $`ffmpeg -v error -y -f lavfi -i color=white:s=1920x1080 -frames:v 1 -vf drawbox=x=0:y=0:w=240:h=80:color=black:t=fill ${file}`
+		return frames
+	}
+	/** The sheet's size and the colour of one pixel, as `[r, g, b]`. */
+	async function inspect(sheet: string, x: number, y: number) {
+		const [width, height] = (await $`ffprobe -v error -show_entries stream=width,height -of csv=p=0 ${sheet}`.text()).trim().split(',').map(Number)
+		const pixel = [...new Uint8Array(await $`ffmpeg -v error -i ${sheet} -vf crop=1:1:${x}:${y} -f rawvideo -pix_fmt rgb24 -`.arrayBuffer())]
+		return { width, height, pixel }
+	}
+
+	for (const [name, safe] of [['ffmpeg', undefined], ['browser', 'title']] as const) {
+		test.skipIf(!Bun.which('ffmpeg'))(`labels each tile above its frame, leaving the corner visible (${name})`, async () => {
+			const [sheet] = await contactSheets(await badgeFrames(), join(dir, 'sheet'), { width: 1920, height: 1080 }, { tileWidth: 360, safe })
+			// A 360 px tile is 203 px of frame under a 26 px strip.
+			const { width, height, pixel } = await inspect(sheet, 4, 26 + 4)
+			expect([width, height]).toEqual([720, 26 + 203])
+			expect(Math.max(...pixel)).toBeLessThan(90)
+		}, 30_000)
+	}
+})
+
+describe('lint', () => {
+	test('judges word-by-word captions as lines, not as words flashing by', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'video-lint-'))
+		const part = join(dir, 'captions.html')
+		// Unspoken words sit at 0.45 opacity, under lint's readable bar, so the last word of a line
+		// is readable only from when it is spoken until the line leaves.
+		await writeFile(
+			part,
+			`<!doctype html><html><head><style>
+body { background: #fff; color: #111; font: 600 44px/1.3 sans-serif }
+h1 { position: absolute; left: 120px; top: 120px; margin: 0; font-size: 72px }
+#captions { position: absolute; left: 120px; right: 120px; bottom: 80px }
+.caption-word { opacity: calc(0.45 + 0.55 * var(--spoken)) }
+</style></head><body data-hold><h1>Every order, one list</h1><div id="captions"></div><script>
+Film.create({ duration: 3, build(film) {
+	const text = 'Every order now lands in one list'
+	const words = text.split(' ').map((word, i) => ({ text: word, start: 0.2 + i * 0.32 }))
+	Film.captions(film.tl, [{ start: 0.2, end: 2.4, text, words }], '#captions', { words: true })
+}})
+</script></body></html>`
+		)
+		try {
+			const output = await $`bun ${join(import.meta.dir, 'video.ts')} lint ${part}`.text()
+			expect(output).toContain('lint: clean')
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	}, 60_000)
+})
+
 describe('chunkEncodeArgs', () => {
 	test('uses ultrafast and skips Lanczos scaling for 1x drafts', () => {
 		const args = chunkEncodeArgs({ draft: true, hw: false, threads: 2, gpu: null, width: 1920, height: 1080, resize: false })
@@ -111,10 +173,50 @@ describe('helpers', () => {
 		expect(resolveSafeZone('tiktok')).toBe('tiktok')
 	})
 
-	test('finds frozen stretches and judder runs', () => {
-		expect(frozenStretches([1, 0.1, 0.1, 0.1, 1], 0.35, 10)).toEqual([[0.1, 0.4]])
+	test('finds judder runs', () => {
 		expect(judderStretches([10, 13, 16])).toEqual([{ frames: [10, 16], count: 3, gaps: [3, 3] }])
 		expect(judderStretches([10, 13])).toEqual([])
+	})
+
+	describe('stillStretches', () => {
+		/** 160x90 white frames at 10 fps; `paint(frame, set)` darkens pixels in a frame by `set(x, y, level)`. */
+		const frames = (count: number, paint: (frame: number, set: (x: number, y: number, level: number) => void) => void = () => {}) => {
+			const pixels = new Uint8Array(160 * 90 * count).fill(255)
+			for (let frame = 0; frame < count; frame++) paint(frame, (x, y, level) => (pixels[frame * 160 * 90 + y * 160 + x] = level))
+			return pixels
+		}
+		const box = (set: (x: number, y: number, level: number) => void, x0: number, y0: number, w: number, h: number, level: number) => {
+			for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) set(x, y, level)
+		}
+
+		test('a still film is one hold', () => {
+			expect(stillStretches(frames(40), 160, 90, 10)).toEqual([[0, 3.9]])
+		})
+
+		test('a full-width row highlight stepping down a list ends each hold', () => {
+			// A 5 px row (60 px at 1920) tinted 13 levels: about 0.7 levels over the whole frame.
+			const pixels = frames(40, (frame, set) => box(set, 0, 16 + 5 * Math.floor(frame / 10), 160, 5, 242))
+			expect(stillStretches(pixels, 160, 90, 10)).toEqual([[0, 0.9], [1, 1.9], [2, 2.9], [3, 3.9]])
+		})
+
+		test('a small chip appearing ends the hold', () => {
+			const pixels = frames(40, (frame, set) => frame >= 20 && box(set, 50, 40, 10, 3, 225))
+			expect(stillStretches(pixels, 160, 90, 10)).toEqual([[0, 1.9], [2, 3.9]])
+		})
+
+		test('a soft fade adds up across frames instead of passing as still', () => {
+			// The tint grows 2 levels a frame, under the threshold every step, for 8 frames.
+			const pixels = frames(40, (frame, set) => box(set, 0, 40, 160, 8, 255 - 2 * Math.min(8, Math.max(0, frame - 15))))
+			const holds = stillStretches(pixels, 160, 90, 10)
+			expect(holds[0]).toEqual([0, 1.6])
+			expect(holds.at(-1)).toEqual([2.3, 3.9])
+		})
+
+		test('a blinking caret alone leaves the hold dead', () => {
+			// A 2x24 px caret at 1920 wide, scaled down to 160: one sixth of a pixel column, 2 px tall.
+			const pixels = frames(40, (frame, set) => frame % 10 < 5 && box(set, 80, 40, 1, 2, 212))
+			expect(stillStretches(pixels, 160, 90, 10)).toEqual([[0, 3.9]])
+		})
 	})
 
 	test('subtracts cuts cleanly from scene intervals', () => {

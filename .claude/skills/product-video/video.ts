@@ -321,7 +321,8 @@ async function hasFfmpegFilter(name: string) {
 /**
  * Contact sheets sized for reading: each at most 1920 px a side, which is what an agent sees
  * without the image being scaled down, with tiles as large as the number of frames allows (480 px
- * wide for a full sheet of 16:9) and each tile labelled with its time. Uses ffmpeg directly when
+ * wide for a full sheet of 16:9) and each tile labelled with its time in a strip above the frame,
+ * so the label never hides what sits in the frame's corner. Uses ffmpeg directly when
  * no browser page or safe-zone overlay is needed, avoiding an extra Chromium launch. Writes
  * `<base>.png`, or `<base>-1.png`, `<base>-2.png` when one sheet cannot hold them.
  */
@@ -352,9 +353,11 @@ async function contactSheets(
 		columns = Math.min(options.cols ?? most, aspect < 1 ? Math.min(5, frames.length) : Math.ceil(Math.sqrt(frames.length)))
 		width = Math.floor(1920 / columns)
 		height = Math.round(width / aspect)
-		if (height > 1900) [width, height] = [Math.round(1900 * aspect), 1900]
+		if (height > 1860) [width, height] = [Math.round(1860 * aspect), 1860]
 	}
-	const perSheet = columns * Math.max(1, Math.floor(1900 / height))
+	const fontSize = Math.max(16, Math.round(width / 22))
+	const label = fontSize + 10
+	const perSheet = columns * Math.max(1, Math.floor(1900 / (height + label)))
 	const safeKey = resolveSafeZone(options.safe)
 	const safeZone = safeKey ? SAFE_ZONES[safeKey] : undefined
 
@@ -363,14 +366,13 @@ async function contactSheets(
 	if (!safeZone && !options.openPage && (await hasFfmpegFilter('drawtext'))) {
 		try {
 			const sheets: string[] = []
-			const fontSize = Math.max(16, Math.round(width / 22))
 			for (let first = 0; first < frames.length; first += perSheet) {
 				const tiles = frames.slice(first, first + perSheet)
 				const rows = Math.ceil(tiles.length / columns)
 				const inputs = tiles.flatMap(({ file }) => ['-i', file])
 				const filters = tiles.map(
 					({ t }, i) =>
-						`[${i}:v]scale=${width}:${height}:flags=lanczos,drawtext=text='${t}s':x=6:y=6:fontsize=${fontSize}:fontcolor=white:box=1:boxcolor=0xff2d55:boxborderw=5[t${i}]`
+						`[${i}:v]scale=${width}:${height}:flags=lanczos,pad=${width}:${height + label}:0:${label}:color=0x111111,drawtext=text='${t}s':x=8:y=(${label}-th)/2:fontsize=${fontSize}:fontcolor=white[t${i}]`
 				)
 				const joined = tiles.map((_, i) => `[t${i}]`).join('')
 				const graph =
@@ -398,7 +400,6 @@ async function contactSheets(
 			`<div style="position:absolute;left:0;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;width:${(safeZone.left * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
 			`<div style="position:absolute;right:0;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;width:${(safeZone.right * 100).toFixed(1)}%;background:rgba(255,45,85,0.24)"></div>` +
 			`<div style="position:absolute;left:${(safeZone.left * 100).toFixed(1)}%;right:${(safeZone.right * 100).toFixed(1)}%;top:${(safeZone.top * 100).toFixed(1)}%;bottom:${(safeZone.bottom * 100).toFixed(1)}%;border:2px dashed rgba(255,45,85,0.85)"></div>` +
-			`<span style="position:absolute;right:4px;top:4px;padding:2px 6px;background:rgba(17,17,16,0.78);color:#fff;font-size:${Math.max(11, Math.round(width / 34))}px">${safeZone.label} safe</span>` +
 			`</div>`
 		: ''
 	for (let first = 0; first < frames.length; first += perSheet) {
@@ -406,14 +407,14 @@ async function contactSheets(
 		const rows = Math.ceil(tiles.length / columns)
 		await writeFile(
 			html,
-			`<!doctype html><body style="margin:0;background:#808080;display:grid;grid-template-columns:repeat(${columns},${width}px);font:700 ${Math.max(16, Math.round(width / 22))}px/1 monospace">${tiles
+			`<!doctype html><body style="margin:0;background:#808080;display:grid;grid-template-columns:repeat(${columns},${width}px);font:700 ${fontSize}px/${label}px monospace">${tiles
 				.map(
 					({ file, t }) =>
-						`<div style="position:relative;width:${width}px;height:${height}px;overflow:hidden"><img src="file://${resolve(file)}" style="width:100%;height:100%;display:block">${safeOverlay}<span style="position:absolute;left:0;top:0;padding:4px 8px;background:#ff2d55;color:#fff">${t}s</span></div>`
+						`<div><div style="height:${label}px;padding:0 8px;background:#111;color:#fff;display:flex;justify-content:space-between"><span>${t}s</span>${safeZone ? `<span style="font-weight:400;color:#ff8aa5">${safeZone.label}</span>` : ''}</div><div style="position:relative;width:${width}px;height:${height}px;overflow:hidden"><img src="file://${resolve(file)}" style="width:100%;height:100%;display:block">${safeOverlay}</div></div>`
 				)
 				.join('')}</body>`
 		)
-		await page.setViewportSize({ width: columns * width, height: rows * height })
+		await page.setViewportSize({ width: columns * width, height: rows * (height + label) })
 		await page.goto(`file://${resolve(html)}`)
 		const sheet = frames.length > perSheet ? `${base}-${sheets.length + 1}.png` : `${base}.png`
 		await page.screenshot({ path: sheet })
@@ -1455,9 +1456,9 @@ async function card(output: string, ...rest: string[]) {
 }
 
 /**
- * Measures a finished video: a contact sheet beside it, dead stretches (frames that barely
- * change, sampled at 10 fps), judder, and loudness (integrated, range, true peak, and second by
- * second), run in parallel. `check <sound.wav>` measures one sound instead.
+ * Measures a finished video: a contact sheet beside it, holds (`stillStretches`, sampled at
+ * 10 fps), judder, and loudness (integrated, range, true peak, and second by second), run in
+ * parallel. `check <sound.wav>` measures one sound instead.
  */
 async function check(video: string) {
 	if (!video) throw new Error('usage: check <video.mp4> | check <sound.wav>')
@@ -1474,10 +1475,11 @@ async function check(video: string) {
 	const [num, den] = rateRaw.split('/').map(Number)
 	const rate = num / (den || 1)
 
-	// Run frame extraction, frozen scan, judder scan and loudness measurement concurrently.
-	const [sheets, stats, full, loud] = await Promise.all([
+	// Run frame extraction, hold scan, judder scan and loudness measurement concurrently.
+	const scan = { width: 160, height: Math.round((160 * size.height) / size.width / 2) * 2 }
+	const [sheets, samples, full, loud] = await Promise.all([
 		videoFrames(video, Array.from({ length: 24 }, (_, i) => round(((i + 0.5) * seconds) / 24)), base).then((frames) => contactSheets(frames, base, size)),
-		$`ffmpeg -hide_banner -i ${video} -vf fps=10,scale=320:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet(),
+		$`ffmpeg -v error -i ${video} -vf fps=10,scale=${scan.width}:${scan.height}:flags=area,format=gray -an -f rawvideo -`.nothrow().quiet().arrayBuffer(),
 		$`ffmpeg -hide_banner -i ${video} -vf scale=480:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet(),
 		hasAudio ? $`ffmpeg -hide_banner -i ${video} -af ebur128=peak=true -f null -`.nothrow().quiet().then((r) => r.stderr.toString()) : Promise.resolve('')
 	])
@@ -1485,8 +1487,7 @@ async function check(video: string) {
 	console.log(`contact sheet: ${sheets.join(', ')}`)
 	if (comment.startsWith('mixed')) console.log('NOT FINAL: this render mixes chunks from more than one version of the composition; render it whole (no --from/--to) before delivering')
 
-	const diffs = [...stats.stderr.toString().matchAll(/YAVG=([0-9.eE+-]+)/g)].map((match) => Number(match[1]))
-	const frozen = frozenStretches(diffs, 0.35, 10)
+	const frozen = stillStretches(new Uint8Array(samples), scan.width, scan.height, 10)
 	const total = frozen.reduce((sum, [from, to]) => sum + to - from, 0)
 	const longest = frozen.toSorted((a, b) => b[1] - b[0] - (a[1] - a[0]))[0]
 	console.log(
@@ -1914,16 +1915,32 @@ function judderStretches(frames: number[]) {
 	return stretches.filter((stretch) => stretch.count >= 3)
 }
 
-/** Stretches where the frame difference stays under `threshold`, as [start, end] seconds. */
-function frozenStretches(diffs: number[], threshold: number, rate: number) {
+/**
+ * Holds in grayscale frames sampled `rate` times a second (`pixels`: the `width` x `height`
+ * frames back to back), as [start, end] seconds: runs of at least three frames in which no
+ * `cell`-pixel square differs from the run's first frame by `threshold` levels or more on
+ * average. Per square, so a row highlight or a chip appearing ends a hold that a whole-frame
+ * mean misses; against the first frame, so a soft fade adds up instead of hiding in small steps.
+ */
+function stillStretches(pixels: Uint8Array, width: number, height: number, rate: number, { cell = 8, threshold = 3 } = {}) {
+	const size = width * height
+	const count = Math.floor(pixels.length / size)
+	const columns = Math.ceil(width / cell)
+	const cellOf = Int32Array.from({ length: size }, (_, i) => Math.floor(Math.floor(i / width) / cell) * columns + Math.floor((i % width) / cell))
+	const area = new Float64Array(columns * Math.ceil(height / cell))
+	for (const index of cellOf) area[index]++
+
+	const change = (a: number, b: number) => {
+		const sums = new Float64Array(area.length)
+		for (let i = 0; i < size; i++) sums[cellOf[i]] += Math.abs(pixels[a * size + i] - pixels[b * size + i])
+		return Math.max(...sums.map((sum, index) => sum / area[index]))
+	}
 	const stretches: [number, number][] = []
-	let start = -1
-	for (const [i, diff] of [...diffs, Number.POSITIVE_INFINITY].entries()) {
-		if (diff < threshold && start < 0) start = i
-		if (diff >= threshold && start >= 0) {
-			if (i - start >= 2) stretches.push([start / rate, i / rate])
-			start = -1
-		}
+	let start = 0
+	for (let i = 1; i <= count; i++) {
+		if (i < count && change(start, i) < threshold) continue
+		if (i - 1 - start >= 2) stretches.push([start / rate, (i - 1) / rate])
+		start = i
 	}
 	return stretches
 }
@@ -2946,7 +2963,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, elevenLabsKey, estimateWords, frameWatchdog, frozenStretches, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment }
+export { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, launchBrowser, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,
