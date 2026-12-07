@@ -1355,6 +1355,13 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(bobRow.createdAdditions).toBe(120)
 		expect(bobRow.inReviewAdditions).toBe(0)
 		expect(bobRow.additions).toBe(0)
+		// Roster tracks merged PR count and merged lines per developer, sorted by merged PRs then merged lines.
+		const aliceRoster = globalStats.developers.find((d) => d.login === 'alice-gh')!
+		expect(aliceRoster.prsMerged).toBe(1)
+		expect(aliceRoster.mergedAdditions).toBe(120)
+		expect(aliceRoster.mergedDeletions).toBe(30)
+		expect(aliceRoster.mergedLines).toBe(150)
+		expect(globalStats.developers.at(-1)?.login).toBe('bob') // 0 merged PRs sorts after developers with merged PRs
 
 		// Single selected developer (alice-gh): does NOT apply global exactCounts, sees only Alice's PRs, reviews, and Linear issue!
 		const aliceStats = computeDashboardStats({
@@ -1841,6 +1848,16 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(fn.formatShortLines(420)).toBe('420')
 		expect(fn.formatShortLines(2450)).toBe('2.5k')
 		expect(fn.formatShortLines(14200)).toBe('14k')
+
+		const sortSample = [
+			{ login: 'hans', name: 'Hans', prsMerged: 7, mergedAdditions: 2000, mergedDeletions: 500, mergedLines: 2500, reviewsDone: 18 },
+			{ login: 'robert', name: 'Robert', prsMerged: 23, mergedAdditions: 8000, mergedDeletions: 2000, mergedLines: 10000, reviewsDone: 21 },
+			{ login: 'nicolas', name: 'Nicolas', prsMerged: 2, mergedAdditions: 12000, mergedDeletions: 3000, mergedLines: 15000, reviewsDone: 56 }
+		]
+		expect(fn.sortDashDevelopers(sortSample, 'prs').map((d: any) => d.login)).toEqual(['robert', 'hans', 'nicolas'])
+		expect(fn.sortDashDevelopers(sortSample, 'lines').map((d: any) => d.login)).toEqual(['nicolas', 'robert', 'hans'])
+		expect(fn.sortDashDevelopers(sortSample, 'reviews').map((d: any) => d.login)).toEqual(['nicolas', 'robert', 'hans'])
+		expect(fn.sortDashDevelopers(sortSample, 'name').map((d: any) => d.login)).toEqual(['hans', 'nicolas', 'robert'])
 
 	})
 })

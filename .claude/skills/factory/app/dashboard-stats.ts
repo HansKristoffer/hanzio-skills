@@ -45,6 +45,9 @@ export type DashboardDeveloper = {
 	isMe: boolean
 	prsCreated: number
 	prsMerged: number
+	mergedAdditions: number
+	mergedDeletions: number
+	mergedLines: number
 	reviewsDone: number
 }
 
@@ -1326,6 +1329,7 @@ export type ComputeDashboardStatsInput = {
 	days: DashboardWindowDays
 	devFilter?: DashboardDeveloperFilter
 	knownContributors?: DashboardContributor[]
+	teamSnapshot?: DashboardSnapshot | null
 	developerGroups?: DashboardDeveloperGroup[]
 	workspaces: Workspace[]
 	intakeRepoTeams?: Map<string, string[]>
@@ -1420,6 +1424,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const factoryReviewThreadIds = new Set(scopedFactoryAll.filter((fi) => fi.pipeline === 'review').map((fi) => fi.id))
 
 	// Build developer roster for the switcher dropdown (everyone active in this scope).
+	// When viewing `me` with a cached team snapshot available, compute roster metrics from the team snapshot
+	// so teammates' merged PR counts, lines, and reviews stay visible and sortable in the dropdown.
+	const rosterPrs =
+		isMeMode && input.teamSnapshot?.github.teamMode
+			? input.teamSnapshot.github.authoredPrs.filter((p) => repoInScope(p.repo))
+			: allScopePrs
+	const rosterReviews =
+		isMeMode && input.teamSnapshot?.github.teamMode
+			? input.teamSnapshot.github.reviewsGiven.filter((r) => repoInScope(r.repo))
+			: allScopeReviews
+	const rosterIsTeam = isTeamSnap || Boolean(isMeMode && input.teamSnapshot?.github.teamMode)
+	const rosterPrAuthorOf = (p: DashboardPr): string | null => (p.author?.trim() ? p.author.trim() : rosterIsTeam ? null : viewerLogin)
+	const rosterReviewerOf = (r: DashboardReviewGiven): string | null => (r.reviewer?.trim() ? r.reviewer.trim() : rosterIsTeam ? null : viewerLogin)
+
 	const rosterMap = new Map<string, DashboardDeveloper>()
 	const ensureRoster = (rawLogin: string | null | undefined, name?: string | null) => {
 		const login = rawLogin?.trim()
@@ -1433,6 +1451,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				isMe: !!viewerLogin && sameLogin(login, viewerLogin),
 				prsCreated: 0,
 				prsMerged: 0,
+				mergedAdditions: 0,
+				mergedDeletions: 0,
+				mergedLines: 0,
 				reviewsDone: 0
 			}
 			rosterMap.set(key, entry)
@@ -1444,17 +1465,22 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	if (viewerLogin) ensureRoster(viewerLogin)
 	for (const c of input.snapshot.github.contributors ?? []) ensureRoster(c.login, c.name)
 	for (const c of input.knownContributors ?? []) ensureRoster(c.login, c.name)
-	for (const p of allScopePrs) {
-		const author = prAuthorOf(p)
+	for (const p of rosterPrs) {
+		const author = rosterPrAuthorOf(p)
 		const row = ensureRoster(author, p.authorName)
 		if (row) {
 			if (p.createdAt >= startAt && p.createdAt <= now) row.prsCreated++
-			if (p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= startAt && (p.mergedAt ?? p.updatedAt) <= now) row.prsMerged++
+			if (p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= startAt && (p.mergedAt ?? p.updatedAt) <= now) {
+				row.prsMerged++
+				row.mergedAdditions += p.additions
+				row.mergedDeletions += p.deletions
+				row.mergedLines += p.additions + p.deletions
+			}
 		}
 		for (const rev of p.humanReviews ?? []) ensureRoster(rev.author)
 	}
-	for (const r of allScopeReviews) {
-		const reviewer = reviewerOf(r)
+	for (const r of rosterReviews) {
+		const reviewer = rosterReviewerOf(r)
 		const row = ensureRoster(reviewer, r.reviewerName)
 		if (row && r.myReviews.some((e) => e.at >= startAt && e.at <= now)) row.reviewsDone++
 		if (r.author) ensureRoster(r.author)
@@ -1462,10 +1488,13 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	for (const sel of devFilter.selected) ensureRoster(sel)
 
 	const developers = [...rosterMap.values()].sort((a, b) => {
-		if (a.isMe !== b.isMe) return a.isMe ? -1 : 1
-		const actA = a.prsMerged + a.prsCreated + a.reviewsDone
-		const actB = b.prsMerged + b.prsCreated + b.reviewsDone
-		return actB - actA || a.login.localeCompare(b.login)
+		return (
+			b.prsMerged - a.prsMerged ||
+			b.mergedLines - a.mergedLines ||
+			b.reviewsDone - a.reviewsDone ||
+			(a.isMe !== b.isMe ? (a.isMe ? -1 : 1) : 0) ||
+			a.login.localeCompare(b.login)
+		)
 	})
 
 	const scopeLinearTeams = inferScopeLinearTeams({
@@ -2868,6 +2897,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			isMe: acc.isMe,
 			prsCreated: acc.prsCreated,
 			prsMerged: acc.prsMerged,
+			mergedAdditions: acc.additions,
+			mergedDeletions: acc.deletions,
+			mergedLines: acc.additions + acc.deletions,
 			mergeRatePct: pct(acc.createdMerged, acc.prsCreated),
 			reviewsDone: acc.reviewsDone,
 			reviewRounds: acc.reviewRounds,

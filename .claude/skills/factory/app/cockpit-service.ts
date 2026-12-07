@@ -2352,6 +2352,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				days,
 				devFilter,
 				knownContributors,
+				teamSnapshot: teamSnap,
 				developerGroups,
 				workspaces: loadWorkspaces(),
 				intakeRepoTeams: deps.intakeRepoTeams(),
