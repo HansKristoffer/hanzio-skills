@@ -4,6 +4,7 @@ import { extractLinearIds, isBotActor, isOtherHuman, linearIssueBase } from './c
 import type {
 	DashboardContributor,
 	DashboardExactCounts,
+	DashboardGivenThread,
 	DashboardLinearHistory,
 	DashboardLinearIssue,
 	DashboardLinearUser,
@@ -52,7 +53,8 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 				reviewThreads(first: 40) {
 					nodes {
 						isResolved
-						comments(first: 1) {
+						isOutdated
+						comments(first: 6) {
 							nodes {
 								author { login __typename }
 								body
@@ -85,6 +87,13 @@ const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 				number title url state createdAt merged
 				author { login __typename ... on User { name } }
 				reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt } }
+				reviewThreads(first: 40) {
+					nodes {
+						isResolved
+						isOutdated
+						comments(first: 6) { nodes { author { login __typename } createdAt pullRequestReview { state } } }
+					}
+				}
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT]) {
 					nodes { ... on ReadyForReviewEvent { createdAt } }
 				}
@@ -235,6 +244,29 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 	}
 }
 
+/** Inline threads on a PR grouped by the lowercased login of the reviewer who started each one. Self-comments, bots and pending reviews are skipped. */
+function givenThreadsByReviewer(node: Record<string, any>): Map<string, DashboardGivenThread[]> {
+	const prAuthor = node.author?.login ? String(node.author.login) : ''
+	const out = new Map<string, DashboardGivenThread[]>()
+	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
+		const comments: Record<string, any>[] = Array.isArray(th?.comments?.nodes) ? th.comments.nodes : []
+		const first = comments[0]
+		if (!isOtherHuman(first?.author, prAuthor) || first!.pullRequestReview?.state === 'PENDING') continue
+		const at = parseMs(first!.createdAt)
+		if (!at) continue
+		const key = String(first!.author.login).toLowerCase()
+		const list = out.get(key) ?? []
+		list.push({
+			at,
+			resolved: th.isResolved === true,
+			outdated: th.isOutdated === true,
+			authorReplied: !!prAuthor && comments.slice(1).some((c) => c?.author?.login && sameLogin(String(c.author.login), prAuthor))
+		})
+		out.set(key, list)
+	}
+	return out
+}
+
 function parseDashboardReview(node: Record<string, any>, viewer: string): DashboardReviewGiven | null {
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
@@ -266,7 +298,8 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 		prState: prStateOf(node),
 		prCreatedAt: parseMs(node.createdAt),
 		prReadyAt,
-		myReviews
+		myReviews,
+		threads: givenThreadsByReviewer(node).get(viewer.toLowerCase()) ?? []
 	}
 }
 
@@ -298,8 +331,9 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 		}
 		bucket.entries.push({ at, state })
 	}
+	const threadsByReviewer = givenThreadsByReviewer(node)
 	const out: DashboardReviewGiven[] = []
-	for (const bucket of byReviewer.values()) {
+	for (const [key, bucket] of byReviewer) {
 		bucket.entries.sort((a, b) => a.at - b.at)
 		out.push({
 			repo,
@@ -312,7 +346,8 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 			prState: prStateOf(node),
 			prCreatedAt: parseMs(node.createdAt),
 			prReadyAt,
-			myReviews: bucket.entries
+			myReviews: bucket.entries,
+			threads: threadsByReviewer.get(key) ?? []
 		})
 	}
 	return out

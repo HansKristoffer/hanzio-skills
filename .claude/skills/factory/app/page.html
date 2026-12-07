@@ -732,7 +732,7 @@
 	.stat-lbl { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.stat-lbl .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
 	.stat-val-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 2px; }
-	.stat-val { font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+	.stat-val { font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
 	.stat-val.accent { color: var(--accent-text); }
 	.stat-val.warn { color: var(--warn); }
 	.stat-val.bad { color: var(--bad); }
@@ -741,7 +741,10 @@
 		.stat-tile:hover .arr { opacity: 1; }
 	}
 	.stat-sub { font-size: var(--text-2xs); color: var(--fg-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	@container (max-width: 820px) { .stat-strip:not(.ck-stats) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+	@container (max-width: 820px) {
+		.stat-strip:not(.ck-stats) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.stat-strip:not(.ck-stats):not(.cols-4) > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+	}
 	@container (max-width: 780px) {
 		.stat-strip.ck-stats .stat-tile { padding: 10px 10px; }
 		.stat-strip.ck-stats .stat-val { font-size: 20px; }
@@ -861,10 +864,105 @@
 	}
 	.dash-dev-save-inp:focus { outline: none; border-color: var(--accent); }
 
-	/* Multi-developer comparison charts */
-	.dev-comp-list { display: flex; flex-direction: column; gap: 11px; }
+	/* Dashboard lenses, section labels & return chip */
+	.dash-head { margin-bottom: 12px; }
+	.dash-tabs { margin: 0 0 18px; }
+	.dash-sec-head {
+		display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+		margin: 22px 0 10px; padding: 0 2px;
+	}
+	.dash-sec-head:first-of-type { margin-top: 4px; }
+	.dash-sec-title { font-size: var(--text-xs); font-weight: 600; color: var(--fg-muted); letter-spacing: 0.01em; }
+	.dash-sec-hint { font-size: var(--text-2xs); color: var(--fg-subtle); }
+	.dash-back-btn {
+		display: inline-flex; align-items: center; gap: 5px; height: var(--ctrl-h); padding: 0 9px;
+		border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg-muted); font: 500 var(--text-xs)/1 var(--sans); white-space: nowrap;
+		transition: background-color .14s var(--ease-out), border-color .14s var(--ease-out), color .14s var(--ease-out), transform .12s var(--ease-out);
+	}
+	@media (hover: hover) { .dash-back-btn:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); } }
+	.dash-back-btn:active { transform: scale(0.97); }
+	.card-action-link {
+		display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; margin: -3px -6px;
+		border: 0; border-radius: 6px; background: transparent;
+		color: var(--fg-muted); font: 500 var(--text-xs)/1 var(--sans); white-space: nowrap; flex: none;
+		transition: background-color .12s var(--ease-out), color .12s var(--ease-out), transform .12s var(--ease-out);
+	}
+	@media (hover: hover) { .card-action-link:hover { background: var(--hover); color: var(--fg); } }
+	.card-action-link:active { transform: scale(0.97); }
+
+	/* Overview: Review pulse & Work flow summary */
+	.pulse-block { display: flex; flex-direction: column; gap: 8px; }
+	.pulse-block + .pulse-block { padding-top: 14px; border-top: 1px solid var(--border); }
+	.pulse-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+	.pulse-lbl { font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); }
+	.pulse-val-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+	.pulse-big { font-size: 26px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--fg); }
+	.pulse-note { font-size: var(--text-xs); color: var(--fg-muted); }
+	.pulse-note strong { font: 600 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	.pulse-note strong.ok { color: var(--ok); }
+	.pulse-note strong.bad { color: var(--bad); }
+
+	.flow-strip {
+		display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+	}
+	@container (max-width: 640px) { .flow-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+	.flow-step {
+		position: relative; display: flex; flex-direction: column; gap: 3px;
+		padding: 10px 12px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border); background: var(--surface); min-width: 0;
+	}
+	.flow-step.bottleneck {
+		border-color: var(--warn-line);
+		background: color-mix(in oklab, var(--warn-soft) 55%, var(--surface));
+	}
+	.flow-step-lbl { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--text-2xs); color: var(--fg-muted); }
+	.flow-step-lbl i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+	.flow-step-val { display: flex; align-items: baseline; gap: 6px; }
+	.flow-step-val strong { font: 600 20px/1.15 var(--sans); letter-spacing: -0.02em; color: var(--fg); font-variant-numeric: tabular-nums; }
+	.flow-step-val span { font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+	.flow-step-time { font: 500 var(--text-2xs)/1.2 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+	.flow-step.bottleneck .flow-step-time { color: var(--warn); }
+	.flow-mix { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+	.flow-mix-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-xs); color: var(--fg-muted); flex-wrap: wrap; }
+	.flow-mix-head strong { font: 500 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+
+	/* Compact Team Pulse (Overview) */
+	.tpulse-list { display: flex; flex-direction: column; gap: 2px; }
+	.tpulse-row {
+		display: grid; grid-template-columns: 20px minmax(0, 1fr) 46px 46px 56px 50px;
+		align-items: center; gap: 8px; width: 100%; padding: 6px 8px; margin: 0 -8px;
+		border: 0; border-radius: 7px; background: transparent; text-align: left;
+		font-size: var(--text-xs); color: var(--fg);
+		transition: background-color .12s var(--ease-out);
+	}
+	.tpulse-row.head { padding: 0 8px 6px; margin: 0 -8px 2px; border-bottom: 1px solid var(--border); border-radius: 0; font-size: var(--text-2xs); color: var(--fg-subtle); cursor: default; }
+	@media (hover: hover) { button.tpulse-row:hover { background: var(--hover); } }
+	.tpulse-who { display: flex; align-items: center; gap: 7px; min-width: 0; }
+	.tpulse-who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+	.tpulse-num { text-align: right; font: 500 var(--text-xs)/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.tpulse-num.hi { color: var(--fg); font-weight: 600; }
+	.tpulse-num.ok { color: var(--ok); }
+	.tpulse-num.warn { color: var(--warn); }
+	.tpulse-num.bad { color: var(--bad); }
+	@container (max-width: 520px) {
+		.tpulse-row { grid-template-columns: 20px minmax(0, 1fr) 44px 44px 52px; }
+		.tpulse-row .hide-sm { display: none; }
+	}
+	.repo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+	.repo-chip-btn {
+		display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+		border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg-muted); font: 500 var(--text-2xs)/1 var(--sans); white-space: nowrap;
+		transition: background-color .12s var(--ease-out), border-color .12s var(--ease-out), color .12s var(--ease-out);
+	}
+	.repo-chip-btn b { font-family: var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+	@media (hover: hover) { .repo-chip-btn:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); } }
+
+	/* Unified Team Trends & Scorecard */
+	.dev-comp-list { display: flex; flex-direction: column; gap: 10px; }
 	.dev-comp-row {
-		display: grid; grid-template-columns: minmax(112px, 148px) minmax(0, 1fr) auto;
+		display: grid; grid-template-columns: minmax(128px, 164px) minmax(0, 1fr) auto;
 		align-items: center; gap: 12px;
 	}
 	@container (max-width: 560px) {
@@ -876,7 +974,7 @@
 		padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: 6px;
 		background: transparent; color: var(--fg); font: 500 var(--text-xs)/1.25 var(--sans);
 		text-align: left; cursor: pointer;
-		transition: background-color .12s var(--ease);
+		transition: background-color .12s var(--ease-out);
 	}
 	@media (hover: hover) { .dev-comp-who:hover { background: var(--hover); } }
 	.dev-comp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
@@ -890,93 +988,122 @@
 		font-variant-numeric: tabular-nums; white-space: nowrap;
 	}
 	.dev-comp-nums strong { color: var(--fg); font-weight: 600; }
+	.dev-comp-nums .add { color: var(--ok); font-weight: 600; }
+	.dev-comp-nums .del { color: var(--bad); font-weight: 600; }
 	.dev-vel-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 	.dev-vel-pill {
-		display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+		display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
 		border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
 		color: var(--fg-muted); font: 500 var(--text-2xs)/1 var(--sans); white-space: nowrap;
-		transition: background-color .12s var(--ease), opacity .12s var(--ease);
+		transition: background-color .12s var(--ease-out), opacity .12s var(--ease-out), transform .12s var(--ease-out);
 	}
 	.dev-vel-pill i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 	.dev-vel-pill b { font: 500 var(--text-2xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; margin-left: 2px; }
-	.dev-vel-pill.off { opacity: 0.4; }
+	.dev-vel-pill.off { opacity: 0.42; }
 	@media (hover: hover) { .dev-vel-pill:hover { background: var(--hover); color: var(--fg); } }
-	.dev-comp-nums .add { color: var(--ok); font-weight: 600; }
-	.dev-comp-nums .del { color: var(--bad); font-weight: 600; }
+	.dev-vel-pill:active { transform: scale(0.97); }
 
-	/* Developer Leaderboard Card */
-	.lb-toolbar {
-		display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-	}
+	.lb-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 	.lb-shown { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--fg-muted); }
 	.lb-chart-wrap {
 		position: relative; border-radius: var(--radius-ctrl);
 		border: 1px solid var(--border); background: var(--surface);
-		padding: 10px 8px 6px;
+		padding: 12px 10px 8px;
 	}
 	.lb-chart-svg { display: block; width: 100%; height: auto; overflow: visible; }
-	.lb-list { display: flex; flex-direction: column; gap: 6px; }
-	.lb-row {
-		display: grid; grid-template-columns: 30px minmax(150px, 1.15fr) minmax(80px, 1fr) auto;
-		align-items: center; gap: 12px; width: 100%; padding: 8px 10px;
-		border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
-		text-align: left; cursor: pointer;
-		transition: background-color .14s var(--ease), border-color .14s var(--ease);
-	}
-	@media (hover: hover) { .lb-row:hover { background: var(--hover); border-color: var(--border-strong); } }
-	@container (max-width: 640px) {
-		.lb-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
-		.lb-bar-wrap { display: none; }
-	}
 	.lb-rank {
 		display: inline-flex; align-items: center; justify-content: center;
-		width: 24px; height: 24px; border-radius: 6px;
+		width: 22px; height: 22px; border-radius: 6px; flex: none;
 		font: 600 var(--text-2xs)/1 var(--mono); font-variant-numeric: tabular-nums;
-		color: var(--fg-subtle); background: var(--panel); border: 1px solid var(--border);
+		color: var(--fg-subtle); background: var(--surface); border: 1px solid var(--border);
 	}
-	.lb-rank.r1 { color: #b45309; background: color-mix(in oklab, #f59e0b 16%, var(--panel)); border-color: color-mix(in oklab, #f59e0b 38%, var(--border)); }
-	.lb-rank.r2 { color: var(--fg); background: color-mix(in oklab, var(--fg-subtle) 14%, var(--panel)); border-color: var(--border-strong); }
-	.lb-rank.r3 { color: #9a3412; background: color-mix(in oklab, #ea580c 12%, var(--panel)); border-color: color-mix(in oklab, #ea580c 32%, var(--border)); }
+	.lb-rank.r1 { color: #b45309; background: color-mix(in oklab, #f59e0b 14%, var(--panel)); border-color: color-mix(in oklab, #f59e0b 34%, var(--border)); }
+	.lb-rank.r2 { color: var(--fg); background: color-mix(in oklab, var(--fg-subtle) 12%, var(--panel)); border-color: var(--border-strong); }
+	.lb-rank.r3 { color: #9a3412; background: color-mix(in oklab, #ea580c 10%, var(--panel)); border-color: color-mix(in oklab, #ea580c 28%, var(--border)); }
 	.dark .lb-rank.r1 { color: #fbbf24; }
 	.dark .lb-rank.r3 { color: #fb923c; }
-	.lb-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-	.lb-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
-	.lb-name { font: 500 13px/1.25 var(--sans); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.lb-handle { font: 400 11px/1.1 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.lb-bar-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-	.lb-bar-track { height: 7px; border-radius: 4px; background: var(--chart-empty); overflow: hidden; }
-	.lb-bar-fill { height: 100%; border-radius: 4px; transition: width .24s var(--ease); }
-	.lb-stats { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; white-space: nowrap; }
-	.lb-stats-top { display: inline-flex; align-items: baseline; gap: 6px; font: 600 12.5px/1.1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); }
-	.lb-stats-top .add { color: var(--ok); font-weight: 500; }
-	.lb-stats-top .del { color: var(--bad); font-weight: 500; }
-	.lb-stats-sub { font: 400 11px/1.1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-subtle); }
 
-	/* Code Changes (Added vs Deleted) Card */
-	.cc-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+	/* Sortable Team Scorecard Table */
+	.sc-table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+	.sc-table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
+	.sc-table th {
+		padding: 0 8px 8px; border-bottom: 1px solid var(--border);
+		font: 500 var(--text-2xs)/1.2 var(--sans); color: var(--fg-subtle);
+		text-align: right; white-space: nowrap;
+	}
+	.sc-table th:first-child { text-align: center; width: 34px; padding-left: 4px; }
+	.sc-table th:nth-child(2) { text-align: left; }
+	.sc-sort-btn {
+		display: inline-flex; align-items: center; gap: 3px; padding: 3px 5px; margin: -3px -5px;
+		border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit;
+		transition: background-color .12s var(--ease-out), color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .sc-sort-btn:hover { background: var(--hover); color: var(--fg); } }
+	.sc-sort-btn.on { color: var(--fg); font-weight: 600; }
+	.sc-table td {
+		padding: 9px 8px; border-bottom: 1px solid var(--border);
+		text-align: right; vertical-align: middle; white-space: nowrap;
+		font: 500 var(--text-xs)/1.25 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-muted);
+	}
+	.sc-table tr:last-child td { border-bottom: 0; }
+	.sc-table td:first-child { text-align: center; padding-left: 4px; }
+	.sc-table td:nth-child(2) { text-align: left; font-family: var(--sans); white-space: normal; min-width: 150px; }
+	@media (hover: hover) { .sc-table tbody tr:hover td { background: color-mix(in oklab, var(--hover) 62%, transparent); } }
+	.sc-dev-btn {
+		display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+		padding: 2px 6px; margin: -2px -6px; border: 0; border-radius: 6px; background: transparent;
+		text-align: left; color: var(--fg); font: 500 13px/1.25 var(--sans);
+		transition: background-color .12s var(--ease-out), color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .sc-dev-btn:hover { color: var(--accent-text); } }
+	.sc-dev-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+	.sc-dev-name { display: inline-flex; align-items: center; gap: 6px; }
+	.sc-dev-handle { font: 400 11px/1.1 var(--mono); color: var(--fg-subtle); }
+	.sc-cell-main { display: block; color: var(--fg); font-weight: 600; }
+	.sc-cell-main.ok { color: var(--ok); }
+	.sc-cell-main.warn { color: var(--warn); }
+	.sc-cell-main.bad { color: var(--bad); }
+	.sc-cell-sub { display: block; margin-top: 2px; font: 400 10.5px/1.1 var(--mono); color: var(--fg-subtle); }
+	.sc-mini-bar { display: block; height: 3px; border-radius: 2px; background: var(--chart-empty); margin-top: 4px; overflow: hidden; min-width: 48px; }
+	.sc-mini-bar i { display: block; height: 100%; border-radius: 2px; }
+	.sc-lines .add { color: var(--ok); }
+	.sc-lines .del { color: var(--bad); margin-left: 5px; }
+
+	/* Factory Impact & Comment Outcomes comparison */
+	.fac-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+	.fac-stat {
+		display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
+		border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+	}
+	.fac-stat-lbl { font-size: var(--text-2xs); color: var(--fg-muted); }
+	.fac-stat-val { font: 600 20px/1.15 var(--sans); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--fg); }
+	.fac-stat-sub { font-size: var(--text-2xs); color: var(--fg-subtle); }
+	.fa-split {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
+		padding: 9px 11px; border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+		font-size: var(--text-xs); color: var(--fg-muted);
+	}
+	.fa-split strong { font: 600 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+
+	/* Code Changes (Added vs Deleted) */
+	.cc-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 	@container (max-width: 640px) { .cc-stages { grid-template-columns: minmax(0, 1fr); } }
 	.cc-stage-box {
-		display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; text-align: left;
-		border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
-		cursor: pointer; transition: border-color .14s var(--ease), background-color .14s var(--ease);
+		display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; text-align: left;
+		border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+		cursor: pointer; transition: border-color .14s var(--ease-out), background-color .14s var(--ease-out), transform .12s var(--ease-out);
 	}
 	@media (hover: hover) { .cc-stage-box:hover { background: var(--hover); border-color: var(--border-strong); } }
+	.cc-stage-box:active { transform: scale(0.98); }
 	.cc-stage-box.on { border-color: color-mix(in oklab, var(--accent) 48%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
 	.cc-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--text-2xs); font-weight: 500; color: var(--fg-muted); }
 	.cc-stage-box.on .cc-stage-top { color: var(--fg); }
 	.cc-stage-top span:last-child { font-family: var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
-	.cc-stage-vals { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font: 600 15px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+	.cc-stage-vals { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font: 600 13.5px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
 	.cc-stage-vals .add { color: var(--ok); }
 	.cc-stage-vals .del { color: var(--bad); }
 	.cc-stage-vals .net { font-size: var(--text-2xs); font-weight: 500; color: var(--fg-subtle); margin-left: auto; }
-	.cc-head-stats { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px 20px; }
-	.cc-nums { display: flex; flex-wrap: wrap; align-items: baseline; gap: 16px; }
-	.cc-num { display: inline-flex; align-items: baseline; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); }
-	.cc-num strong { font: 600 22px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-	.cc-num.add strong { color: var(--ok); }
-	.cc-num.del strong { color: var(--bad); }
-	.cc-num.net strong { color: var(--fg); font-size: 16px; }
-	.cc-svg { width: 100%; height: 156px; display: block; overflow: visible; }
+	.cc-svg { width: 100%; height: 148px; display: block; overflow: visible; }
 	.dev-code-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 	.dash-banner {
 		display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -995,15 +1122,17 @@
 	@container (max-width: 980px) { .dash-hero, .dash-split { grid-template-columns: minmax(0, 1fr); } }
 	@container (max-width: 720px) { .dash-grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
-	.chart-card { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+	.chart-card { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
 	.chart-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+	.chart-top > div:first-child { min-width: 0; }
 	.chart-top h3 { font-size: var(--text-sm); font-weight: 600; color: var(--fg); line-height: 1.3; }
 	.chart-top p { margin-top: 2px; font-size: var(--text-xs); color: var(--fg-muted); line-height: 1.4; }
-	.chart-head-meta { display: flex; align-items: center; gap: 8px; flex: none; }
+	.chart-head-meta { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 	.chart-badge {
 		display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
 		border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
 		font: 500 var(--text-2xs)/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+		white-space: nowrap; flex: none;
 	}
 	.chart-badge.ok { border-color: color-mix(in oklab, var(--ok) 28%, transparent); background: var(--ok-soft); color: var(--ok); }
 	.chart-badge.accent { border-color: color-mix(in oklab, var(--accent) 28%, transparent); background: var(--accent-soft); color: var(--accent-text); }
@@ -1011,26 +1140,26 @@
 	.chart-badge.bad { border-color: color-mix(in oklab, var(--bad) 28%, transparent); background: var(--bad-soft); color: var(--bad); }
 
 	/* Interactive Velocity Hero Chart */
-	.vel-toggles { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
-	@container (max-width: 680px) { .vel-toggles { flex-wrap: wrap; } }
+	.vel-toggles { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 	.vel-pill {
 		display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
 		border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
 		color: var(--fg-muted); font: 500 var(--text-xs)/1 var(--sans); white-space: nowrap;
-		transition: background-color .14s var(--ease), border-color .14s var(--ease), opacity .14s var(--ease);
+		transition: background-color .14s var(--ease-out), border-color .14s var(--ease-out), opacity .14s var(--ease-out), transform .12s var(--ease-out);
 	}
 	.vel-pill i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-	.vel-pill.off { opacity: 0.45; }
+	.vel-pill.off { opacity: 0.42; }
 	@media (hover: hover) { .vel-pill:hover { background: var(--hover); color: var(--fg); } }
+	.vel-pill:active { transform: scale(0.97); }
 	.vel-wrap { position: relative; width: 100%; }
-	.vel-svg { width: 100%; height: 172px; display: block; overflow: visible; }
+	.vel-svg { width: 100%; height: 176px; display: block; overflow: visible; }
 	.vel-axis { display: flex; justify-content: space-between; font: 400 var(--text-2xs)/1 var(--mono); color: var(--fg-subtle); margin-top: 6px; font-variant-numeric: tabular-nums; }
 	.vel-tip {
 		position: absolute; top: 4px; pointer-events: none; z-index: 4;
-		min-width: 148px; padding: 8px 10px; border-radius: var(--radius-ctrl);
+		min-width: 156px; padding: 8px 10px; border-radius: var(--radius-ctrl);
 		border: 1px solid var(--border-strong);
 		box-shadow: var(--shadow-md);
-		font-size: var(--text-xs); color: var(--fg); opacity: 0; transition: opacity .12s var(--ease);
+		font-size: var(--text-xs); color: var(--fg); opacity: 0; transition: opacity .12s var(--ease-out);
 	}
 	.vel-tip.show { opacity: 1; }
 	.vel-tip-head { font: 600 var(--text-2xs)/1.2 var(--mono); color: var(--fg); margin-bottom: 6px; }
@@ -1039,22 +1168,23 @@
 	.vel-tip-dot { display: inline-flex; align-items: center; gap: 6px; }
 	.vel-tip-dot i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
 	.vel-foot {
-		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+		margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
 		padding-top: 12px; border-top: 1px solid var(--border);
 		font-size: var(--text-xs); color: var(--fg-muted);
 	}
-	.vel-foot-stats { display: flex; flex-wrap: wrap; gap: 16px; }
+	.vel-foot-stats { display: flex; flex-wrap: wrap; gap: 14px; }
 	.vel-foot-stats strong { font: 500 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
 
 	/* Reviews Impact Card */
-	.rev-headline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-	.rev-big { font-size: 32px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--fg); }
+	.rev-headline { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.rev-headline-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+	.rev-big { font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--fg); }
 	.rev-ratio { font-size: 13px; color: var(--fg-muted); }
 	.rev-ratio strong { font: 600 13px/1 var(--mono); color: var(--ok); font-variant-numeric: tabular-nums; }
-	.seg-bar { display: flex; height: 10px; border-radius: 4px; overflow: hidden; background: var(--chart-empty); gap: 2px; }
+	.seg-bar { display: flex; height: 9px; border-radius: 4px; overflow: hidden; background: var(--chart-empty); gap: 2px; }
 	.seg-bar-part { height: 100%; border-radius: 2px; min-width: 3px; }
 	.verdict-list { display: flex; flex-direction: column; gap: 8px; }
-	.verdict-row { display: grid; grid-template-columns: 142px minmax(0, 1fr) 62px; align-items: center; gap: 10px; font-size: var(--text-xs); }
+	.verdict-row { display: grid; grid-template-columns: 142px minmax(0, 1fr) 64px; align-items: center; gap: 10px; font-size: var(--text-xs); }
 	.verdict-lbl { display: flex; align-items: center; gap: 7px; color: var(--fg-muted); white-space: nowrap; }
 	.verdict-lbl i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 	.verdict-val { text-align: right; font: 500 var(--text-xs)/1 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
@@ -1069,10 +1199,10 @@
 		border-radius: 4px; background: var(--bad-soft); color: var(--bad);
 		font: 500 10px/1.3 var(--mono); font-variant-numeric: tabular-nums;
 	}
-	.verdict-row.fb-type-row { grid-template-columns: 168px minmax(0, 1fr) 62px; }
+	.verdict-row.fb-type-row { grid-template-columns: 168px minmax(0, 1fr) 64px; }
 	.hbar-stack { display: flex; height: 100%; border-radius: 4px; overflow: hidden; }
 	.size-bars.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); height: 84px; padding-top: 8px; }
-	.fb-hist-lbl { font-size: var(--text-2xs); color: var(--fg-subtle); margin-bottom: -8px; }
+	.fb-hist-lbl { font-size: var(--text-2xs); color: var(--fg-subtle); margin-bottom: -6px; }
 	.rev-ratio strong.bad { color: var(--bad); }
 	.dash-foot-line {
 		margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
@@ -2699,16 +2829,18 @@ const dashState = {
 	devs: 'me',
 	manualSyncing: false,
 	error: null,
+	heroMode: 'activity', // 'activity' | 'code'
 	flowFilter: 'all', // 'all' | 'assigned' | 'ideas'
 	pieMode: 'workedOn', // 'assigned' | 'workedOn'
-	devCompMode: 'output', // 'output' | 'speed' | 'quality' | 'code'
-	devVelMetric: 'prsMerged', // 'prsMerged' | 'reviewsDone' | 'prsCreated'
+	teamView: 'table', // 'table' | 'output' | 'speed' | 'quality' | 'reviews' | 'code'
+	teamTableSort: 'prsMerged', // column key
+	teamTableDir: 'desc', // 'desc' | 'asc'
 	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
 	lbScale: 'cumulative', // 'daily' | 'cumulative'
-	lbSelected: null, // null = top 8; Set<string> of lowercase logins (max 8)
+	lbSelected: null, // null = top 6; Set<string> of lowercase logins (max 8)
 	codeStage: 'merged', // 'created' | 'inReview' | 'merged'
 	hiddenSeries: new Set(),
-	hiddenDevVel: new Set(),
+	returnDevs: null, // previous multi-dev spec when drilled into a single teammate
 	autoTriggeredFor: new Map(), // scope|mode -> timestamp
 	devMenuOpen: false,
 	devSearch: '',
@@ -3258,6 +3390,11 @@ function cockpitRoute(rawHash) {
 	if (head === 'standup') return { page: 'cockpit', id: null, tab: 'overview', lens: 'standup' }
 	if (head === 'following') return { page: 'cockpit', id: null, tab: 'overview', lens: 'following' }
 	if (head === 'board') return { page: 'board', id: null, tab: 'overview', lens: 'factory' }
+	if (head === 'dashboard') {
+		const sub = parts[1] ? safeDecodeSegment(parts[1]) : 'overview'
+		const tab = sub === 'reviews' || sub === 'flow' || sub === 'team' ? sub : 'overview'
+		return { page: 'dashboard', id: null, tab, lens: null }
+	}
 	const id = parts[1] ? safeDecodeSegment(parts[1]) : null
 	const tab = parts[2] ? safeDecodeSegment(parts[2]) : 'overview'
 	return { page: head, id, tab, lens: null }
@@ -4139,10 +4276,11 @@ async function deleteDashDevGroup(group) {
 	}
 }
 
-function setDashDevs(mode, selected = [], { keepOpen = false } = {}) {
+function setDashDevs(mode, selected = [], { keepOpen = false, clearReturn = true } = {}) {
 	const viewer = dashState.data?.developerFilter?.viewer || null
 	const next = formatDashDevsSpec(mode, selected, viewer)
 	dashDevs = next
+	if (clearReturn) dashState.returnDevs = null
 	try {
 		if (next === 'me') sessionStorage.removeItem('factory-dash-devs')
 		else sessionStorage.setItem('factory-dash-devs', next)
@@ -4153,6 +4291,45 @@ function setDashDevs(mode, selected = [], { keepOpen = false } = {}) {
 	}
 	dashState.rev++
 	drawDashboard()
+}
+
+function focusDashDev(login) {
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const cur = parseDashDevsSpec(dashDevs, viewer)
+	const isMulti = cur.mode === 'all' || (cur.mode === 'selected' && cur.selected.length > 1)
+	if (isMulti) dashState.returnDevs = dashDevs
+	setDashDevs('selected', [login], { clearReturn: false })
+	if (route().page === 'dashboard' && route().tab !== 'overview') navigateHash('#/dashboard')
+}
+
+function returnFromDevFocus() {
+	const prev = dashState.returnDevs
+	dashState.returnDevs = null
+	if (!prev || prev === 'all') {
+		setDashDevs('all')
+		navigateHash('#/dashboard/team')
+	} else {
+		const parsed = parseDashDevsSpec(prev, dashState.data?.developerFilter?.viewer || null)
+		setDashDevs(parsed.mode, parsed.selected)
+		navigateHash('#/dashboard/team')
+	}
+}
+
+function setDashTab(tab) {
+	const target = tab === 'reviews' || tab === 'flow' || tab === 'team' ? tab : 'overview'
+	if (target === 'team') {
+		const viewer = dashState.data?.developerFilter?.viewer || null
+		const cur = parseDashDevsSpec(dashDevs, viewer)
+		const isMulti = cur.mode === 'all' || (cur.mode === 'selected' && cur.selected.length > 1)
+		if (!isMulti) setDashDevs('all')
+	}
+	const hash = target === 'overview' ? '#/dashboard' : `#/dashboard/${target}`
+	if (location.hash === hash) {
+		dashState.rev++
+		drawDashboard()
+	} else {
+		navigateHash(hash)
+	}
 }
 
 function toggleDashDev(login) {
@@ -4244,7 +4421,8 @@ async function triggerDashboardRefresh() {
 }
 
 function dashboardViewSig(scope = repoScope || '') {
-	return `${dashState.rev}|${scope}|${dashDays}|${dashDevs}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top8'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.devCompMode}|${dashState.devVelMetric}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${[...dashState.hiddenDevVel].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	const tab = route().page === 'dashboard' ? route().tab : 'overview'
+	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -4273,109 +4451,349 @@ function rebuildCard(card, build) {
 /** A colour from the server, used only when it is a CSS variable or a hex colour. */
 const safeColorToken = (c) => (/^(?:var\(--[\w-]+\)|#[0-9a-f]{3,8})$/i.test(String(c || '')) ? c : 'var(--series-1)')
 
-function buildVelocityCard(data) {
+const DEV_COLORS = [
+	'var(--series-1)',
+	'var(--series-3)',
+	'var(--series-2)',
+	'var(--series-5)',
+	'var(--series-4)',
+	'#06b6d4',
+	'#ec4899',
+	'#84cc16'
+]
+
+function devColorMap(rows) {
+	const map = new Map()
+	;(rows || []).forEach((d, idx) => map.set(String(d.login || '').toLowerCase(), DEV_COLORS[idx % DEV_COLORS.length]))
+	return map
+}
+
+function formatShortLines(n) {
+	const abs = Math.abs(Number(n) || 0)
+	if (abs >= 1_000_000) return `${(abs / 1_000_000).toFixed(1)}M`
+	if (abs >= 1_000) return `${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`
+	return String(abs)
+}
+
+/** Monotone cubic path clamped between yTop and yBot so discrete curves never overshoot below zero. */
+function smoothSvgPath(points, yTop, yBot) {
+	if (!points.length) return ''
+	if (points.length === 1) return `M${points[0][0].toFixed(1)},${points[0][1].toFixed(1)}`
+	const clamp = (y) => Math.max(yTop, Math.min(yBot, y))
+	const d = [`M${points[0][0].toFixed(1)},${points[0][1].toFixed(1)}`]
+	for (let i = 0; i < points.length - 1; i++) {
+		const p0 = points[Math.max(0, i - 1)]
+		const p1 = points[i]
+		const p2 = points[i + 1]
+		const p3 = points[Math.min(points.length - 1, i + 2)]
+		const dx = p2[0] - p1[0]
+		const m1 = i === 0 ? (p2[1] - p1[1]) / Math.max(1, dx) : (p2[1] - p0[1]) / Math.max(1, p2[0] - p0[0])
+		const m2 = i === points.length - 2 ? (p2[1] - p1[1]) / Math.max(1, dx) : (p3[1] - p1[1]) / Math.max(1, p3[0] - p1[0])
+		const sec = (p2[1] - p1[1]) / Math.max(1, dx)
+		const t1 = sec === 0 || (m1 * sec < 0) ? 0 : Math.abs(m1) > 3 * Math.abs(sec) ? 3 * sec : m1
+		const t2 = sec === 0 || (m2 * sec < 0) ? 0 : Math.abs(m2) > 3 * Math.abs(sec) ? 3 * sec : m2
+		const cp1x = p1[0] + dx / 3
+		const cp1y = clamp(p1[1] + (t1 * dx) / 3)
+		const cp2x = p2[0] - dx / 3
+		const cp2y = clamp(p2[1] - (t2 * dx) / 3)
+		d.push(`C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`)
+	}
+	return d.join(' ')
+}
+
+/** Overview hero left: Delivery pace (bars + smooth lines) with inline Code lines (+/-) mode. */
+function buildPaceCard(data) {
+	const mode = dashState.heroMode === 'code' ? 'code' : 'activity'
+	const switchHero = (next) => {
+		if (dashState.heroMode === next) return
+		dashState.heroMode = next
+		rebuildCard(card, () => buildPaceCard(data))
+	}
+	const modeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Delivery view' },
+		h('button', { type: 'button', class: mode === 'activity' ? 'on' : '', onclick: () => switchHero('activity') }, 'Activity'),
+		h('button', { type: 'button', class: mode === 'code' ? 'on' : '', onclick: () => switchHero('code') }, 'Code lines')
+	)
+
+	if (mode === 'code') {
+		const fallbackStage = {
+			prCount: 0,
+			additions: data.velocity?.totals?.additions || 0,
+			deletions: data.velocity?.totals?.deletions || 0,
+			netLines: (data.velocity?.totals?.additions || 0) - (data.velocity?.totals?.deletions || 0),
+			totalLines: (data.velocity?.totals?.additions || 0) + (data.velocity?.totals?.deletions || 0),
+			changedFiles: 0,
+			avgAdditionsPerPr: data.kpis?.prLeadTime?.avgAdditions ?? null,
+			avgDeletionsPerPr: data.kpis?.prLeadTime?.avgDeletions ?? null,
+			deletionRatioPct: null,
+			points: []
+		}
+		const rootCc = data.codeChanges || { ...fallbackStage, granularity: data.velocity?.granularity || 'day', stages: null }
+		const stages = rootCc.stages || { created: fallbackStage, inReview: fallbackStage, merged: rootCc }
+		const stageDefs = [
+			{ key: 'created', label: 'Created', desc: 'PRs created' },
+			{ key: 'inReview', label: 'In review', desc: 'PRs that reached review' },
+			{ key: 'merged', label: 'Merged', desc: 'PRs merged' }
+		]
+		const activeKey = stages[dashState.codeStage] ? dashState.codeStage : 'merged'
+		const activeDef = stageDefs.find((s) => s.key === activeKey) || stageDefs[2]
+		const cc = stages[activeKey] || rootCc
+		const granularity = rootCc.granularity || data.velocity?.granularity || 'day'
+		const pts = cc.points || []
+		const maxMag = Math.max(10, ...pts.flatMap((p) => [p.additions || 0, p.deletions || 0]))
+		const W = 640, Hc = 148, padL = 44, padR = 10, padT = 12, padB = 12
+		const plotW = W - padL - padR
+		const midY = Math.round(padT + (Hc - padT - padB) / 2)
+		const halfH = midY - padT
+		const stepW = pts.length > 0 ? plotW / pts.length : plotW
+		const barW = Math.max(4, Math.min(26, stepW * 0.6))
+		const barX = (idx) => padL + idx * stepW + (stepW - barW) / 2
+
+		const svgEl = svgNode('svg', { class: 'cc-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': `Lines added versus deleted for ${activeDef.desc}` })
+		svgEl.appendChild(svgNode('line', { x1: padL, y1: padT, x2: W - padR, y2: padT, stroke: 'var(--chart-grid)', 'stroke-width': 1, 'stroke-dasharray': '3 3' }))
+		svgEl.appendChild(svgNode('line', { x1: padL, y1: midY, x2: W - padR, y2: midY, stroke: 'var(--border-strong)', 'stroke-width': 1 }))
+		svgEl.appendChild(svgNode('line', { x1: padL, y1: Hc - padB, x2: W - padR, y2: Hc - padB, stroke: 'var(--chart-grid)', 'stroke-width': 1, 'stroke-dasharray': '3 3' }))
+		for (const [yPos, text, fillColor] of [
+			[padT + 3, `+${formatShortLines(maxMag)}`, 'var(--ok)'],
+			[midY + 3, '0', 'var(--fg-subtle)'],
+			[Hc - padB + 3, `-${formatShortLines(maxMag)}`, 'var(--bad)']
+		]) {
+			const t = svgNode('text', { x: padL - 6, y: yPos, 'text-anchor': 'end', fill: fillColor, 'font-size': 10, 'font-family': 'var(--mono)' })
+			t.textContent = text
+			svgEl.appendChild(t)
+		}
+		const hoverCol = svgNode('rect', { x: 0, y: padT, width: Math.max(8, stepW), height: Hc - padT - padB, fill: 'var(--hover)', rx: 4, opacity: 0 })
+		svgEl.appendChild(hoverCol)
+		pts.forEach((pt, idx) => {
+			const x = barX(idx)
+			const add = pt.additions || 0
+			const del = pt.deletions || 0
+			if (add > 0) {
+				const hAdd = Math.max(2, (add / maxMag) * (halfH - 2))
+				svgEl.appendChild(svgNode('rect', { x: x.toFixed(1), y: (midY - hAdd).toFixed(1), width: barW.toFixed(1), height: hAdd.toFixed(1), rx: 2, fill: 'var(--ok)', opacity: '0.88' }))
+			}
+			if (del > 0) {
+				const hDel = Math.max(2, (del / maxMag) * (halfH - 2))
+				svgEl.appendChild(svgNode('rect', { x: x.toFixed(1), y: (midY + 1).toFixed(1), width: barW.toFixed(1), height: hDel.toFixed(1), rx: 2, fill: 'var(--bad)', opacity: '0.82' }))
+			}
+		})
+
+		const tipEl = h('div', { class: 'vel-tip' })
+		const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
+		if (pts.length > 0) {
+			let lastIdx = -1
+			svgEl.addEventListener('mousemove', (e) => {
+				const rect = svgEl.getBoundingClientRect()
+				if (!rect.width) return
+				const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
+				const relX = ctm && ctm.a ? (e.clientX - ctm.e) / ctm.a : ((e.clientX - rect.left) / rect.width) * W
+				const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padL) / stepW)))
+				if (idx === lastIdx) return
+				const pt = pts[idx]
+				if (!pt) return
+				lastIdx = idx
+				const colX = padL + idx * stepW
+				hoverCol.setAttribute('x', colX.toFixed(1))
+				hoverCol.setAttribute('opacity', '0.75')
+				const net = (pt.additions || 0) - (pt.deletions || 0)
+				fill(tipEl,
+					h('div', { class: 'vel-tip-head' }, `${granularity === 'week' ? `Week of ${pt.label}` : pt.label} · ${activeDef.label}`),
+					h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--ok)' }), 'Added'), h('b', {}, `+${(pt.additions || 0).toLocaleString('en')}`)),
+					h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--bad)' }), 'Deleted'), h('b', {}, `-${(pt.deletions || 0).toLocaleString('en')}`)),
+					h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--fg-subtle)' }), 'Net'), h('b', {}, `${net >= 0 ? '+' : ''}${net.toLocaleString('en')}`))
+				)
+				const centerX = colX + stepW / 2
+				const pctX = ctm && rect.width
+					? Math.max(0, Math.min(100, (((centerX * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+					: (centerX / W) * 100
+				tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+				tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+				tipEl.classList.add('show')
+			})
+			svgEl.addEventListener('mouseleave', () => {
+				lastIdx = -1
+				tipEl.classList.remove('show')
+				hoverCol.setAttribute('opacity', '0')
+			})
+		}
+
+		const axisLabels = pts.length >= 3 ? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label] : pts.map((p) => p.label)
+		const switchStage = (next) => {
+			if (dashState.codeStage === next) return
+			dashState.codeStage = next
+			rebuildCard(card, () => buildPaceCard(data))
+		}
+		const card = chartCard({
+			title: 'Delivery & code pace',
+			sub: `Lines added vs deleted across ${activeDef.desc} in the last ${data.days} days`,
+			badge: modeSeg
+		},
+			h('div', { class: 'cc-stages', role: 'group', 'aria-label': 'Code stage' },
+				...stageDefs.map((s) => {
+					const st = stages[s.key] || fallbackStage
+					const stNet = `${st.netLines >= 0 ? '+' : ''}${formatShortLines(st.netLines)} net`
+					return h('button', {
+						type: 'button',
+						class: `cc-stage-box${activeKey === s.key ? ' on' : ''}`,
+						'aria-pressed': activeKey === s.key ? 'true' : 'false',
+						onclick: () => switchStage(s.key)
+					},
+						h('div', { class: 'cc-stage-top' }, h('span', {}, s.label), h('span', {}, count(st.prCount || 0, 'PR'))),
+						h('div', { class: 'cc-stage-vals' },
+							h('span', { class: 'add' }, `+${formatShortLines(st.additions || 0)}`),
+							h('span', { class: 'del' }, `-${formatShortLines(st.deletions || 0)}`),
+							h('span', { class: 'net' }, stNet)
+						)
+					)
+				})
+			),
+			h('div', {},
+				svgWrap,
+				axisLabels.length ? h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl))) : null
+			),
+			h('div', { class: 'vel-foot' },
+				h('div', { class: 'vel-foot-stats' },
+					cc.avgAdditionsPerPr !== null
+						? h('span', {}, 'Avg ', h('strong', { style: 'color:var(--ok)' }, `+${cc.avgAdditionsPerPr.toLocaleString('en')}`), ' / ', h('strong', { style: 'color:var(--bad)' }, `-${(cc.avgDeletionsPerPr ?? 0).toLocaleString('en')}`), ` per ${activeDef.label.toLowerCase()} PR`)
+						: h('span', {}, `No ${activeDef.desc} in range`)
+				),
+				h('div', { class: 'vel-foot-stats' },
+					cc.changedFiles > 0 ? h('span', {}, h('strong', {}, cc.changedFiles.toLocaleString('en')), ' files') : null,
+					cc.deletionRatioPct !== null ? h('span', {}, h('strong', {}, `${cc.deletionRatioPct}%`), ' deletions') : null
+				)
+			)
+		)
+		return card
+	}
+
 	const vel = data.velocity
 	const pts = vel.points || []
 	const seriesDefs = [
-		{ key: 'prsMerged', label: 'PRs merged', color: 'var(--series-3)', area: true },
-		{ key: 'prsCreated', label: 'PRs created', color: 'var(--series-1)', area: false },
-		{ key: 'reviewsDone', label: 'Reviews done', color: 'var(--series-5)', area: false }
+		{ key: 'prsMerged', label: 'PRs merged', color: 'var(--series-3)', kind: 'bar' },
+		{ key: 'prsCreated', label: 'PRs created', color: 'var(--series-1)', kind: 'line' },
+		{ key: 'reviewsDone', label: 'Reviews done', color: 'var(--series-5)', kind: 'line' }
 	]
 	const activeSeries = seriesDefs.filter((s) => !dashState.hiddenSeries.has(s.key))
 	const visibleSeries = activeSeries.length ? activeSeries : [seriesDefs[0]]
 
-	const maxVal = Math.max(
-		2,
-		...pts.flatMap((p) => visibleSeries.map((s) => p[s.key] || 0))
-	)
-	const W = 560, Hc = 156, padL = 26, padR = 8, padT = 10, padB = 8
+	const rawMax = Math.max(2, ...pts.flatMap((p) => visibleSeries.map((s) => p[s.key] || 0)))
+	const maxVal = rawMax <= 2 ? 2 : rawMax % 2 === 1 ? rawMax + 1 : rawMax
+	const midTick = Math.round(maxVal / 2)
+	const W = 600, Hc = 166, padL = 26, padR = 10, padT = 12, padB = 10
 	const plotW = W - padL - padR
 	const plotH = Hc - padT - padB
-	const px = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW)
+	const stepW = pts.length > 0 ? plotW / pts.length : plotW
+	const px = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx + 0.5) * stepW)
 	const py = (val) => padT + plotH - (val / maxVal) * plotH
-	const midTick = Math.round(maxVal / 2)
+	const barW = Math.max(5, Math.min(26, stepW * 0.52))
 
-	const svgPaths = visibleSeries.map((s) => {
-		const coords = pts.map((p, i) => `${px(i).toFixed(1)},${py(p[s.key] || 0).toFixed(1)}`).join(' ')
-		const area = s.area && pts.length
-			? `<polygon points="${px(0).toFixed(1)},${py(0).toFixed(1)} ${coords} ${px(pts.length - 1).toFixed(1)},${py(0).toFixed(1)}" fill="${s.color}" opacity="0.13"/>`
-			: ''
-		const line = pts.length
-			? `<polyline points="${coords}" fill="none" stroke="${s.color}" stroke-width="${s.area ? '2.1' : '1.6'}" stroke-linejoin="round" stroke-linecap="round"/>`
-			: ''
-		const dots = pts.length && pts.length <= 16
-			? pts.map((p, i) => `<circle cx="${px(i).toFixed(1)}" cy="${py(p[s.key] || 0).toFixed(1)}" r="2.5" fill="${s.color}"/>`).join('')
-			: ''
-		return `${area}${line}${dots}`
-	}).join('')
+	const svgEl = svgNode('svg', { class: 'vel-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': 'Delivery and review pace over time' })
+	for (const [val, dashed] of [[0, false], [midTick, true], [maxVal, true]]) {
+		svgEl.appendChild(svgNode('line', {
+			x1: padL, y1: py(val), x2: W - padR, y2: py(val),
+			stroke: 'var(--chart-grid)', 'stroke-width': 1,
+			...(dashed ? { 'stroke-dasharray': '3 3' } : {})
+		}))
+		const txt = svgNode('text', { x: padL - 6, y: py(val) + 3.5, 'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+		txt.textContent = String(val)
+		svgEl.appendChild(txt)
+	}
 
-	const hoverGuide = `<line data-vel-guide x1="0" y1="${padT}" x2="0" y2="${Hc - padB}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="2 2" opacity="0"/>`
-	const hoverDots = visibleSeries
-		.map((s) => `<circle data-vel-dot="${s.key}" cx="0" cy="0" r="4" fill="var(--panel)" stroke="${s.color}" stroke-width="2" opacity="0"/>`)
-		.join('')
+	const hoverCol = svgNode('rect', { x: 0, y: padT, width: Math.max(8, stepW), height: plotH, fill: 'var(--hover)', rx: 4, opacity: 0 })
+	svgEl.appendChild(hoverCol)
 
-	const svgWrap = h('div', { class: 'vel-wrap' })
-	svgWrap.innerHTML = `<svg class="vel-svg" viewBox="0 0 ${W} ${Hc}" role="img" aria-label="Delivery and review velocity over time">
-		<line x1="${padL}" y1="${py(0)}" x2="${W - padR}" y2="${py(0)}" stroke="var(--chart-grid)" stroke-width="1"/>
-		<line x1="${padL}" y1="${py(midTick)}" x2="${W - padR}" y2="${py(midTick)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
-		<line x1="${padL}" y1="${py(maxVal)}" x2="${W - padR}" y2="${py(maxVal)}" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3 3"/>
-		<text x="${padL - 6}" y="${py(0) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">0</text>
-		<text x="${padL - 6}" y="${py(midTick) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">${midTick}</text>
-		<text x="${padL - 6}" y="${py(maxVal) + 3}" text-anchor="end" fill="var(--fg-subtle)" font-size="10" font-family="var(--mono)">${maxVal}</text>
-		${svgPaths}
-		${hoverGuide}
-		${hoverDots}
-	</svg>`
+	const mergedOn = visibleSeries.some((s) => s.key === 'prsMerged')
+	if (mergedOn && pts.length) {
+		pts.forEach((p, i) => {
+			const val = p.prsMerged || 0
+			if (val <= 0) return
+			const hBar = Math.max(3, (val / maxVal) * plotH)
+			svgEl.appendChild(svgNode('rect', {
+				x: (px(i) - barW / 2).toFixed(1),
+				y: (py(0) - hBar).toFixed(1),
+				width: barW.toFixed(1),
+				height: hBar.toFixed(1),
+				rx: 3,
+				fill: 'var(--series-3)',
+				opacity: '0.32'
+			}))
+			svgEl.appendChild(svgNode('rect', {
+				x: (px(i) - barW / 2).toFixed(1),
+				y: (py(0) - hBar).toFixed(1),
+				width: barW.toFixed(1),
+				height: Math.min(2.5, hBar).toFixed(1),
+				rx: 1.5,
+				fill: 'var(--series-3)'
+			}))
+		})
+	}
+
+	for (const s of visibleSeries) {
+		if (!pts.length || s.key === 'prsMerged') continue
+		const coords = pts.map((p, i) => [px(i), py(p[s.key] || 0)])
+		svgEl.appendChild(svgNode('path', {
+			d: smoothSvgPath(coords, padT, padT + plotH),
+			fill: 'none',
+			stroke: s.color,
+			'stroke-width': '1.85',
+			'stroke-linejoin': 'round',
+			'stroke-linecap': 'round'
+		}))
+	}
+
+	const guideEl = svgNode('line', { x1: 0, y1: padT, x2: 0, y2: padT + plotH, stroke: 'var(--border-strong)', 'stroke-width': 1, 'stroke-dasharray': '2 2', opacity: 0 })
+	svgEl.appendChild(guideEl)
+	const dotMap = new Map()
+	for (const s of visibleSeries) {
+		const dot = svgNode('circle', { cx: 0, cy: 0, r: 4, fill: 'var(--panel)', stroke: s.color, 'stroke-width': 2, opacity: 0 })
+		svgEl.appendChild(dot)
+		dotMap.set(s.key, dot)
+	}
 
 	const tipEl = h('div', { class: 'vel-tip' })
-	svgWrap.appendChild(tipEl)
+	const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
 
 	if (pts.length > 0) {
-		const svgEl = svgWrap.querySelector('svg')
-		const guideEl = svgEl.querySelector('[data-vel-guide]')
-		const dotMap = new Map(visibleSeries.map((s) => [s.key, svgEl.querySelector(`[data-vel-dot="${s.key}"]`)]))
 		let lastIdx = -1
 		const hideTip = () => {
 			lastIdx = -1
 			tipEl.classList.remove('show')
 			guideEl.setAttribute('opacity', '0')
+			hoverCol.setAttribute('opacity', '0')
 			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
 		}
 		svgEl.addEventListener('mousemove', (e) => {
 			const rect = svgEl.getBoundingClientRect()
 			if (!rect.width) return
-			let relX
 			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
-			if (ctm && ctm.a) {
-				relX = (e.clientX - ctm.e) / ctm.a
-			} else {
-				const scale = Math.min(rect.width / W, rect.height / Hc)
-				const drawnW = W * scale
-				const padX = (rect.width - drawnW) / 2
-				relX = scale ? (e.clientX - rect.left - padX) / scale : ((e.clientX - rect.left) / rect.width) * W
-			}
-			const frac = Math.max(0, Math.min(1, (relX - padL) / plotW))
-			const idx = pts.length <= 1 ? 0 : Math.round(frac * (pts.length - 1))
+			const relX = ctm && ctm.a ? (e.clientX - ctm.e) / ctm.a : ((e.clientX - rect.left) / rect.width) * W
+			const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padL) / stepW)))
 			if (idx === lastIdx) return
 			const pt = pts[idx]
 			if (!pt) return
 			lastIdx = idx
 			const xPos = px(idx)
+			hoverCol.setAttribute('x', (padL + idx * stepW).toFixed(1))
+			hoverCol.setAttribute('opacity', '0.55')
 			guideEl.setAttribute('x1', xPos.toFixed(1))
 			guideEl.setAttribute('x2', xPos.toFixed(1))
-			guideEl.setAttribute('opacity', '1')
+			guideEl.setAttribute('opacity', '0.85')
 			for (const s of visibleSeries) {
 				const dot = dotMap.get(s.key)
 				dot.setAttribute('cx', xPos.toFixed(1))
 				dot.setAttribute('cy', py(pt[s.key] || 0).toFixed(1))
 				dot.setAttribute('opacity', '1')
 			}
+			const hasDiff = (pt.additions || 0) + (pt.deletions || 0) > 0
 			fill(tipEl,
 				h('div', { class: 'vel-tip-head' }, vel.granularity === 'week' ? `Week of ${pt.label}` : pt.label),
 				...seriesDefs.map((s) => h('div', { class: 'vel-tip-row' },
 					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), s.label),
 					h('b', {}, pt[s.key] || 0)
-				))
+				)),
+				hasDiff ? h('div', { class: 'vel-tip-row', style: 'margin-top:4px;padding-top:4px;border-top:1px solid var(--border)' },
+					h('span', {}, 'Merged diff'),
+					h('b', {}, h('span', { style: 'color:var(--ok)' }, `+${formatShortLines(pt.additions || 0)}`), ' ', h('span', { style: 'color:var(--bad)' }, `-${formatShortLines(pt.deletions || 0)}`))
+				) : null
 			)
 			const pctX = ctm && rect.width
 				? Math.max(0, Math.min(100, (((xPos * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
@@ -4387,28 +4805,28 @@ function buildVelocityCard(data) {
 		svgEl.addEventListener('mouseleave', hideTip)
 	}
 
-	const axisLabels = pts.length >= 3
-		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
-		: pts.map((p) => p.label)
-
+	const axisLabels = pts.length >= 3 ? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label] : pts.map((p) => p.label)
 	const card = chartCard({
-		title: 'Delivery and review velocity',
-		sub: `${count(vel.totals.prsMerged, 'PR')} merged, ${vel.totals.prsCreated} created, and ${vel.totals.reviewsDone} reviewed over the last ${data.days} days`,
-		badge: h('div', { class: 'vel-toggles' }, ...seriesDefs.map((s) =>
-				h('button', {
-					type: 'button',
-					class: `vel-pill${dashState.hiddenSeries.has(s.key) ? ' off' : ''}`,
-					onclick: () => {
-						if (dashState.hiddenSeries.has(s.key)) dashState.hiddenSeries.delete(s.key)
-						else if (dashState.hiddenSeries.size < seriesDefs.length - 1) dashState.hiddenSeries.add(s.key)
-						else return
-						rebuildCard(card, () => buildVelocityCard(data))
-					}
-				}, h('i', { style: `background:${s.color}` }), s.label)
-			))
+		title: 'Delivery & code pace',
+		sub: `${count(vel.totals.prsMerged, 'PR')} merged · ${vel.totals.prsCreated} created · ${vel.totals.reviewsDone} reviewed`,
+		badge: modeSeg
 	},
-		svgWrap,
-		axisLabels.length ? h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl))) : null,
+		h('div', { class: 'vel-toggles' }, ...seriesDefs.map((s) =>
+			h('button', {
+				type: 'button',
+				class: `vel-pill${dashState.hiddenSeries.has(s.key) ? ' off' : ''}`,
+				onclick: () => {
+					if (dashState.hiddenSeries.has(s.key)) dashState.hiddenSeries.delete(s.key)
+					else if (dashState.hiddenSeries.size < seriesDefs.length - 1) dashState.hiddenSeries.add(s.key)
+					else return
+					rebuildCard(card, () => buildPaceCard(data))
+				}
+			}, h('i', { style: `background:${s.color}` }), s.label)
+		)),
+		h('div', {},
+			svgWrap,
+			axisLabels.length ? h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl))) : null
+		),
 		h('div', { class: 'vel-foot' },
 			h('div', { class: 'vel-foot-stats' },
 				h('span', {}, 'Avg ', h('strong', {}, `${vel.totals.avgMergedPerWeek}/wk`), ' merged'),
@@ -4430,6 +4848,334 @@ function buildVelocityCard(data) {
 	return card
 }
 
+/** Overview hero right: both sides of code review at a glance (authored PRs received + peer reviews given). */
+function buildReviewPulseCard(data) {
+	const fb = data.prFeedback
+	const rev = data.reviews
+	const c = rev.comments
+	const isTeam = data.developerFilter?.mode && data.developerFilter.mode !== 'me'
+	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
+		? formatDashDelta(fb.firstPassApprovedPct - fb.prevFirstPassApprovedPct, data.days, { unit: 'pt' })
+		: null
+	const recvParts = [
+		{ label: 'Clean', count: fb.cleanApproved, color: 'var(--ok)' },
+		{ label: 'With comments', count: fb.approvedWithComments, color: 'var(--series-1)' },
+		{ label: 'Revision', count: fb.neededRevision, color: 'var(--warn-dot)' },
+		{ label: 'Blocking', count: fb.hadBlocking, color: 'var(--bad)' }
+	].filter((p) => p.count > 0)
+
+	const givenDelta = c && c.actedOnPct !== null && c.prevActedOnPct !== null
+		? formatDashDelta(c.actedOnPct - c.prevActedOnPct, data.days, { unit: 'pt' })
+		: null
+	const givenParts = c ? [
+		{ label: 'Resolved', count: c.resolved, color: 'var(--ok)', tip: 'Thread marked resolved' },
+		{ label: 'Addressed', count: c.addressed, color: 'var(--series-1)', tip: 'Lines changed or author replied' },
+		{ label: 'Ignored', count: c.ignored, color: 'var(--bad)', tip: 'PR merged with thread open and untouched' },
+		{ label: 'Awaiting', count: c.awaiting, color: 'var(--series-5)', tip: 'PR still open' },
+		{ label: 'PR closed', count: c.closedPr, color: 'var(--fg-subtle)', tip: 'PR closed without merging' }
+	].filter((p) => p.count > 0) : []
+	const fa = c?.factoryAssisted
+
+	return chartCard({
+		title: 'Review pulse',
+		sub: 'Quality of authored PRs and impact of peer reviews',
+		badge: h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('reviews') }, 'Details', icon('arrowR', 'sm'))
+	},
+		h('div', { class: 'pulse-block' },
+			h('div', { class: 'pulse-top' },
+				h('span', { class: 'pulse-lbl' }, isTeam ? 'Authored PRs received' : 'Your PRs received'),
+				passDelta ? h('span', { class: `stat-delta${passDelta.cls ? ` ${passDelta.cls}` : ''}` }, passDelta.text) : null
+			),
+			fb.reviewedPrs > 0 ? [
+				h('div', { class: 'pulse-val-row' },
+					h('span', { class: 'pulse-big' }, `${fb.firstPassApprovedPct}%`),
+					h('span', { class: 'pulse-note' },
+						'first-pass · ',
+						h('strong', {}, fb.avgCommentsPerPr !== null ? `${fb.avgCommentsPerPr}` : '0'),
+						' cmt/PR · ',
+						fb.blockingComments > 0
+							? h('strong', { class: 'bad' }, `${fb.blockingComments} blocking`)
+							: h('strong', { class: 'ok' }, '0 blocking')
+					)
+				),
+				h('div', { class: 'seg-bar', role: 'img', 'aria-label': recvParts.map((p) => `${p.count} ${p.label.toLowerCase()}`).join(', ') },
+					...recvParts.map((p) => h('div', { class: 'seg-bar-part', style: `flex:${p.count};background:${p.color}`, title: `${p.label}: ${p.count}` }))
+				),
+				h('div', { class: 'legend' }, ...recvParts.map((p) => h('span', {}, h('i', { style: `background:${p.color}` }), `${p.label} ${p.count}`)))
+			] : h('span', { class: 'pulse-note' }, `No peer-reviewed PRs in the last ${data.days} days`)
+		),
+		h('div', { class: 'pulse-block' },
+			h('div', { class: 'pulse-top' },
+				h('span', { class: 'pulse-lbl' }, isTeam ? 'Peer review comments left' : 'Your review comments'),
+				givenDelta ? h('span', { class: `stat-delta${givenDelta.cls ? ` ${givenDelta.cls}` : ''}` }, givenDelta.text) : null
+			),
+			c && c.total > 0 ? [
+				h('div', { class: 'pulse-val-row' },
+					h('span', { class: 'pulse-big' }, c.actedOnPct !== null ? `${c.actedOnPct}%` : String(c.total)),
+					h('span', { class: 'pulse-note' },
+						c.actedOnPct !== null
+							? ['acted on · ', h('strong', { class: c.ignored > 0 ? 'bad' : 'ok' }, `${c.ignored} ignored`), ` of ${count(c.total, 'comment')}`]
+							: 'inline comments, none settled yet'
+					)
+				),
+				h('div', { class: 'seg-bar', role: 'img', 'aria-label': givenParts.map((p) => `${p.count} ${p.label.toLowerCase()}`).join(', ') },
+					...givenParts.map((p) => h('div', { class: 'seg-bar-part', style: `flex:${p.count};background:${p.color}`, title: `${p.label}: ${p.count}. ${p.tip}` }))
+				),
+				h('div', { class: 'legend' }, ...givenParts.map((p) => h('span', { title: p.tip }, h('i', { style: `background:${p.color}` }), `${p.label} ${p.count}`))),
+				fa && fa.actedOnPct !== null
+					? h('div', { class: 'fb-metric-sub' }, 'Factory-assisted: ', h('strong', {}, `${fa.actedOnPct}%`), ` acted on, ${fa.ignored} ignored of ${fa.total}`)
+					: null
+			] : h('span', { class: 'pulse-note' },
+				rev.prsReviewed > 0
+					? `${count(rev.prsReviewed, 'PR')} reviewed (${rev.totalRounds} rounds), no inline comment threads`
+					: `No peer reviews submitted in the last ${data.days} days`
+			)
+		),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, 'Median response ', h('strong', {}, formatDashDuration(rev.medianResponseMs))),
+			h('span', {},
+				rev.factoryAssisted > 0
+					? [h('strong', {}, rev.factoryAssisted), ' Factory-assisted · ']
+					: null,
+				`${count(rev.prsReviewed, 'PR')} reviewed`
+			)
+		)
+	)
+}
+
+/** Overview row 3 left: compact stage progression, cycle-time bottleneck bar, and work mix. */
+function buildFlowSummaryCard(data) {
+	const active = data.issuesFunnel.cohorts.all
+	const nodes = active.sankey?.nodes || []
+	const byId = new Map(nodes.map((n) => [n.id, n]))
+	const enteredTotal = (byId.get('assigned')?.value || 0) + (byId.get('ideas')?.value || 0)
+	const startedNode = byId.get('started')
+	const reviewNode = byId.get('review')
+	const mergedNode = byId.get('merged')
+	const openCount = byId.get('open')?.value || 0
+	const closedCount = byId.get('closed')?.value || 0
+
+	const timedSteps = (active.stepTimes || []).filter((s) => s.timeMs !== null && s.timeMs > 0)
+	const slowest = timedSteps.length > 1
+		? timedSteps.reduce((best, cur) => (cur.timeMs > best.timeMs ? cur : best), timedSteps[0])
+		: null
+	const timeByKey = new Map(timedSteps.map((s) => [s.key, s]))
+
+	const stages = [
+		{
+			key: 'entry',
+			label: 'Tracked',
+			dot: 'var(--sk-assigned)',
+			val: enteredTotal,
+			pct: enteredTotal > 0 ? 100 : 0,
+			time: timeByKey.get('entry') ? `${formatDashDuration(timeByKey.get('entry').timeMs)} wait` : `${active.assignedCount} asgn · ${active.ideasCount} ideas`
+		},
+		{
+			key: 'started',
+			label: 'Started',
+			dot: 'var(--sk-work)',
+			val: startedNode?.value || 0,
+			pct: startedNode?.pct || 0,
+			time: timeByKey.get('started') ? `${formatDashDuration(timeByKey.get('started').timeMs)} active` : '-'
+		},
+		{
+			key: 'review',
+			label: 'In review',
+			dot: 'var(--sk-review)',
+			val: reviewNode?.value || 0,
+			pct: reviewNode?.pct || 0,
+			time: timeByKey.get('review') ? `${formatDashDuration(timeByKey.get('review').timeMs)} review` : '-'
+		},
+		{
+			key: 'merged',
+			label: 'Merged',
+			dot: 'var(--sk-merged)',
+			val: mergedNode?.value || 0,
+			pct: mergedNode?.pct || 0,
+			time: active.endToEndMedianMs !== null ? `${formatDashDuration(active.endToEndMedianMs)} cycle` : `${openCount} open${closedCount ? ` · ${closedCount} closed` : ''}`
+		}
+	]
+
+	const mix = data.issueTypes.workedOn.total > 0 ? data.issueTypes.workedOn : data.issueTypes.assigned
+	const slices = (mix.slices || []).slice(0, 5)
+	const sz = data.prSizes
+	const isMultiDev = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+
+	return chartCard({
+		title: 'Cycle time & work flow',
+		sub: active.total > 0
+			? `${count(active.total, 'item')} tracked (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) · ${openCount} open`
+			: `Work progression and bottlenecks over the last ${data.days} days`,
+		badge: h('div', { class: 'chart-head-meta' },
+			active.endToEndMedianMs !== null ? h('span', { class: 'chart-badge ok' }, `Cycle ${formatDashDuration(active.endToEndMedianMs)}`) : null,
+			h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('flow') }, 'All flows', icon('arrowR', 'sm'))
+		)
+	},
+		active.total > 0 ? h('div', { class: 'flow-strip' }, ...stages.map((st) => {
+			const isSlow = slowest && slowest.key === st.key && slowest.timeSharePct >= 40
+			return h('div', { class: `flow-step${isSlow ? ' bottleneck' : ''}`, title: isSlow ? `Largest share of cycle time (${slowest.timeSharePct}%)` : undefined },
+				h('div', { class: 'flow-step-lbl' },
+					h('span', { style: 'display:inline-flex;align-items:center;gap:5px' }, h('i', { style: `background:${st.dot}` }), st.label),
+					isSlow ? h('span', { style: 'color:var(--warn);font-weight:600' }, `${slowest.timeSharePct}%`) : null
+				),
+				h('div', { class: 'flow-step-val' },
+					h('strong', {}, st.val),
+					st.val > 0 && st.key !== 'entry' ? h('span', {}, `${st.pct}%`) : null
+				),
+				h('span', { class: 'flow-step-time' }, st.time)
+			)
+		})) : h('div', { class: 'sankey-empty', style: 'padding:22px 12px' }, `No tracked issues or ideas in the last ${data.days} days`),
+		timedSteps.length > 0 ? h('div', { class: 'dwell-wrap', style: 'border-top:0;padding-top:0' },
+			h('div', { class: 'dwell-head' },
+				h('span', {}, 'Where cycle time goes'),
+				h('span', {}, ...timedSteps.flatMap((s, i) => [
+					i > 0 ? ' · ' : '',
+					`${s.label} `,
+					h('strong', {}, `${formatDashDuration(s.timeMs)}${s.timeIncludesOngoing ? '*' : ''} (${s.timeSharePct}%)`)
+				]))
+			),
+			h('div', { class: 'dwell-bar' }, ...timedSteps.map((s) =>
+				h('div', {
+					class: 'dwell-seg',
+					style: `flex:${Math.max(1, s.timeMs)};background:${SANKEY_TONE_COLOR[s.tone] || 'var(--sk-work)'}`,
+					title: `${s.label}: ${formatDashDuration(s.timeMs)} (${s.timeSharePct}%)`
+				})
+			))
+		) : null,
+		slices.length > 0 ? h('div', { class: 'flow-mix' },
+			h('div', { class: 'flow-mix-head' },
+				h('span', {}, 'Work mix'),
+				isMultiDev && sz.total > 0 ? h('span', {}, 'Median PR ', h('strong', {}, `${sz.medianLines?.toLocaleString('en') ?? '-'} lines`), ` (${sz.smallPct ?? 0}% small)`) : null
+			),
+			h('div', { class: 'seg-bar', style: 'height:7px' },
+				...slices.map((s) => h('div', { class: 'seg-bar-part', style: `flex:${s.count};background:${safeColorToken(s.colorToken)}`, title: `${s.label}: ${s.count} (${s.pct}%)` }))
+			),
+			h('div', { class: 'legend' },
+				...slices.map((s) => h('span', {}, h('i', { style: `background:${safeColorToken(s.colorToken)}` }), `${s.label} ${s.pct}%`))
+			)
+		) : null
+	)
+}
+
+/** Overview row 3 right (multi-developer mode): compact top contributors + clickable top repos. */
+function buildTeamPulseCard(data) {
+	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const colors = devColorMap(rows)
+	const top = [...rows].sort((a, b) => (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0)).slice(0, 6)
+	const showRepos = data.repoBreakdown.length > 1
+
+	return chartCard({
+		title: 'Team pulse',
+		sub: `${count(rows.length, 'active developer')} · click a name to inspect`,
+		badge: h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('team') }, 'Full team', icon('arrowR', 'sm'))
+	},
+		h('div', { class: 'tpulse-list' },
+			h('div', { class: 'tpulse-row head' },
+				h('span', {}, '#'),
+				h('span', {}, 'Developer'),
+				h('span', { class: 'tpulse-num' }, 'PRs'),
+				h('span', { class: 'tpulse-num' }, 'Rev'),
+				h('span', { class: 'tpulse-num' }, 'Acted'),
+				h('span', { class: 'tpulse-num hide-sm' }, 'Lead')
+			),
+			...top.map((d, idx) => {
+				const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+				const acted = d.reviewCommentsActedOnPct
+				const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
+				return h('button', {
+					type: 'button',
+					class: 'tpulse-row',
+					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+					onclick: () => focusDashDev(d.login)
+				},
+					h('span', { class: 'tpulse-num', style: 'text-align:center' }, idx + 1),
+					h('span', { class: 'tpulse-who' },
+						h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+						h('span', { class: 'name' }, d.name || `@${d.login}`),
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+					),
+					h('span', { class: 'tpulse-num hi' }, d.prsMerged || 0),
+					h('span', { class: 'tpulse-num' }, d.reviewsDone || 0),
+					h('span', { class: `tpulse-num${actedCls}`, title: d.reviewCommentsTotal ? `${acted ?? '-'}% acted on (${d.reviewCommentsIgnored || 0} ignored of ${d.reviewCommentsTotal})` : 'No settled inline review comments' }, acted !== null ? `${acted}%` : '-'),
+					h('span', { class: 'tpulse-num hide-sm' }, formatDashDuration(d.medianLeadTimeMs))
+				)
+			})
+		),
+		showRepos ? h('div', { class: 'dash-foot-line' },
+			h('div', { class: 'repo-chips' }, ...data.repoBreakdown.slice(0, 5).map((r) =>
+				h('button', {
+					type: 'button',
+					class: 'repo-chip-btn',
+					title: `Filter dashboard to ${r.repo} (${r.prsMerged} merged, ${r.reviewsDone} reviews)`,
+					onclick: () => setRepoScope(r.repo)
+				}, repoShort(r.repo), h('b', {}, r.prsMerged))
+			))
+		) : null
+	)
+}
+
+/** Overview row 3 right (single-developer mode): PR sizes, clickable repos, and Factory impact. */
+function buildReposAndFactoryCard(data) {
+	const sz = data.prSizes
+	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
+	const fac = data.factory
+	const showRepos = data.repoBreakdown.length > 1
+	const showFactory = fac.totalClosed > 0 || fac.open > 0
+
+	return chartCard({
+		title: showRepos ? 'Repositories & PR sizes' : 'PR sizes & Factory',
+		sub: sz.total
+			? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines · ${sz.smallPct ?? 0}% under 400 lines`
+			: `PR sizes and repository activity over the last ${data.days} days`,
+		badge: sz.smallPct !== null
+			? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
+			: null
+	},
+		h('div', { class: 'size-bars', style: 'height:92px;padding-top:6px' }, ...sz.buckets.map((b) => {
+			const hPx = Math.max(2, Math.round((b.count / maxSizeCnt) * 50))
+			const color = b.key === 'xl' ? 'var(--series-2)' : b.key === 'l' ? 'var(--series-4)' : 'var(--series-1)'
+			return h('div', { class: 'size-col', title: `${b.label} (${b.range} lines): ${b.count} PRs (${b.pct}%)` },
+				h('span', { class: 'size-num' }, b.count || ''),
+				h('div', { class: 'size-bar-box', style: `height:${hPx}px;background:${b.count ? color : 'var(--chart-empty)'}` }),
+				h('span', { class: 'size-lbl' }, b.label),
+				h('span', { class: 'size-rng' }, b.range)
+			)
+		})),
+		showRepos ? h('div', { style: 'padding-top:10px;border-top:1px solid var(--border)' },
+			h('div', { class: 'mini-table' },
+				h('div', { class: 'mini-row head' },
+					h('span', {}, 'Top repositories'),
+					h('span', { class: 'num' }, 'Created'),
+					h('span', { class: 'num' }, 'Merged'),
+					h('span', { class: 'num' }, 'Reviews')
+				),
+				...data.repoBreakdown.slice(0, 5).map((r) =>
+					h('button', {
+						type: 'button',
+						class: 'mini-row clickable',
+						title: `Filter dashboard to ${r.repo}`,
+						onclick: () => setRepoScope(r.repo)
+					},
+						h('span', { class: 'repo-name' }, repoShort(r.repo)),
+						h('span', { class: 'num' }, r.prsCreated),
+						h('span', { class: 'num hi' }, r.prsMerged),
+						h('span', { class: 'num' }, r.reviewsDone)
+					)
+				)
+			)
+		) : null,
+		showFactory ? h('div', { class: 'dash-foot-line' },
+			h('span', {}, 'Factory ',
+				h('strong', {}, `${fac.shipped}`), ' shipped',
+				fac.autoMerged + fac.humanMerged > 0 ? ` (${fac.autoMerged} auto · ${fac.humanMerged} human)` : ''
+			),
+			fac.avgReviewRounds !== null
+				? h('span', {}, h('strong', {}, fac.avgReviewRounds), ' avg rounds', fac.verifiedDeploys ? ` · ${fac.verifiedDeploys} verified` : '')
+				: h('span', {}, `${fac.open} open in Factory`)
+		) : null
+	)
+}
+
 function buildReviewsCard(data) {
 	const rev = data.reviews
 	const total = rev.prsReviewed
@@ -4446,18 +5192,20 @@ function buildReviewsCard(data) {
 	const maxVerdict = Math.max(1, ...verdicts.map((v) => v.count))
 
 	return chartCard({
-		title: 'Code reviews done',
+		title: 'Peer reviews & verdicts',
 		sub: data.developerFilter?.mode && data.developerFilter.mode !== 'me'
 			? `Peer PRs reviewed in the last ${data.days} days`
 			: `Others' PRs you reviewed in the last ${data.days} days`,
 		badge: h('span', { class: 'chart-badge' }, `${rev.totalRounds} ${rev.totalRounds === 1 ? 'round' : 'rounds'}`)
 	},
 		h('div', { class: 'rev-headline' },
-			h('span', { class: 'rev-big' }, total),
-			h('span', { class: 'rev-ratio' },
-				total > 0
-					? [h('strong', {}, `${rev.merged} merged`), rev.mergedPct !== null ? ` (${rev.mergedPct}%)` : '']
-					: 'No reviews submitted in this window'
+			h('div', { class: 'rev-headline-left' },
+				h('span', { class: 'rev-big' }, total),
+				h('span', { class: 'rev-ratio' },
+					total > 0
+						? [h('strong', {}, `${rev.merged} merged`), rev.mergedPct !== null ? ` (${rev.mergedPct}%)` : '']
+						: 'No reviews submitted in this window'
+				)
 			)
 		),
 		total > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
@@ -4486,7 +5234,100 @@ function buildReviewsCard(data) {
 			h('span', {}, 'Median response ', h('strong', {}, formatDashDuration(rev.medianResponseMs))),
 			rev.factoryAssisted > 0
 				? h('span', {}, h('strong', {}, rev.factoryAssisted), ' Factory-assisted')
-				: h('span', {}, rev.open > 0 ? `${rev.open} awaiting merge` : 'All resolved')
+				: h('span', {}, rev.open > 0 ? `${rev.open} awaiting merge` : '0 open PRs')
+		)
+	)
+}
+
+/** What happened to the inline comments the reviewer left: resolved, addressed, ignored, still awaiting. */
+function buildGivenCommentsBlock(c, data, opts = {}) {
+	if (!c || c.total === 0) return null
+	const parts = [
+		{ label: 'Resolved', count: c.resolved, color: 'var(--ok)', tip: 'Thread marked resolved' },
+		{ label: 'Addressed', count: c.addressed, color: 'var(--series-1)', tip: 'Left open, but the lines changed or the author replied' },
+		{ label: 'Ignored', count: c.ignored, color: 'var(--bad)', tip: 'PR merged with the thread open, untouched and unanswered' },
+		{ label: 'Awaiting', count: c.awaiting, color: 'var(--series-5)', tip: 'PR still open' },
+		{ label: 'PR closed', count: c.closedPr, color: 'var(--fg-subtle)', tip: 'PR closed without merging' }
+	].filter((p) => p.count > 0)
+	const delta = c.actedOnPct !== null && c.prevActedOnPct !== null
+		? formatDashDelta(c.actedOnPct - c.prevActedOnPct, data.days, { unit: 'pt' })
+		: null
+	const fa = c.factoryAssisted
+	return h('div', { style: 'display:flex;flex-direction:column;gap:8px', 'data-given-comments': '1' },
+		h('div', { class: 'fb-hist-lbl', style: 'margin-bottom:0' },
+			data.developerFilter?.mode && data.developerFilter.mode !== 'me' ? 'Inline comments left' : 'Your inline comments'),
+		h('div', { class: 'rev-headline' },
+			h('span', { class: 'rev-ratio' },
+				c.actedOnPct !== null
+					? [h('strong', {}, `${c.actedOnPct}% acted on`), ` · ${c.ignored} ignored of ${count(c.total, 'comment')}`]
+					: `${count(c.total, 'comment')}, none settled yet`
+			),
+			delta ? h('span', { class: `stat-delta${delta.cls ? ` ${delta.cls}` : ''}` }, delta.text) : null
+		),
+		h('div', { class: 'seg-bar', role: 'img', 'aria-label': parts.map((p) => `${p.count} ${p.label.toLowerCase()}`).join(', ') },
+			...parts.map((p) => h('div', { class: 'seg-bar-part', style: `flex:${p.count};background:${p.color}`, title: `${p.label}: ${p.count}. ${p.tip}` }))
+		),
+		h('div', { class: 'legend' },
+			...parts.map((p) => h('span', { title: p.tip }, h('i', { style: `background:${p.color}` }), `${p.label} ${p.count}`))
+		),
+		!opts.hideFactoryLine && fa && fa.actedOnPct !== null
+			? h('div', { class: 'fb-metric-sub' }, 'Factory-assisted: ', h('strong', {}, `${fa.actedOnPct}%`), ` acted on, ${fa.ignored} ignored of ${fa.total}`)
+			: null
+	)
+}
+
+/** Dedicated Reviews-lens card for inline review comments left: outcomes, breakdown rows, and Factory-assisted split. */
+function buildGivenCommentsCard(data) {
+	const c = data.reviews?.comments
+	const isTeam = data.developerFilter?.mode && data.developerFilter.mode !== 'me'
+	const total = c?.total || 0
+	const rows = c ? [
+		{ label: 'Resolved', count: c.resolved, color: 'var(--ok)', tip: 'Thread marked resolved' },
+		{ label: 'Addressed', count: c.addressed, color: 'var(--series-1)', tip: 'Left open, but the lines changed or the author replied' },
+		{ label: 'Ignored', count: c.ignored, color: 'var(--bad)', tip: 'PR merged with the thread open, untouched and unanswered' },
+		{ label: 'Awaiting', count: c.awaiting, color: 'var(--series-5)', tip: 'PR still open' },
+		{ label: 'PR closed', count: c.closedPr, color: 'var(--fg-subtle)', tip: 'PR closed without merging' }
+	] : []
+	const maxRow = Math.max(1, ...rows.map((r) => r.count))
+	const fa = c?.factoryAssisted
+	const manualTotal = fa ? total - fa.total : 0
+	const manualSettled = fa ? (c.resolved - fa.resolved) + (c.addressed - fa.addressed) + (c.ignored - fa.ignored) : 0
+	const manualActedPct = manualSettled > 0 ? Math.round((((c.resolved - fa.resolved) + (c.addressed - fa.addressed)) / manualSettled) * 100) : null
+	const manualIgnored = fa ? c.ignored - fa.ignored : 0
+	const showSplit = !!(fa && fa.actedOnPct !== null && manualTotal > 0)
+	const settled = c ? c.resolved + c.addressed + c.ignored : 0
+	const badgeTone = c?.actedOnPct === null || c?.actedOnPct === undefined ? '' : c.actedOnPct >= 75 ? ' ok' : c.actedOnPct < 50 ? ' bad' : ' warn'
+
+	return chartCard({
+		title: 'Inline comment outcomes',
+		sub: isTeam
+			? 'Whether inline review comments left on peer PRs were resolved, addressed, or ignored'
+			: 'Whether inline comments you left on peer PRs were resolved, addressed, or ignored',
+		badge: total > 0 && c.ignored > 0
+			? h('span', { class: `chart-badge${badgeTone}` }, `${c.ignored} ignored`)
+			: total > 0
+				? h('span', { class: 'chart-badge ok' }, '0 ignored')
+				: null,
+		attrs: { 'data-given-comments-card': '1' }
+	},
+		total > 0 ? [
+			buildGivenCommentsBlock(c, data, { hideFactoryLine: showSplit }),
+			h('div', { class: 'verdict-list' }, ...rows.filter((r) => r.count > 0 || r.label === 'Resolved' || r.label === 'Ignored').map((r) => {
+				const share = total > 0 ? Math.round((r.count / total) * 100) : 0
+				return h('div', { class: 'verdict-row', title: r.tip },
+					h('span', { class: 'verdict-lbl' }, h('i', { style: `background:${r.color}` }), r.label),
+					h('div', { class: 'hbar-track' }, h('div', { class: 'hbar-fill', style: `width:${(r.count / maxRow) * 100}%;background:${r.color}` })),
+					h('span', { class: 'verdict-val' }, r.count, h('span', {}, `${share}%`))
+				)
+			})),
+			showSplit ? h('div', { class: 'fa-split' },
+				h('span', {}, 'Factory-assisted ', h('strong', { style: 'color:var(--ok)' }, `${fa.actedOnPct}%`), ` acted on (${fa.ignored} ign / ${fa.total})`),
+				h('span', {}, 'Manual ', h('strong', {}, manualActedPct !== null ? `${manualActedPct}%` : '-'), ` acted on (${manualIgnored} ign / ${manualTotal})`)
+			) : null
+		] : h('div', { class: 'sankey-empty' }, `No inline review comments left in the last ${data.days} days`),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, settled > 0 ? `${count(settled, 'settled comment')}` : 'Acted on = resolved or addressed'),
+			h('span', {}, c?.awaiting ? `${c.awaiting} awaiting on open PRs` : 'Acted on = resolved or addressed')
 		)
 	)
 }
@@ -4494,7 +5335,6 @@ function buildReviewsCard(data) {
 function buildPrReadinessCard(data) {
 	const fb = data.prFeedback
 	const reviewed = fb.reviewedPrs
-	const badgeTone = fb.firstPassApprovedPct === null ? '' : fb.firstPassApprovedPct >= 75 ? ' ok' : fb.firstPassApprovedPct < 50 ? ' warn' : ''
 	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
 		? formatDashDelta(fb.firstPassApprovedPct - fb.prevFirstPassApprovedPct, data.days, { unit: 'pt' })
 		: null
@@ -4504,7 +5344,7 @@ function buildPrReadinessCard(data) {
 
 	const outcomes = [
 		{ label: 'Clean (0 comments)', count: fb.cleanApproved, color: 'var(--ok)' },
-		{ label: 'Approved w/ comments', count: fb.approvedWithComments, color: 'var(--series-3)' },
+		{ label: 'Approved w/ comments', count: fb.approvedWithComments, color: 'var(--series-1)' },
 		{ label: 'Revision round', count: fb.neededRevision, color: 'var(--warn-dot)' },
 		{ label: 'Had blocking', count: fb.hadBlocking, color: 'var(--bad)' }
 	]
@@ -4514,11 +5354,8 @@ function buildPrReadinessCard(data) {
 	return chartCard({
 		title: 'PR approval readiness',
 		sub: reviewed > 0
-			? `First-pass approval and comments per PR across ${count(reviewed, 'reviewed PR')} in the last ${data.days} days`
-			: `Human review outcomes on your PRs in the last ${data.days} days`,
-		badge: fb.firstPassApprovedPct !== null
-			? h('span', { class: `chart-badge${badgeTone}` }, `${fb.firstPassApprovedPct}% straight away`)
-			: null,
+			? `First-pass approval and comment load across ${count(reviewed, 'reviewed PR')}`
+			: `Human review outcomes on authored PRs in the last ${data.days} days`,
 		attrs: { 'data-pr-readiness-card': '1' }
 	},
 		reviewed > 0 ? h('div', { class: 'fb-metrics' },
@@ -4538,7 +5375,7 @@ function buildPrReadinessCard(data) {
 				),
 				h('span', { class: 'fb-metric-sub' }, `median ${fb.medianCommentsPerPr ?? 0} · ${count(fb.totalComments, 'comment')}`)
 			)
-		) : h('div', { class: 'sankey-empty' }, `No peer-reviewed PRs in the last ${data.days} days yet.`),
+		) : h('div', { class: 'sankey-empty' }, `No peer-reviewed PRs in the last ${data.days} days`),
 		reviewed > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
 			h('div', {
 				class: 'seg-bar',
@@ -4595,26 +5432,28 @@ function buildPrCommentsCard(data) {
 
 	const badge = total > 0
 		? (blocking > 0
-			? h('span', { class: 'chart-badge bad' }, `${blocking} blocking (${fb.blockingCommentPct ?? 0}%)`)
+			? h('span', { class: 'chart-badge bad' }, `${blocking} blocking`)
 			: h('span', { class: 'chart-badge ok' }, '0 blocking'))
 		: fb.reviewedPrs > 0
 			? h('span', { class: 'chart-badge ok' }, 'All clean')
 			: null
 
 	return chartCard({
-		title: 'Review comments by type',
+		title: 'Review comments received',
 		sub: data.developerFilter?.mode && data.developerFilter.mode !== 'me'
-			? 'Blocking issues vs non-blocking comments received on authored PRs'
-			: 'Blocking issues vs non-blocking comments received on your PRs',
+			? 'Blocking issues vs non-blocking comments on authored PRs'
+			: 'Blocking issues vs non-blocking comments on your PRs',
 		badge: badge,
 		attrs: { 'data-pr-comments-card': '1' }
 	},
 		total > 0 ? h('div', { class: 'rev-headline' },
-			h('span', { class: 'rev-big' }, total),
-			h('span', { class: 'rev-ratio' },
-				blocking > 0
-					? [h('strong', { class: 'bad' }, `${blocking} blocking`), ` · ${count(nonBlocking, 'non-blocking comment')}`]
-					: [h('strong', {}, '0 blocking'), ` · ${count(nonBlocking, 'non-blocking comment')}`]
+			h('div', { class: 'rev-headline-left' },
+				h('span', { class: 'rev-big' }, total),
+				h('span', { class: 'rev-ratio' },
+					blocking > 0
+						? [h('strong', { class: 'bad' }, `${blocking} blocking`), ` · ${nonBlocking} non-blocking`]
+						: [h('strong', {}, '0 blocking'), ` · ${nonBlocking} non-blocking`]
+				)
 			)
 		) : null,
 		total > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
@@ -4650,8 +5489,8 @@ function buildPrCommentsCard(data) {
 			)
 		})) : h('div', { class: 'sankey-empty' },
 			fb.reviewedPrs > 0
-				? `Zero review comments across ${count(fb.reviewedPrs, 'reviewed PR')}: every review came back clean.`
-				: 'Comment types and blocking ratio appear once peers review your PRs.'
+				? `Zero review comments across ${count(fb.reviewedPrs, 'reviewed PR')}`
+				: 'Comment types appear once peers review authored PRs'
 		),
 		h('div', { class: 'dash-foot-line' },
 			h('span', {}, total > 0
@@ -4661,6 +5500,71 @@ function buildPrCommentsCard(data) {
 				? h('span', {}, h('strong', {}, `${fb.resolvedPct}%`), ` resolved (${fb.resolvedComments}/${total})`)
 				: h('span', {}, 'Bots and self-comments excluded')
 		)
+	)
+}
+
+function buildPrSizesCard(data) {
+	const sz = data.prSizes
+	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
+	return chartCard({
+		title: 'PR size distribution',
+		sub: sz.total
+			? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines changed · ${sz.smallPct ?? 0}% under 400 lines`
+			: `Lines changed per PR in the last ${data.days} days`,
+		badge: sz.smallPct !== null
+			? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
+			: null
+	},
+		h('div', { class: 'size-bars' }, ...sz.buckets.map((b) => {
+			const hPx = Math.max(2, Math.round((b.count / maxSizeCnt) * 60))
+			const color = b.key === 'xl' ? 'var(--series-2)' : b.key === 'l' ? 'var(--series-4)' : 'var(--series-1)'
+			return h('div', { class: 'size-col', title: `${b.label} (${b.range} lines): ${b.count} PRs (${b.pct}%)` },
+				h('span', { class: 'size-num' }, b.count || ''),
+				h('div', { class: 'size-bar-box', style: `height:${hPx}px;background:${b.count ? color : 'var(--chart-empty)'}` }),
+				h('span', { class: 'size-lbl' }, b.label),
+				h('span', { class: 'size-rng' }, b.range)
+			)
+		})),
+		h('div', { class: 'dash-foot-line' },
+			h('span', {}, `${count(sz.total, 'PR')} sized`),
+			h('span', {}, 'Smaller PRs (<400 lines) land faster with fewer rounds')
+		)
+	)
+}
+
+function buildFactoryImpactCard(data) {
+	const fac = data.factory
+	const rev = data.reviews
+	const fa = rev.comments?.factoryAssisted
+	const hasAny = fac.totalClosed > 0 || fac.open > 0 || rev.factoryAssisted > 0
+
+	return chartCard({
+		title: 'Factory automation impact',
+		sub: 'Build pipelines shipped and review runs assisted by Factory',
+		badge: fac.shipped > 0 ? h('span', { class: 'chart-badge accent' }, `${fac.shipped} shipped`) : null
+	},
+		hasAny ? h('div', { class: 'fac-grid' },
+			h('div', { class: 'fac-stat' },
+				h('span', { class: 'fac-stat-lbl' }, 'Issues shipped'),
+				h('span', { class: 'fac-stat-val' }, fac.shipped),
+				h('span', { class: 'fac-stat-sub' }, fac.autoMerged + fac.humanMerged > 0 ? `${fac.autoMerged} auto · ${fac.humanMerged} human` : `${fac.open} open in Factory`)
+			),
+			h('div', { class: 'fac-stat' },
+				h('span', { class: 'fac-stat-lbl' }, 'Verified deploys'),
+				h('span', { class: 'fac-stat-val' }, fac.verifiedDeploys),
+				h('span', { class: 'fac-stat-sub' }, fac.avgReviewRounds !== null ? `${fac.avgReviewRounds} avg review rounds` : 'No rounds recorded')
+			),
+			h('div', { class: 'fac-stat' },
+				h('span', { class: 'fac-stat-lbl' }, 'Assisted reviews'),
+				h('span', { class: 'fac-stat-val' }, rev.factoryAssisted),
+				h('span', { class: 'fac-stat-sub' }, rev.prsReviewed > 0 ? `${Math.round((rev.factoryAssisted / rev.prsReviewed) * 100)}% of reviews given` : 'In this window')
+			),
+			h('div', { class: 'fac-stat' },
+				h('span', { class: 'fac-stat-lbl' }, 'Assisted comments acted on'),
+				h('span', { class: 'fac-stat-val', style: fa && fa.actedOnPct !== null ? (fa.actedOnPct >= 70 ? 'color:var(--ok)' : fa.actedOnPct < 50 ? 'color:var(--bad)' : '') : '' }, fa && fa.actedOnPct !== null ? `${fa.actedOnPct}%` : '-'),
+				h('span', { class: 'fac-stat-sub' }, fa ? `${fa.ignored} ignored of ${fa.total}` : 'No inline threads yet')
+			)
+		) : h('div', { class: 'sankey-empty', style: 'padding:28px 12px' }, `No Factory runs recorded in the last ${data.days} days`)
 	)
 }
 
@@ -5118,665 +6022,49 @@ function buildIssueTypesCard(data) {
 	return card
 }
 
-const DEV_COLORS = ['var(--series-3)', 'var(--series-1)', 'var(--series-5)', 'var(--series-2)', 'var(--series-4)', 'var(--accent)', '#0ea5e9', '#14b8a6']
-
-function devColorMap(rows) {
-	const map = new Map()
-	;(rows || []).forEach((d, idx) => map.set(String(d.login || '').toLowerCase(), DEV_COLORS[idx % DEV_COLORS.length]))
-	return map
-}
-
-function buildDevComparisonCard(data) {
-	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
-	const colors = devColorMap(rows)
-	const mode = dashState.devCompMode || 'output'
-
-	const switchMode = (next) => {
-		if (dashState.devCompMode === next) return
-		dashState.devCompMode = next
-		rebuildCard(card, () => buildDevComparisonCard(data))
-	}
-
-	let ordered = [...rows]
-	let legendItems = []
-	let rowEls = []
-
-	if (mode === 'output') {
-		const maxVal = Math.max(1, ...ordered.flatMap((d) => [d.prsMerged || 0, d.reviewsDone || 0, d.issuesCompleted || 0]))
-		legendItems = [
-			{ label: 'PRs merged', color: 'var(--series-3)' },
-			{ label: 'Reviews done', color: 'var(--series-5)' },
-			{ label: 'Issues completed', color: 'var(--series-1)' }
-		]
-		rowEls = ordered.map((d) => {
-			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
-			const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxVal) * 100)) : 0)
-			const bars = [
-				{ val: d.prsMerged || 0, color: 'var(--series-3)', tip: `${d.prsMerged || 0} PRs merged` },
-				{ val: d.reviewsDone || 0, color: 'var(--series-5)', tip: `${d.reviewsDone || 0} reviews done` },
-				...(ordered.some((x) => (x.issuesCompleted || 0) > 0)
-					? [{ val: d.issuesCompleted || 0, color: 'var(--series-1)', tip: `${d.issuesCompleted || 0} issues completed` }]
-					: [])
-			]
-			return h('div', { class: 'dev-comp-row' },
-				h('button', {
-					type: 'button',
-					class: 'dev-comp-who',
-					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-					onclick: () => setDashDevs('selected', [d.login])
-				},
-					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
-				),
-				h('div', { class: 'dev-comp-bars' },
-					...bars.map((b) => h('div', { class: 'dev-bar-track', title: b.tip },
-						h('div', { class: 'dev-bar-fill', style: `width:${pctW(b.val)}%;background:${b.color}` })
-					))
-				),
-				h('div', { class: 'dev-comp-nums' },
-					h('span', { title: 'PRs merged' }, h('strong', {}, d.prsMerged || 0), 'm'),
-					h('span', { title: 'Reviews done' }, h('strong', {}, d.reviewsDone || 0), 'r'),
-					ordered.some((x) => (x.issuesCompleted || 0) > 0)
-						? h('span', { title: 'Issues completed' }, h('strong', {}, d.issuesCompleted || 0), 'i')
-						: null
-				)
-			)
-		})
-	} else if (mode === 'speed') {
-		ordered.sort((a, b) => {
-			if (a.medianLeadTimeMs === null && b.medianLeadTimeMs === null) return 0
-			if (a.medianLeadTimeMs === null) return 1
-			if (b.medianLeadTimeMs === null) return -1
-			return a.medianLeadTimeMs - b.medianLeadTimeMs
-		})
-		const maxMs = Math.max(1, ...ordered.flatMap((d) => [d.medianLeadTimeMs || 0, d.medianReviewTimeMs || 0]))
-		legendItems = [
-			{ label: 'Median PR lead time', color: 'var(--series-1)' },
-			{ label: 'Median time in review', color: 'var(--series-4)' }
-		]
-		rowEls = ordered.map((d) => {
-			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
-			const pctW = (ms) => (ms && ms > 0 ? Math.max(4, Math.round((ms / maxMs) * 100)) : 0)
-			return h('div', { class: 'dev-comp-row' },
-				h('button', {
-					type: 'button',
-					class: 'dev-comp-who',
-					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-					onclick: () => setDashDevs('selected', [d.login])
-				},
-					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
-				),
-				h('div', { class: 'dev-comp-bars' },
-					h('div', { class: 'dev-bar-track', title: `Lead time: ${formatDashDuration(d.medianLeadTimeMs)}` },
-						h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianLeadTimeMs)}%;background:var(--series-1)` })
-					),
-					h('div', { class: 'dev-bar-track', title: `In review: ${formatDashDuration(d.medianReviewTimeMs)}` },
-						h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianReviewTimeMs)}%;background:var(--series-4)` })
-					)
-				),
-				h('div', { class: 'dev-comp-nums' },
-					h('span', { title: 'Median open-to-merge' }, h('strong', {}, formatDashDuration(d.medianLeadTimeMs))),
-					h('span', { title: 'Median time in review' }, `${formatDashDuration(d.medianReviewTimeMs)} rev`)
-				)
-			)
-		})
-	} else if (mode === 'quality') {
-		ordered.sort((a, b) => (b.firstPassApprovedPct ?? -1) - (a.firstPassApprovedPct ?? -1) || (a.medianPrLines ?? Infinity) - (b.medianPrLines ?? Infinity))
-		legendItems = [
-			{ label: 'First-pass approved %', color: 'var(--ok)' },
-			{ label: 'Avg comments/PR & median PR size shown at right', color: 'var(--fg-subtle)' }
-		]
-		rowEls = ordered.map((d) => {
-			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
-			const fp = d.firstPassApprovedPct
-			const barColor = fp === null ? 'var(--chart-empty)' : fp >= 70 ? 'var(--ok)' : fp >= 45 ? 'var(--warn-dot)' : 'var(--bad)'
-			return h('div', { class: 'dev-comp-row' },
-				h('button', {
-					type: 'button',
-					class: 'dev-comp-who',
-					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-					onclick: () => setDashDevs('selected', [d.login])
-				},
-					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
-				),
-				h('div', { class: 'dev-comp-bars' },
-					h('div', { class: 'dev-bar-track', title: fp !== null ? `${fp}% first-pass approved` : 'No reviewed PRs yet' },
-						h('div', { class: 'dev-bar-fill', style: `width:${fp !== null ? Math.max(fp > 0 ? 4 : 0, fp) : 0}%;background:${barColor}` })
-					)
-				),
-				h('div', { class: 'dev-comp-nums' },
-					h('span', { title: 'First-pass approved rate' }, h('strong', {}, fp !== null ? `${fp}%` : '-')),
-					h('span', { title: 'Average human comments per reviewed PR' }, d.avgCommentsPerPr !== null ? `${d.avgCommentsPerPr} cmt` : '- cmt'),
-					h('span', { title: 'Median lines changed per PR' }, d.medianPrLines !== null ? `${d.medianPrLines} loc` : '- loc')
-				)
-			)
-		})
-	} else {
-		const stage = dashState.codeStage || 'merged'
-		const addOf = (d) => (stage === 'created' ? (d.createdAdditions ?? d.additions) : stage === 'inReview' ? (d.inReviewAdditions ?? d.additions) : d.additions) || 0
-		const delOf = (d) => (stage === 'created' ? (d.createdDeletions ?? d.deletions) : stage === 'inReview' ? (d.inReviewDeletions ?? d.deletions) : d.deletions) || 0
-		ordered.sort((a, b) => (addOf(b) + delOf(b)) - (addOf(a) + delOf(a)))
-		const maxLines = Math.max(1, ...ordered.flatMap((d) => [addOf(d), delOf(d)]))
-		legendItems = [
-			{ label: 'Lines added', color: 'var(--ok)' },
-			{ label: 'Lines deleted', color: 'var(--bad)' }
-		]
-		rowEls = ordered.map((d) => {
-			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
-			const add = addOf(d)
-			const del = delOf(d)
-			const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxLines) * 100)) : 0)
-			return h('div', { class: 'dev-comp-row' },
-				h('button', {
-					type: 'button',
-					class: 'dev-comp-who',
-					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-					onclick: () => setDashDevs('selected', [d.login])
-				},
-					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-					h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-					d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
-				),
-				h('div', { class: 'dev-comp-bars' },
-					h('div', { class: 'dev-bar-track', title: `+${add.toLocaleString('en')} lines added` },
-						h('div', { class: 'dev-bar-fill', style: `width:${pctW(add)}%;background:var(--ok)` })
-					),
-					h('div', { class: 'dev-bar-track', title: `-${del.toLocaleString('en')} lines deleted` },
-						h('div', { class: 'dev-bar-fill', style: `width:${pctW(del)}%;background:var(--bad)` })
-					)
-				),
-				h('div', { class: 'dev-comp-nums' },
-					h('span', { class: 'add', title: 'Lines added' }, `+${add.toLocaleString('en')}`),
-					h('span', { class: 'del', title: 'Lines deleted' }, `-${del.toLocaleString('en')}`)
-				)
-			)
-		})
-	}
-
-	const codeStageBar = mode === 'code'
-		? h('div', { class: 'dev-code-sub' },
-			h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label))),
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Code lines stage' },
-				...[
-					['created', 'Created'],
-					['inReview', 'In review'],
-					['merged', 'Merged']
-				].map(([k, lbl]) => h('button', {
-					type: 'button',
-					class: (dashState.codeStage || 'merged') === k ? 'on' : '',
-					onclick: () => {
-						if (dashState.codeStage === k) return
-						dashState.codeStage = k
-						dashState.rev++
-						drawDashboard()
-					}
-				}, lbl))
-			)
-		)
-		: h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label)))
-
-	const codeStageName = dashState.codeStage === 'created' ? 'created' : dashState.codeStage === 'inReview' ? 'in-review' : 'merged'
-	const card = chartCard({
-		title: 'Developer comparison',
-		sub: mode === 'output'
-			? `PRs merged, peer reviews, and issues completed · click a name to focus`
-			: mode === 'speed'
-				? `Median PR open-to-merge and review dwell times (faster first)`
-				: mode === 'quality'
-					? `First-pass approval rate, review comment load, and PR size`
-					: `Lines added vs deleted in ${codeStageName} PRs per developer`,
-		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Comparison metric' },
-			...[
-				['output', 'Output'],
-				['speed', 'Speed'],
-				['quality', 'Quality'],
-				['code', 'Code']
-			].map(([k, lbl]) => h('button', {
-				type: 'button',
-				class: mode === k ? 'on' : '',
-				onclick: () => switchMode(k)
-			}, lbl))
-		)
-	},
-		codeStageBar,
-		h('div', { class: 'dev-comp-list' }, ...rowEls)
-	)
-	return card
-}
-
-function buildDevVelocityCard(data) {
-	const seriesAll = Array.isArray(data.developerVelocity) ? data.developerVelocity : []
-	const pts = data.velocity?.points || []
-	const metric = dashState.devVelMetric || 'prsMerged'
-	const colors = devColorMap(data.developerBreakdown || seriesAll)
-	const metricLabel = metric === 'reviewsDone' ? 'Reviews done' : metric === 'prsCreated' ? 'PRs created' : 'PRs merged'
-
-	const switchMetric = (next) => {
-		if (dashState.devVelMetric === next) return
-		dashState.devVelMetric = next
-		rebuildCard(card, () => buildDevVelocityCard(data))
-	}
-
-	const seriesDefs = seriesAll.map((s, idx) => {
-		const vals = Array.isArray(s[metric]) ? s[metric] : []
-		const total = vals.reduce((a, b) => a + b, 0)
-		return {
-			idx,
-			key: String(s.login || '').toLowerCase(),
-			label: s.name || `@${s.login}`,
-			color: colors.get(String(s.login || '').toLowerCase()) || DEV_COLORS[idx % DEV_COLORS.length],
-			vals,
-			total
-		}
-	})
-	const activeSeries = seriesDefs.filter((s) => !dashState.hiddenDevVel.has(s.key))
-	const visibleSeries = activeSeries.length ? activeSeries : seriesDefs.slice(0, 1)
-
-	const maxVal = Math.max(2, ...visibleSeries.flatMap((s) => s.vals))
-	const W = 560, Hc = 156, padL = 26, padR = 8, padT = 10, padB = 8
-	const plotW = W - padL - padR
-	const plotH = Hc - padT - padB
-	const px = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW)
-	const py = (val) => padT + plotH - (val / maxVal) * plotH
-	const midTick = Math.round(maxVal / 2)
-
-	const svgEl = svgNode('svg', { class: 'vel-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': `Developer ${metricLabel.toLowerCase()} over time` })
-	for (const [val, dashed] of [[0, false], [midTick, true], [maxVal, true]]) {
-		svgEl.appendChild(svgNode('line', {
-			x1: String(padL), y1: String(py(val)), x2: String(W - padR), y2: String(py(val)),
-			stroke: 'var(--chart-grid)', 'stroke-width': '1',
-			...(dashed ? { 'stroke-dasharray': '3 3' } : {})
-		}))
-		const txt = svgNode('text', {
-			x: String(padL - 6), y: String(py(val) + 3), 'text-anchor': 'end',
-			fill: 'var(--fg-subtle)', 'font-size': '10', 'font-family': 'var(--mono)'
-		})
-		txt.textContent = String(val)
-		svgEl.appendChild(txt)
-	}
-
-	for (const s of visibleSeries) {
-		if (!pts.length) continue
-		const coords = pts.map((_, i) => `${px(i).toFixed(1)},${py(s.vals[i] || 0).toFixed(1)}`).join(' ')
-		svgEl.appendChild(svgNode('polyline', {
-			points: coords, fill: 'none', stroke: s.color,
-			'stroke-width': '1.9', 'stroke-linejoin': 'round', 'stroke-linecap': 'round'
-		}))
-		if (pts.length <= 16) {
-			pts.forEach((_, i) => {
-				svgEl.appendChild(svgNode('circle', {
-					cx: px(i).toFixed(1), cy: py(s.vals[i] || 0).toFixed(1), r: '2.3', fill: s.color
-				}))
-			})
-		}
-	}
-
-	const guideEl = svgNode('line', {
-		x1: '0', y1: String(padT), x2: '0', y2: String(Hc - padB),
-		stroke: 'var(--border-strong)', 'stroke-width': '1', 'stroke-dasharray': '2 2', opacity: '0'
-	})
-	svgEl.appendChild(guideEl)
-	const dotMap = new Map()
-	for (const s of visibleSeries) {
-		const dot = svgNode('circle', { cx: '0', cy: '0', r: '4', fill: 'var(--panel)', stroke: s.color, 'stroke-width': '2', opacity: '0' })
-		svgEl.appendChild(dot)
-		dotMap.set(s.key, dot)
-	}
-
-	const tipEl = h('div', { class: 'vel-tip' })
-	const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
-
-	if (pts.length > 0) {
-		let lastIdx = -1
-		const hideTip = () => {
-			lastIdx = -1
-			tipEl.classList.remove('show')
-			guideEl.setAttribute('opacity', '0')
-			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
-		}
-		svgEl.addEventListener('mousemove', (e) => {
-			const rect = svgEl.getBoundingClientRect()
-			if (!rect.width) return
-			let relX
-			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
-			if (ctm && ctm.a) relX = (e.clientX - ctm.e) / ctm.a
-			else relX = ((e.clientX - rect.left) / rect.width) * W
-			const frac = Math.max(0, Math.min(1, (relX - padL) / plotW))
-			const idx = pts.length <= 1 ? 0 : Math.round(frac * (pts.length - 1))
-			if (idx === lastIdx) return
-			const pt = pts[idx]
-			if (!pt) return
-			lastIdx = idx
-			const xPos = px(idx)
-			guideEl.setAttribute('x1', xPos.toFixed(1))
-			guideEl.setAttribute('x2', xPos.toFixed(1))
-			guideEl.setAttribute('opacity', '1')
-			for (const s of visibleSeries) {
-				const dot = dotMap.get(s.key)
-				dot.setAttribute('cx', xPos.toFixed(1))
-				dot.setAttribute('cy', py(s.vals[idx] || 0).toFixed(1))
-				dot.setAttribute('opacity', '1')
-			}
-			const ranked = [...visibleSeries].sort((a, b) => (b.vals[idx] || 0) - (a.vals[idx] || 0))
-			fill(tipEl,
-				h('div', { class: 'vel-tip-head' }, `${data.velocity.granularity === 'week' ? `Week of ${pt.label}` : pt.label} · ${metricLabel}`),
-				...ranked.map((s) => h('div', { class: 'vel-tip-row' },
-					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), s.label),
-					h('b', {}, s.vals[idx] || 0)
-				))
-			)
-			const pctX = ctm && rect.width
-				? Math.max(0, Math.min(100, (((xPos * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
-				: (xPos / W) * 100
-			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
-			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
-			tipEl.classList.add('show')
-		})
-		svgEl.addEventListener('mouseleave', hideTip)
-	}
-
-	const axisLabels = pts.length >= 3
-		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
-		: pts.map((p) => p.label)
-
-	const card = chartCard({
-		title: 'Developer velocity',
-		sub: `${metricLabel} per developer over the last ${data.days} days`,
-		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Velocity comparison metric' },
-			...[
-				['prsMerged', 'Merged'],
-				['reviewsDone', 'Reviews'],
-				['prsCreated', 'Created']
-			].map(([k, lbl]) => h('button', {
-				type: 'button',
-				class: metric === k ? 'on' : '',
-				onclick: () => switchMetric(k)
-			}, lbl))
-		)
-	},
-		h('div', { class: 'dev-vel-pills' }, ...seriesDefs.map((s) => h('button', {
-			type: 'button',
-			class: `dev-vel-pill${dashState.hiddenDevVel.has(s.key) ? ' off' : ''}`,
-			onclick: () => {
-				if (dashState.hiddenDevVel.has(s.key)) dashState.hiddenDevVel.delete(s.key)
-				else if (visibleSeries.length > 1) dashState.hiddenDevVel.add(s.key)
-				rebuildCard(card, () => buildDevVelocityCard(data))
-			}
-		}, h('i', { style: `background:${s.color}` }), s.label, h('b', {}, s.total)))),
-		h('div', {},
-			svgWrap,
-			h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl)))
-		)
-	)
-	return card
-}
-
-function formatShortLines(n) {
-	const abs = Math.abs(Number(n) || 0)
-	if (abs >= 1_000_000) return `${(abs / 1_000_000).toFixed(1)}M`
-	if (abs >= 1_000) return `${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`
-	return String(abs)
-}
-
-function buildCodeChangesCard(data) {
-	const fallbackStage = {
-		prCount: 0,
-		additions: data.velocity?.totals?.additions || 0,
-		deletions: data.velocity?.totals?.deletions || 0,
-		netLines: (data.velocity?.totals?.additions || 0) - (data.velocity?.totals?.deletions || 0),
-		totalLines: (data.velocity?.totals?.additions || 0) + (data.velocity?.totals?.deletions || 0),
-		prevAdditions: null,
-		prevDeletions: null,
-		prevNetLines: null,
-		changedFiles: 0,
-		avgAdditionsPerPr: data.kpis?.prLeadTime?.avgAdditions ?? null,
-		avgDeletionsPerPr: data.kpis?.prLeadTime?.avgDeletions ?? null,
-		deletionRatioPct: null,
-		points: []
-	}
-	const rootCc = data.codeChanges || { ...fallbackStage, granularity: data.velocity?.granularity || 'day', stages: null }
-	const stages = rootCc.stages || { created: fallbackStage, inReview: fallbackStage, merged: rootCc }
-	const stageDefs = [
-		{ key: 'created', label: 'Created', desc: 'PRs created' },
-		{ key: 'inReview', label: 'In review', desc: 'PRs that reached review' },
-		{ key: 'merged', label: 'Merged', desc: 'PRs merged' }
-	]
-	const activeKey = stages[dashState.codeStage] ? dashState.codeStage : 'merged'
-	const activeDef = stageDefs.find((s) => s.key === activeKey) || stageDefs[2]
-	const cc = stages[activeKey] || rootCc
-	const granularity = rootCc.granularity || data.velocity?.granularity || 'day'
-	const pts = cc.points || []
-	const maxMag = Math.max(10, ...pts.flatMap((p) => [p.additions || 0, p.deletions || 0]))
-	const W = 820, Hc = 152, padL = 44, padR = 10, padT = 12, padB = 12
-	const plotW = W - padL - padR
-	const midY = Math.round(padT + (Hc - padT - padB) / 2)
-	const halfH = midY - padT
-	const stepW = pts.length > 0 ? plotW / pts.length : plotW
-	const barW = Math.max(4, Math.min(28, stepW * 0.62))
-	const barX = (idx) => padL + idx * stepW + (stepW - barW) / 2
-
-	const svgEl = svgNode('svg', { class: 'cc-svg', viewBox: `0 0 ${W} ${Hc}`, role: 'img', 'aria-label': `Lines added versus lines deleted for ${activeDef.desc} over time` })
-	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(padT), x2: String(W - padR), y2: String(padT), stroke: 'var(--chart-grid)', 'stroke-width': '1', 'stroke-dasharray': '3 3' }))
-	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(midY), x2: String(W - padR), y2: String(midY), stroke: 'var(--border-strong)', 'stroke-width': '1' }))
-	svgEl.appendChild(svgNode('line', { x1: String(padL), y1: String(Hc - padB), x2: String(W - padR), y2: String(Hc - padB), stroke: 'var(--chart-grid)', 'stroke-width': '1', 'stroke-dasharray': '3 3' }))
-	for (const [yPos, text, fillColor] of [
-		[padT + 3, `+${formatShortLines(maxMag)}`, 'var(--ok)'],
-		[midY + 3, '0', 'var(--fg-subtle)'],
-		[Hc - padB + 3, `-${formatShortLines(maxMag)}`, 'var(--bad)']
-	]) {
-		const t = svgNode('text', { x: String(padL - 6), y: String(yPos), 'text-anchor': 'end', fill: fillColor, 'font-size': '10', 'font-family': 'var(--mono)' })
-		t.textContent = text
-		svgEl.appendChild(t)
-	}
-
-	const hoverCol = svgNode('rect', { x: '0', y: String(padT), width: String(Math.max(8, stepW)), height: String(Hc - padT - padB), fill: 'var(--hover)', rx: '4', opacity: '0' })
-	svgEl.appendChild(hoverCol)
-
-	pts.forEach((pt, idx) => {
-		const x = barX(idx)
-		const add = pt.additions || 0
-		const del = pt.deletions || 0
-		if (add > 0) {
-			const hAdd = Math.max(2, (add / maxMag) * (halfH - 2))
-			svgEl.appendChild(svgNode('rect', {
-				x: x.toFixed(1),
-				y: (midY - hAdd).toFixed(1),
-				width: barW.toFixed(1),
-				height: hAdd.toFixed(1),
-				rx: '2',
-				fill: 'var(--ok)',
-				opacity: '0.88'
-			}))
-		}
-		if (del > 0) {
-			const hDel = Math.max(2, (del / maxMag) * (halfH - 2))
-			svgEl.appendChild(svgNode('rect', {
-				x: x.toFixed(1),
-				y: (midY + 1).toFixed(1),
-				width: barW.toFixed(1),
-				height: hDel.toFixed(1),
-				rx: '2',
-				fill: 'var(--bad)',
-				opacity: '0.82'
-			}))
-		}
-	})
-
-	const tipEl = h('div', { class: 'vel-tip' })
-	const svgWrap = h('div', { class: 'vel-wrap' }, svgEl, tipEl)
-
-	if (pts.length > 0) {
-		let lastIdx = -1
-		const hideTip = () => {
-			lastIdx = -1
-			tipEl.classList.remove('show')
-			hoverCol.setAttribute('opacity', '0')
-		}
-		svgEl.addEventListener('mousemove', (e) => {
-			const rect = svgEl.getBoundingClientRect()
-			if (!rect.width) return
-			let relX
-			const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null
-			if (ctm && ctm.a) relX = (e.clientX - ctm.e) / ctm.a
-			else relX = ((e.clientX - rect.left) / rect.width) * W
-			const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padL) / stepW)))
-			if (idx === lastIdx) return
-			const pt = pts[idx]
-			if (!pt) return
-			lastIdx = idx
-			const colX = padL + idx * stepW
-			hoverCol.setAttribute('x', colX.toFixed(1))
-			hoverCol.setAttribute('opacity', '0.75')
-			const net = (pt.additions || 0) - (pt.deletions || 0)
-			fill(tipEl,
-				h('div', { class: 'vel-tip-head' }, `${granularity === 'week' ? `Week of ${pt.label}` : pt.label} · ${activeDef.label}`),
-				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--ok)' }), 'Added'), h('b', {}, `+${(pt.additions || 0).toLocaleString('en')}`)),
-				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--bad)' }), 'Deleted'), h('b', {}, `-${(pt.deletions || 0).toLocaleString('en')}`)),
-				h('div', { class: 'vel-tip-row' }, h('span', { class: 'vel-tip-dot' }, h('i', { style: 'background:var(--fg-subtle)' }), 'Net'), h('b', {}, `${net >= 0 ? '+' : ''}${net.toLocaleString('en')}`))
-			)
-			const centerX = colX + stepW / 2
-			const pctX = ctm && rect.width
-				? Math.max(0, Math.min(100, (((centerX * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
-				: (centerX / W) * 100
-			tipEl.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
-			tipEl.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
-			tipEl.classList.add('show')
-		})
-		svgEl.addEventListener('mouseleave', hideTip)
-	}
-
-	const axisLabels = pts.length >= 3
-		? [pts[0].label, pts[Math.floor(pts.length / 2)].label, pts.at(-1).label]
-		: pts.map((p) => p.label)
-	const addSharePct = cc.totalLines > 0 ? Math.round((cc.additions / cc.totalLines) * 100) : 0
-	const delSharePct = cc.totalLines > 0 ? 100 - addSharePct : 0
-	const netText = `${cc.netLines >= 0 ? '+' : ''}${cc.netLines.toLocaleString('en')} net`
-
-	const switchStage = (next) => {
-		if (dashState.codeStage === next) return
-		dashState.codeStage = next
-		if (dashState.devCompMode === 'code' && Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1) {
-			dashState.rev++
-			drawDashboard()
-		} else {
-			rebuildCard(card, () => buildCodeChangesCard(data))
-		}
-	}
-
-	const card = chartCard({
-		title: 'Code changes (new vs deleted)',
-		sub: `Lines added and deleted across ${activeDef.desc} in the last ${data.days} days`,
-		cls: 'dash-section',
-		badge: h('div', { class: 'chart-head-meta' },
-			cc.totalLines > 0 ? h('span', { class: `chart-badge${cc.netLines < 0 ? ' ok' : ''}` }, netText) : null,
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Code changes stage' },
-				...stageDefs.map((s) => h('button', {
-					type: 'button',
-					class: activeKey === s.key ? 'on' : '',
-					onclick: () => switchStage(s.key)
-				}, s.label))
-			)
-		)
-	},
-		h('div', { class: 'cc-stages' },
-			...stageDefs.map((s) => {
-				const st = stages[s.key] || fallbackStage
-				const stNet = `${st.netLines >= 0 ? '+' : ''}${formatShortLines(st.netLines)} net`
-				return h('button', {
-					type: 'button',
-					class: `cc-stage-box${activeKey === s.key ? ' on' : ''}`,
-					'aria-pressed': activeKey === s.key ? 'true' : 'false',
-					onclick: () => switchStage(s.key)
-				},
-					h('div', { class: 'cc-stage-top' },
-						h('span', {}, s.label),
-						h('span', {}, count(st.prCount || 0, 'PR'))
-					),
-					h('div', { class: 'cc-stage-vals' },
-						h('span', { class: 'add' }, `+${(st.additions || 0).toLocaleString('en')}`),
-						h('span', { class: 'del' }, `-${(st.deletions || 0).toLocaleString('en')}`),
-						h('span', { class: 'net' }, stNet)
-					)
-				)
-			})
-		),
-		cc.totalLines > 0 ? h('div', { class: 'seg-bar', title: `${activeDef.label}: ${addSharePct}% added · ${delSharePct}% deleted` },
-			cc.additions > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${cc.additions};background:var(--ok)` }) : null,
-			cc.deletions > 0 ? h('div', { class: 'seg-bar-part', style: `flex:${cc.deletions};background:var(--bad)` }) : null
-		) : null,
-		h('div', {},
-			svgWrap,
-			h('div', { class: 'vel-axis' }, ...axisLabels.map((lbl) => h('span', {}, lbl)))
-		),
-		h('div', { class: 'dash-foot-line' },
-			h('span', {},
-				cc.avgAdditionsPerPr !== null
-					? [`Avg `, h('strong', { style: 'color:var(--ok)' }, `+${cc.avgAdditionsPerPr.toLocaleString('en')}`), ' / ', h('strong', { style: 'color:var(--bad)' }, `-${(cc.avgDeletionsPerPr ?? 0).toLocaleString('en')}`), ` per ${activeDef.label.toLowerCase()} PR`]
-					: `No ${activeDef.desc} in range`
-			),
-			h('span', {},
-				cc.changedFiles > 0 ? [h('strong', {}, cc.changedFiles.toLocaleString('en')), ' files changed'] : null,
-				cc.changedFiles > 0 && cc.deletionRatioPct !== null ? ' · ' : null,
-				cc.deletionRatioPct !== null ? [h('strong', {}, `${cc.deletionRatioPct}%`), ' deletions'] : null
-			)
-		)
-	)
-	return card
-}
-
-function buildLeaderboardCard(data) {
+/** Unified Team trends chart (replaces separate Developer velocity & Leaderboard charts), with working hover tooltip and line toggles. */
+function buildTeamTrendsCard(data) {
 	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
 	const velAll = Array.isArray(data.developerVelocity) ? data.developerVelocity : []
 	const pts = Array.isArray(data.velocity && data.velocity.points) ? data.velocity.points : []
 	const sortKey = dashState.lbSort || 'prs'
 	const scaleMode = dashState.lbScale || 'cumulative'
 	const MAX_LINES = 8
-	const PALETTE = ['#3b82f6', '#f97316', '#10b981', '#eab308', '#ec4899', '#8b5cf6', '#06b6d4', '#ef4444']
+	const DEFAULT_LINES = 6
+	const colors = devColorMap(rows)
 
 	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
 	const metricOf = (d) =>
 		sortKey === 'lines' ? linesOf(d) : sortKey === 'reviews' ? (d.reviewsDone || 0) : sortKey === 'issues' ? (d.issuesCompleted || 0) : (d.prsMerged || 0)
-	const barColor =
-		sortKey === 'lines' ? 'var(--ok)' : sortKey === 'reviews' ? 'var(--series-5)' : sortKey === 'issues' ? 'var(--series-1)' : 'var(--series-3)'
 	const sortLabel =
-		sortKey === 'lines' ? 'Lines' : sortKey === 'reviews' ? 'Reviews' : sortKey === 'issues' ? 'Issues' : 'PRs'
+		sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
 
 	const sorted = [...rows].sort((a, b) => {
 		const diff = metricOf(b) - metricOf(a)
 		if (diff !== 0) return diff
 		return (b.prsMerged || 0) - (a.prsMerged || 0) || linesOf(b) - linesOf(a) || (b.reviewsDone || 0) - (a.reviewsDone || 0) || String(a.login).localeCompare(String(b.login))
 	})
-	const maxVal = Math.max(1, ...sorted.map(metricOf))
 
 	const velByLogin = new Map(velAll.map((s) => [String(s.login).toLowerCase(), s]))
 	const keyOf = (d) => String(d.login).toLowerCase()
 	const activeSet = dashState.lbSelected === null
-		? new Set(sorted.slice(0, MAX_LINES).map(keyOf))
+		? new Set(sorted.slice(0, DEFAULT_LINES).map(keyOf))
 		: new Set([...dashState.lbSelected].filter((k) => sorted.some((d) => keyOf(d) === k)).slice(0, MAX_LINES))
+	if (!activeSet.size && sorted.length) activeSet.add(keyOf(sorted[0]))
 
-	const colorByLogin = new Map()
-	let colorIdx = 0
-	for (const d of sorted) {
-		const k = keyOf(d)
-		if (activeSet.has(k)) {
-			colorByLogin.set(k, PALETTE[colorIdx % PALETTE.length])
-			colorIdx++
-		}
-	}
-
-	const rebuild = () => rebuildCard(card, () => buildLeaderboardCard(data))
+	const rebuild = () => rebuildCard(card, () => buildTeamTrendsCard(data))
 	const switchSort = (next) => { if (dashState.lbSort !== next) { dashState.lbSort = next; rebuild() } }
 	const switchScale = (next) => { if (dashState.lbScale !== next) { dashState.lbScale = next; rebuild() } }
 	const toggleLine = (loginKey) => {
 		const next = new Set(activeSet)
-		if (next.has(loginKey)) next.delete(loginKey)
-		else if (next.size < MAX_LINES) next.add(loginKey)
-		else return
+		if (next.has(loginKey)) {
+			if (next.size <= 1) return
+			next.delete(loginKey)
+		} else if (next.size < MAX_LINES) {
+			next.add(loginKey)
+		} else {
+			return
+		}
 		dashState.lbSelected = next
 		rebuild()
 	}
@@ -5787,13 +6075,6 @@ function buildLeaderboardCard(data) {
 		return (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : src.slice(0, 2)).toUpperCase()
 	}
 	const fmtVal = (v) => (sortKey === 'lines' ? formatShortLines(v) : String(v))
-	const pillValOf = (d) => {
-		const v = metricOf(d)
-		if (sortKey === 'lines') return formatShortLines(v)
-		if (sortKey === 'reviews') return `${v} rev`
-		if (sortKey === 'issues') return `${v} iss`
-		return `${v} ${v === 1 ? 'PR' : 'PRs'}`
-	}
 	const bucketValuesFor = (d) => {
 		const v = velByLogin.get(keyOf(d))
 		const raw = v
@@ -5805,248 +6086,516 @@ function buildLeaderboardCard(data) {
 		return arr.map((x) => { run += x; return run })
 	}
 
-	const toolbar = h('div', { class: 'lb-toolbar' },
-		h('div', { class: 'lb-shown' },
-			h('span', {}, 'Shown as'),
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
-				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, 'Per day'),
-				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total')
-			)
-		),
-		h('span', { class: 'lb-shown' }, `${count(sorted.length, 'developer')} · click a row below to focus`)
-	)
-
 	const activeDevs = sorted.filter((d) => activeSet.has(keyOf(d))).map((d) => ({
-			dev: d,
-			key: keyOf(d),
-			color: colorByLogin.get(keyOf(d)),
-			values: bucketValuesFor(d)
+		dev: d,
+		key: keyOf(d),
+		color: colors.get(keyOf(d)) || 'var(--series-1)',
+		values: bucketValuesFor(d)
+	}))
+
+	const W = 760, H = 228, padL = 44, padR = 54, padT = 14, padB = 26
+	const plotW = W - padL - padR, plotH = H - padT - padB
+	const n = Math.max(1, pts.length)
+	const rawMax = Math.max(1, ...activeDevs.flatMap((s) => s.values))
+	const yMax = rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
+	const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
+	const yAt = (v) => padT + plotH - (v / yMax) * plotH
+
+	const svg = svgNode('svg', { class: 'lb-chart-svg', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Team ${sortLabel.toLowerCase()} ${scaleMode === 'cumulative' ? 'running total' : 'per period'} over time` })
+	for (let t = 0; t <= 4; t++) {
+		const val = Math.round((yMax * t) / 4)
+		const y = yAt(val)
+		svg.appendChild(svgNode('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-width': 1, ...(t > 0 ? { 'stroke-dasharray': '3 3' } : {}) }))
+		const lbl = svgNode('text', { x: padL - 8, y: y + 3.5, 'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+		lbl.textContent = fmtVal(val)
+		svg.appendChild(lbl)
+	}
+	if (pts.length) {
+		const tickCount = Math.min(5, pts.length)
+		const shownIdx = new Set()
+		for (let t = 0; t < tickCount; t++) {
+			const idx = tickCount === 1 ? 0 : Math.round((t * (pts.length - 1)) / (tickCount - 1))
+			if (shownIdx.has(idx)) continue
+			shownIdx.add(idx)
+			const lbl = svgNode('text', { x: xAt(idx), y: H - 6, 'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+			lbl.textContent = idx === pts.length - 1 ? 'Today' : pts[idx].label
+			svg.appendChild(lbl)
+		}
+	}
+
+	for (const s of activeDevs) {
+		if (!pts.length) continue
+		const coords = s.values.map((v, i) => [xAt(i), yAt(v)])
+		const dAttr = scaleMode === 'daily'
+			? smoothSvgPath(coords, padT, padT + plotH)
+			: coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+		svg.appendChild(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.1, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
+	}
+
+	// Endpoint initial badges with collision spacing
+	const badgeX = W - 20
+	const lastX = xAt(Math.max(0, pts.length - 1))
+	const badges = activeDevs.map((s) => ({
+		...s,
+		endY: yAt(s.values[s.values.length - 1] || 0),
+		y: yAt(s.values[s.values.length - 1] || 0)
+	})).sort((a, b) => a.endY - b.endY)
+	const minGap = 22
+	const minY = padT + 9, maxY = padT + plotH - 9
+	for (let i = 1; i < badges.length; i++) {
+		if (badges[i].y - badges[i - 1].y < minGap) badges[i].y = badges[i - 1].y + minGap
+	}
+	if (badges.length && badges[badges.length - 1].y > maxY) {
+		badges[badges.length - 1].y = maxY
+		for (let i = badges.length - 2; i >= 0; i--) {
+			if (badges[i + 1].y - badges[i].y < minGap) badges[i].y = badges[i + 1].y - minGap
+		}
+	}
+	for (const b of badges) {
+		const cy = Math.max(minY, Math.min(maxY, b.y))
+		svg.appendChild(svgNode('line', {
+			x1: lastX + 2, y1: b.endY, x2: badgeX - 10, y2: cy,
+			stroke: b.color, 'stroke-width': 1.1, 'stroke-dasharray': '2 2', opacity: 0.7
 		}))
+		const g = svgNode('g', {})
+		g.appendChild(svgNode('circle', { cx: badgeX, cy, r: 9.5, fill: 'var(--panel)', stroke: b.color, 'stroke-width': 1.8 }))
+		const tx = svgNode('text', { x: badgeX, y: cy + 3.2, 'text-anchor': 'middle', fill: 'var(--fg)', 'font-size': 8.5, 'font-weight': 600, 'font-family': 'var(--sans)' })
+		tx.textContent = initialsOf(b.dev)
+		g.appendChild(tx)
+		svg.appendChild(g)
+	}
 
-		const W = 740, H = 236, padL = 44, padR = 54, padT = 14, padB = 26
-		const plotW = W - padL - padR, plotH = H - padT - padB
-		const n = Math.max(1, pts.length)
-		const rawMax = Math.max(1, ...activeDevs.flatMap((s) => s.values))
-		const yMax = rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
-		const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
-		const yAt = (v) => padT + plotH - (v / yMax) * plotH
+	const hoverLine = svgNode('line', { x1: padL, x2: padL, y1: padT, y2: padT + plotH, stroke: 'var(--border-strong)', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0 })
+	svg.appendChild(hoverLine)
+	const dotMap = new Map()
+	for (const s of activeDevs) {
+		const dot = svgNode('circle', { cx: 0, cy: 0, r: 4, fill: 'var(--panel)', stroke: s.color, 'stroke-width': 2, opacity: 0 })
+		svg.appendChild(dot)
+		dotMap.set(s.key, dot)
+	}
+	const tip = h('div', { class: 'vel-tip' })
+	const chartWrap = h('div', { class: 'lb-chart-wrap' }, svg, tip)
 
-		const svg = svgNode('svg', { class: 'lb-chart-svg', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Leaderboard ${sortLabel} ${scaleMode === 'cumulative' ? 'running total' : 'per day'} chart` })
-		for (let t = 0; t <= 4; t++) {
-			const val = Math.round((yMax * t) / 4)
-			const y = yAt(val)
-			svg.append(svgNode('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-width': 1 }))
-			const lbl = svgNode('text', { x: padL - 8, y: y + 3.5, 'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
-			lbl.textContent = fmtVal(val)
-			svg.append(lbl)
-		}
-		if (pts.length) {
-			const tickCount = Math.min(5, pts.length)
-			const shownIdx = new Set()
-			for (let t = 0; t < tickCount; t++) {
-				const idx = tickCount === 1 ? 0 : Math.round((t * (pts.length - 1)) / (tickCount - 1))
-				if (shownIdx.has(idx)) continue
-				shownIdx.add(idx)
-				const lbl = svgNode('text', { x: xAt(idx), y: H - 6, 'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
-				lbl.textContent = idx === pts.length - 1 ? 'Today' : pts[idx].label
-				svg.append(lbl)
+	if (pts.length && activeDevs.length) {
+		const hit = svgNode('rect', { x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair' })
+		let lastIdx = -1
+		hit.addEventListener('mousemove', (e) => {
+			const rect = svg.getBoundingClientRect()
+			if (!rect.width) return
+			const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null
+			const relX = ctm && ctm.a ? (e.clientX - ctm.e) / ctm.a : ((e.clientX - rect.left) / rect.width) * W
+			const idx = pts.length <= 1 ? 0 : Math.max(0, Math.min(pts.length - 1, Math.round(((relX - padL) / Math.max(1, plotW)) * (pts.length - 1))))
+			if (idx === lastIdx) return
+			lastIdx = idx
+			const cx = xAt(idx)
+			hoverLine.setAttribute('x1', cx.toFixed(1))
+			hoverLine.setAttribute('x2', cx.toFixed(1))
+			hoverLine.setAttribute('opacity', '1')
+			for (const s of activeDevs) {
+				const dot = dotMap.get(s.key)
+				dot.setAttribute('cx', cx.toFixed(1))
+				dot.setAttribute('cy', yAt(s.values[idx] || 0).toFixed(1))
+				dot.setAttribute('opacity', '1')
 			}
-		}
-
-		// Lines
-		for (const s of activeDevs) {
-			if (!pts.length) continue
-			const dAttr = s.values.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ')
-			svg.append(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
-		}
-
-		// Right-side endpoint badges with vertical collision spacing + dotted leader lines
-		const badgeX = W - 20
-		const lastX = xAt(Math.max(0, pts.length - 1))
-		const badges = activeDevs.map((s) => ({
-			...s,
-			endY: yAt(s.values[s.values.length - 1] || 0),
-			y: yAt(s.values[s.values.length - 1] || 0)
-		})).sort((a, b) => a.endY - b.endY)
-		const minGap = 22
-		const minY = padT + 9, maxY = padT + plotH - 9
-		for (let i = 1; i < badges.length; i++) {
-			if (badges[i].y - badges[i - 1].y < minGap) badges[i].y = badges[i - 1].y + minGap
-		}
-		if (badges.length && badges[badges.length - 1].y > maxY) {
-			badges[badges.length - 1].y = maxY
-			for (let i = badges.length - 2; i >= 0; i--) {
-				if (badges[i + 1].y - badges[i].y < minGap) badges[i].y = badges[i + 1].y - minGap
-			}
-		}
-		for (const b of badges) {
-			const cy = Math.max(minY, Math.min(maxY, b.y))
-			svg.append(svgNode('line', {
-				x1: lastX + 2, y1: b.endY, x2: badgeX - 10, y2: cy,
-				stroke: b.color, 'stroke-width': 1.1, 'stroke-dasharray': '2 2', opacity: 0.7
-			}))
-			const g = svgNode('g', {})
-			g.append(svgNode('circle', { cx: badgeX, cy, r: 9.5, fill: 'var(--panel)', stroke: b.color, 'stroke-width': 1.8 }))
-			const tx = svgNode('text', { x: badgeX, y: cy + 3.2, 'text-anchor': 'middle', fill: 'var(--fg)', 'font-size': 8.5, 'font-weight': 600, 'font-family': 'var(--sans)' })
-			tx.textContent = initialsOf(b.dev)
-			g.append(tx)
-			svg.append(g)
-		}
-
-		// Interactive hover crosshair + tooltip
-		const hoverLine = svgNode('line', { x1: padL, x2: padL, y1: padT, y2: padT + plotH, stroke: 'var(--border-strong)', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' })
-		svg.append(hoverLine)
-		const tip = h('div', { class: 'vel-tip', style: 'display:none' })
-		const chartWrap = h('div', { class: 'lb-chart-wrap' }, svg, tip)
-
-		if (pts.length && activeDevs.length) {
-			const hit = svgNode('rect', { x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair' })
-			hit.addEventListener('mousemove', (e) => {
-				const rect = svg.getBoundingClientRect()
-				const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W
-				const idx = Math.max(0, Math.min(pts.length - 1, Math.round(((relX - padL) / Math.max(1, plotW)) * (pts.length - 1))))
-				const cx = xAt(idx)
-				hoverLine.setAttribute('x1', cx.toFixed(1))
-				hoverLine.setAttribute('x2', cx.toFixed(1))
-				hoverLine.setAttribute('visibility', 'visible')
-				const rankedAt = [...activeDevs].sort((a, b) => (b.values[idx] || 0) - (a.values[idx] || 0))
-				tip.replaceChildren(
-					h('div', { class: 'vel-tip-h' }, pts[idx].label),
-					...rankedAt.map((s) => h('div', { class: 'vel-tip-r' },
-						h('span', { class: 'vel-tip-k' }, h('i', { style: `background:${s.color}` }), s.dev.name || `@${s.dev.login}`),
-						h('span', { class: 'vel-tip-v' }, fmtVal(s.values[idx] || 0))
-					))
-				)
-				tip.style.display = 'block'
-				const leftPct = Math.min(72, Math.max(2, ((cx - padL) / Math.max(1, plotW)) * 100))
-				tip.style.left = `${leftPct}%`
-				tip.style.top = '10px'
-			})
-			hit.addEventListener('mouseleave', () => {
-				hoverLine.setAttribute('visibility', 'hidden')
-				tip.style.display = 'none'
-			})
-			svg.append(hit)
-		}
-
-		const boardList = h('div', { class: 'lb-list' }, ...sorted.map((d, idx) => {
-			const rank = idx + 1
-			const mergedPrs = d.prsMerged || 0
-			const add = d.additions || 0
-			const del = d.deletions || 0
-			const totalLines = linesOf(d)
-			const revCount = d.reviewsDone || 0
-			const issCount = d.issuesCompleted || 0
-			const val = metricOf(d)
-			const pctW = val > 0 ? Math.max(4, Math.round((val / maxVal) * 100)) : 0
-			const subParts = [
-				`${formatShortLines(totalLines)} lines`,
-				`${revCount} rev`,
-				issCount > 0 ? `${issCount} iss` : null
-			].filter(Boolean)
-			return h('button', {
-				type: 'button',
-				class: 'lb-row',
-				title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-				onclick: () => setDashDevs('selected', [d.login])
-			},
-				h('span', { class: `lb-rank${rank <= 3 ? ` r${rank}` : ''}` }, rank),
-				h('div', { class: 'lb-who' },
-					h('div', { class: 'lb-name-line' },
-						h('span', { class: 'lb-name' }, d.name || `@${d.login}`),
-						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
-					),
-					d.name ? h('span', { class: 'lb-handle' }, `@${d.login}`) : null
-				),
-				h('div', { class: 'lb-bar-wrap' },
-					h('div', { class: 'lb-bar-track' },
-						h('div', { class: 'lb-bar-fill', style: `width:${pctW}%;background:${colorByLogin.get(keyOf(d)) || barColor}` })
-					)
-				),
-				h('div', { class: 'lb-stats' },
-					h('div', { class: 'lb-stats-top' },
-						h('span', {}, `${mergedPrs} ${mergedPrs === 1 ? 'PR' : 'PRs'}`),
-						totalLines > 0 ? h('span', { class: 'add' }, `+${formatShortLines(add)}`) : null,
-						del > 0 ? h('span', { class: 'del' }, `-${formatShortLines(del)}`) : null
-					),
-					h('div', { class: 'lb-stats-sub' }, subParts.join(' · '))
-				)
+			const rankedAt = [...activeDevs].sort((a, b) => (b.values[idx] || 0) - (a.values[idx] || 0))
+			fill(tip,
+				h('div', { class: 'vel-tip-head' }, `${data.velocity?.granularity === 'week' ? `Week of ${pts[idx].label}` : pts[idx].label} · ${sortLabel}`),
+				...rankedAt.map((s) => h('div', { class: 'vel-tip-row' },
+					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), s.dev.name || `@${s.dev.login}`),
+					h('b', {}, fmtVal(s.values[idx] || 0))
+				))
 			)
-		}))
+			const pctX = ctm && rect.width
+				? Math.max(0, Math.min(100, (((cx * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+				: (cx / W) * 100
+			tip.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+			tip.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+			tip.classList.add('show')
+		})
+		hit.addEventListener('mouseleave', () => {
+			lastIdx = -1
+			hoverLine.setAttribute('opacity', '0')
+			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
+			tip.classList.remove('show')
+		})
+		svg.appendChild(hit)
+	}
 
-		const bodyNodes = [toolbar, chartWrap, boardList]
+	const periodLbl = data.velocity?.granularity === 'week' ? 'Per week' : 'Per day'
+	const devPills = h('div', { class: 'dev-vel-pills' }, ...sorted.map((d) => {
+		const k = keyOf(d)
+		const on = activeSet.has(k)
+		const c = colors.get(k) || 'var(--series-1)'
+		return h('button', {
+			type: 'button',
+			class: `dev-vel-pill${on ? '' : ' off'}`,
+			title: on ? `Hide ${d.name || d.login} from chart` : `Show ${d.name || d.login} on chart`,
+			onclick: () => toggleLine(k)
+		}, h('i', { style: `background:${c}` }), d.name || `@${d.login}`, h('b', {}, fmtVal(metricOf(d))))
+	}))
 
 	const card = chartCard({
-		title: 'Leaderboard',
-		sub: `${sortLabel}, last ${data.days} days`,
-		cls: 'dash-section',
-		badge: h('div', { class: 'seg', role: 'group', 'aria-label': 'Leaderboard metric' },
-			...[
-				['prs', 'PRs'],
-				['lines', 'Lines'],
-				['reviews', 'Rev'],
-				['issues', 'Issues']
-			].map(([k, lbl]) => h('button', {
-				type: 'button',
-				class: sortKey === k ? 'on' : '',
-				onclick: () => switchSort(k)
-			}, lbl))
+		title: 'Team trends over time',
+		sub: `${sortLabel} across ${count(sorted.length, 'developer')} over the last ${data.days} days`,
+		badge: h('div', { class: 'chart-head-meta' },
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
+				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total'),
+				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, periodLbl)
+			),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Trend metric' },
+				...[['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
+					h('button', { type: 'button', class: sortKey === k ? 'on' : '', onclick: () => switchSort(k) }, lbl)
+				)
+			)
 		)
-	}, ...bodyNodes)
+	}, devPills, chartWrap)
 	return card
 }
 
-function buildDeliveryHealthCard(data) {
-	const sz = data.prSizes
-	const maxSizeCnt = Math.max(1, ...sz.buckets.map((b) => b.count))
-	const fac = data.factory
-	const showDevs = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+/** Unified Developer Scorecard: one sortable table with every everyday dimension + optional focused bar comparisons. */
+function buildTeamScorecardCard(data) {
+	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const colors = devColorMap(rows)
+	const view = dashState.teamView || 'table'
+	const hasIssues = rows.some((d) => (d.issuesCompleted || 0) > 0)
+	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
+
+	const switchView = (next) => {
+		if (dashState.teamView === next) return
+		dashState.teamView = next
+		rebuildCard(card, () => buildTeamScorecardCard(data))
+	}
+
+	const viewSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Scorecard view' },
+		...[
+			['table', 'Scorecard'],
+			['output', 'Output'],
+			['speed', 'Speed'],
+			['quality', 'Quality'],
+			['reviews', 'Reviews'],
+			['code', 'Code']
+		].map(([k, lbl]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => switchView(k) }, lbl))
+	)
+
+	if (view === 'table') {
+		const sortCol = dashState.teamTableSort || 'prsMerged'
+		const dir = dashState.teamTableDir === 'asc' ? 'asc' : 'desc'
+		const valOf = (d, col) => {
+			if (col === 'mergedLines') return linesOf(d)
+			if (col === 'medianLeadTimeMs') return d.medianLeadTimeMs
+			if (col === 'firstPassApprovedPct') return d.firstPassApprovedPct
+			if (col === 'reviewsDone') return d.reviewsDone || 0
+			if (col === 'reviewCommentsActedOnPct') return d.reviewCommentsActedOnPct
+			if (col === 'issuesCompleted') return d.issuesCompleted || 0
+			return d.prsMerged || 0
+		}
+		const ordered = [...rows].sort((a, b) => {
+			const av = valOf(a, sortCol)
+			const bv = valOf(b, sortCol)
+			if (av === null && bv === null) return (b.prsMerged || 0) - (a.prsMerged || 0)
+			if (av === null) return 1
+			if (bv === null) return -1
+			const diff = dir === 'asc' ? av - bv : bv - av
+			return diff || (b.prsMerged || 0) - (a.prsMerged || 0) || String(a.login).localeCompare(String(b.login))
+		})
+		const maxPrs = Math.max(1, ...ordered.map((d) => d.prsMerged || 0))
+
+		const sortTh = (col, label, defaultDir = 'desc') => {
+			const on = sortCol === col
+			return h('th', {},
+				h('button', {
+					type: 'button',
+					class: `sc-sort-btn${on ? ' on' : ''}`,
+					onclick: () => {
+						if (dashState.teamTableSort === col) {
+							dashState.teamTableDir = dashState.teamTableDir === 'desc' ? 'asc' : 'desc'
+						} else {
+							dashState.teamTableSort = col
+							dashState.teamTableDir = defaultDir
+						}
+						rebuildCard(card, () => buildTeamScorecardCard(data))
+					}
+				}, label, on ? (dir === 'asc' ? ' ↑' : ' ↓') : null)
+			)
+		}
+
+		const card = chartCard({
+			title: 'Developer scorecard',
+			sub: 'Click any column to sort · click a developer to inspect their dashboard',
+			cls: 'dash-section',
+			badge: viewSeg
+		},
+			h('div', { class: 'sc-table-wrap' },
+				h('table', { class: 'sc-table' },
+					h('thead', {},
+						h('tr', {},
+							h('th', {}, '#'),
+							h('th', {}, 'Developer'),
+							sortTh('prsMerged', 'PRs merged'),
+							sortTh('mergedLines', 'Lines'),
+							sortTh('medianLeadTimeMs', 'Lead time', 'asc'),
+							sortTh('firstPassApprovedPct', 'First-pass'),
+							sortTh('reviewsDone', 'Reviews'),
+							sortTh('reviewCommentsActedOnPct', 'Acted on'),
+							hasIssues ? sortTh('issuesCompleted', 'Issues') : null
+						)
+					),
+					h('tbody', {}, ...ordered.map((d, idx) => {
+						const rank = idx + 1
+						const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+						const fp = d.firstPassApprovedPct
+						const fpCls = fp === null ? '' : fp >= 75 ? ' ok' : fp < 50 ? ' bad' : ' warn'
+						const acted = d.reviewCommentsActedOnPct
+						const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
+						const prBarPct = d.prsMerged > 0 ? Math.max(8, Math.round((d.prsMerged / maxPrs) * 100)) : 0
+						return h('tr', {},
+							h('td', {}, h('span', { class: `lb-rank${rank <= 3 ? ` r${rank}` : ''}` }, rank)),
+							h('td', {},
+								h('button', {
+									type: 'button',
+									class: 'sc-dev-btn',
+									title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+									onclick: () => focusDashDev(d.login)
+								},
+									h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+									h('span', { class: 'sc-dev-meta' },
+										h('span', { class: 'sc-dev-name' }, d.name || `@${d.login}`, d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null),
+										d.name ? h('span', { class: 'sc-dev-handle' }, `@${d.login}`) : null
+									)
+								)
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
+								h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
+							),
+							h('td', {},
+								h('span', { class: 'sc-lines' },
+									h('span', { class: 'add' }, `+${formatShortLines(d.additions || 0)}`),
+									h('span', { class: 'del' }, `-${formatShortLines(d.deletions || 0)}`)
+								),
+								d.medianPrLines !== null ? h('span', { class: 'sc-cell-sub' }, `med ${formatShortLines(d.medianPrLines)}/PR`) : null
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, formatDashDuration(d.medianLeadTimeMs)),
+								d.medianReviewTimeMs !== null ? h('span', { class: 'sc-cell-sub' }, `${formatDashDuration(d.medianReviewTimeMs)} rev`) : null
+							),
+							h('td', {},
+								h('span', { class: `sc-cell-main${fpCls}` }, fp !== null ? `${fp}%` : '-'),
+								d.avgCommentsPerPr !== null ? h('span', { class: 'sc-cell-sub' }, `${d.avgCommentsPerPr} cmt/PR`) : null
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, d.reviewsDone || 0),
+								d.medianReviewResponseMs !== null ? h('span', { class: 'sc-cell-sub' }, `${formatDashDuration(d.medianReviewResponseMs)} resp`) : null
+							),
+							h('td', {},
+								h('span', { class: `sc-cell-main${actedCls}` }, acted !== null ? `${acted}%` : '-'),
+								d.reviewCommentsTotal > 0 ? h('span', { class: 'sc-cell-sub' }, `${d.reviewCommentsIgnored || 0} ign / ${d.reviewCommentsTotal}`) : null
+							),
+							hasIssues ? h('td', {}, h('span', { class: 'sc-cell-main' }, d.issuesCompleted || 0)) : null
+						)
+					}))
+				)
+			)
+		)
+		return card
+	}
+
+	// Focused horizontal bar comparison modes
+	let ordered = [...rows]
+	let legendItems = []
+	let rowEls = []
+	const whoBtn = (d) => {
+		const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+		return h('button', {
+			type: 'button',
+			class: 'dev-comp-who',
+			title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+			onclick: () => focusDashDev(d.login)
+		},
+			h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+			h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+			d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+		)
+	}
+
+	if (view === 'output') {
+		ordered.sort((a, b) => (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0))
+		const maxVal = Math.max(1, ...ordered.flatMap((d) => [d.prsMerged || 0, d.reviewsDone || 0, d.issuesCompleted || 0]))
+		const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxVal) * 100)) : 0)
+		legendItems = [
+			{ label: 'PRs merged', color: 'var(--series-3)' },
+			{ label: 'Reviews done', color: 'var(--series-5)' },
+			...(hasIssues ? [{ label: 'Issues completed', color: 'var(--series-1)' }] : [])
+		]
+		rowEls = ordered.map((d) => h('div', { class: 'dev-comp-row' },
+			whoBtn(d),
+			h('div', { class: 'dev-comp-bars' },
+				h('div', { class: 'dev-bar-track', title: `${d.prsMerged || 0} PRs merged` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.prsMerged || 0)}%;background:var(--series-3)` })),
+				h('div', { class: 'dev-bar-track', title: `${d.reviewsDone || 0} reviews done` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.reviewsDone || 0)}%;background:var(--series-5)` })),
+				hasIssues ? h('div', { class: 'dev-bar-track', title: `${d.issuesCompleted || 0} issues completed` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.issuesCompleted || 0)}%;background:var(--series-1)` })) : null
+			),
+			h('div', { class: 'dev-comp-nums' },
+				h('span', { title: 'PRs merged' }, h('strong', {}, d.prsMerged || 0), ' PRs'),
+				h('span', { title: 'Reviews done' }, h('strong', {}, d.reviewsDone || 0), ' rev'),
+				hasIssues ? h('span', { title: 'Issues completed' }, h('strong', {}, d.issuesCompleted || 0), ' iss') : null
+			)
+		))
+	} else if (view === 'speed') {
+		ordered.sort((a, b) => (a.medianLeadTimeMs ?? Infinity) - (b.medianLeadTimeMs ?? Infinity))
+		const maxMs = Math.max(1, ...ordered.flatMap((d) => [d.medianLeadTimeMs || 0, d.medianReviewTimeMs || 0]))
+		const pctW = (ms) => (ms && ms > 0 ? Math.max(4, Math.round((ms / maxMs) * 100)) : 0)
+		legendItems = [
+			{ label: 'Median PR lead time', color: 'var(--series-1)' },
+			{ label: 'Median time in review', color: 'var(--series-4)' }
+		]
+		rowEls = ordered.map((d) => h('div', { class: 'dev-comp-row' },
+			whoBtn(d),
+			h('div', { class: 'dev-comp-bars' },
+				h('div', { class: 'dev-bar-track', title: `Lead time: ${formatDashDuration(d.medianLeadTimeMs)}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianLeadTimeMs)}%;background:var(--series-1)` })),
+				h('div', { class: 'dev-bar-track', title: `In review: ${formatDashDuration(d.medianReviewTimeMs)}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(d.medianReviewTimeMs)}%;background:var(--series-4)` }))
+			),
+			h('div', { class: 'dev-comp-nums' },
+				h('span', { title: 'Median open-to-merge' }, h('strong', {}, formatDashDuration(d.medianLeadTimeMs))),
+				h('span', { title: 'Median time in review' }, `${formatDashDuration(d.medianReviewTimeMs)} rev`)
+			)
+		))
+	} else if (view === 'quality') {
+		ordered.sort((a, b) => (b.firstPassApprovedPct ?? -1) - (a.firstPassApprovedPct ?? -1) || (a.medianPrLines ?? Infinity) - (b.medianPrLines ?? Infinity))
+		legendItems = [{ label: 'First-pass approved %', color: 'var(--ok)' }]
+		rowEls = ordered.map((d) => {
+			const fp = d.firstPassApprovedPct
+			const barColor = fp === null ? 'var(--chart-empty)' : fp >= 75 ? 'var(--ok)' : fp >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
+			return h('div', { class: 'dev-comp-row' },
+				whoBtn(d),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: fp !== null ? `${fp}% first-pass approved` : 'No reviewed PRs yet' },
+						h('div', { class: 'dev-bar-fill', style: `width:${fp !== null ? Math.max(fp > 0 ? 4 : 0, fp) : 0}%;background:${barColor}` })
+					)
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', {}, h('strong', {}, fp !== null ? `${fp}%` : '-')),
+					h('span', {}, d.avgCommentsPerPr !== null ? `${d.avgCommentsPerPr} cmt` : '- cmt'),
+					h('span', {}, d.medianPrLines !== null ? `${d.medianPrLines} loc` : '- loc')
+				)
+			)
+		})
+	} else if (view === 'reviews') {
+		ordered.sort((a, b) => (b.reviewsDone || 0) - (a.reviewsDone || 0) || (b.reviewCommentsActedOnPct ?? -1) - (a.reviewCommentsActedOnPct ?? -1))
+		const maxRev = Math.max(1, ...ordered.map((d) => d.reviewsDone || 0))
+		legendItems = [
+			{ label: 'Peer reviews given', color: 'var(--series-5)' },
+			{ label: 'Inline comments acted on %', color: 'var(--ok)' }
+		]
+		rowEls = ordered.map((d) => {
+			const revW = d.reviewsDone > 0 ? Math.max(4, Math.round((d.reviewsDone / maxRev) * 100)) : 0
+			const acted = d.reviewCommentsActedOnPct
+			const actedColor = acted === null ? 'var(--chart-empty)' : acted >= 75 ? 'var(--ok)' : acted >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
+			return h('div', { class: 'dev-comp-row' },
+				whoBtn(d),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: `${d.reviewsDone || 0} peer reviews` }, h('div', { class: 'dev-bar-fill', style: `width:${revW}%;background:var(--series-5)` })),
+					h('div', { class: 'dev-bar-track', title: acted !== null ? `${acted}% inline comments acted on` : 'No settled comments' }, h('div', { class: 'dev-bar-fill', style: `width:${acted !== null ? Math.max(acted > 0 ? 4 : 0, acted) : 0}%;background:${actedColor}` }))
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', {}, h('strong', {}, d.reviewsDone || 0), ' rev'),
+					h('span', {}, acted !== null ? [h('strong', {}, `${acted}%`), ' acted'] : '- acted'),
+					h('span', {}, formatDashDuration(d.medianReviewResponseMs))
+				)
+			)
+		})
+	} else {
+		const stage = dashState.codeStage || 'merged'
+		const addOf = (d) => (stage === 'created' ? (d.createdAdditions ?? d.additions) : stage === 'inReview' ? (d.inReviewAdditions ?? d.additions) : d.additions) || 0
+		const delOf = (d) => (stage === 'created' ? (d.createdDeletions ?? d.deletions) : stage === 'inReview' ? (d.inReviewDeletions ?? d.deletions) : d.deletions) || 0
+		ordered.sort((a, b) => (addOf(b) + delOf(b)) - (addOf(a) + delOf(a)))
+		const maxLines = Math.max(1, ...ordered.flatMap((d) => [addOf(d), delOf(d)]))
+		const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxLines) * 100)) : 0)
+		legendItems = [
+			{ label: 'Lines added', color: 'var(--ok)' },
+			{ label: 'Lines deleted', color: 'var(--bad)' }
+		]
+		rowEls = ordered.map((d) => {
+			const add = addOf(d), del = delOf(d)
+			return h('div', { class: 'dev-comp-row' },
+				whoBtn(d),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: `+${add.toLocaleString('en')} lines added` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(add)}%;background:var(--ok)` })),
+					h('div', { class: 'dev-bar-track', title: `-${del.toLocaleString('en')} lines deleted` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(del)}%;background:var(--bad)` }))
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', { class: 'add' }, `+${add.toLocaleString('en')}`),
+					h('span', { class: 'del' }, `-${del.toLocaleString('en')}`)
+				)
+			)
+		})
+	}
+
+	const subBar = view === 'code'
+		? h('div', { class: 'dev-code-sub' },
+			h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label))),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Code lines stage' },
+				...[['created', 'Created'], ['inReview', 'In review'], ['merged', 'Merged']].map(([k, lbl]) => h('button', {
+					type: 'button',
+					class: (dashState.codeStage || 'merged') === k ? 'on' : '',
+					onclick: () => {
+						if (dashState.codeStage === k) return
+						dashState.codeStage = k
+						rebuildCard(card, () => buildTeamScorecardCard(data))
+					}
+				}, lbl))
+			)
+		)
+		: h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label)))
+
+	const subCopy = view === 'output'
+		? 'PRs merged, peer reviews, and issues completed'
+		: view === 'speed'
+			? 'Median PR lead time and review dwell (faster first)'
+			: view === 'quality'
+				? 'First-pass approval rate, comment load, and PR size'
+				: view === 'reviews'
+					? 'Peer reviews given, inline comments acted-on rate, and response time'
+					: `Lines added vs deleted in ${dashState.codeStage === 'created' ? 'created' : dashState.codeStage === 'inReview' ? 'in-review' : 'merged'} PRs`
+
+	const card = chartCard({
+		title: 'Developer scorecard',
+		sub: subCopy,
+		cls: 'dash-section',
+		badge: viewSeg
+	}, subBar, h('div', { class: 'dev-comp-list' }, ...rowEls))
+	return card
+}
+
+/** Flow lens bottom-right companion to Issue types: clickable repositories + compact code volume by stage. */
+function buildReposCodeCard(data) {
 	const showRepos = data.repoBreakdown.length > 1
+	const stages = data.codeChanges?.stages
+	const stageDefs = [
+		{ key: 'created', label: 'Created' },
+		{ key: 'inReview', label: 'In review' },
+		{ key: 'merged', label: 'Merged' }
+	]
+	const fac = data.factory
 	const showFactory = fac.totalClosed > 0 || fac.open > 0
 
 	return chartCard({
-		title: 'PR sizes and delivery profile',
-		sub: sz.total
-			? `Median ${sz.medianLines?.toLocaleString('en') ?? '-'} lines changed · ${sz.smallPct ?? 0}% under 400 lines`
-			: `Lines changed per PR in the last ${data.days} days`,
-		badge: sz.smallPct !== null
-			? h('span', { class: `chart-badge${sz.smallPct >= 60 ? ' ok' : ''}` }, `${sz.smallPct}% small`)
-			: null
+		title: showRepos ? 'Repositories & code volume' : 'Code volume by stage',
+		sub: showRepos ? 'Click a repository to scope the dashboard' : `Lines changed across PR stages in the last ${data.days} days`
 	},
-		h('div', { class: 'size-bars' }, ...sz.buckets.map((b) => {
-			const hPx = Math.max(2, Math.round((b.count / maxSizeCnt) * 60))
-			const color = b.key === 'xl' ? 'var(--series-2)' : b.key === 'l' ? 'var(--series-4)' : 'var(--series-1)'
-			return h('div', { class: 'size-col', title: `${b.label} (${b.range} lines): ${b.count} PRs (${b.pct}%)` },
-				h('span', { class: 'size-num' }, b.count || ''),
-				h('div', { class: 'size-bar-box', style: `height:${hPx}px;background:${b.count ? color : 'var(--chart-empty)'}` }),
-				h('span', { class: 'size-lbl' }, b.label),
-				h('span', { class: 'size-rng' }, b.range)
-			)
-		})),
-		showDevs ? h('div', { style: 'padding-top:12px;border-top:1px solid var(--border)' },
-			h('div', { class: 'mini-table' },
-				h('div', { class: 'mini-row head' },
-					h('span', {}, 'Developers'),
-					h('span', { class: 'num' }, 'Created'),
-					h('span', { class: 'num' }, 'Merged'),
-					h('span', { class: 'num' }, 'Reviews')
+		stages ? h('div', { class: 'cc-stages' }, ...stageDefs.map((s) => {
+			const st = stages[s.key]
+			if (!st) return null
+			const stNet = `${st.netLines >= 0 ? '+' : ''}${formatShortLines(st.netLines)} net`
+			return h('div', { class: 'cc-stage-box', style: 'cursor:default' },
+				h('div', { class: 'cc-stage-top' }, h('span', {}, s.label), h('span', {}, count(st.prCount || 0, 'PR'))),
+				h('div', { class: 'cc-stage-vals' },
+					h('span', { class: 'add' }, `+${formatShortLines(st.additions || 0)}`),
+					h('span', { class: 'del' }, `-${formatShortLines(st.deletions || 0)}`)
 				),
-				...data.developerBreakdown.map((d) =>
-					h('button', {
-						type: 'button',
-						class: 'mini-row clickable',
-						title: `Switch dashboard to ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-						onclick: () => setDashDevs('selected', [d.login])
-					},
-						h('span', { class: 'repo-name' }, d.name || `@${d.login}`, d.isMe ? h('span', { class: 'dash-dev-you', style: 'margin-left:6px' }, 'You') : null),
-						h('span', { class: 'num' }, d.prsCreated),
-						h('span', { class: 'num hi' }, d.prsMerged),
-						h('span', { class: 'num' }, d.reviewsDone)
-					)
-				)
+				h('span', { class: 'fac-stat-sub', style: 'font-family:var(--mono)' }, stNet)
 			)
-		) : null,
-		showRepos ? h('div', { style: 'padding-top:12px;border-top:1px solid var(--border)' },
+		})) : null,
+		showRepos ? h('div', { style: stages ? 'padding-top:10px;border-top:1px solid var(--border)' : '' },
 			h('div', { class: 'mini-table' },
 				h('div', { class: 'mini-row head' },
 					h('span', {}, 'Top repositories'),
@@ -6054,9 +6603,14 @@ function buildDeliveryHealthCard(data) {
 					h('span', { class: 'num' }, 'Merged'),
 					h('span', { class: 'num' }, 'Reviews')
 				),
-				...data.repoBreakdown.map((r) =>
-					h('div', { class: 'mini-row' },
-						h('span', { class: 'repo-name', title: r.repo }, repoShort(r.repo)),
+				...data.repoBreakdown.slice(0, 6).map((r) =>
+					h('button', {
+						type: 'button',
+						class: 'mini-row clickable',
+						title: `Filter dashboard to ${r.repo}`,
+						onclick: () => setRepoScope(r.repo)
+					},
+						h('span', { class: 'repo-name' }, repoShort(r.repo)),
 						h('span', { class: 'num' }, r.prsCreated),
 						h('span', { class: 'num hi' }, r.prsMerged),
 						h('span', { class: 'num' }, r.reviewsDone)
@@ -6065,10 +6619,7 @@ function buildDeliveryHealthCard(data) {
 			)
 		) : null,
 		showFactory ? h('div', { class: 'dash-foot-line' },
-			h('span', {}, 'Factory ',
-				h('strong', {}, `${fac.shipped}`), ' shipped',
-				fac.autoMerged + fac.humanMerged > 0 ? ` (${fac.autoMerged} auto · ${fac.humanMerged} human)` : ''
-			),
+			h('span', {}, 'Factory ', h('strong', {}, `${fac.shipped}`), ' shipped', fac.autoMerged + fac.humanMerged > 0 ? ` (${fac.autoMerged} auto · ${fac.humanMerged} human)` : ''),
 			fac.avgReviewRounds !== null
 				? h('span', {}, h('strong', {}, fac.avgReviewRounds), ' avg rounds', fac.verifiedDeploys ? ` · ${fac.verifiedDeploys} verified` : '')
 				: h('span', {}, `${fac.open} open in Factory`)
@@ -6334,9 +6885,279 @@ function buildDashDevPicker(data) {
 	)
 }
 
+function buildDashTabs(data, activeTab) {
+	const isMultiDev = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+	const hasTeam = isMultiDev || (Array.isArray(data.developers) && data.developers.length > 1)
+	const revCnt = data.reviews?.comments?.ignored || 0
+	const tabs = [
+		{ id: 'overview', label: 'Overview', cnt: null, hot: false },
+		{ id: 'reviews', label: 'Reviews', cnt: revCnt > 0 ? `${revCnt} ign` : null, hot: revCnt > 0 },
+		{ id: 'flow', label: 'Flow', cnt: null, hot: false },
+		...(hasTeam ? [{ id: 'team', label: 'Team', cnt: isMultiDev ? String(data.developerBreakdown.length) : String(data.developers.length), hot: false }] : [])
+	]
+	return h('div', { class: 'tabs dash-tabs', role: 'tablist', 'aria-label': 'Dashboard sections' },
+		...tabs.map((t) => h('button', {
+			type: 'button',
+			role: 'tab',
+			class: `tab-btn${activeTab === t.id ? ' on' : ''}`,
+			'aria-selected': activeTab === t.id ? 'true' : 'false',
+			'data-dash-tab': t.id,
+			onclick: () => setDashTab(t.id)
+		}, t.label, t.cnt !== null ? h('span', { class: `tab-cnt${t.hot ? ' hot' : ''}` }, t.cnt) : null))
+	)
+}
+
+function buildOverviewLens(data) {
+	const k = data.kpis
+	const fb = data.prFeedback
+	const rev = data.reviews
+	const c = rev.comments
+	const isMultiDev = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+
+	const prMergedSub = [
+		k.prsMerged.mergeRatePct !== null ? `${k.prsMerged.mergeRatePct}% merge rate` : null,
+		data.velocity.totals.additions + data.velocity.totals.deletions > 0
+			? `+${formatShortLines(data.velocity.totals.additions)} / -${formatShortLines(data.velocity.totals.deletions)}`
+			: (k.prsMerged.avgPrsPerIssue ? `${k.prsMerged.avgPrsPerIssue} PRs/issue` : null)
+	].filter(Boolean).join(' · ') || 'Created and merged in window'
+
+	const leadDelta = k.prLeadTime.medianMs !== null && k.prLeadTime.prevMedianMs !== null
+		? formatDashDelta(k.prLeadTime.medianMs - k.prLeadTime.prevMedianMs, data.days, { invert: true, format: formatDashDuration })
+		: null
+	const leadSub = [
+		k.prLeadTime.medianReviewMs !== null ? `${formatDashDuration(k.prLeadTime.medianReviewMs)} in review` : null,
+		data.prSizes.medianLines !== null ? `med ${formatShortLines(data.prSizes.medianLines)} lines` : null
+	].filter(Boolean).join(' · ') || 'Open to merge median'
+
+	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
+		? formatDashDelta(fb.firstPassApprovedPct - fb.prevFirstPassApprovedPct, data.days, { unit: 'pt' })
+		: null
+	const readinessSub = fb.reviewedPrs > 0
+		? `${fb.avgCommentsPerPr ?? 0} cmt/PR · ${fb.blockingComments > 0 ? `${fb.blockingComments} blocking` : '0 blocking'}`
+		: 'No reviewed PRs yet'
+
+	const reviewsSub = c && c.total > 0 && c.actedOnPct !== null
+		? `${c.actedOnPct}% comments acted on · ${c.ignored} ign`
+		: k.reviewsDone.value > 0
+			? `${k.reviewsDone.mergedCount} merged · ${formatDashDuration(rev.medianResponseMs)} resp`
+			: 'No peer reviews in range'
+
+	const issuesSub = [
+		k.issuesCompleted.medianCycleMs !== null ? `${formatDashDuration(k.issuesCompleted.medianCycleMs)} cycle` : null,
+		`${k.issuesCompleted.openInFlow} in flow`,
+		k.ideasCreated.value > 0 ? `${count(k.ideasCreated.value, 'idea')}` : null
+	].filter(Boolean).join(' · ')
+
+	return [
+		h('section', { class: 'stat-strip', 'aria-label': 'Headline statistics' },
+			statTile({
+				label: 'PRs merged',
+				dot: 'var(--series-3)',
+				value: k.prsMerged.value,
+				delta: formatDashDelta(k.prsMerged.delta, data.days),
+				sub: prMergedSub
+			}),
+			statTile({
+				label: 'Median lead time',
+				value: formatDashDuration(k.prLeadTime.medianMs),
+				delta: leadDelta,
+				sub: leadSub,
+				onclick: () => setDashTab('flow')
+			}),
+			statTile({
+				label: 'First-pass approval',
+				dot: fb.firstPassApprovedPct !== null && fb.firstPassApprovedPct < 50 ? 'var(--warn-dot)' : 'var(--ok)',
+				value: fb.firstPassApprovedPct !== null ? `${fb.firstPassApprovedPct}%` : '-',
+				delta: passDelta,
+				sub: readinessSub,
+				onclick: () => setDashTab('reviews')
+			}),
+			statTile({
+				label: 'Reviews given',
+				dot: 'var(--series-5)',
+				value: k.reviewsDone.value,
+				delta: formatDashDelta(k.reviewsDone.delta, data.days),
+				sub: reviewsSub,
+				onclick: () => setDashTab('reviews')
+			}),
+			statTile({
+				label: 'Issues completed',
+				dot: 'var(--series-1)',
+				value: k.issuesCompleted.value,
+				delta: formatDashDelta(k.issuesCompleted.delta, data.days),
+				sub: issuesSub,
+				onclick: () => setDashTab('flow')
+			})
+		),
+		h('div', { class: 'dash-hero' },
+			buildPaceCard(data),
+			buildReviewPulseCard(data)
+		),
+		h('div', { class: 'dash-split dash-section' },
+			buildFlowSummaryCard(data),
+			isMultiDev ? buildTeamPulseCard(data) : buildReposAndFactoryCard(data)
+		)
+	]
+}
+
+function buildReviewsLens(data) {
+	const fb = data.prFeedback
+	const rev = data.reviews
+	const c = rev.comments
+	const isTeam = data.developerFilter?.mode && data.developerFilter.mode !== 'me'
+	const passDelta = fb.firstPassApprovedPct !== null && fb.prevFirstPassApprovedPct !== null
+		? formatDashDelta(fb.firstPassApprovedPct - fb.prevFirstPassApprovedPct, data.days, { unit: 'pt' })
+		: null
+	const avgDelta = fb.avgCommentsPerPr !== null && fb.prevAvgCommentsPerPr !== null
+		? formatDashDelta(Number((fb.avgCommentsPerPr - fb.prevAvgCommentsPerPr).toFixed(1)), data.days, { invert: true })
+		: null
+	const actedDelta = c && c.actedOnPct !== null && c.prevActedOnPct !== null
+		? formatDashDelta(c.actedOnPct - c.prevActedOnPct, data.days, { unit: 'pt' })
+		: null
+
+	return [
+		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Review statistics' },
+			statTile({
+				label: 'First-pass approval',
+				dot: 'var(--ok)',
+				value: fb.firstPassApprovedPct !== null ? `${fb.firstPassApprovedPct}%` : '-',
+				delta: passDelta,
+				sub: fb.reviewedPrs > 0 ? `${fb.firstPassApproved} of ${fb.reviewedPrs} reviewed PRs` : 'No reviewed PRs yet'
+			}),
+			statTile({
+				label: 'Comments per PR',
+				dot: fb.blockingComments > 0 ? 'var(--bad)' : 'var(--series-1)',
+				value: fb.avgCommentsPerPr !== null ? String(fb.avgCommentsPerPr) : '0',
+				delta: avgDelta,
+				sub: `median ${fb.medianCommentsPerPr ?? 0} · ${fb.blockingComments} blocking`
+			}),
+			statTile({
+				label: 'Peer reviews given',
+				dot: 'var(--series-5)',
+				value: rev.prsReviewed,
+				delta: formatDashDelta(data.kpis.reviewsDone.delta, data.days),
+				sub: `${count(rev.totalRounds, 'round')} · ${formatDashDuration(rev.medianResponseMs)} resp`
+			}),
+			statTile({
+				label: 'Comments acted on',
+				dot: c && c.actedOnPct !== null && c.actedOnPct < 50 ? 'var(--bad)' : 'var(--series-3)',
+				value: c && c.actedOnPct !== null ? `${c.actedOnPct}%` : '-',
+				delta: actedDelta,
+				sub: c && c.total > 0 ? `${c.ignored} ignored of ${count(c.total, 'inline comment')}` : 'No inline comments left'
+			})
+		),
+		h('div', { class: 'dash-sec-head' },
+			h('span', { class: 'dash-sec-title' }, isTeam ? 'Authored PRs · reviews received' : 'Your PRs · reviews received'),
+			h('span', { class: 'dash-sec-hint' }, 'How clean PRs land and what reviewers flag')
+		),
+		h('div', { class: 'dash-grid-2' },
+			buildPrReadinessCard(data),
+			buildPrCommentsCard(data)
+		),
+		h('div', { class: 'dash-sec-head' },
+			h('span', { class: 'dash-sec-title' }, isTeam ? 'Peer reviews given' : 'Reviews you gave'),
+			h('span', { class: 'dash-sec-hint' }, 'Turnaround, verdicts, and whether inline comments get resolved or ignored')
+		),
+		h('div', { class: 'dash-grid-2' },
+			buildReviewsCard(data),
+			buildGivenCommentsCard(data)
+		),
+		h('div', { class: 'dash-sec-head' },
+			h('span', { class: 'dash-sec-title' }, 'PR size & Factory impact'),
+			h('span', { class: 'dash-sec-hint' }, 'Diff size distribution and Factory build + review automation')
+		),
+		h('div', { class: 'dash-split' },
+			buildPrSizesCard(data),
+			buildFactoryImpactCard(data)
+		)
+	]
+}
+
+function buildFlowLens(data) {
+	const k = data.kpis
+	const pr = data.prFunnel
+	const ideas = data.ideasFunnel
+	const leadDelta = k.prLeadTime.medianMs !== null && k.prLeadTime.prevMedianMs !== null
+		? formatDashDelta(k.prLeadTime.medianMs - k.prLeadTime.prevMedianMs, data.days, { invert: true, format: formatDashDuration })
+		: null
+	const activeIdeas = Math.max(0, ideas.created - ideas.merged - ideas.droppedOrSettled)
+
+	return [
+		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Flow statistics' },
+			statTile({
+				label: 'Median issue cycle',
+				dot: 'var(--sk-work)',
+				value: formatDashDuration(data.issuesFunnel.endToEndMedianMs),
+				sub: `${k.issuesCompleted.value} completed · ${k.issuesCompleted.openInFlow} in flow`
+			}),
+			statTile({
+				label: 'Median PR lead time',
+				dot: 'var(--sk-review)',
+				value: formatDashDuration(k.prLeadTime.medianMs),
+				delta: leadDelta,
+				sub: [
+					pr.reviewToMergeMedianMs !== null ? `${formatDashDuration(pr.reviewToMergeMedianMs)} in review` : null,
+					pr.draftToReviewMedianMs !== null ? `${formatDashDuration(pr.draftToReviewMedianMs)} draft` : null
+				].filter(Boolean).join(' · ') || 'Open to merge median'
+			}),
+			statTile({
+				label: 'PR merge rate',
+				dot: 'var(--sk-merged)',
+				value: pr.mergeRatePct !== null ? `${pr.mergeRatePct}%` : '-',
+				sub: [
+					pr.resolvedMergeRatePct !== null ? `${pr.resolvedMergeRatePct}% resolved` : null,
+					pr.stackedPrs > 0 ? `${pr.stackedPrs} stacked` : `${pr.closedUnmerged} closed unmerged`
+				].filter(Boolean).join(' · ')
+			}),
+			statTile({
+				label: 'Ideas shipped',
+				dot: 'var(--sk-ideas)',
+				value: ideas.overallMergePct !== null ? `${ideas.overallMergePct}%` : String(ideas.created),
+				delta: formatDashDelta(k.ideasCreated.delta, data.days),
+				sub: ideas.created > 0 ? `${ideas.merged} merged · ${activeIdeas} active · ${ideas.droppedOrSettled} settled` : 'No ideas tracked in range'
+			})
+		),
+		buildIssuesFunnelCard(data),
+		h('div', { class: 'dash-grid-2 dash-section' },
+			buildPrFunnelCard(data),
+			buildIdeasFunnelCard(data)
+		),
+		h('div', { class: 'dash-split dash-section' },
+			buildIssueTypesCard(data),
+			buildReposCodeCard(data)
+		)
+	]
+}
+
+function buildTeamLens(data) {
+	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	if (rows.length <= 1) {
+		return [
+			chartCard({
+				title: 'Team comparison',
+				sub: 'Select Global or two or more developers to compare trends and scorecards'
+			},
+				h('div', { class: 'sankey-empty', style: 'display:flex;flex-direction:column;align-items:center;gap:10px' },
+					h('span', {}, rows.length === 1
+						? `Only ${rows[0].name || `@${rows[0].login}`} has activity in this scope over the last ${data.days} days`
+						: `No multi-developer activity found in the last ${data.days} days`),
+					dashDevs !== 'all'
+						? h('button', { type: 'button', class: 'btn sm primary', onclick: () => setDashDevs('all') }, 'Switch to Global (All developers)')
+						: null
+				)
+			)
+		]
+	}
+	return [
+		buildTeamTrendsCard(data),
+		buildTeamScorecardCard(data)
+	]
+}
+
 async function drawDashboard() {
 	const scope = repoScope || ''
 	const devs = dashDevs || 'me'
+	const activeTab = route().tab || 'overview'
 	drawBreadcrumb(repoScope ? [{ label: 'Dashboard', href: '#/dashboard', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
 
 	// A scope, range, or developer switch paints at once from what this tab read before, then reads again.
@@ -6358,7 +7179,7 @@ async function drawDashboard() {
 			drawDashboard()
 		}
 		render(h('div', { class: 'page-enter' },
-			h('div', { class: 'page-head' },
+			h('div', { class: 'page-head dash-head' },
 				h('div', {},
 					h('h1', {}, 'Dashboard'),
 					h('p', { class: 'sub' }, dashState.error ? 'Could not read the statistics' : repoScope ? `Loading statistics for ${scopeLabel(repoScope)}` : 'Loading delivery and review statistics')
@@ -6375,58 +7196,43 @@ async function drawDashboard() {
 	const cachedView = getCachedView('dashboard', dashSig)
 	if (cachedView) return render(cachedView)
 
-	const k = data.kpis
 	const isSyncing = dashState.manualSyncing || data.refreshing
 	const isTeam = data.developerFilter && data.developerFilter.mode !== 'me'
 	const newestFetch = isTeam
 		? Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0)
 		: Math.max(data.sources.github.fetchedAt || 0, data.sources.linear.fetchedAt || 0, data.sources.t3.fetchedAt || 0)
 	const notice = dashSourceNotice(data)
-	const devSubTag = data.developerFilter?.mode === 'all'
+	const whoSub = data.developerFilter?.mode === 'all'
 		? 'All developers'
 		: data.developerFilter?.mode === 'selected'
 			? dashDevLabel(devs, data)
-			: null
-	const subBase = repoScope
-		? `${isTeam ? 'Team delivery' : 'Delivery'} and review statistics for ${scopeLabel(repoScope)}`
-		: `${isTeam ? 'Team delivery' : 'Delivery'} and review statistics across all repositories`
-	const subText = [subBase, devSubTag, `Last ${data.days} days`].filter(Boolean).join(' · ')
+			: (data.developerFilter?.viewer ? `@${data.developerFilter.viewer}` : 'Your activity')
+	const scopeSub = repoScope ? scopeLabel(repoScope) : 'All repositories'
+	const subText = `${whoSub} · ${scopeSub}`
 
-
-	const prMergedSub = [
-		k.prsMerged.mergeRatePct !== null ? `${k.prsMerged.mergeRatePct}% merge rate` : null,
-		k.prsMerged.avgPrsPerIssue ? `${k.prsMerged.avgPrsPerIssue} PRs/issue` : null
-	].filter(Boolean).join(' · ') || 'Created and merged in window'
-
-	const issuesSub = [
-		k.issuesCompleted.medianCycleMs !== null ? `median ${formatDashDuration(k.issuesCompleted.medianCycleMs)} cycle` : null,
-		`${k.issuesCompleted.openInFlow} in flow`
-	].filter(Boolean).join(' · ')
-
-	const reviewsSub = k.reviewsDone.value > 0
-		? `${k.reviewsDone.mergedCount} merged (${k.reviewsDone.mergedPct ?? 0}%) · ${k.reviewsDone.rounds} rounds`
-		: 'No peer reviews in range'
-
-	const ideasSub = k.ideasCreated.value > 0
-		? `${k.ideasCreated.inRefinement} refined · ${k.ideasCreated.mergedCount} merged (${k.ideasCreated.mergedPct ?? 0}%)`
-		: 'No ideas started in range'
-
-	const leadDelta = k.prLeadTime.medianMs !== null && k.prLeadTime.prevMedianMs !== null
-		? formatDashDelta(k.prLeadTime.medianMs - k.prLeadTime.prevMedianMs, data.days, { invert: true, format: formatDashDuration })
-		: null
-	const leadSub = [
-		k.prLeadTime.medianReviewMs !== null ? `${formatDashDuration(k.prLeadTime.medianReviewMs)} in review` : null,
-		k.prLeadTime.avgAdditions !== null ? `avg +${k.prLeadTime.avgAdditions}/-${k.prLeadTime.avgDeletions}` : null
-	].filter(Boolean).join(' · ') || 'Open to merge median'
+	const returnLabel = dashState.returnDevs ? dashDevLabel(dashState.returnDevs, data) : null
+	const lensBody = activeTab === 'reviews'
+		? buildReviewsLens(data)
+		: activeTab === 'flow'
+			? buildFlowLens(data)
+			: activeTab === 'team'
+				? buildTeamLens(data)
+				: buildOverviewLens(data)
 
 	const dashRoot = h('div', { class: 'page-enter' },
-		h('div', { class: 'page-head' },
+		h('div', { class: 'page-head dash-head' },
 			h('div', {},
 				h('h1', {}, 'Dashboard'),
 				h('p', { class: 'sub' }, subText)
 			),
 			h('div', { class: 'dash-controls' },
 				newestFetch ? h('span', { class: 'dash-fresh' }, isSyncing ? 'Syncing...' : ['Updated ', when(newestFetch)]) : null,
+				returnLabel ? h('button', {
+					type: 'button',
+					class: 'dash-back-btn',
+					title: `Return to ${returnLabel}`,
+					onclick: () => returnFromDevFocus()
+				}, icon('back', 'sm'), `Back to ${returnLabel}`) : null,
 				buildDashDevPicker(data),
 				h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' },
 					...[7, 14, 30, 90].map((d) => h('button', {
@@ -6449,41 +7255,9 @@ async function drawDashboard() {
 				}, icon('refresh', 'sm'))
 			)
 		),
+		buildDashTabs(data, activeTab),
 		notice ? h('div', { class: `dash-banner${notice.tone === 'warn' ? ' warn' : ''}` }, h('span', {}, notice.text)) : null,
-		h('section', { class: 'stat-strip', 'aria-label': 'Headline statistics' },
-			statTile({ label: 'PRs merged', dot: 'var(--series-3)', value: k.prsMerged.value, delta: formatDashDelta(k.prsMerged.delta, data.days), sub: prMergedSub }),
-			statTile({ label: 'Issues completed', dot: 'var(--series-1)', value: k.issuesCompleted.value, delta: formatDashDelta(k.issuesCompleted.delta, data.days), sub: issuesSub }),
-			statTile({ label: 'Reviews done', dot: 'var(--series-5)', value: k.reviewsDone.value, delta: formatDashDelta(k.reviewsDone.delta, data.days), sub: reviewsSub }),
-			statTile({ label: 'Ideas created', dot: 'var(--accent)', value: k.ideasCreated.value, delta: formatDashDelta(k.ideasCreated.delta, data.days), sub: ideasSub }),
-			statTile({ label: 'Median PR lead time', value: formatDashDuration(k.prLeadTime.medianMs), delta: leadDelta, sub: leadSub })
-		),
-		Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
-			? h('div', { class: 'dash-grid-2 dash-section', style: 'margin-bottom:16px' },
-				buildDevComparisonCard(data),
-				buildDevVelocityCard(data)
-			)
-			: null,
-		Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
-			? buildLeaderboardCard(data)
-			: null,
-		h('div', { class: 'dash-hero', style: Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1 ? 'margin-top:16px' : '' },
-			buildVelocityCard(data),
-			buildReviewsCard(data)
-		),
-		buildCodeChangesCard(data),
-		h('div', { class: 'dash-grid-2 dash-section' },
-			buildPrReadinessCard(data),
-			buildPrCommentsCard(data)
-		),
-		buildIssuesFunnelCard(data),
-		h('div', { class: 'dash-grid-2 dash-section' },
-			buildPrFunnelCard(data),
-			buildIdeasFunnelCard(data)
-		),
-		h('div', { class: 'dash-split dash-section' },
-			buildIssueTypesCard(data),
-			buildDeliveryHealthCard(data)
-		)
+		...lensBody
 	)
 	putCachedView('dashboard', dashSig, dashRoot)
 	render(dashRoot)
