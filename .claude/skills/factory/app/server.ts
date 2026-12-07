@@ -21,7 +21,14 @@ import {
 import type { AgentgateFetch } from './agentgate.ts'
 import type { CockpitFactoryIssue } from './cockpit.ts'
 import { COCKPIT_POLL_MS, COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
-import type { DashboardFactoryIssue } from './dashboard-stats.ts'
+import {
+	DeveloperGroupValidationError,
+	normalizeDeveloperGroups,
+	validateDeveloperGroupPatch,
+	validateNewDeveloperGroup,
+	type DashboardDeveloperGroup,
+	type DashboardFactoryIssue
+} from './dashboard-stats.ts'
 import {
 	MAX_EVENT,
 	openDatabase,
@@ -522,6 +529,11 @@ export function startServer(options: ServerOptions) {
 	const loadWorkspaces = (): Workspace[] => normalizeWorkspaces(rawSettings('workspaces'))
 	const saveWorkspaces = (list: Workspace[]) => {
 		writeRawSettings('workspaces', list)
+		factoryRev++
+	}
+	const loadDeveloperGroups = (): DashboardDeveloperGroup[] => normalizeDeveloperGroups(rawSettings('dashboard:dev-groups'))
+	const saveDeveloperGroups = (list: DashboardDeveloperGroup[]) => {
+		writeRawSettings('dashboard:dev-groups', list)
 		factoryRev++
 	}
 	const loadCockpitConfig = (): CockpitConfig => normalizeCockpitConfig(rawSettings('cockpit:config'))
@@ -2343,6 +2355,45 @@ export function startServer(options: ServerOptions) {
 		return { ok: true }
 	}
 
+	function createDeveloperGroup(raw: unknown) {
+		try {
+			const list = loadDeveloperGroups()
+			const created = validateNewDeveloperGroup(raw, list)
+			saveDeveloperGroups([...list, created])
+			emitCockpit()
+			return Response.json(created, { status: 201 })
+		} catch (e) {
+			if (e instanceof DeveloperGroupValidationError) fail(400, e.message)
+			throw e
+		}
+	}
+
+	function updateDeveloperGroup(id: string, raw: unknown) {
+		try {
+			const list = loadDeveloperGroups()
+			const idx = list.findIndex((g) => g.id === id)
+			if (idx < 0) fail(404, `developer list ${id} not found`)
+			const updated = validateDeveloperGroupPatch(raw, list[idx]!, list)
+			const next = [...list]
+			next[idx] = updated
+			saveDeveloperGroups(next)
+			emitCockpit()
+			return updated
+		} catch (e) {
+			if (e instanceof DeveloperGroupValidationError) fail(400, e.message)
+			throw e
+		}
+	}
+
+	function deleteDeveloperGroup(id: string) {
+		const list = loadDeveloperGroups()
+		const next = list.filter((g) => g.id !== id)
+		if (next.length === list.length) fail(404, `developer list ${id} not found`)
+		saveDeveloperGroups(next)
+		emitCockpit()
+		return { ok: true }
+	}
+
 	function updateCockpitConfig(raw: unknown) {
 		const current = loadCockpitConfig()
 		const updated = validateCockpitConfigPatch(raw, current)
@@ -2450,6 +2501,7 @@ export function startServer(options: ServerOptions) {
 		repoNameRe: REPO_NAME,
 		emitCockpit,
 		loadWorkspaces,
+		loadDeveloperGroups,
 		loadCockpitConfig,
 		linearKey: () => linearKey(),
 		checkouts,
@@ -5585,6 +5637,7 @@ export function startServer(options: ServerOptions) {
 		webhookPost: (id) => webhook.delivery(id),
 		cockpit: cockpitOverview,
 		cockpitStandup,
+		dashboardStats: dashboardStatsMcp,
 		followThread: (url) => cockpit.followLink({ url }),
 		unfollowThread: (given) => (/^https?:\/\//i.test(given.trim()) ? cockpit.unfollow({ url: given }) : cockpit.unfollow({ alias: given }))
 	})
@@ -5592,14 +5645,20 @@ export function startServer(options: ServerOptions) {
 	/** How long cockpit_overview and cockpit_standup wait for a sync before answering with what they have, still refreshing. */
 	const COCKPIT_SYNC_WAIT_MS = 20_000
 
-	/** Validates scope and syncs stale Cockpit sources for MCP callers that never open the page. */
-	async function prepareCockpitMcp(scope: string | null, sync: boolean | undefined) {
+	/** Validates `scope` for MCP tools (`ws:<id>` or `owner/name` or null). */
+	function validateMcpScope(scope: string | null): string | null {
 		const raw = scope?.trim() || null
 		if (raw?.startsWith('ws:')) {
 			const workspaces = loadWorkspaces()
 			if (!workspaces.some((w) => w.id === raw.slice(3).trim()))
 				fail(404, `no workspace ${raw}: the workspaces are ${workspaces.map((w) => `ws:${w.id} (${w.name})`).join(', ') || 'none yet'}`)
 		} else if (raw && !REPO_SLUG_RE.test(raw)) fail(400, `scope: ${raw} is neither ws:<id> nor owner/name`)
+		return raw
+	}
+
+	/** Validates scope and syncs stale Cockpit sources for MCP callers that never open the page. */
+	async function prepareCockpitMcp(scope: string | null, sync: boolean | undefined) {
+		const raw = validateMcpScope(scope)
 
 		const { sources, cold } = cockpit.view(raw)
 		const fetched = [sources.github.fetchedAt, sources.t3.fetchedAt, sources.linear.connected ? sources.linear.fetchedAt : null].filter((at): at is number => !!at)
@@ -5614,6 +5673,34 @@ export function startServer(options: ServerOptions) {
 			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
 		}
 		return { raw, syncError }
+	}
+
+	/** Dashboard statistics for an MCP client, syncing historical snapshots when cold or stale. */
+	async function dashboardStatsMcp(scope: string | null, days: number | null, devs: string | null, sync: boolean | undefined) {
+		const raw = validateMcpScope(scope)
+		const initial = cockpit.dashboardStats(raw, days, devs)
+		const isTeam = initial.developerFilter.mode !== 'me'
+		const newest = isTeam
+			? Math.max(initial.sources.github.fetchedAt ?? 0, initial.sources.linear.fetchedAt ?? 0)
+			: Math.max(initial.sources.github.fetchedAt ?? 0, initial.sources.linear.fetchedAt ?? 0, initial.sources.t3.fetchedAt ?? 0)
+		const staleAfterMs = options.cockpitMcpStaleMs ?? 5 * 60_000
+		const stale = !initial.warm || !newest || Date.now() - newest >= staleAfterMs
+		let syncError: string | null = null
+		if (sync === true || (sync === undefined && stale)) {
+			const run = cockpit
+				.refreshDashboard({ scope: raw, devs, team: isTeam, force: sync === true, auto: sync !== true })
+				.catch((e: Error) => {
+					syncError = e.message
+				})
+			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
+		}
+		const data = cockpit.dashboardStats(raw, days, devs)
+		return {
+			...data,
+			workspaces: loadWorkspaces().map((w) => ({ id: w.id, name: w.name, repos: w.repos, linearTeams: w.linearTeams })),
+			...(syncError && { syncError }),
+			...(data.refreshing && { syncNote: 'A dashboard sync is still running: call again in a few seconds for fresher stats.' })
+		}
 	}
 
 	/** The Cockpit page's data for an agent. With no page open nothing syncs the sources, so it syncs them when the
@@ -5814,10 +5901,21 @@ export function startServer(options: ServerOptions) {
 		'GET /api/cockpit': ({ req, query }) => cached(req, cockpit.viewCached(query('scope'))),
 		'GET /api/cockpit/search': ({ query }) => cockpit.search(query('q'), query('scope')),
 		'GET /api/cockpit/standup': ({ req, query }) => cached(req, cockpit.standupViewCached(query('scope'), query('window'), query('tz'))),
-		'GET /api/dashboard/stats': ({ req, query }) => cached(req, cockpit.dashboardStatsCached(query('scope'), query('days'))),
+		'GET /api/dashboard/stats': ({ req, query }) => cached(req, cockpit.dashboardStatsCached(query('scope'), query('days'), query('devs'))),
+		'GET /api/dashboard/groups': () => ({ groups: loadDeveloperGroups() }),
+		'POST /api/dashboard/groups': async ({ raw }) => createDeveloperGroup(await raw()),
+		'PUT /api/dashboard/groups/:id': async ({ id, raw }) => updateDeveloperGroup(id, await raw()),
+		'DELETE /api/dashboard/groups/:id': ({ id }) => deleteDeveloperGroup(id),
 		'POST /api/dashboard/refresh': async ({ body }) => {
 			const b = await body()
-			return cockpit.refreshDashboard({ scope: typeof b.scope === 'string' ? b.scope : null, async: b.async === true, auto: b.auto === true, force: b.force === true })
+			return cockpit.refreshDashboard({
+				scope: typeof b.scope === 'string' ? b.scope : null,
+				devs: typeof b.devs === 'string' ? b.devs : null,
+				team: b.team === true,
+				async: b.async === true,
+				auto: b.auto === true,
+				force: b.force === true
+			})
 		},
 		'POST /api/cockpit/refresh': async ({ body }) => {
 			const b = await body()

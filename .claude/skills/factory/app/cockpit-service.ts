@@ -78,7 +78,10 @@ import {
 	computeDashboardStats,
 	DASHBOARD_SNAPSHOT_VERSION,
 	fallbackSnapshotFromCockpit,
+	formatDashboardDevs,
 	normalizeDashboardDays,
+	parseDashboardDevs,
+	type DashboardDeveloperGroup,
 	type DashboardFactoryIssue,
 	type DashboardSnapshot,
 	type DashboardStatsResponse
@@ -157,6 +160,7 @@ export type CockpitServiceDeps = {
 	repoNameRe: RegExp
 	emitCockpit: () => void
 	loadWorkspaces: () => Workspace[]
+	loadDeveloperGroups?: () => DashboardDeveloperGroup[]
 	loadCockpitConfig: () => CockpitConfig
 	linearKey: () => string | null
 	checkouts: () => Map<string, string>
@@ -233,6 +237,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	let stopped = false
 	const morningDigestLastAttempt = new Map<string, number>()
 	const dashboardSnapshots = new Map<string, DashboardSnapshot>()
+	const dashboardTeamSnapshots = new Map<string, DashboardSnapshot>()
 	const inflight = new Map<string, Promise<unknown>>()
 
 	/** Runs `run` unless a run under `key` is still going, and then answers that one instead. `after` runs once it
@@ -248,7 +253,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return p
 	}
 	const lastDashboardRefreshAt = new Map<string, number>()
+	const lastDashboardTeamRefreshAt = new Map<string, number>()
 	const DASHBOARD_CACHE_PREFIX = 'dashboard:'
+	const DASHBOARD_TEAM_CACHE_PREFIX = 'dashboard-team:'
 	const DASHBOARD_SNAPSHOT_MAX = 8
 
 	/** A view's JSON with its ETag and gzip, made once and handed to the HTTP response. */
@@ -345,6 +352,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				if (parsed && typeof parsed === 'object' && parsed.github && parsed.linear && parsed.t3) {
 					dashboardSnapshots.set(scopeKey, parsed as DashboardSnapshot)
 				}
+			} else if (row.source.startsWith(DASHBOARD_TEAM_CACHE_PREFIX)) {
+				const scopeKey = row.source.slice(DASHBOARD_TEAM_CACHE_PREFIX.length)
+				if (parsed && typeof parsed === 'object' && parsed.github && parsed.linear && parsed.t3) {
+					dashboardTeamSnapshots.set(scopeKey, parsed as DashboardSnapshot)
+				}
 			}
 		} catch {
 			// Ignore corrupt cached JSON; the next refresh will overwrite the row.
@@ -365,16 +377,18 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		).run({ source, fetchedAt, payload: JSON.stringify(payload) })
 	}
 
-	function saveDashboardSnapshot(scopeKey: string, snap: DashboardSnapshot) {
-		dashboardSnapshots.delete(scopeKey)
-		dashboardSnapshots.set(scopeKey, snap)
+	function saveDashboardSnapshot(scopeKey: string, snap: DashboardSnapshot, team = false) {
+		const store = team ? dashboardTeamSnapshots : dashboardSnapshots
+		const prefix = team ? DASHBOARD_TEAM_CACHE_PREFIX : DASHBOARD_CACHE_PREFIX
+		store.delete(scopeKey)
+		store.set(scopeKey, snap)
 		dashboardRev++
-		saveCache(`${DASHBOARD_CACHE_PREFIX}${scopeKey}`, snap.fetchedAt, snap)
-		while (dashboardSnapshots.size > DASHBOARD_SNAPSHOT_MAX) {
-			const oldest = dashboardSnapshots.keys().next().value
+		saveCache(`${prefix}${scopeKey}`, snap.fetchedAt, snap)
+		while (store.size > DASHBOARD_SNAPSHOT_MAX) {
+			const oldest = store.keys().next().value
 			if (oldest === undefined) break
-			dashboardSnapshots.delete(oldest)
-			if (!stopped) db.query('delete from cockpit_cache where source = $source').run({ source: `${DASHBOARD_CACHE_PREFIX}${oldest}` })
+			store.delete(oldest)
+			if (!stopped) db.query('delete from cockpit_cache where source = $source').run({ source: `${prefix}${oldest}` })
 		}
 	}
 
@@ -2279,48 +2293,104 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return standupViewCached(rawScope, rawWindow, rawTz).data
 	}
 
-	function dashboardStatsCached(rawScope: string | null, rawDays: string | number | null): CachedPayload<DashboardStatsResponse> {
+	function dashboardViewerLogin(scopeKey: string): string | null {
+		return cache.github?.login ?? dashboardSnapshots.get(scopeKey)?.github.login ?? dashboardTeamSnapshots.get(scopeKey)?.github.login ?? null
+	}
+
+	function scopeLinearTeamKeys(scope: ReturnType<typeof parseScope>, workspaces: Workspace[]): string[] | undefined {
+		const teams = new Set<string>()
+		const intakeTeams = deps.intakeRepoTeams()
+		if (scope.kind === 'workspace') {
+			const ws = workspaceForScope(scope, workspaces)
+			for (const k of ws?.linearTeams ?? []) teams.add(k.toUpperCase())
+			for (const repo of ws?.repos ?? []) {
+				for (const k of intakeTeams.get(repo.toLowerCase()) ?? []) teams.add(k.toUpperCase())
+			}
+		} else if (scope.kind === 'repo') {
+			const target = scope.repo.toLowerCase()
+			for (const ws of workspaces) {
+				if (ws.repos.some((r) => r.toLowerCase() === target)) {
+					for (const k of ws.linearTeams) teams.add(k.toUpperCase())
+				}
+			}
+			for (const k of intakeTeams.get(target) ?? []) teams.add(k.toUpperCase())
+		}
+		return teams.size > 0 ? [...teams] : undefined
+	}
+
+	function dashboardStatsCached(
+		rawScope: string | null,
+		rawDays: string | number | null,
+		rawDevs: string | null = null
+	): CachedPayload<DashboardStatsResponse> {
 		const scope = parseScope(rawScope)
 		const scopeKey = formatScope(scope)
 		const days = normalizeDashboardDays(rawDays)
-		const stored = dashboardSnapshots.get(scopeKey) ?? null
+		const viewerLogin = dashboardViewerLogin(scopeKey)
+		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const devFilter = parseDashboardDevs(rawDevs, viewerLogin, developerGroups)
+		const devsKey = formatDashboardDevs(devFilter)
+		const isTeamView = devFilter.mode !== 'me'
+		const personalSnap = dashboardSnapshots.get(scopeKey) ?? null
+		const teamSnap = dashboardTeamSnapshots.get(scopeKey) ?? null
+		const stored = isTeamView ? teamSnap : personalSnap
+		const refreshKey = isTeamView ? `dashboard-team:${scopeKey}` : `dashboard:${scopeKey}`
 		// Without a snapshot of its own the Dashboard is drawn from the Cockpit's sources, so it follows their revision.
-		return cachedPayload(`dashboard\0${scopeKey}\0${days}`, stored ? `d${revKey(dashboardRev)}` : revKey(cockpitRev), (now) => {
+		return cachedPayload(`dashboard\0${scopeKey}\0${days}\0${devsKey}`, stored || personalSnap || teamSnap ? `d${revKey(dashboardRev)}` : revKey(cockpitRev), (now) => {
 			const factoryData = deps.collectDashboardFactoryData()
+			const knownContributors = [
+				...(personalSnap?.github.contributors ?? []),
+				...(teamSnap?.github.contributors ?? [])
+			]
+			const snapshot =
+				stored ??
+				(isTeamView && personalSnap
+					? personalSnap
+					: fallbackSnapshotFromCockpit({ scopeKey, github: cache.github, linear: cache.linear, t3: cache.t3 }))
 			return computeDashboardStats({
 				scope,
 				days,
+				devFilter,
+				knownContributors,
+				developerGroups,
 				workspaces: loadWorkspaces(),
 				intakeRepoTeams: deps.intakeRepoTeams(),
-				snapshot: stored ?? fallbackSnapshotFromCockpit({ scopeKey, github: cache.github, linear: cache.linear, t3: cache.t3 }),
+				snapshot,
 				factoryIssues: factoryData.issues,
 				factoryReviewedPrUrls: factoryData.reviewedPrUrls,
 				warm: stored?.schemaVersion === DASHBOARD_SNAPSHOT_VERSION,
-				refreshing: inflight.has(`dashboard:${scopeKey}`),
+				refreshing: inflight.has(refreshKey),
 				now
 			})
 		})
 	}
 
-	function dashboardStats(rawScope: string | null, rawDays: string | number | null): DashboardStatsResponse {
-		return dashboardStatsCached(rawScope, rawDays).data
+	function dashboardStats(rawScope: string | null, rawDays: string | number | null, rawDevs: string | null = null): DashboardStatsResponse {
+		return dashboardStatsCached(rawScope, rawDays, rawDevs).data
 	}
 
-	async function refreshDashboard(opts: { scope?: string | null; async?: boolean; auto?: boolean; force?: boolean } = {}) {
+	async function refreshDashboard(
+		opts: { scope?: string | null; devs?: string | null; team?: boolean; async?: boolean; auto?: boolean; force?: boolean } = {}
+	) {
 		const scope = parseScope(opts.scope)
 		const scopeKey = formatScope(scope)
 		if (stopped) return { ok: true, refreshing: false, scope: scopeKey }
+		const viewerLogin = dashboardViewerLogin(scopeKey)
+		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const isTeam = opts.team === true || (typeof opts.devs === 'string' && parseDashboardDevs(opts.devs, viewerLogin, developerGroups).mode !== 'me')
+		const store = isTeam ? dashboardTeamSnapshots : dashboardSnapshots
+		const lastMap = isTeam ? lastDashboardTeamRefreshAt : lastDashboardRefreshAt
 		const now = Date.now()
-		const existing = dashboardSnapshots.get(scopeKey) ?? null
+		const existing = store.get(scopeKey) ?? null
 		const autoCooldown = deps.options.autoCooldownMs ?? 5 * 60_000
 		const manualCooldown = deps.options.manualCooldownMs ?? 15_000
 		const schemaStale = existing !== null && existing.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION
 		const cooldown = opts.force || schemaStale ? 0 : opts.auto ? autoCooldown : manualCooldown
-		const lastAt = Math.max(lastDashboardRefreshAt.get(scopeKey) ?? 0, existing?.fetchedAt ?? 0)
-		const key = `dashboard:${scopeKey}`
+		const lastAt = Math.max(lastMap.get(scopeKey) ?? 0, existing?.fetchedAt ?? 0)
+		const key = isTeam ? `dashboard-team:${scopeKey}` : `dashboard:${scopeKey}`
 		const going = inflight.has(key)
 		if (!going && cooldown > 0 && lastAt > 0 && now - lastAt < cooldown) {
-			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, fetchedAt: existing?.fetchedAt ?? null }
+			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, team: isTeam, fetchedAt: existing?.fetchedAt ?? null }
 		}
 
 		const workspaces = loadWorkspaces()
@@ -2329,29 +2399,32 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			key,
 			() =>
 				fetchDashboardSnapshot({
-				scope,
-				workspaces,
+					scope,
+					workspaces,
 					knownTeamKeys: knownTeamKeys(cache.linear, workspaces),
-					viewerLogin: cache.github?.login ?? existing?.github.login ?? null,
+					teamKeys: scopeLinearTeamKeys(scope, workspaces),
+					viewerLogin: viewerLogin ?? existing?.github.login ?? null,
+					teamMode: isTeam,
+					trackedRepos: [...trackedRepos()],
 					linearApiKey: linearKey(),
 					callT3Tool: deps.callT3Tool,
-				includeLinkedMachines: config.includeLinkedMachines,
-				previous: existing
-			}).then((snap) => {
-				if (stopped) return
-				saveDashboardSnapshot(scopeKey, snap)
-				lastDashboardRefreshAt.set(scopeKey, Date.now())
-			}),
+					includeLinkedMachines: config.includeLinkedMachines,
+					previous: existing
+				}).then((snap) => {
+					if (stopped) return
+					saveDashboardSnapshot(scopeKey, snap, isTeam)
+					lastMap.set(scopeKey, Date.now())
+				}),
 			() => emitCockpit({ dashboard: true })
 		)
 		if (!going) emitCockpit({ dashboard: true })
 
 		if (opts.async) {
 			void run.catch(() => {})
-			return { ok: true, refreshing: true, scope: scopeKey }
+			return { ok: true, refreshing: true, scope: scopeKey, team: isTeam }
 		}
 		await run
-		return { ok: true, refreshing: false, scope: scopeKey, fetchedAt: dashboardSnapshots.get(scopeKey)?.fetchedAt ?? null }
+		return { ok: true, refreshing: false, scope: scopeKey, team: isTeam, fetchedAt: store.get(scopeKey)?.fetchedAt ?? null }
 	}
 
 	function sourcesSummary(): SourceStatus {

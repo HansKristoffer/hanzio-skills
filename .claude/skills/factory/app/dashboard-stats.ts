@@ -1,15 +1,78 @@
 // Pure engineering statistics engine for the Factory Dashboard (#/dashboard).
 // Zero I/O or SQLite calls: computes all KPIs, funnels, dwell times, review outcomes,
 // velocity series, and issue-type distributions deterministically from cached snapshots.
+import { randomBytes } from 'node:crypto'
 import { prUrlKey } from './cockpit.ts'
 import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapshot } from './cockpit-sources.ts'
+import { sameLogin } from './settings.ts'
 import type { T3CockpitSnapshot } from './t3mcp.ts'
 import { isLongLivedBranch, type LinearStateType, type ReviewState } from './source-helpers.ts'
 import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 2
+export const DASHBOARD_SNAPSHOT_VERSION = 3
+
+export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
+
+export type DashboardDeveloperFilter = {
+	mode: DashboardDeveloperMode
+	selected: string[]
+}
+
+export type DashboardDeveloperGroup = {
+	id: string
+	name: string
+	logins: string[]
+}
+
+export type DashboardContributor = {
+	login: string
+	name: string | null
+}
+
+export type DashboardLinearUser = {
+	id: string
+	name: string
+	displayName: string
+	email: string | null
+	isMe: boolean
+}
+
+export type DashboardDeveloper = {
+	login: string
+	name: string | null
+	isMe: boolean
+	prsCreated: number
+	prsMerged: number
+	reviewsDone: number
+}
+
+export type DashboardDeveloperComparison = DashboardDeveloper & {
+	mergeRatePct: number | null
+	reviewRounds: number
+	issuesCompleted: number
+	medianLeadTimeMs: number | null
+	medianReviewTimeMs: number | null
+	medianPrLines: number | null
+	firstPassApprovedPct: number | null
+	avgCommentsPerPr: number | null
+	additions: number
+	deletions: number
+	createdAdditions: number
+	createdDeletions: number
+	inReviewAdditions: number
+	inReviewDeletions: number
+}
+
+export type DashboardDeveloperVelocity = {
+	login: string
+	name: string | null
+	isMe: boolean
+	prsCreated: number[]
+	prsMerged: number[]
+	reviewsDone: number[]
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -44,6 +107,8 @@ export type DashboardPr = {
 	number: number
 	url: string
 	title: string
+	author?: string
+	authorName?: string | null
 	state: 'open' | 'merged' | 'closed'
 	isDraft: boolean
 	baseRef: string
@@ -76,6 +141,8 @@ export type DashboardReviewGiven = {
 	url: string
 	title: string
 	author: string
+	reviewer?: string
+	reviewerName?: string | null
 	prState: 'open' | 'merged' | 'closed'
 	prCreatedAt: number
 	prReadyAt: number | null
@@ -92,6 +159,8 @@ export type DashboardLinearHistory = {
 	toStateName: string | null
 	toStateType: string | null
 	assignedToMe: boolean
+	toAssigneeId?: string | null
+	toAssigneeName?: string | null
 }
 
 export type DashboardLinearIssue = {
@@ -105,6 +174,12 @@ export type DashboardLinearIssue = {
 	labels: DashboardLinearLabel[]
 	assignedToMe: boolean
 	createdByMe: boolean
+	assigneeId?: string | null
+	assigneeName?: string | null
+	assigneeEmail?: string | null
+	creatorId?: string | null
+	creatorName?: string | null
+	creatorEmail?: string | null
 	linkedPrUrls: string[]
 	createdAt: number
 	updatedAt: number
@@ -167,6 +242,8 @@ export type DashboardSnapshot = {
 		fetchedAt: number | null
 		error: string | null
 		login: string | null
+		teamMode?: boolean
+		contributors?: DashboardContributor[]
 		authoredPrs: DashboardPr[]
 		authoredTruncated: boolean
 		reviewsGiven: DashboardReviewGiven[]
@@ -178,6 +255,8 @@ export type DashboardSnapshot = {
 		connected: boolean
 		fetchedAt: number | null
 		error: string | null
+		teamMode?: boolean
+		users?: DashboardLinearUser[]
 		teams: string[]
 		issues: DashboardLinearIssue[]
 		truncated: boolean
@@ -250,6 +329,33 @@ export type VelocityPoint = {
 	prsCreated: number
 	prsMerged: number
 	reviewsDone: number
+	additions: number
+	deletions: number
+}
+
+export type CodeChangePoint = {
+	startAt: number
+	endAt: number
+	label: string
+	additions: number
+	deletions: number
+	net: number
+}
+
+export type CodeChangeStageStats = {
+	prCount: number
+	additions: number
+	deletions: number
+	netLines: number
+	totalLines: number
+	prevAdditions: number | null
+	prevDeletions: number | null
+	prevNetLines: number | null
+	changedFiles: number
+	avgAdditionsPerPr: number | null
+	avgDeletionsPerPr: number | null
+	deletionRatioPct: number | null
+	points: CodeChangePoint[]
 }
 
 export type DashboardStatsResponse = {
@@ -258,6 +364,15 @@ export type DashboardStatsResponse = {
 	generatedAt: number
 	warm: boolean
 	refreshing: boolean
+	developerFilter: {
+		mode: DashboardDeveloperMode
+		selected: string[]
+		viewer: string | null
+	}
+	developers: DashboardDeveloper[]
+	developerGroups: DashboardDeveloperGroup[]
+	developerBreakdown: DashboardDeveloperComparison[]
+	developerVelocity: DashboardDeveloperVelocity[]
 	sources: {
 		github: { ok: boolean; fetchedAt: number | null; error: string | null }
 		linear: { ok: boolean; connected: boolean; fetchedAt: number | null; error: string | null }
@@ -404,6 +519,14 @@ export type DashboardStatsResponse = {
 		smallPct: number | null
 		buckets: { key: 'xs' | 's' | 'm' | 'l' | 'xl'; label: string; range: string; count: number; pct: number }[]
 	}
+	codeChanges: CodeChangeStageStats & {
+		granularity: 'day' | 'week'
+		stages: {
+			created: CodeChangeStageStats
+			inReview: CodeChangeStageStats
+			merged: CodeChangeStageStats
+		}
+	}
 	factory: {
 		totalClosed: number
 		shipped: number
@@ -420,6 +543,303 @@ export function normalizeDashboardDays(raw: unknown): DashboardWindowDays {
 	const n = Number(raw)
 	if (n === 7 || n === 14 || n === 30 || n === 90) return n
 	return 14
+}
+
+const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i
+const DEV_GROUP_ID_RE = /^dg_[0-9a-f]{8}$/
+const DEV_GROUP_NAME_MAX = 48
+const DEV_GROUPS_MAX = 40
+
+export class DeveloperGroupValidationError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'DeveloperGroupValidationError'
+	}
+}
+
+function cleanGroupLogins(raw: unknown): string[] {
+	if (!Array.isArray(raw)) throw new DeveloperGroupValidationError('logins must be a list of GitHub usernames')
+	const seen = new Set<string>()
+	for (const item of raw) {
+		if (typeof item !== 'string') throw new DeveloperGroupValidationError('each login must be a string')
+		const login = item.trim().replace(/^@+/, '').toLowerCase()
+		if (!login || !GITHUB_LOGIN_RE.test(login)) throw new DeveloperGroupValidationError(`invalid GitHub username: ${item}`)
+		seen.add(login)
+	}
+	const list = [...seen].sort()
+	if (list.length === 0) throw new DeveloperGroupValidationError('select at least one developer')
+	return list
+}
+
+function cleanGroupName(raw: unknown): string {
+	if (typeof raw !== 'string') throw new DeveloperGroupValidationError('name is required')
+	const name = raw.replace(/\s+/g, ' ').trim()
+	if (!name) throw new DeveloperGroupValidationError('name is required')
+	if (name.length > DEV_GROUP_NAME_MAX) throw new DeveloperGroupValidationError(`name must be at most ${DEV_GROUP_NAME_MAX} characters`)
+	return name
+}
+
+/** Leniently normalizes saved developer groups read from SQLite settings. */
+export function normalizeDeveloperGroups(raw: unknown): DashboardDeveloperGroup[] {
+	if (!Array.isArray(raw)) return []
+	const out: DashboardDeveloperGroup[] = []
+	const seenIds = new Set<string>()
+	const seenNames = new Set<string>()
+	for (const item of raw) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+		const rec = item as Record<string, unknown>
+		const id = typeof rec.id === 'string' && DEV_GROUP_ID_RE.test(rec.id) ? rec.id : null
+		if (!id || seenIds.has(id)) continue
+		try {
+			const name = cleanGroupName(rec.name)
+			const nameKey = name.toLowerCase()
+			if (seenNames.has(nameKey)) continue
+			const logins = cleanGroupLogins(rec.logins)
+			seenIds.add(id)
+			seenNames.add(nameKey)
+			out.push({ id, name, logins })
+		} catch {
+			// Skip malformed stored group entries cleanly.
+		}
+		if (out.length >= DEV_GROUPS_MAX) break
+	}
+	return out
+}
+
+export function validateNewDeveloperGroup(raw: unknown, existing: DashboardDeveloperGroup[]): DashboardDeveloperGroup {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new DeveloperGroupValidationError('group must be a JSON object')
+	if (existing.length >= DEV_GROUPS_MAX) throw new DeveloperGroupValidationError(`at most ${DEV_GROUPS_MAX} saved lists are allowed`)
+	const rec = raw as Record<string, unknown>
+	const name = cleanGroupName(rec.name)
+	if (existing.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
+		throw new DeveloperGroupValidationError(`a list named "${name}" already exists`)
+	}
+	const logins = cleanGroupLogins(rec.logins)
+	let id = `dg_${randomBytes(4).toString('hex')}`
+	while (existing.some((g) => g.id === id)) id = `dg_${randomBytes(4).toString('hex')}`
+	return { id, name, logins }
+}
+
+export function validateDeveloperGroupPatch(
+	raw: unknown,
+	current: DashboardDeveloperGroup,
+	existing: DashboardDeveloperGroup[]
+): DashboardDeveloperGroup {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new DeveloperGroupValidationError('group patch must be a JSON object')
+	const rec = raw as Record<string, unknown>
+	const name = rec.name !== undefined ? cleanGroupName(rec.name) : current.name
+	if (existing.some((g) => g.id !== current.id && g.name.toLowerCase() === name.toLowerCase())) {
+		throw new DeveloperGroupValidationError(`a list named "${name}" already exists`)
+	}
+	const logins = rec.logins !== undefined ? cleanGroupLogins(rec.logins) : current.logins
+	return { id: current.id, name, logins }
+}
+
+/** Parses `""` / `"me"` -> current user, `"all"` / `"global"` -> all developers, `"group:<id|name>"` -> saved list, `"alice,bob"` -> selected developers. */
+export function parseDashboardDevs(
+	raw: string | null | undefined,
+	viewerLogin?: string | null,
+	groups?: DashboardDeveloperGroup[]
+): DashboardDeveloperFilter {
+	const value = typeof raw === 'string' ? raw.trim() : ''
+	if (!value) return { mode: 'me', selected: [] }
+	const lower = value.toLowerCase()
+	if (lower === 'me' || lower === '@me') return { mode: 'me', selected: [] }
+	if (lower === 'all' || lower === 'global' || lower === '*') return { mode: 'all', selected: [] }
+	if (lower.startsWith('group:') && groups?.length) {
+		const target = value.slice(6).trim().toLowerCase()
+		const hit = groups.find((g) => g.id.toLowerCase() === target || g.name.toLowerCase() === target)
+		if (hit && hit.logins.length > 0) {
+			const selected = [...new Set(hit.logins.map((l) => l.toLowerCase()))].sort()
+			if (selected.length === 1 && viewerLogin && sameLogin(selected[0], viewerLogin)) return { mode: 'me', selected: [] }
+			return { mode: 'selected', selected }
+		}
+	}
+	const seen = new Set<string>()
+	for (const part of value.split(',')) {
+		let tok = part.trim().replace(/^@+/, '')
+		if (!tok) continue
+		if (tok.toLowerCase() === 'me') {
+			if (!viewerLogin) continue
+			tok = viewerLogin.trim()
+		}
+		if (!GITHUB_LOGIN_RE.test(tok)) continue
+		seen.add(tok.toLowerCase())
+	}
+	const selected = [...seen].sort()
+	if (selected.length === 0) return { mode: 'me', selected: [] }
+	if (selected.length === 1 && viewerLogin && sameLogin(selected[0], viewerLogin)) {
+		return { mode: 'me', selected: [] }
+	}
+	return { mode: 'selected', selected }
+}
+
+export function formatDashboardDevs(filter: DashboardDeveloperFilter): string {
+	if (filter.mode === 'me') return 'me'
+	if (filter.mode === 'all') return 'all'
+	return [...filter.selected].map((s) => s.toLowerCase()).sort().join(',') || 'me'
+}
+
+function normalizeIdentity(raw: string | null | undefined): string {
+	if (!raw) return ''
+	return raw
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/[^a-z0-9]+/g, '')
+}
+
+/**
+ * Matches GitHub developer logins to Linear user IDs using three signals in priority order:
+ * 1. Signed-in viewer (`viewerLogin` <-> Linear `isMe`)
+ * 2. Direct PR-to-Linear linkage (PR author <-> assigned Linear user on linked tickets)
+ * 3. Normalized login / name / email local-part matching
+ */
+export function resolveLinearUserIds(input: {
+	viewerLogin: string | null
+	contributors: DashboardContributor[]
+	prs: DashboardPr[]
+	linearIssues: DashboardLinearIssue[]
+	linearUsers: DashboardLinearUser[]
+}): Map<string, Set<string>> {
+	const byLogin = new Map<string, Set<string>>()
+	const addMatch = (login: string, userId: string) => {
+		const key = login.toLowerCase()
+		let set = byLogin.get(key)
+		if (!set) {
+			set = new Set()
+			byLogin.set(key, set)
+		}
+		set.add(userId)
+	}
+
+	// Build unified Linear user catalog from explicit users list plus issue assignees/creators.
+	const usersById = new Map<string, DashboardLinearUser>()
+	for (const u of input.linearUsers) {
+		if (u.id) usersById.set(u.id, u)
+	}
+	for (const li of input.linearIssues) {
+		if (li.assigneeId && !usersById.has(li.assigneeId)) {
+			usersById.set(li.assigneeId, {
+				id: li.assigneeId,
+				name: li.assigneeName ?? '',
+				displayName: li.assigneeName ?? '',
+				email: li.assigneeEmail ?? null,
+				isMe: li.assignedToMe
+			})
+		}
+		if (li.creatorId && !usersById.has(li.creatorId)) {
+			usersById.set(li.creatorId, {
+				id: li.creatorId,
+				name: li.creatorName ?? '',
+				displayName: li.creatorName ?? '',
+				email: li.creatorEmail ?? null,
+				isMe: li.createdByMe
+			})
+		}
+	}
+
+	// 1. Viewer exact match.
+	if (input.viewerLogin) {
+		for (const u of usersById.values()) {
+			if (u.isMe) addMatch(input.viewerLogin, u.id)
+		}
+	}
+
+	// 2. Behavioral PR -> Linear linkage votes (PR author <-> Linear issue assignee).
+	const prByUrl = new Map<string, DashboardPr>()
+	const prsByLinId = new Map<string, DashboardPr[]>()
+	for (const p of input.prs) {
+		if (!p.author) continue
+		prByUrl.set(prUrlKey(p.url), p)
+		for (const id of p.linearIds) {
+			const up = id.toUpperCase()
+			const list = prsByLinId.get(up) ?? []
+			list.push(p)
+			prsByLinId.set(up, list)
+		}
+	}
+	const votes = new Map<string, Map<string, number>>()
+	const bumpVote = (login: string, userId: string) => {
+		const lk = login.toLowerCase()
+		let m = votes.get(lk)
+		if (!m) {
+			m = new Map()
+			votes.set(lk, m)
+		}
+		m.set(userId, (m.get(userId) ?? 0) + 1)
+	}
+	for (const li of input.linearIssues) {
+		if (!li.assigneeId) continue
+		const seenPrs = new Set<string>()
+		const linked: DashboardPr[] = []
+		for (const u of li.linkedPrUrls) {
+			const p = prByUrl.get(prUrlKey(u))
+			if (p && !seenPrs.has(`${p.repo}#${p.number}`)) {
+				seenPrs.add(`${p.repo}#${p.number}`)
+				linked.push(p)
+			}
+		}
+		for (const p of prsByLinId.get(li.identifier.toUpperCase()) ?? []) {
+			if (!seenPrs.has(`${p.repo}#${p.number}`)) {
+				seenPrs.add(`${p.repo}#${p.number}`)
+				linked.push(p)
+			}
+		}
+		for (const p of linked) {
+			if (p.author) bumpVote(p.author, li.assigneeId)
+		}
+	}
+	// Resolve best owner per Linear userId so one shared ticket doesn't cross-link two devs.
+	const bestLoginForUser = new Map<string, { login: string; count: number }>()
+	for (const [login, userVotes] of votes) {
+		for (const [userId, count] of userVotes) {
+			const cur = bestLoginForUser.get(userId)
+			if (!cur || count > cur.count) bestLoginForUser.set(userId, { login, count })
+		}
+	}
+	for (const [userId, winner] of bestLoginForUser) {
+		addMatch(winner.login, userId)
+	}
+
+	// 3. Name / displayName / email local-part matching for remaining developers.
+	const allUsers = [...usersById.values()]
+	const contribMap = new Map<string, DashboardContributor>()
+	for (const c of input.contributors) {
+		if (c.login) {
+			const lk = c.login.toLowerCase()
+			const prev = contribMap.get(lk)
+			if (!prev || (!prev.name && c.name)) contribMap.set(lk, c)
+		}
+	}
+	for (const p of input.prs) {
+		if (p.author) {
+			const lk = p.author.toLowerCase()
+			const prev = contribMap.get(lk)
+			if (!prev || (!prev.name && p.authorName)) contribMap.set(lk, { login: p.author, name: p.authorName ?? null })
+		}
+	}
+
+	for (const [lk, contrib] of contribMap) {
+		if (byLogin.has(lk)) continue
+		const loginNorm = normalizeIdentity(contrib.login)
+		const nameNorm = normalizeIdentity(contrib.name)
+		const exactHits: string[] = []
+		for (const u of allUsers) {
+			const uName = normalizeIdentity(u.name)
+			const uDisplay = normalizeIdentity(u.displayName)
+			const uEmailLocal = normalizeIdentity(u.email ? u.email.split('@')[0] : '')
+			const hit =
+				(loginNorm.length >= 3 && (loginNorm === uDisplay || loginNorm === uEmailLocal || loginNorm === uName)) ||
+				(nameNorm.length >= 3 && (nameNorm === uName || nameNorm === uDisplay))
+			if (hit) exactHits.push(u.id)
+		}
+		if (exactHits.length === 1) {
+			addMatch(lk, exactHits[0]!)
+		}
+	}
+
+	return byLogin
 }
 
 export function median(values: number[]): number | null {
@@ -761,6 +1181,7 @@ export function fallbackSnapshotFromCockpit(input: {
 	linear: LinearCockpitSnapshot | null
 	t3: T3CockpitSnapshot | null
 }): DashboardSnapshot {
+	const viewer = input.github?.login ?? undefined
 	const authoredPrs: DashboardPr[] = [
 		...(input.github?.openPrs ?? []).map((p) => ({
 			repo: p.repo,
@@ -768,6 +1189,7 @@ export function fallbackSnapshotFromCockpit(input: {
 			number: p.number,
 			url: p.url,
 			title: p.title,
+			...(viewer ? { author: viewer } : {}),
 			state: 'open' as const,
 			isDraft: p.isDraft,
 			baseRef: p.baseRef,
@@ -797,6 +1219,7 @@ export function fallbackSnapshotFromCockpit(input: {
 			number: p.number,
 			url: p.url,
 			title: p.title,
+			...(viewer ? { author: viewer } : {}),
 			state: 'merged' as const,
 			isDraft: false,
 			baseRef: p.baseRef,
@@ -823,6 +1246,7 @@ export function fallbackSnapshotFromCockpit(input: {
 		url: r.url,
 		title: r.title,
 		author: r.author ?? '',
+		...(viewer ? { reviewer: viewer } : {}),
 		prState: 'open',
 		prCreatedAt: r.at,
 		prReadyAt: null,
@@ -900,6 +1324,9 @@ export function fallbackSnapshotFromCockpit(input: {
 export type ComputeDashboardStatsInput = {
 	scope: ScopeSpec
 	days: DashboardWindowDays
+	devFilter?: DashboardDeveloperFilter
+	knownContributors?: DashboardContributor[]
+	developerGroups?: DashboardDeveloperGroup[]
 	workspaces: Workspace[]
 	intakeRepoTeams?: Map<string, string[]>
 	snapshot: DashboardSnapshot
@@ -949,8 +1376,29 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		])
 	].map((k) => k.toUpperCase())
 
+	const devFilter: DashboardDeveloperFilter = input.devFilter ?? { mode: 'me', selected: [] }
+	const viewerLogin = input.snapshot.github.login ?? null
+	const selectedSet = new Set(devFilter.selected.map((s) => s.toLowerCase()))
+	const isMeMode = devFilter.mode === 'me'
+	const includesViewer = isMeMode || (devFilter.mode === 'selected' && !!viewerLogin && selectedSet.has(viewerLogin.toLowerCase()))
+	const isTeamSnap = input.snapshot.github.teamMode === true
+
+	const prAuthorOf = (p: DashboardPr): string | null => {
+		if (p.author && p.author.trim()) return p.author.trim()
+		return isTeamSnap ? null : viewerLogin
+	}
+	const reviewerOf = (r: DashboardReviewGiven): string | null => {
+		if (r.reviewer && r.reviewer.trim()) return r.reviewer.trim()
+		return isTeamSnap ? null : viewerLogin
+	}
+	const matchesLogin = (login: string | null | undefined): boolean => {
+		if (devFilter.mode === 'all') return true
+		if (isMeMode) return !login || !viewerLogin || sameLogin(login, viewerLogin)
+		return !!login && selectedSet.has(login.toLowerCase())
+	}
+
 	// ---- Scope PRs, Reviews, T3 threads, Factory issues, and Linear issues ----
-	const scopedPrs = input.snapshot.github.authoredPrs
+	const allScopePrs = input.snapshot.github.authoredPrs
 		.filter((p) => repoInScope(p.repo))
 		.map((p) => ({
 			...p,
@@ -958,20 +1406,73 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			linearIds: p.linearIds.length ? p.linearIds : extractLinearIds(`${p.title} ${p.headRef}`, allTeamKeys)
 		}))
 
-	const scopedReviews = input.snapshot.github.reviewsGiven
+	const allScopeReviews = input.snapshot.github.reviewsGiven
 		.filter((r) => repoInScope(r.repo))
 		.map((r) => ({ ...r, repo: r.repo.toLowerCase() }))
 
-	const scopedThreads = input.snapshot.t3.threads.filter((t) => repoInScope(t.repo))
-	const scopedFactoryAll = input.factoryIssues.filter((fi) => repoInScope(fi.repo))
+	const scopedPrs = allScopePrs.filter((p) => matchesLogin(prAuthorOf(p)))
+	const scopedReviews = allScopeReviews.filter((r) => matchesLogin(reviewerOf(r)))
+
+	// T3 threads and local Factory DB runs belong only to the local user's machine.
+	const scopedThreads = isMeMode ? input.snapshot.t3.threads.filter((t) => repoInScope(t.repo)) : []
+	const scopedFactoryAll = isMeMode ? input.factoryIssues.filter((fi) => repoInScope(fi.repo)) : []
 	const scopedFactoryBuild = scopedFactoryAll.filter((fi) => fi.pipeline === 'build')
 	const factoryReviewThreadIds = new Set(scopedFactoryAll.filter((fi) => fi.pipeline === 'review').map((fi) => fi.id))
+
+	// Build developer roster for the switcher dropdown (everyone active in this scope).
+	const rosterMap = new Map<string, DashboardDeveloper>()
+	const ensureRoster = (rawLogin: string | null | undefined, name?: string | null) => {
+		const login = rawLogin?.trim()
+		if (!login || login.endsWith('[bot]')) return null
+		const key = login.toLowerCase()
+		let entry = rosterMap.get(key)
+		if (!entry) {
+			entry = {
+				login,
+				name: name?.trim() || null,
+				isMe: !!viewerLogin && sameLogin(login, viewerLogin),
+				prsCreated: 0,
+				prsMerged: 0,
+				reviewsDone: 0
+			}
+			rosterMap.set(key, entry)
+		} else if (!entry.name && name?.trim()) {
+			entry.name = name.trim()
+		}
+		return entry
+	}
+	if (viewerLogin) ensureRoster(viewerLogin)
+	for (const c of input.snapshot.github.contributors ?? []) ensureRoster(c.login, c.name)
+	for (const c of input.knownContributors ?? []) ensureRoster(c.login, c.name)
+	for (const p of allScopePrs) {
+		const author = prAuthorOf(p)
+		const row = ensureRoster(author, p.authorName)
+		if (row) {
+			if (p.createdAt >= startAt && p.createdAt <= now) row.prsCreated++
+			if (p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= startAt && (p.mergedAt ?? p.updatedAt) <= now) row.prsMerged++
+		}
+		for (const rev of p.humanReviews ?? []) ensureRoster(rev.author)
+	}
+	for (const r of allScopeReviews) {
+		const reviewer = reviewerOf(r)
+		const row = ensureRoster(reviewer, r.reviewerName)
+		if (row && r.myReviews.some((e) => e.at >= startAt && e.at <= now)) row.reviewsDone++
+		if (r.author) ensureRoster(r.author)
+	}
+	for (const sel of devFilter.selected) ensureRoster(sel)
+
+	const developers = [...rosterMap.values()].sort((a, b) => {
+		if (a.isMe !== b.isMe) return a.isMe ? -1 : 1
+		const actA = a.prsMerged + a.prsCreated + a.reviewsDone
+		const actB = b.prsMerged + b.prsCreated + b.reviewsDone
+		return actB - actA || a.login.localeCompare(b.login)
+	})
 
 	const scopeLinearTeams = inferScopeLinearTeams({
 		scope: input.scope,
 		workspaces: input.workspaces,
 		intakeRepoTeams: input.intakeRepoTeams,
-		scopedPrs,
+		scopedPrs: allScopePrs,
 		allTeamKeys
 	})
 
@@ -1009,13 +1510,48 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		}
 	}
 
+	const linearIdsByLogin = resolveLinearUserIds({
+		viewerLogin,
+		contributors: developers.map((d) => ({ login: d.login, name: d.name })),
+		prs: allScopePrs,
+		linearIssues: scopedLinearIssues,
+		linearUsers: input.snapshot.linear.users ?? []
+	})
+	const selectedLinearIds = new Set<string>()
+	if (devFilter.mode === 'selected') {
+		for (const login of devFilter.selected) {
+			for (const id of linearIdsByLogin.get(login.toLowerCase()) ?? []) selectedLinearIds.add(id)
+		}
+	}
+	const isAssignedToFilter = (li: DashboardLinearIssue): boolean => {
+		if (isMeMode) return li.assignedToMe
+		if (devFilter.mode === 'all') return Boolean(li.assigneeId || li.assigneeName || li.assignedToMe)
+		return (includesViewer && li.assignedToMe) || (!!li.assigneeId && selectedLinearIds.has(li.assigneeId))
+	}
+	const isCreatedByFilter = (li: DashboardLinearIssue): boolean => {
+		if (isMeMode) return li.createdByMe
+		if (devFilter.mode === 'all') {
+			// In Global view, a Linear ticket is a self-started idea when its creator also owns it (or it has no assignee yet).
+			if (li.creatorId && li.assigneeId) return li.creatorId === li.assigneeId
+			if (li.creatorId && !li.assigneeId) return true
+			return li.createdByMe && (!li.assigneeId || li.assignedToMe)
+		}
+		return (includesViewer && li.createdByMe) || (!!li.creatorId && selectedLinearIds.has(li.creatorId))
+	}
+	const historyAssignedToFilter = (h: DashboardLinearHistory): boolean => {
+		if (isMeMode) return h.assignedToMe
+		if (devFilter.mode === 'all') return Boolean(h.toAssigneeId || h.toAssigneeName || h.assignedToMe)
+		return (includesViewer && h.assignedToMe) || (!!h.toAssigneeId && selectedLinearIds.has(h.toAssigneeId))
+	}
+
 	// ---- 1. PR Lifecycle Funnel & Throughput ----
 	const prsCreatedInWin = scopedPrs.filter((p) => p.createdAt >= startAt && p.createdAt <= now)
 	const prsMergedInWin = scopedPrs.filter((p) => p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= startAt && (p.mergedAt ?? p.updatedAt) <= now)
 	const prsMergedPrev = scopedPrs.filter((p) => p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= prevStartAt && (p.mergedAt ?? p.updatedAt) < startAt)
 
 	const exact = input.snapshot.github.exactCounts?.[String(days)]
-	const useExactPrCounts = input.snapshot.github.authoredTruncated && !!exact
+	const canUseExactCounts = (isMeMode && !isTeamSnap) || (devFilter.mode === 'all' && isTeamSnap)
+	const useExactPrCounts = canUseExactCounts && input.snapshot.github.authoredTruncated && !!exact
 
 	const prCreatedCount = useExactPrCounts ? exact!.created : prsCreatedInWin.length
 	const prMergedCohort = useExactPrCounts ? exact!.merged : prsCreatedInWin.filter((p) => p.state === 'merged').length
@@ -1111,7 +1647,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const reviewResponseTimes: number[] = []
 	let reviewFactoryAssisted = 0
 	for (const r of reviewsInWin) {
-		if (input.factoryReviewedPrUrls.has(prUrlKey(r.pr.url))) reviewFactoryAssisted++
+		if (isMeMode && input.factoryReviewedPrUrls.has(prUrlKey(r.pr.url))) reviewFactoryAssisted++
 		const baseline = r.pr.prReadyAt ?? r.pr.prCreatedAt
 		if (baseline > 0 && r.firstReviewAt >= baseline && r.firstReviewAt - baseline <= 30 * DAY_MS) {
 			reviewResponseTimes.push(r.firstReviewAt - baseline)
@@ -1153,7 +1689,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			]
 
 			const histSorted = [...li.history].sort((a, b) => a.at - b.at)
-			const assignedHist = histSorted.find((h) => h.assignedToMe)
+			const assignedHist = histSorted.find(historyAssignedToFilter)
 			const assignedAt = assignedHist?.at ?? li.createdAt
 
 			const startedCandidates = [
@@ -1201,11 +1737,14 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				(mergedAt !== null && mergedAt >= startAt && mergedAt <= now) ||
 				(li.updatedAt >= startAt && li.updatedAt <= now)
 
+			const assignedMatch = isAssignedToFilter(li)
+			const createdMatch = isCreatedByFilter(li)
+			if (!assignedMatch && !assignedHist && linkedPrs.length === 0) continue
+
 			if (reachedMerged && mergedAt !== null && mergedAt >= prevStartAt && mergedAt < startAt) {
 				issuesCompletedPrev++
 			}
 			if (!activeInWindow) continue
-			if (!li.assignedToMe && !assignedHist && linkedPrs.length === 0) continue
 
 			const typeMeta = classifyIssueType({
 				labels: li.labels,
@@ -1222,9 +1761,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				reachedReview,
 				reachedMerged,
 				typeMeta,
-				assignedToMe: li.assignedToMe || !!assignedHist,
+				assignedToMe: assignedMatch || !!assignedHist,
 				workedOn: reachedStarted || linkedPrs.length > 0,
-				isSelfIdea: li.createdByMe
+				isSelfIdea: createdMatch
 			})
 		}
 	}
@@ -1371,10 +1910,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const ideaClaimedPrs = new Set<string>()
 	const ideaClaimedLinear = new Set<string>()
 
-	// Build a helper to test if a Linear issue was created by someone else (not an idea originated by viewer).
+	// Build a helper to test if a Linear issue was created by someone else (not an idea originated by the selected developer(s)).
 	const isExternalLinearTicket = (id: string): boolean => {
 		const li = linearById.get(id.toUpperCase())
-		if (li) return !li.createdByMe
+		if (li) return !isCreatedByFilter(li)
 		// When Linear isn't connected or issue wasn't fetched as created-by-me, a Linear ID on a thread implies a tracked ticket unless createdByMe.
 		return input.snapshot.linear.connected
 	}
@@ -1518,7 +2057,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			if (!inRange(p.createdAt)) continue
 			if (claimedPrs.has(`${p.repo}#${p.number}`)) continue
 			const lin = linearByPrUrl.get(prUrlKey(p.url)) ?? (p.linearIds[0] ? linearById.get(p.linearIds[0].toUpperCase()) : undefined)
-			if (lin && !lin.createdByMe) continue
+			if (lin && !isCreatedByFilter(lin)) continue
 			if (!lin && p.linearIds.length > 0 && input.snapshot.linear.connected) continue
 			// In non-Linear repos, only PRs that started as draft (or have no Factory issue) without a thread count as standalone ideas when no T3 threads are present,
 			// OR any no-Linear PR stack in Linear-connected workspaces (like PostHog / perf stacks).
@@ -1552,7 +2091,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 
 		// 4c. Self-created Linear issues (e.g. Refine tickets) not already matched above.
 		for (const li of scopedLinearIssues) {
-			if (!li.createdByMe) continue
+			if (!isCreatedByFilter(li)) continue
 			if (!inRange(li.createdAt)) continue
 			if (claimedLinear.has(li.identifier.toUpperCase())) continue
 			const linkedById = prsByLinearId.get(li.identifier.toUpperCase()) ?? []
@@ -1935,7 +2474,9 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			label: shortDayLabel(bStart),
 			prsCreated: 0,
 			prsMerged: 0,
-			reviewsDone: 0
+			reviewsDone: 0,
+			additions: 0,
+			deletions: 0
 		}
 	})
 	const bucketIdx = (ts: number) => {
@@ -1949,7 +2490,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	}
 	for (const p of prsMergedInWin) {
 		const i = bucketIdx(p.mergedAt ?? p.updatedAt)
-		if (i >= 0) velocityPoints[i]!.prsMerged++
+		if (i >= 0) {
+			velocityPoints[i]!.prsMerged++
+			velocityPoints[i]!.additions += p.additions
+			velocityPoints[i]!.deletions += p.deletions
+		}
 	}
 	for (const r of reviewsInWin) {
 		const i = bucketIdx(r.firstReviewAt)
@@ -2156,11 +2701,254 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			? evaluatePrFeedbackWindow(feedbackPrsPrev)
 			: null
 
+	// ---- 9c. Per-Developer Comparison & Velocity Series (for multi-developer / Global views) ----
+	const loginByLinearId = new Map<string, string>()
+	for (const [loginKey, ids] of linearIdsByLogin) {
+		for (const uid of ids) if (!loginByLinearId.has(uid)) loginByLinearId.set(uid, loginKey)
+	}
+	type DevAccum = {
+		login: string
+		name: string | null
+		isMe: boolean
+		prsCreated: number
+		createdMerged: number
+		prsMerged: number
+		reviewsDone: number
+		reviewRounds: number
+		issuesCompleted: number
+		leadTimes: number[]
+		reviewTimes: number[]
+		prLines: number[]
+		feedbackPrs: DashboardPr[]
+		additions: number
+		deletions: number
+		createdAdditions: number
+		createdDeletions: number
+		inReviewAdditions: number
+		inReviewDeletions: number
+		velCreated: number[]
+		velMerged: number[]
+		velReviews: number[]
+	}
+	const byDev = new Map<string, DevAccum>()
+	const ensureDevAccum = (rawLogin: string | null | undefined, name?: string | null): DevAccum | null => {
+		const login = rawLogin?.trim()
+		if (!login || login.endsWith('[bot]')) return null
+		const key = login.toLowerCase()
+		let acc = byDev.get(key)
+		if (!acc) {
+			const rosterHit = rosterMap.get(key)
+			acc = {
+				login: rosterHit?.login ?? login,
+				name: rosterHit?.name ?? (name?.trim() || null),
+				isMe: !!viewerLogin && sameLogin(login, viewerLogin),
+				prsCreated: 0,
+				createdMerged: 0,
+				prsMerged: 0,
+				reviewsDone: 0,
+				reviewRounds: 0,
+				issuesCompleted: 0,
+				leadTimes: [],
+				reviewTimes: [],
+				prLines: [],
+				feedbackPrs: [],
+				additions: 0,
+				deletions: 0,
+				createdAdditions: 0,
+				createdDeletions: 0,
+				inReviewAdditions: 0,
+				inReviewDeletions: 0,
+				velCreated: Array(numBuckets).fill(0),
+				velMerged: Array(numBuckets).fill(0),
+				velReviews: Array(numBuckets).fill(0)
+			}
+			byDev.set(key, acc)
+		}
+		return acc
+	}
+	// Seed explicitly selected developers so comparisons still show someone with 0 activity in window.
+	if (devFilter.mode === 'selected') {
+		for (const sel of devFilter.selected) ensureDevAccum(sel)
+	}
+	const prsCreatedPrev = scopedPrs.filter((p) => p.createdAt >= prevStartAt && p.createdAt < startAt)
+	const prsInReviewInWin = scopedPrs.filter((p) => {
+		const revAt = prReviewEnteredAt(p)
+		return revAt !== null && revAt >= startAt && revAt <= now
+	})
+	const prsInReviewPrev = scopedPrs.filter((p) => {
+		const revAt = prReviewEnteredAt(p)
+		return revAt !== null && revAt >= prevStartAt && revAt < startAt
+	})
+
+	for (const p of prsCreatedInWin) {
+		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+		if (!acc) continue
+		acc.prsCreated++
+		acc.createdAdditions += p.additions
+		acc.createdDeletions += p.deletions
+		if (p.state === 'merged') acc.createdMerged++
+		const idx = bucketIdx(p.createdAt)
+		if (idx >= 0) acc.velCreated[idx]!++
+	}
+	for (const p of prsInReviewInWin) {
+		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+		if (!acc) continue
+		acc.inReviewAdditions += p.additions
+		acc.inReviewDeletions += p.deletions
+	}
+	for (const p of prsMergedInWin) {
+		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+		if (!acc) continue
+		acc.prsMerged++
+		acc.additions += p.additions
+		acc.deletions += p.deletions
+		const mergedAt = p.mergedAt ?? p.updatedAt
+		if (mergedAt >= p.createdAt) acc.leadTimes.push(mergedAt - p.createdAt)
+		const revAt = prReviewEnteredAt(p)
+		if (revAt && mergedAt >= revAt) acc.reviewTimes.push(mergedAt - revAt)
+		const idx = bucketIdx(mergedAt)
+		if (idx >= 0) acc.velMerged[idx]!++
+	}
+	for (const p of sizePool) {
+		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+		if (acc) acc.prLines.push(p.additions + p.deletions)
+	}
+	for (const p of feedbackPrsInWin) {
+		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+		if (acc) acc.feedbackPrs.push(p)
+	}
+	for (const r of reviewsInWin) {
+		const acc = ensureDevAccum(reviewerOf(r.pr), r.pr.reviewerName)
+		if (!acc) continue
+		acc.reviewsDone++
+		acc.reviewRounds += r.roundsInWin.length
+		const idx = bucketIdx(r.firstReviewAt)
+		if (idx >= 0) acc.velReviews[idx]!++
+	}
+	// Attribute completed issues in window to developers via Linear user mapping or linked PR author.
+	for (const f of activeFunnelItems) {
+		if (!f.reachedMerged || f.mergedAt === null || f.mergedAt < startAt || f.mergedAt > now) continue
+		let ownerLogin: string | null = null
+		if (f.id.startsWith('linear:')) {
+			const lin = linearById.get(f.id.slice(7).toUpperCase())
+			if (lin) {
+				if (lin.assigneeId && loginByLinearId.has(lin.assigneeId)) ownerLogin = loginByLinearId.get(lin.assigneeId)!
+				else if (lin.assignedToMe && viewerLogin) ownerLogin = viewerLogin
+				else {
+					const linked = [
+						...lin.linkedPrUrls.map((u) => prByUrl.get(prUrlKey(u))).filter((p): p is DashboardPr => !!p),
+						...(prsByLinearId.get(lin.identifier.toUpperCase()) ?? [])
+					]
+					ownerLogin = linked[0] ? prAuthorOf(linked[0]) : null
+				}
+			}
+		} else if (f.id.startsWith('pr:')) {
+			const hit = scopedPrs.find((p) => `pr:${p.repo}#${p.number}` === f.id)
+			if (hit) ownerLogin = prAuthorOf(hit)
+		} else if (isMeMode && viewerLogin) {
+			ownerLogin = viewerLogin
+		}
+		const acc = ensureDevAccum(ownerLogin)
+		if (acc) acc.issuesCompleted++
+	}
+
+	const sortedDevAccums = [...byDev.values()]
+		.sort(
+			(a, b) =>
+				b.prsMerged + b.prsCreated + b.reviewsDone + b.issuesCompleted - (a.prsMerged + a.prsCreated + a.reviewsDone + a.issuesCompleted) ||
+				a.login.localeCompare(b.login)
+		)
+		.slice(0, 10)
+
+	const developerBreakdown: DashboardDeveloperComparison[] = sortedDevAccums.map((acc) => {
+		const fb = acc.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(acc.feedbackPrs) : null
+		return {
+			login: acc.login,
+			name: acc.name,
+			isMe: acc.isMe,
+			prsCreated: acc.prsCreated,
+			prsMerged: acc.prsMerged,
+			mergeRatePct: pct(acc.createdMerged, acc.prsCreated),
+			reviewsDone: acc.reviewsDone,
+			reviewRounds: acc.reviewRounds,
+			issuesCompleted: acc.issuesCompleted,
+			medianLeadTimeMs: median(acc.leadTimes),
+			medianReviewTimeMs: median(acc.reviewTimes),
+			medianPrLines: median(acc.prLines),
+			firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
+			avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
+			additions: acc.additions,
+			deletions: acc.deletions,
+			createdAdditions: acc.createdAdditions,
+			createdDeletions: acc.createdDeletions,
+			inReviewAdditions: acc.inReviewAdditions,
+			inReviewDeletions: acc.inReviewDeletions
+		}
+	})
+
+	const developerVelocity: DashboardDeveloperVelocity[] =
+		sortedDevAccums.length > 1
+			? sortedDevAccums.slice(0, 8).map((acc) => ({
+					login: acc.login,
+					name: acc.name,
+					isMe: acc.isMe,
+					prsCreated: acc.velCreated,
+					prsMerged: acc.velMerged,
+					reviewsDone: acc.velReviews
+				}))
+			: []
+
 	// ---- 10. Assemble KPIs with previous-period deltas ----
 	const prevPrsMerged = hasPrevCoverage && !useExactPrCounts ? prsMergedPrev.length : null
 	const prevIssuesCompleted = hasPrevCoverage ? issuesCompletedPrev : null
 	const prevReviewsDone = hasPrevCoverage && !input.snapshot.github.reviewsTruncated ? reviewsInPrev.length : null
 	const prevLeadMedian = hasPrevCoverage ? median(prevOpenToMergeDurations) : null
+	const canComparePrevLines = hasPrevCoverage && !input.snapshot.github.authoredTruncated
+	const buildCodeChangeStage = (
+		inWin: DashboardPr[],
+		prevWin: DashboardPr[],
+		tsOf: (p: DashboardPr) => number
+	): CodeChangeStageStats => {
+		const additions = inWin.reduce((s, p) => s + p.additions, 0)
+		const deletions = inWin.reduce((s, p) => s + p.deletions, 0)
+		const changedFiles = inWin.reduce((s, p) => s + p.changedFiles, 0)
+		const prevAdditions = canComparePrevLines ? prevWin.reduce((s, p) => s + p.additions, 0) : null
+		const prevDeletions = canComparePrevLines ? prevWin.reduce((s, p) => s + p.deletions, 0) : null
+		const points: CodeChangePoint[] = velocityPoints.map((pt) => ({
+			startAt: pt.startAt,
+			endAt: pt.endAt,
+			label: pt.label,
+			additions: 0,
+			deletions: 0,
+			net: 0
+		}))
+		for (const p of inWin) {
+			const i = bucketIdx(tsOf(p))
+			if (i >= 0) {
+				points[i]!.additions += p.additions
+				points[i]!.deletions += p.deletions
+				points[i]!.net = points[i]!.additions - points[i]!.deletions
+			}
+		}
+		return {
+			prCount: inWin.length,
+			additions,
+			deletions,
+			netLines: additions - deletions,
+			totalLines: additions + deletions,
+			prevAdditions,
+			prevDeletions,
+			prevNetLines: prevAdditions !== null && prevDeletions !== null ? prevAdditions - prevDeletions : null,
+			changedFiles,
+			avgAdditionsPerPr: inWin.length ? Math.round(additions / inWin.length) : null,
+			avgDeletionsPerPr: inWin.length ? Math.round(deletions / inWin.length) : null,
+			deletionRatioPct: pct(deletions, additions + deletions),
+			points
+		}
+	}
+	const codeChangesCreated = buildCodeChangeStage(prsCreatedInWin, prsCreatedPrev, (p) => p.createdAt)
+	const codeChangesInReview = buildCodeChangeStage(prsInReviewInWin, prsInReviewPrev, (p) => prReviewEnteredAt(p) ?? p.createdAt)
+	const codeChangesMerged = buildCodeChangeStage(prsMergedInWin, prsMergedPrev, (p) => p.mergedAt ?? p.updatedAt)
 
 	return {
 		scope: input.scope,
@@ -2168,6 +2956,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		generatedAt: now,
 		warm: input.warm,
 		refreshing: input.refreshing,
+		developerFilter: {
+			mode: devFilter.mode,
+			selected: devFilter.selected,
+			viewer: viewerLogin
+		},
+		developers,
+		developerGroups: input.developerGroups ?? [],
+		developerBreakdown,
+		developerVelocity,
 		sources: {
 			github: {
 				ok: input.snapshot.github.ok,
@@ -2310,6 +3107,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			medianLines: median(prLineTotals),
 			smallPct: pct(smallCount, prLineTotals.length),
 			buckets: sizeBuckets
+		},
+		codeChanges: {
+			...codeChangesMerged,
+			granularity,
+			stages: {
+				created: codeChangesCreated,
+				inReview: codeChangesInReview,
+				merged: codeChangesMerged
+			}
 		},
 		factory: {
 			totalClosed: factoryClosedInWin.length,
