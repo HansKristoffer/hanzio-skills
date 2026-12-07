@@ -72,7 +72,7 @@ The viewer reads the product, so the camera behaves like a calm editor:
 
 - **Still, move, still.** Between deliberate moves the camera holds completely still: no drift, no slow push, no creeping zoom on footage, screenshots or focused UI. Slow scaling on screen text shimmers and reads as blur.
 - **A zoom needs a reason.** Zoom in when a detail is too small to read at full frame or to spotlight a payoff. Never zoom into an idle region.
-- **Aim from marks.** `Film.focus(tl, camera, ['#clip video', 'click text=Apply changes'], at, { scale: 1.8 })` frames the click cleanly inside the clip bounds and returns the landed screen box to pass straight into `Film.callout`.
+- **Aim from marks or a box.** `Film.focus(tl, camera, ['#clip video', 'click text=Apply changes'], at, { scale: 1.8 })` frames the click cleanly inside the clip bounds and returns the landed screen box to pass straight into `Film.callout`. Without a mark, pass a box in the clip's own pixels: `['#clip video', { x: 2400, y: 600, width: 900, height: 500 }]`, the pixels of the file as played (after `crop`, the cropped file's; a 2x recording is 3840 wide, and `stills` frames of it are halved to 1920). Either way the camera stops at the clip's edges, so no background shows around it; a hand-written `scale`/`x`/`y` on the `<video>` needs that clamp itself and leaves a strip of background when it misses.
 - **Timing.** Start the zoom 0.6-0.9 s before the click (`swap` ease), hold still through the result, pan to the next action with another `Film.focus`, or zoom back out with `Film.focus(tl, camera, null, at)`.
 - **Stay sharp.** Keep close-ups around 1.5-2.2x on a 2x recording. `Film.focus` caps zoom where pixels soften and prints a warning; record with `walk --scale 3` or crop tighter instead of ignoring the warning.
 - **One transform.** Only the camera wrapper scales or pans footage.
@@ -118,7 +118,7 @@ The viewer reads the product, so the camera behaves like a calm editor:
 | `Film.flood(tl, el, at, { color, textColor, dur })` | Smooth background/register flood (e.g. light paper to dark graphite end card). |
 | `Film.blurSwap(tl, outEl, inEl, at, { dur, blur })` | Optical cross-swap on one stage where outgoing clears before incoming sharpens. |
 | `Film.flyThrough(tl, el, at, { dur, scale })` | Foreground scale-through transition for a compact mark or single word (not wide headlines). |
-| `Film.focus(tl, camera, target, at, { fill, scale, dur })` | Smooth camera zoom/pan onto an element or `[video, mark]`, clamped to bounds and sharpness; returns the landed frame box. `null` zooms back out. |
+| `Film.focus(tl, camera, target, at, { fill, scale, dur })` | Smooth camera zoom/pan onto an element, `[video, mark]` or `[video, { x, y, width, height }]` in clip pixels, clamped to bounds and sharpness; returns the landed frame box. `null` zooms back out. |
 | `Film.callout(tl, el, targetBox, at, { side, gap, margin, out })` | Auto-places a screen-size callout beside `targetBox` (returned by `Film.focus`) with zero overlap and clean margin clamping. |
 | `Film.captions(tl, cues, container, { words })` | Renders timed `[{ start, end, text }]` captions in one slot with a hard kill at `end` so captions never collide. `Film.voiceCues()` gives the narration's cues, timed to the voice; `words: true` highlights each word as it is spoken (`audio.md`, **Captions**). |
 | `Film.clipMark(video, name)` / `Film.clipAt(video, clipTime)` | Maps a recorded clip's marks and timestamps (or a Lottie's) onto the film timeline. |
