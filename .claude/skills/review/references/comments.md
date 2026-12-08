@@ -82,7 +82,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 - **Not checked:** <only if a material risk or browser pass was skipped, one line; if browser verification was skipped, say so explicitly with the blocker and command tried>
 - **After merge:** <only if there is a deploy order, migration, or sensitive path to watch, one line>
 
-<sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon, confirmed against <short sha>.</sub>
+<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub>
 ```
 
 ### Requesting changes or commenting
@@ -114,7 +114,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 **After merge**
 - <a deploy order, a migration to run, sensitive paths touched (auth, billing, CI/release), or a number to watch>
 
-<sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon, confirmed against <short sha>.</sub>
+<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub>
 ```
 
 ### Summary rules (all verdicts)
