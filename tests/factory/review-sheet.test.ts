@@ -129,6 +129,56 @@ describe('review drawer', () => {
 		expect(dialog().querySelectorAll('.rv-file-diff')).toHaveLength(1)
 	})
 
+	test('Drop asks first, then drops the open tab and moves to the next PR still pending', async () => {
+		const h = loadSheet()
+		const drops: unknown[] = []
+		const drop = async (payload: unknown) => { drops.push(payload); return { ok: true } }
+		h.open({ id: 'i_drop' }, [entry(1, 10), entry(2, 20)], { multi: true, submit: h.submit, drop })
+		await settle()
+		const dropButton = () => dialog().querySelector('.sheet-foot .danger') as FakeElement
+		const confirm = (answer: string) => {
+			const ask = page.document.body.querySelector('.ask') as FakeElement
+			;(ask.querySelectorAll('button').find((b) => b.textContent === answer) as FakeElement).click()
+		}
+
+		dropButton().click()
+		await settle()
+		confirm('Cancel')
+		await settle()
+		expect(drops).toEqual([])
+
+		dropButton().click()
+		await settle()
+		confirm('Drop review')
+		await settle()
+		expect(drops).toEqual([{ pr: pr(1), reviewId: 10 }])
+		expect(dialog().open).toBe(true)
+		const tabs = dialog().querySelectorAll('.rv-pr-tabs .tab-btn')
+		expect(tabs[0]!.textContent).toContain('Dropped')
+		expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
+		expect(submitButton().textContent).toBe('Submit #2')
+
+		dropButton().click()
+		await settle()
+		confirm('Drop review')
+		await settle()
+		expect(drops).toEqual([{ pr: pr(1), reviewId: 10 }, { pr: pr(2), reviewId: 20 }])
+		expect(dialog().open).toBe(false)
+		expect(h.submits).toEqual([])
+	})
+
+	test('a refused Drop keeps the drawer open with the error', async () => {
+		const h = loadSheet()
+		h.open({ id: 'i_drop_err' }, [entry(1, 10)], { multi: false, submit: h.submit, drop: async () => ({ ok: false, error: 'GitHub refused dropping the review on #1' }) })
+		await settle()
+		;(dialog().querySelector('.sheet-foot .danger') as FakeElement).click()
+		await settle()
+		;((page.document.body.querySelector('.ask') as FakeElement).querySelectorAll('button').find((b) => b.textContent === 'Drop review') as FakeElement).click()
+		await settle()
+		expect(dialog().open).toBe(true)
+		expect(dialog().querySelector('.sheet-foot .error')!.textContent).toBe('GitHub refused dropping the review on #1')
+	})
+
 	test('shows private Needs your eyes box only when reviewerNotes is present', async () => {
 		const h = loadSheet()
 		h.open({ id: 'i_no_notes' }, [entry(1, 10)], { multi: false, submit: h.submit })
