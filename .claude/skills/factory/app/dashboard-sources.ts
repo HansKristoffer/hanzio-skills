@@ -22,7 +22,7 @@ import {
 	DASHBOARD_WINDOWS,
 	isSubstantiveReviewSummary
 } from './dashboard-stats.ts'
-import { ghGraphQl, ghSearch, login as ghLogin } from './gh.ts'
+import { ghGraphQl, login as ghLogin } from './gh.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
 import { errorText, mapPool, parseMs, prStateOf, reviewStateOf } from './source-helpers.ts'
@@ -32,8 +32,14 @@ import { formatScope, REPO_SLUG_RE, scopeRepos, type ScopeSpec, type Workspace }
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_LOOKBACK_DAYS = 90
 const MAX_SCOPE_REPOS_IN_SEARCH = 15
-
-const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+const MAX_TEAM_BATCHES = 4
+// GitHub Search hard-caps any single query at 1,000 results; split windows below that ceiling.
+const SEARCH_SPLIT_THRESHOLD = 950
+const SEARCH_TARGET_SLICE_SIZE = 450
+const MIN_SLICE_MS = 60_000
+const RATE_LIMIT_FLOOR = 250
+const DELTA_OVERLAP_MS = 15 * 60 * 1000
+const FULL_RECONCILE_MS = 24 * 60 * 60 * 1000
 
 // ---- GitHub historical queries ----
 
@@ -48,7 +54,7 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 				number title url state isDraft createdAt updatedAt mergedAt closedAt baseRefName headRefName
 				author { login __typename ... on User { name } }
 				additions deletions changedFiles
-				reviewRequests(first: 5) { totalCount }
+				reviewRequests { totalCount }
 				reviews(first: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
 				reviewThreads(first: 40) {
 					nodes {
@@ -64,7 +70,7 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 						}
 					}
 				}
-				timelineItems(first: 20, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
+				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
 					nodes {
 						__typename
 						... on ReadyForReviewEvent { createdAt }
@@ -115,6 +121,132 @@ const DASHBOARD_CONTRIBUTORS_QUERY = `query($q: String!) {
 
 function isoTimestamp(ms: number): string {
 	return new Date(ms).toISOString().slice(0, 19) + 'Z'
+}
+
+/**
+ * Returns the incremental sync window when `prev` is a complete, fresh snapshot covering at least
+ * `lookbackDays`; otherwise null so the caller runs a full historical backfill.
+ */
+function deltaSyncWindow(
+	prev: { ok: boolean; fetchedAt: number | null; fullSyncedAt?: number | null; lookbackDays?: number } | null | undefined,
+	sinceMs: number,
+	lookbackDays: number,
+	now: number
+): { deltaSinceMs: number; fullSyncedAt: number } | null {
+	if (!prev?.ok) return null
+	if (typeof prev.fetchedAt !== 'number' || prev.fetchedAt <= 0 || prev.fetchedAt > now) return null
+	if (now - prev.fetchedAt >= lookbackDays * DAY_MS) return null
+	if (typeof prev.fullSyncedAt !== 'number' || prev.fullSyncedAt <= 0 || now - prev.fullSyncedAt >= FULL_RECONCILE_MS) return null
+	if ((prev.lookbackDays ?? 0) < lookbackDays) return null
+	return { deltaSinceMs: Math.max(sinceMs, prev.fetchedAt - DELTA_OVERLAP_MS), fullSyncedAt: prev.fullSyncedAt }
+}
+
+/**
+ * Searches GitHub across `[startMs, endMs]` without dropping history at GitHub's 1,000-result search ceiling.
+ * Runs a single query on the fast path (`issueCount <= 950`); splits into newest-first timestamp slices and
+ * recursively bisects dense slices when a window exceeds 950 results. Stops gracefully before exhausting quota.
+ */
+async function ghSearchWindowed(opts: {
+	query: string
+	baseQ: string
+	dateField: 'created' | 'merged' | 'updated'
+	startMs: number
+	endMs: number
+	maxTotal: number
+	openEndedEnd?: boolean
+	concurrency?: number
+}): Promise<{ nodes: Record<string, any>[]; issueCount: number; truncated: boolean }> {
+	const seen = new Map<string, Record<string, any>>()
+	let fallbackId = 0
+	const state = { truncated: false, rateStopped: false }
+	const stopped = () => state.rateStopped || seen.size >= opts.maxTotal
+
+	const recordNodes = (rawNodes: unknown): number => {
+		const page = Array.isArray(rawNodes) ? rawNodes.filter((n: any) => n && typeof n === 'object' && n.number) : []
+		for (const node of page) {
+			const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+			const key = repo ? `${repo}#${Number(node.number)}` : `__pr_${fallbackId++}`
+			if (seen.has(key)) {
+				seen.set(key, node)
+				continue
+			}
+			if (seen.size >= opts.maxTotal) {
+				state.truncated = true
+				continue
+			}
+			seen.set(key, node)
+		}
+		return page.length
+	}
+
+	const checkRate = (res: Record<string, any>): boolean => {
+		const rem = res?.rateLimit?.remaining
+		if (typeof rem === 'number' && rem < RATE_LIMIT_FLOOR) {
+			state.rateStopped = true
+			state.truncated = true
+			return false
+		}
+		return true
+	}
+
+	const fetchSlice = async (sMs: number, eMs: number, openEnd: boolean, isRoot: boolean): Promise<number> => {
+		if (stopped()) {
+			state.truncated = true
+			return 0
+		}
+		const rangeExpr = openEnd ? `>=${isoTimestamp(sMs)}` : `${isoTimestamp(sMs)}..${isoTimestamp(eMs)}`
+		const q = `${opts.baseQ} ${opts.dateField}:${rangeExpr}`
+		const firstRes = await ghGraphQl(opts.query, { q, cursor: null }, { partial: true })
+		const search: Record<string, any> | undefined = firstRes?.search
+		const issueCount = typeof search?.issueCount === 'number' ? search.issueCount : 0
+		const firstCount = recordNodes(search?.nodes)
+		let hasMore = Boolean(search?.pageInfo?.hasNextPage && search?.pageInfo?.endCursor && firstCount > 0)
+		let cursor = hasMore ? String(search!.pageInfo.endCursor) : null
+		if (!hasMore) return issueCount
+		if (!checkRate(firstRes)) return issueCount
+
+		if (issueCount > SEARCH_SPLIT_THRESHOLD && eMs - sMs > MIN_SLICE_MS) {
+			if (stopped()) {
+				state.truncated = true
+				return issueCount
+			}
+			const k = isRoot ? Math.min(16, Math.max(2, Math.ceil(issueCount / SEARCH_TARGET_SLICE_SIZE))) : 2
+			const slices: { s: number; e: number; openEnd: boolean }[] = []
+			// Process newest slices first so recent windows stay complete if a cap or rate floor is hit.
+			for (let i = k - 1; i >= 0; i--) {
+				const sliceStart = sMs + Math.floor((i * (eMs - sMs)) / k)
+				const sliceEnd = i === k - 1 ? eMs : sMs + Math.floor(((i + 1) * (eMs - sMs)) / k)
+				slices.push({ s: sliceStart, e: sliceEnd, openEnd: openEnd && i === k - 1 })
+			}
+			await mapPool(slices, opts.concurrency ?? 3, async (sl) => {
+				if (stopped()) {
+					state.truncated = true
+					return
+				}
+				await fetchSlice(sl.s, sl.e, sl.openEnd, false)
+			})
+			return issueCount
+		}
+
+		if (issueCount > SEARCH_SPLIT_THRESHOLD) state.truncated = true
+		while (hasMore && cursor && !stopped()) {
+			const res = await ghGraphQl(opts.query, { q, cursor }, { partial: true })
+			const s: Record<string, any> | undefined = res?.search
+			const count = recordNodes(s?.nodes)
+			hasMore = Boolean(s?.pageInfo?.hasNextPage && s?.pageInfo?.endCursor && count > 0)
+			cursor = hasMore ? String(s!.pageInfo.endCursor) : null
+			if (hasMore && !checkRate(res)) break
+		}
+		if (hasMore) state.truncated = true
+		return issueCount
+	}
+
+	const rootIssueCount = await fetchSlice(opts.startMs, opts.endMs, opts.openEndedEnd === true, true)
+	return {
+		nodes: [...seen.values()],
+		issueCount: Math.max(rootIssueCount, seen.size),
+		truncated: state.truncated
+	}
 }
 
 function buildExactCountsQuery(repoQual: string, now: number, authorQual = 'author:@me'): string {
@@ -366,7 +498,8 @@ export async function fetchGitHubDashboardSnapshot(options: {
 }): Promise<DashboardSnapshot['github']> {
 	const now = (options.now ?? Date.now)()
 	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
-	const sinceDate = isoDay(now - lookbackDays * DAY_MS)
+	const sinceMs = now - lookbackDays * DAY_MS
+	const sinceTs = isoTimestamp(sinceMs)
 	const teamMode = options.teamMode === true
 	let viewer = options.viewerLogin ?? null
 	try {
@@ -379,6 +512,9 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			return {
 				ok: true,
 				fetchedAt: now,
+				fullSyncedAt: now,
+				reposKey: '',
+				lookbackDays,
 				error: null,
 				login: viewer,
 				...(teamMode ? { teamMode: true } : {}),
@@ -393,7 +529,18 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		const scopedReposList = reposSet ? [...reposSet].filter((r) => REPO_SLUG_RE.test(r)) : []
 		const fallbackReposList = (options.trackedRepos ?? []).map((r) => r.toLowerCase()).filter((r) => REPO_SLUG_RE.test(r))
 		const effectiveRepos = scopedReposList.length > 0 ? scopedReposList : [...new Set(fallbackReposList)]
+		const reposKey = (teamMode ? effectiveRepos : scopedReposList).map((r) => r.toLowerCase()).sort().join(',')
 		const contributorsMap = new Map<string, DashboardContributor>()
+		const prev = options.previous
+		const deltaWin =
+			prev &&
+			Boolean(prev.teamMode) === teamMode &&
+			!prev.authoredTruncated &&
+			!prev.reviewsTruncated &&
+			prev.reposKey === reposKey &&
+			(teamMode || sameLogin(prev.login, viewer))
+				? deltaSyncWindow(prev, sinceMs, lookbackDays, now)
+				: null
 
 		if (teamMode) {
 			if (effectiveRepos.length === 0) {
@@ -412,33 +559,123 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			}
 			const effectiveSet = new Set(effectiveRepos.map((r) => r.toLowerCase()))
 			const batches: string[][] = []
-			for (let i = 0; i < effectiveRepos.length && batches.length < 2; i += MAX_SCOPE_REPOS_IN_SEARCH) {
+			for (let i = 0; i < effectiveRepos.length && batches.length < MAX_TEAM_BATCHES; i += MAX_SCOPE_REPOS_IN_SEARCH) {
 				batches.push(effectiveRepos.slice(i, i + MAX_SCOPE_REPOS_IN_SEARCH))
 			}
 			const batchTruncatedByLimit = effectiveRepos.length > batches.length * MAX_SCOPE_REPOS_IN_SEARCH
 			const prByKey = new Map<string, DashboardPr>()
-			const reviewNodeByKey = new Map<string, Record<string, any>>()
 			let authoredTruncated = batchTruncatedByLimit
 			let reviewsTruncated = batchTruncatedByLimit
 
+			if (deltaWin && prev && !batchTruncatedByLimit) {
+				for (const c of prev.contributors ?? []) {
+					contributorsMap.set(c.login.toLowerCase(), { login: c.login, name: c.name })
+				}
+				for (const p of prev.authoredPrs) {
+					if (!effectiveSet.has(p.repo)) continue
+					if (p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
+						prByKey.set(`${p.repo}#${p.number}`, p)
+					}
+				}
+				const reviewsByPrKey = new Map<string, DashboardReviewGiven[]>()
+				for (const r of prev.reviewsGiven) {
+					if (!effectiveSet.has(r.repo)) continue
+					const key = `${r.repo}#${r.number}`
+					if (r.myReviews.some((e) => e.at >= sinceMs) || prByKey.has(key)) {
+						const list = reviewsByPrKey.get(key) ?? []
+						list.push(r)
+						reviewsByPrKey.set(key, list)
+					}
+				}
+				for (const batch of batches) {
+					const repoQual = batch.map((r) => `repo:${r}`).join(' ')
+					const deltaRes = await ghSearchWindowed({
+						query: DASHBOARD_AUTHORED_PRS_QUERY,
+						baseQ: `is:pr ${repoQual}`,
+						dateField: 'updated',
+						startMs: deltaWin.deltaSinceMs,
+						endMs: now,
+						maxTotal: 2000,
+						openEndedEnd: true
+					})
+					if (deltaRes.truncated) {
+						authoredTruncated = true
+						reviewsTruncated = true
+					}
+					for (const node of deltaRes.nodes) {
+						collectActor(contributorsMap, node.author)
+						for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+						const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+						const number = Number(node.number ?? 0)
+						if (!repo || !number || !effectiveSet.has(repo)) continue
+						const key = `${repo}#${number}`
+						const parsed = parseDashboardPr(node, '', options.knownTeamKeys, true)
+						if (parsed) prByKey.set(key, parsed)
+						else prByKey.delete(key)
+						reviewsByPrKey.set(key, parseDashboardTeamReviews(node))
+					}
+				}
+				const reviewsGiven = [...reviewsByPrKey.values()].flat()
+				return {
+					ok: true,
+					fetchedAt: now,
+					fullSyncedAt: authoredTruncated || reviewsTruncated ? null : deltaWin.fullSyncedAt,
+					reposKey,
+					lookbackDays,
+					error: null,
+					login: viewer,
+					teamMode: true,
+					contributors: [...contributorsMap.values()],
+					authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
+					authoredTruncated,
+					reviewsGiven: reviewsGiven.sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
+					reviewsTruncated
+				}
+			}
+
+			const reviewNodeByKey = new Map<string, Record<string, any>>()
 			for (const batch of batches) {
 				const repoQual = batch.map((r) => `repo:${r}`).join(' ')
-				const createdQ = `is:pr ${repoQual} created:>=${sinceDate}`
-				const mergedPriorQ = `is:pr is:merged ${repoQual} created:<${sinceDate} merged:>=${sinceDate}`
-				const olderReviewedQ = `is:pr ${repoQual} created:<${sinceDate} updated:>=${sinceDate}`
-
 				const [createdRes, mergedRes, olderReviewedRes] = await Promise.all([
-					ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, 400),
-					ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, 150),
-					ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, olderReviewedQ, 150)
+					ghSearchWindowed({
+						query: DASHBOARD_AUTHORED_PRS_QUERY,
+						baseQ: `is:pr ${repoQual}`,
+						dateField: 'created',
+						startMs: sinceMs,
+						endMs: now,
+						maxTotal: 4000,
+						openEndedEnd: true
+					}),
+					ghSearchWindowed({
+						query: DASHBOARD_AUTHORED_PRS_QUERY,
+						baseQ: `is:pr is:merged ${repoQual} created:<${sinceTs}`,
+						dateField: 'merged',
+						startMs: sinceMs,
+						endMs: now,
+						maxTotal: 500,
+						openEndedEnd: true
+					}),
+					ghSearchWindowed({
+						query: DASHBOARD_REVIEWS_GIVEN_QUERY,
+						baseQ: `is:pr ${repoQual} created:<${sinceTs}`,
+						dateField: 'updated',
+						startMs: sinceMs,
+						endMs: now,
+						maxTotal: 500,
+						openEndedEnd: true
+					})
 				])
 				const mergedOverflowNodes = createdRes.truncated
 					? (
-							await ghSearch(
-								DASHBOARD_AUTHORED_PRS_QUERY,
-								`is:pr is:merged ${repoQual} merged:>=${sinceDate}`,
-								150
-							)
+							await ghSearchWindowed({
+								query: DASHBOARD_AUTHORED_PRS_QUERY,
+								baseQ: `is:pr is:merged ${repoQual}`,
+								dateField: 'merged',
+								startMs: sinceMs,
+								endMs: now,
+								maxTotal: 500,
+								openEndedEnd: true
+							})
 						).nodes
 					: []
 
@@ -495,6 +732,9 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			return {
 				ok: true,
 				fetchedAt: now,
+				fullSyncedAt: !authoredTruncated && !reviewsTruncated ? now : null,
+				reposKey,
+				lookbackDays,
 				error: null,
 				login: viewer,
 				teamMode: true,
@@ -515,32 +755,130 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			repoQual ||
 			(effectiveRepos.length > 0 ? effectiveRepos.slice(0, MAX_SCOPE_REPOS_IN_SEARCH).map((r) => `repo:${r}`).join(' ') : '')
 		const canUseSearchCounts = reposSet === null || repoQual !== ''
-		const maxAuthored = repoQual ? 200 : 250
-		const maxMergedExtra = 150
-		const maxReviews = 200
+		const repoClause = repoQual ? ` ${repoQual}` : ''
 
-		const createdQ = `is:pr author:@me${repoQual ? ` ${repoQual}` : ''} created:>=${sinceDate}`
-		const mergedPriorQ = `is:pr is:merged author:@me${repoQual ? ` ${repoQual}` : ''} created:<${sinceDate} merged:>=${sinceDate}`
-		const reviewsQ = `is:pr reviewed-by:@me -author:@me${repoQual ? ` ${repoQual}` : ''} updated:>=${sinceDate}`
+		if (deltaWin && prev) {
+			for (const c of prev.contributors ?? []) {
+				contributorsMap.set(c.login.toLowerCase(), { login: c.login, name: c.name })
+			}
+			const prByKey = new Map<string, DashboardPr>()
+			for (const p of prev.authoredPrs) {
+				if (reposSet && !reposSet.has(p.repo)) continue
+				if (p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
+					prByKey.set(`${p.repo}#${p.number}`, p)
+				}
+			}
+			const reviewByKey = new Map<string, DashboardReviewGiven>()
+			for (const r of prev.reviewsGiven) {
+				if (reposSet && !reposSet.has(r.repo)) continue
+				if (r.myReviews.some((e) => e.at >= sinceMs) || r.prCreatedAt >= sinceMs) {
+					reviewByKey.set(`${r.repo}#${r.number}`, r)
+				}
+			}
+			const [authoredDelta, reviewsDelta] = await Promise.all([
+				ghSearchWindowed({
+					query: DASHBOARD_AUTHORED_PRS_QUERY,
+					baseQ: `is:pr author:@me${repoClause}`,
+					dateField: 'updated',
+					startMs: deltaWin.deltaSinceMs,
+					endMs: now,
+					maxTotal: 2000,
+					openEndedEnd: true
+				}),
+				ghSearchWindowed({
+					query: DASHBOARD_REVIEWS_GIVEN_QUERY,
+					baseQ: `is:pr reviewed-by:@me -author:@me${repoClause}`,
+					dateField: 'updated',
+					startMs: deltaWin.deltaSinceMs,
+					endMs: now,
+					maxTotal: 1000,
+					openEndedEnd: true
+				})
+			])
+			for (const node of authoredDelta.nodes) {
+				collectActor(contributorsMap, node.author)
+				for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+				const parsed = parseDashboardPr(node, viewer, options.knownTeamKeys, false)
+				if (!parsed) continue
+				if (reposSet && !reposSet.has(parsed.repo)) continue
+				prByKey.set(`${parsed.repo}#${parsed.number}`, parsed)
+			}
+			for (const node of reviewsDelta.nodes) {
+				collectActor(contributorsMap, node.author)
+				for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+				const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
+				const number = Number(node.number ?? 0)
+				if (!repo || !number) continue
+				if (reposSet && !reposSet.has(repo)) continue
+				const key = `${repo}#${number}`
+				const parsed = parseDashboardReview(node, viewer)
+				if (parsed) reviewByKey.set(key, parsed)
+				else reviewByKey.delete(key)
+			}
+			const authoredTruncated = authoredDelta.truncated
+			const reviewsTruncated = reviewsDelta.truncated
+			return {
+				ok: true,
+				fetchedAt: now,
+				fullSyncedAt: authoredTruncated || reviewsTruncated ? null : deltaWin.fullSyncedAt,
+				reposKey,
+				lookbackDays,
+				error: null,
+				login: viewer,
+				contributors: [...contributorsMap.values()],
+				authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
+				authoredTruncated,
+				reviewsGiven: [...reviewByKey.values()].sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
+				reviewsTruncated
+			}
+		}
 
 		const discoverContributors = discoveryRepoQual
-			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceDate}` }, { partial: true }).catch(() => null)
+			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true }).catch(() => null)
 			: Promise.resolve(null)
 
 		const [createdRes, mergedRes, reviewsRes, discoveryRes] = await Promise.all([
-			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, createdQ, maxAuthored),
-			ghSearch(DASHBOARD_AUTHORED_PRS_QUERY, mergedPriorQ, maxMergedExtra),
-			ghSearch(DASHBOARD_REVIEWS_GIVEN_QUERY, reviewsQ, maxReviews),
+			ghSearchWindowed({
+				query: DASHBOARD_AUTHORED_PRS_QUERY,
+				baseQ: `is:pr author:@me${repoClause}`,
+				dateField: 'created',
+				startMs: sinceMs,
+				endMs: now,
+				maxTotal: 4000,
+				openEndedEnd: true
+			}),
+			ghSearchWindowed({
+				query: DASHBOARD_AUTHORED_PRS_QUERY,
+				baseQ: `is:pr is:merged author:@me${repoClause} created:<${sinceTs}`,
+				dateField: 'merged',
+				startMs: sinceMs,
+				endMs: now,
+				maxTotal: 500,
+				openEndedEnd: true
+			}),
+			ghSearchWindowed({
+				query: DASHBOARD_REVIEWS_GIVEN_QUERY,
+				baseQ: `is:pr reviewed-by:@me -author:@me${repoClause}`,
+				dateField: 'updated',
+				startMs: sinceMs,
+				endMs: now,
+				maxTotal: 1500,
+				openEndedEnd: true
+			}),
 			discoverContributors
 		])
-		// When `createdQ` truncated on high-volume users, fetch recently merged PRs created inside the window too.
+		// When `createdRes` still hit the safety cap or rate floor, fetch recently merged PRs created inside the window too.
 		const mergedOverflowNodes = createdRes.truncated
 			? (
-					await ghSearch(
-						DASHBOARD_AUTHORED_PRS_QUERY,
-						`is:pr is:merged author:@me${repoQual ? ` ${repoQual}` : ''} merged:>=${sinceDate}`,
-						maxMergedExtra
-					)
+					await ghSearchWindowed({
+						query: DASHBOARD_AUTHORED_PRS_QUERY,
+						baseQ: `is:pr is:merged author:@me${repoClause}`,
+						dateField: 'merged',
+						startMs: sinceMs,
+						endMs: now,
+						maxTotal: 500,
+						openEndedEnd: true
+					})
 				).nodes
 			: []
 
@@ -571,6 +909,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		}
 
 		const authoredTruncated = createdRes.truncated || mergedRes.truncated
+		const reviewsTruncated = reviewsRes.truncated
 		let exactCounts: Record<string, DashboardExactCounts> | undefined
 		if (authoredTruncated && canUseSearchCounts) {
 			try {
@@ -593,13 +932,16 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		return {
 			ok: true,
 			fetchedAt: now,
+			fullSyncedAt: !authoredTruncated && !reviewsTruncated ? now : null,
+			reposKey,
+			lookbackDays,
 			error: null,
 			login: viewer,
 			contributors: [...contributorsMap.values()],
 			authoredPrs: [...prByKey.values()].sort((a, b) => b.createdAt - a.createdAt),
 			authoredTruncated,
 			reviewsGiven: reviewsGiven.sort((a, b) => (b.myReviews.at(-1)?.at ?? 0) - (a.myReviews.at(-1)?.at ?? 0)),
-			reviewsTruncated: reviewsRes.truncated,
+			reviewsTruncated,
 			...(exactCounts ? { exactCounts } : {})
 		}
 	} catch (error) {
@@ -607,6 +949,9 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		return {
 			ok: false,
 			fetchedAt: prev?.fetchedAt ?? null,
+			...(prev?.fullSyncedAt !== undefined ? { fullSyncedAt: prev.fullSyncedAt } : {}),
+			...(prev?.reposKey !== undefined ? { reposKey: prev.reposKey } : {}),
+			...(prev?.lookbackDays !== undefined ? { lookbackDays: prev.lookbackDays } : {}),
 			error: errorText(error),
 			login: viewer ?? prev?.login ?? null,
 			...(teamMode ? { teamMode: true } : {}),
@@ -620,10 +965,10 @@ export async function fetchGitHubDashboardSnapshot(options: {
 	}
 }
 
-// ---- Linear historical query (kept well below Linear's 10,000 complexity cap: ~3,660 pts per page) ----
+// ---- Linear historical query (kept well below Linear's 10,000 complexity cap: ~7,038 pts per page) ----
 
 export const DASHBOARD_LINEAR_ISSUES_QUERY = `query($filter: IssueFilter!, $after: String) {
-	issues(first: 40, after: $after, filter: $filter) {
+	issues(first: 60, after: $after, filter: $filter) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
 			id identifier title url createdAt updatedAt startedAt completedAt
@@ -724,27 +1069,50 @@ export async function fetchLinearDashboardSnapshot(options: {
 	}
 
 	const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS
-	const sinceIso = new Date(now - lookbackDays * DAY_MS).toISOString()
-	const filter: Record<string, unknown> = teamMode
-		? {
-				or: [
-					{ updatedAt: { gte: sinceIso } },
-					{ state: { type: { nin: ['completed', 'canceled'] } } }
-				]
-			}
-		: {
-				or: [
-					{ assignee: { isMe: { eq: true } }, updatedAt: { gte: sinceIso } },
-					{ assignee: { isMe: { eq: true } }, state: { type: { nin: ['completed', 'canceled'] } } },
-					{ creator: { isMe: { eq: true } }, createdAt: { gte: sinceIso } }
-				]
-			}
+	const sinceMs = now - lookbackDays * DAY_MS
+	const sinceIso = new Date(sinceMs).toISOString()
+	const teamsKey = (options.teamKeys ?? []).map((k) => k.toUpperCase()).sort().join(',')
+	const prev = options.previous
+	const deltaWin =
+		prev &&
+		prev.connected &&
+		Boolean(prev.teamMode) === teamMode &&
+		!prev.truncated &&
+		prev.teamsKey === teamsKey
+			? deltaSyncWindow(prev, sinceMs, lookbackDays, now)
+			: null
+
+	const deltaSinceIso = deltaWin ? new Date(deltaWin.deltaSinceMs).toISOString() : null
+	const filter: Record<string, unknown> = deltaWin
+		? teamMode
+			? { updatedAt: { gte: deltaSinceIso } }
+			: {
+					or: [
+						{ assignee: { isMe: { eq: true } }, updatedAt: { gte: deltaSinceIso } },
+						{ creator: { isMe: { eq: true } }, updatedAt: { gte: deltaSinceIso } }
+					]
+				}
+		: teamMode
+			? {
+					or: [
+						{ updatedAt: { gte: sinceIso } },
+						{ state: { type: { eq: 'started' } } }
+					]
+				}
+			: {
+					or: [
+						{ assignee: { isMe: { eq: true } }, updatedAt: { gte: sinceIso } },
+						{ assignee: { isMe: { eq: true } }, state: { type: { nin: ['completed', 'canceled'] } } },
+						{ creator: { isMe: { eq: true } }, createdAt: { gte: sinceIso } }
+					]
+				}
 	if (options.teamKeys && options.teamKeys.length > 0) {
 		filter.team = { key: { in: options.teamKeys.map((k) => k.toUpperCase()) } }
 	}
 
 	try {
-		const usersPromise: Promise<DashboardLinearUser[]> = teamMode
+		const needUsers = teamMode && (!deltaWin || !prev?.users?.length)
+		const usersPromise: Promise<DashboardLinearUser[]> = needUsers
 			? linearRequest<Record<string, any>>(options.apiKey, DASHBOARD_LINEAR_USERS_QUERY, {})
 					.then((res) =>
 						(Array.isArray(res?.users?.nodes) ? res.users.nodes : [])
@@ -757,13 +1125,24 @@ export async function fetchLinearDashboardSnapshot(options: {
 								isMe: u.isMe === true
 							}))
 					)
-					.catch(() => options.previous?.users ?? [])
-			: Promise.resolve(options.previous?.users ?? [])
+					.catch(() => prev?.users ?? [])
+			: Promise.resolve(prev?.users ?? [])
 
 		const byId = new Map<string, DashboardLinearIssue>()
+		if (deltaWin && prev) {
+			for (const issue of prev.issues) {
+				if (
+					issue.updatedAt >= sinceMs ||
+					(issue.completedAt ?? 0) >= sinceMs ||
+					(issue.stateType !== 'completed' && issue.stateType !== 'canceled')
+				) {
+					byId.set(issue.identifier.toUpperCase(), issue)
+				}
+			}
+		}
 		let cursor: string | null = null
 		let truncated = false
-		const maxPages = teamMode ? 6 : 4
+		const maxPages = deltaWin ? (teamMode ? 15 : 10) : teamMode ? 40 : 25
 		for (let page = 0; page < maxPages; page++) {
 			const data: Record<string, any> = await linearRequest<Record<string, any>>(options.apiKey, DASHBOARD_LINEAR_ISSUES_QUERY, {
 				filter,
@@ -786,6 +1165,9 @@ export async function fetchLinearDashboardSnapshot(options: {
 			ok: true,
 			connected: true,
 			fetchedAt: now,
+			fullSyncedAt: truncated ? null : deltaWin ? deltaWin.fullSyncedAt : now,
+			teamsKey,
+			lookbackDays,
 			error: null,
 			...(teamMode ? { teamMode: true } : {}),
 			...(users.length ? { users } : {}),
@@ -794,11 +1176,13 @@ export async function fetchLinearDashboardSnapshot(options: {
 			truncated
 		}
 	} catch (error) {
-		const prev = options.previous
 		return {
 			ok: false,
 			connected: true,
 			fetchedAt: prev?.fetchedAt ?? null,
+			...(prev?.fullSyncedAt !== undefined ? { fullSyncedAt: prev.fullSyncedAt } : {}),
+			...(prev?.teamsKey !== undefined ? { teamsKey: prev.teamsKey } : {}),
+			...(prev?.lookbackDays !== undefined ? { lookbackDays: prev.lookbackDays } : {}),
 			error: errorText(error),
 			...(teamMode ? { teamMode: true } : {}),
 			...(prev?.users ? { users: prev.users } : {}),
@@ -850,9 +1234,9 @@ export async function fetchT3DashboardSnapshot(options: {
 				}
 				// When scoped to specific repos, query only matching project IDs (fast & complete).
 				const projectIds = reposSet ? [...projects.repos].filter(([, repo]) => !!repo && reposSet.has(repo)).map(([id]) => id) : null
-				if (projectIds && projectIds.length > 10) truncated = true
-				const queries: Record<string, unknown>[] = projectIds ? projectIds.slice(0, 10).map((projectId) => ({ projectId })) : [{ allProjects: true }]
-				const maxPages = projectIds ? 3 : 5
+				if (projectIds && projectIds.length > 25) truncated = true
+				const queries: Record<string, unknown>[] = projectIds ? projectIds.slice(0, 25).map((projectId) => ({ projectId })) : [{ allProjects: true }]
+				const maxPages = projectIds ? 10 : 20
 				await mapPool(queries, 4, async (query) => {
 					let cursor: number | undefined
 					for (let page = 0; page < maxPages; page++) {

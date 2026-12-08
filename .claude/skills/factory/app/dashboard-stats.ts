@@ -11,7 +11,7 @@ import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from '.
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 4
+export const DASHBOARD_SNAPSHOT_VERSION = 5
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -303,6 +303,9 @@ export type DashboardSnapshot = {
 	github: {
 		ok: boolean
 		fetchedAt: number | null
+		fullSyncedAt?: number | null
+		reposKey?: string
+		lookbackDays?: number
 		error: string | null
 		login: string | null
 		teamMode?: boolean
@@ -317,6 +320,9 @@ export type DashboardSnapshot = {
 		ok: boolean
 		connected: boolean
 		fetchedAt: number | null
+		fullSyncedAt?: number | null
+		teamsKey?: string
+		lookbackDays?: number
 		error: string | null
 		teamMode?: boolean
 		users?: DashboardLinearUser[]
@@ -2239,7 +2245,13 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	}
 
 	const ideasMap = countIdeasInRange(startAt, now, true, false)
-	const prevIdeasCount = hasPrevCoverage ? countIdeasInRange(prevStartAt, startAt, false, true).size : null
+	const prevIdeasCount =
+		hasPrevCoverage &&
+		!input.snapshot.github.authoredTruncated &&
+		!input.snapshot.linear.truncated &&
+		!input.snapshot.t3.truncated
+			? countIdeasInRange(prevStartAt, startAt, false, true).size
+			: null
 	const ideaList = [...ideasMap.values()]
 	const ideaCreated = ideaList.length
 	const ideaRefinement = ideaList.filter((x) => x.reachedRefinement).length
@@ -3048,10 +3060,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			: []
 
 	// ---- 10. Assemble KPIs with previous-period deltas ----
-	const prevPrsMerged = hasPrevCoverage && !useExactPrCounts ? prsMergedPrev.length : null
-	const prevIssuesCompleted = hasPrevCoverage ? issuesCompletedPrev : null
+	const prevPrsMerged = hasPrevCoverage && !input.snapshot.github.authoredTruncated ? prsMergedPrev.length : null
+	const prevIssuesCompleted = hasPrevCoverage && !input.snapshot.linear.truncated ? issuesCompletedPrev : null
 	const prevReviewsDone = hasPrevCoverage && !input.snapshot.github.reviewsTruncated ? reviewsInPrev.length : null
-	const prevLeadMedian = hasPrevCoverage ? median(prevOpenToMergeDurations) : null
+	const prevLeadMedian = hasPrevCoverage && !input.snapshot.github.authoredTruncated ? median(prevOpenToMergeDurations) : null
 	const canComparePrevLines = hasPrevCoverage && !input.snapshot.github.authoredTruncated
 	const buildCodeChangeStage = (
 		inWin: DashboardPr[],

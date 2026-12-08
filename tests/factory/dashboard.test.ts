@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { DASHBOARD_LINEAR_ISSUES_QUERY, DASHBOARD_LINEAR_USERS_QUERY } from '../../.claude/skills/factory/app/dashboard-sources.ts'
+import {
+	DASHBOARD_LINEAR_ISSUES_QUERY,
+	DASHBOARD_LINEAR_USERS_QUERY,
+	fetchGitHubDashboardSnapshot,
+	fetchLinearDashboardSnapshot,
+	fetchT3DashboardSnapshot
+} from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
 	classifyIssueType,
 	classifyReviewComment,
@@ -2187,5 +2193,570 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(fn.sortDashDevelopers(sortSample, 'reviews').map((d: any) => d.login)).toEqual(['nicolas', 'robert', 'hans'])
 		expect(fn.sortDashDevelopers(sortSample, 'name').map((d: any) => d.login)).toEqual(['hans', 'nicolas', 'robert'])
 
+	})
+})
+
+/**
+ * In-memory GitHub GraphQL Search server that faithfully enforces GitHub's 1,000-result search cap,
+ * parses `created:`, `merged:`, `updated:`, `is:merged`, `author:`, `reviewed-by:`, `repo:` qualifiers,
+ * and paginates `first: N` with cursors.
+ */
+function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRemaining = 4500) {
+	const prs = [...initialPrs]
+	const queries: { q: string; cursor: string | null }[] = []
+
+	const parseDateBound = (raw: string, endOfDay: boolean) => {
+		if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return Date.parse(`${raw}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`)
+		return Date.parse(raw)
+	}
+
+	const matchDate = (valMs: number | null, expr: string): boolean => {
+		if (valMs === null || !Number.isFinite(valMs)) return false
+		if (expr.includes('..')) {
+			const [lo, hi] = expr.split('..')
+			const loMs = lo && lo !== '*' ? parseDateBound(lo, false) : -Infinity
+			const hiMs = hi && hi !== '*' ? parseDateBound(hi, true) : Infinity
+			return valMs >= loMs && valMs <= hiMs
+		}
+		if (expr.startsWith('>=')) return valMs >= parseDateBound(expr.slice(2), false)
+		if (expr.startsWith('<=')) return valMs <= parseDateBound(expr.slice(2), true)
+		if (expr.startsWith('>')) return valMs > parseDateBound(expr.slice(1), true)
+		if (expr.startsWith('<')) return valMs < parseDateBound(expr.slice(1), false)
+		return valMs >= parseDateBound(expr, false) && valMs <= parseDateBound(expr, true)
+	}
+
+	const filterByQuery = (q: string) => {
+		const tokens = q.trim().split(/\s+/).filter(Boolean)
+		const repos: string[] = []
+		let mergedOnly = false
+		let authorIsMe = false
+		let excludeAuthorMe = false
+		let reviewedByMe = false
+		const dateChecks: { field: 'created' | 'merged' | 'updated'; expr: string }[] = []
+
+		for (const tok of tokens) {
+			if (tok.startsWith('repo:')) repos.push(tok.slice(5).toLowerCase())
+			else if (tok === 'is:merged') mergedOnly = true
+			else if (tok === 'author:@me') authorIsMe = true
+			else if (tok === '-author:@me') excludeAuthorMe = true
+			else if (tok === 'reviewed-by:@me') reviewedByMe = true
+			else if (tok.startsWith('created:')) dateChecks.push({ field: 'created', expr: tok.slice(8) })
+			else if (tok.startsWith('merged:')) dateChecks.push({ field: 'merged', expr: tok.slice(7) })
+			else if (tok.startsWith('updated:')) dateChecks.push({ field: 'updated', expr: tok.slice(8) })
+		}
+
+		return prs
+			.filter((pr) => {
+				if (repos.length && !repos.includes(String(pr.repository?.nameWithOwner ?? '').toLowerCase())) return false
+				if (mergedOnly && pr.state !== 'MERGED') return false
+				const author = String(pr.author?.login ?? '').toLowerCase()
+				if (authorIsMe && author !== 'dev-user') return false
+				if (excludeAuthorMe && author === 'dev-user') return false
+				if (reviewedByMe) {
+					const hasRev = (pr.reviews?.nodes ?? []).some((r: any) => String(r?.author?.login ?? '').toLowerCase() === 'dev-user')
+					if (!hasRev) return false
+				}
+				for (const dc of dateChecks) {
+					const raw = dc.field === 'created' ? pr.createdAt : dc.field === 'merged' ? pr.mergedAt : pr.updatedAt
+					if (!matchDate(raw ? Date.parse(raw) : null, dc.expr)) return false
+				}
+				return true
+			})
+			.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+	}
+
+	const server = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		async fetch(req) {
+			const url = new URL(req.url)
+			if (url.pathname.endsWith('/user')) return Response.json({ login: 'dev-user' })
+			const body = (await req.json()) as { query: string; variables?: Record<string, unknown> }
+			const query = body.query ?? ''
+			const vars = body.variables ?? {}
+			if (query.includes('c7: search(')) {
+				const data: Record<string, unknown> = { rateLimit: { remaining: rateRemaining } }
+				for (const m of query.matchAll(/(\w+):\s*search\(query:\s*"([^"]+)"/g)) {
+					data[m[1]!] = { issueCount: filterByQuery(m[2]!).length }
+				}
+				return Response.json({ data })
+			}
+			const q = String(vars.q ?? '')
+			const cursor = typeof vars.cursor === 'string' ? vars.cursor : null
+			queries.push({ q, cursor })
+			const matched = filterByQuery(q)
+			// Enforce GitHub Search's hard 1,000-result ceiling per query.
+			const capped = matched.slice(0, 1000)
+			const firstMatch = query.match(/search\([^)]*first:\s*(\d+)/)
+			const pageSize = firstMatch ? Number(firstMatch[1]) : 50
+			const offset = cursor && /^\d+$/.test(cursor) ? Number(cursor) : 0
+			const slice = capped.slice(offset, offset + pageSize)
+			const nextOffset = offset + slice.length
+			const hasNextPage = nextOffset < capped.length
+			return Response.json({
+				data: {
+					rateLimit: { remaining: rateRemaining },
+					search: {
+						issueCount: matched.length,
+						pageInfo: { hasNextPage, endCursor: hasNextPage ? String(nextOffset) : null },
+						nodes: slice
+					}
+				}
+			})
+		}
+	})
+
+	return {
+		url: `http://127.0.0.1:${server.port}`,
+		prs,
+		queries,
+		stop: () => server.stop(true)
+	}
+}
+
+function makeGhPrNode(opts: {
+	repo?: string
+	number: number
+	author: string
+	reviewer?: string
+	createdAt: number
+	mergedAt?: number | null
+	updatedAt?: number
+}) {
+	const repo = opts.repo ?? 'acme/app'
+	const mergedAt = opts.mergedAt === undefined ? opts.createdAt + 4 * HOUR : opts.mergedAt
+	const updatedAt = opts.updatedAt ?? (mergedAt ?? opts.createdAt + HOUR)
+	const reviewer = opts.reviewer ?? (opts.author === 'alice' ? 'bob' : 'alice')
+	return {
+		repository: { nameWithOwner: repo, defaultBranchRef: { name: 'main' } },
+		number: opts.number,
+		title: `feat: change #${opts.number}`,
+		url: `https://github.com/${repo}/pull/${opts.number}`,
+		state: mergedAt ? 'MERGED' : 'OPEN',
+		merged: !!mergedAt,
+		isDraft: false,
+		createdAt: new Date(opts.createdAt).toISOString(),
+		updatedAt: new Date(updatedAt).toISOString(),
+		mergedAt: mergedAt ? new Date(mergedAt).toISOString() : null,
+		closedAt: null,
+		baseRefName: 'main',
+		headRefName: `feat/pr-${opts.number}`,
+		author: { login: opts.author, __typename: 'User', name: opts.author },
+		additions: 40,
+		deletions: 10,
+		changedFiles: 2,
+		reviewRequests: { totalCount: 0 },
+		reviews: {
+			nodes: [
+				{
+					author: { login: reviewer, __typename: 'User', name: reviewer },
+					state: 'APPROVED',
+					submittedAt: new Date(opts.createdAt + 2 * HOUR).toISOString(),
+					body: '',
+					comments: { totalCount: 0 }
+				}
+			]
+		},
+		reviewThreads: { nodes: [] },
+		timelineItems: { nodes: [] }
+	}
+}
+
+describe('Dashboard full lookback and incremental sync regressions', () => {
+	test('team mode fetches all PRs across 90 days past GitHub 1,000-result cap and uses incremental delta sync on warm refresh', async () => {
+		const totalPrs = 1250
+		const nodes: Record<string, any>[] = []
+		// Spread 1,250 PRs evenly across the full 90 days (from NOW - 89d to NOW - 1h).
+		for (let i = 0; i < totalPrs; i++) {
+			const createdAt = NOW - 89 * DAY + Math.floor((i * 89 * DAY) / totalPrs)
+			nodes.push(makeGhPrNode({ number: i + 1, author: i % 2 === 0 ? 'alice' : 'bob', createdAt }))
+		}
+		// Add a PR created before the 90d cutoff that merged inside the window.
+		nodes.push(
+			makeGhPrNode({
+				number: 9001,
+				author: 'alice',
+				createdAt: NOW - 105 * DAY,
+				mergedAt: NOW - 88 * DAY
+			})
+		)
+
+		const ghServer = startFakeGitHubSearchServer(nodes)
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+		try {
+			const snap1 = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repo', repo: 'acme/app' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+
+			expect(snap1.ok).toBe(true)
+			expect(snap1.authoredTruncated).toBe(false)
+			expect(snap1.reviewsTruncated).toBe(false)
+			expect(snap1.authoredPrs.length).toBe(totalPrs + 1)
+
+			// Verify 30d and 90d charts have no empty middle hole!
+			const stats30 = computeDashboardStats({
+				scope: { kind: 'repo', repo: 'acme/app' },
+				days: 30,
+				devFilter: { mode: 'all', selected: [] },
+				workspaces: [WS_ACME],
+				snapshot: {
+					schemaVersion: DASHBOARD_SNAPSHOT_VERSION,
+					scopeKey: 'acme/app',
+					fetchedAt: NOW,
+					lookbackDays: 90,
+					github: snap1,
+					linear: { ok: true, connected: false, fetchedAt: NOW, error: null, teams: [], issues: [], truncated: false },
+					t3: { ok: true, fetchedAt: NOW, error: null, threads: [], truncated: false }
+				},
+				factoryIssues: [],
+				factoryReviewedPrUrls: new Set(),
+				warm: true,
+				refreshing: false,
+				now: NOW
+			})
+			// Every day in the 30d window (except possibly partial edge day) must have PRs, with no 10-day zero gap.
+			const zeroDays30 = stats30.velocity.points.filter((pt) => pt.prsCreated === 0)
+			expect(zeroDays30.length).toBeLessThanOrEqual(1)
+			expect(stats30.kpis.prsMerged.delta).not.toBeNull()
+
+			// Warm refresh 30 minutes later: add 1 brand-new PR and update 1 existing PR.
+			const t2 = NOW + 30 * 60 * 1000
+			ghServer.queries.length = 0
+			ghServer.prs.push(makeGhPrNode({ number: 9500, author: 'carol', createdAt: t2 - 5 * 60 * 1000, mergedAt: null, updatedAt: t2 - 2 * 60 * 1000 }))
+			const edited = ghServer.prs.find((p) => p.number === 100)!
+			edited.title = 'feat: updated title'
+			edited.updatedAt = new Date(t2 - 60 * 1000).toISOString()
+
+			const snap2 = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repo', repo: 'acme/app' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				previous: snap1,
+				now: () => t2
+			})
+
+			expect(snap2.ok).toBe(true)
+			expect(snap2.authoredTruncated).toBe(false)
+			// Incremental delta sync should issue at most 2 search calls instead of re-fetching 1,250 PRs!
+			expect(ghServer.queries.length).toBeLessThanOrEqual(2)
+			expect(snap2.authoredPrs.some((p) => p.number === 9500)).toBe(true)
+			expect(snap2.authoredPrs.find((p) => p.number === 100)?.title).toBe('feat: updated title')
+			expect(snap2.authoredPrs.length).toBe(totalPrs + 2)
+		} finally {
+			ghServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
+	})
+
+	test('personal mode fetches >1,000 authored PRs and >250 reviews across 90 days and delta-syncs on warm refresh', async () => {
+		const nodes: Record<string, any>[] = []
+		for (let i = 0; i < 1100; i++) {
+			const createdAt = NOW - 88 * DAY + Math.floor((i * 88 * DAY) / 1100)
+			nodes.push(makeGhPrNode({ number: i + 1, author: 'dev-user', reviewer: 'alice', createdAt }))
+		}
+		for (let i = 0; i < 280; i++) {
+			const createdAt = NOW - 85 * DAY + Math.floor((i * 85 * DAY) / 280)
+			nodes.push(makeGhPrNode({ number: 5000 + i, author: 'alice', reviewer: 'dev-user', createdAt }))
+		}
+
+		const ghServer = startFakeGitHubSearchServer(nodes)
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+		try {
+			const snap1 = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'all' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: false,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+
+			expect(snap1.ok).toBe(true)
+			expect(snap1.authoredTruncated).toBe(false)
+			expect(snap1.reviewsTruncated).toBe(false)
+			expect(snap1.authoredPrs.length).toBe(1100)
+			expect(snap1.reviewsGiven.length).toBe(280)
+
+			// Warm delta refresh
+			const t2 = NOW + 20 * 60 * 1000
+			ghServer.queries.length = 0
+			ghServer.prs.push(makeGhPrNode({ number: 9901, author: 'dev-user', reviewer: 'alice', createdAt: t2 - 60_000 }))
+			const snap2 = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'all' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: false,
+				lookbackDays: 90,
+				previous: snap1,
+				now: () => t2
+			})
+
+			expect(snap2.ok).toBe(true)
+			expect(snap2.authoredTruncated).toBe(false)
+			expect(snap2.reviewsTruncated).toBe(false)
+			expect(ghServer.queries.length).toBeLessThanOrEqual(3)
+			expect(snap2.authoredPrs.length).toBe(1101)
+			expect(snap2.reviewsGiven.length).toBe(280)
+		} finally {
+			ghServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
+	})
+
+	test('Linear dashboard fetches >300 team issues across 90 days, skips untouched ancient backlog, and delta-syncs on warm refresh', async () => {
+		const linearIssues = []
+		// 320 issues updated across the last 88 days.
+		for (let i = 0; i < 320; i++) {
+			const ts = NOW - 88 * DAY + Math.floor((i * 88 * DAY) / 320)
+			linearIssues.push({
+				id: `lin-${i + 1}`,
+				identifier: `ADMIN-${i + 1}`,
+				teamKey: 'ADMIN',
+				title: `Task ${i + 1}`,
+				url: `https://linear.app/acme/issue/ADMIN-${i + 1}`,
+				stateName: 'Done',
+				stateType: 'completed' as const,
+				assigneeId: 'u-alice',
+				assigneeName: 'Alice',
+				createdAt: new Date(ts - 2 * DAY).toISOString(),
+				updatedAt: new Date(ts).toISOString(),
+				completedAt: new Date(ts).toISOString()
+			})
+		}
+		// 400 untouched ancient backlog issues from 2 years ago (should NOT eat pagination budget in team mode).
+		for (let i = 0; i < 400; i++) {
+			const oldTs = NOW - 600 * DAY
+			linearIssues.push({
+				id: `lin-old-${i + 1}`,
+				identifier: `ADMIN-${5000 + i}`,
+				teamKey: 'ADMIN',
+				title: `Ancient backlog ${i + 1}`,
+				url: `https://linear.app/acme/issue/ADMIN-${5000 + i}`,
+				stateName: 'Backlog',
+				stateType: 'backlog' as const,
+				createdAt: new Date(oldTs).toISOString(),
+				updatedAt: new Date(oldTs).toISOString()
+			})
+		}
+
+		const linearServer = fakeLinearServer({ issues: linearIssues })
+		const prevLinUrl = process.env.FACTORY_LINEAR_URL
+		process.env.FACTORY_LINEAR_URL = linearServer.url
+		try {
+			const snap1 = await fetchLinearDashboardSnapshot({
+				apiKey: 'lin_api_test',
+				teamKeys: ['ADMIN'],
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+
+			expect(snap1.ok).toBe(true)
+			expect(snap1.truncated).toBe(false)
+			expect(snap1.issues.length).toBe(320)
+
+			// Warm delta refresh 20 minutes later with 1 new issue.
+			const t2 = NOW + 20 * 60 * 1000
+			const callsBefore = linearServer.calls.length
+			linearServer.issues.push({
+				id: 'lin-new',
+				identifier: 'ADMIN-9999',
+				teamKey: 'ADMIN',
+				title: 'Brand new ticket',
+				url: 'https://linear.app/acme/issue/ADMIN-9999',
+				stateName: 'In Progress',
+				stateType: 'started',
+				assigneeId: 'u-alice',
+				assigneeName: 'Alice',
+				createdAt: new Date(t2 - 60_000).toISOString(),
+				updatedAt: new Date(t2 - 60_000).toISOString()
+			})
+
+			const snap2 = await fetchLinearDashboardSnapshot({
+				apiKey: 'lin_api_test',
+				teamKeys: ['ADMIN'],
+				teamMode: true,
+				lookbackDays: 90,
+				previous: snap1,
+				now: () => t2
+			})
+
+			expect(snap2.ok).toBe(true)
+			expect(snap2.truncated).toBe(false)
+			expect(snap2.issues.length).toBe(321)
+			// Only 1 issue query page should run on warm delta sync!
+			expect(linearServer.calls.length - callsBefore).toBeLessThanOrEqual(1)
+		} finally {
+			linearServer.stop()
+			if (prevLinUrl === undefined) delete process.env.FACTORY_LINEAR_URL
+			else process.env.FACTORY_LINEAR_URL = prevLinUrl
+		}
+	})
+
+	test('T3 dashboard paginates past 5 pages within 90 days without truncating', async () => {
+		const pageSize = 20
+		const totalThreads = 140 // 7 pages (> old cap of 5 pages)
+		const threads = Array.from({ length: totalThreads }, (_, i) => ({
+			id: `th-${i + 1}`,
+			projectId: 'proj-1',
+			title: `Thread ${i + 1}`,
+			createdBy: 'user',
+			settled: true,
+			createdAt: new Date(NOW - 80 * DAY + Math.floor((i * 80 * DAY) / totalThreads)).toISOString(),
+			updatedAt: new Date(NOW - 80 * DAY + Math.floor((i * 80 * DAY) / totalThreads)).toISOString(),
+			pullRequests: []
+		})).reverse()
+
+		const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+			if (name === 't3_environment_links') return { ok: true as const, data: { environmentId: 'env-local', environments: [] } }
+			if (name === 't3_project_list') return { ok: true as const, data: { projects: [{ id: 'proj-1', repository: 'acme/app' }] } }
+			if (name === 't3_thread_list') {
+				const cursor = typeof args.cursor === 'number' ? args.cursor : 0
+				const slice = threads.slice(cursor, cursor + pageSize)
+				const next = cursor + slice.length < threads.length ? cursor + slice.length : null
+				return { ok: true as const, data: { threads: slice, nextCursor: next } }
+			}
+			return { ok: true as const, data: {} }
+		}
+
+		const snap = await fetchT3DashboardSnapshot({
+			callTool,
+			scope: { kind: 'all' },
+			workspaces: [WS_ACME],
+			includeLinkedMachines: false,
+			lookbackDays: 90,
+			now: () => NOW
+		})
+
+		expect(snap.ok).toBe(true)
+		expect(snap.truncated).toBe(false)
+		expect(snap.threads.length).toBe(totalThreads)
+	})
+
+	test('computeDashboardStats suppresses previous-period deltas for lead time and completed issues when snapshots are truncated', () => {
+		const snap = makeSnapshot({
+			prs: [
+				// Current 30d PR: 1d lead time
+				makePr({ number: 1, title: 'feat: recent', state: 'merged', createdAt: NOW - 5 * DAY, mergedAt: NOW - 4 * DAY }),
+				// Previous 30d PR from mergedPriorQ: 85d lead time (would cause bogus -84d delta if unguarded!)
+				makePr({ number: 2, title: 'feat: ancient', state: 'merged', createdAt: NOW - 125 * DAY, mergedAt: NOW - 40 * DAY })
+			],
+			linear: [
+				makeLinear({ identifier: 'ADMIN-1', title: 'Done now', stateName: 'Done', stateType: 'completed', updatedAt: NOW - 3 * DAY, completedAt: NOW - 3 * DAY }),
+				makeLinear({ identifier: 'ADMIN-2', title: 'Done prev', stateName: 'Done', stateType: 'completed', updatedAt: NOW - 40 * DAY, completedAt: NOW - 40 * DAY })
+			],
+			authoredTruncated: true
+		})
+		snap.linear.truncated = true
+
+		const stats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 30,
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+
+		expect(stats.kpis.prLeadTime.prevMedianMs).toBeNull()
+		expect(stats.kpis.prsMerged.delta).toBeNull()
+		expect(stats.kpis.issuesCompleted.delta).toBeNull()
+		expect(stats.kpis.ideasCreated.delta).toBeNull()
+	})
+
+	test('windowed GitHub search recursively bisects skewed bursts and stops gracefully at low rate limit', async () => {
+		// 1,100 PRs packed into a single 3-day burst inside a 90-day window (first uniform split still > 950 in one slice!).
+		const burstNodes: Record<string, any>[] = []
+		for (let i = 0; i < 1100; i++) {
+			const createdAt = NOW - 4 * DAY + Math.floor((i * 3 * DAY) / 1100)
+			burstNodes.push(makeGhPrNode({ number: i + 1, author: 'alice', createdAt }))
+		}
+		// Plus 5 PRs near day -85 so the full 90d window spans both ends.
+		for (let i = 0; i < 5; i++) {
+			burstNodes.push(makeGhPrNode({ number: 2000 + i, author: 'bob', createdAt: NOW - (85 - i) * DAY }))
+		}
+
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+
+		const burstServer = startFakeGitHubSearchServer(burstNodes, 4500)
+		const lowRateServer = startFakeGitHubSearchServer(burstNodes, 100) // Below RATE_LIMIT_FLOOR (250)
+		try {
+			process.env.FACTORY_GH_API_URL = burstServer.url
+			const fullSnap = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repo', repo: 'acme/app' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+			expect(fullSnap.ok).toBe(true)
+			expect(fullSnap.authoredTruncated).toBe(false)
+			expect(fullSnap.authoredPrs.length).toBe(1105)
+
+			process.env.FACTORY_GH_API_URL = lowRateServer.url
+			const cappedSnap = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repo', repo: 'acme/app' },
+				workspaces: [WS_ACME],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+			expect(cappedSnap.ok).toBe(true)
+			expect(cappedSnap.authoredTruncated).toBe(true)
+			expect(cappedSnap.fullSyncedAt).toBeNull()
+			// Must stop right after the initial pages without burning through 20+ pages.
+			expect(lowRateServer.queries.length).toBeLessThanOrEqual(5)
+		} finally {
+			burstServer.stop()
+			lowRateServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
 	})
 })

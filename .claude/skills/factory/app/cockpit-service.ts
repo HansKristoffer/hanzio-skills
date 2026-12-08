@@ -2698,7 +2698,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (stopped || syncingDashboards || (typeof rate === 'number' && rate < 500)) return []
 		const due = [false, true].flatMap((team) =>
 			[...(team ? dashboardTeamSnapshots : dashboardSnapshots)]
-				.filter(([, snap]) => now - snap.fetchedAt >= DASHBOARD_SYNC_MS)
+				.filter(([, snap]) => snap.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION || now - snap.fetchedAt >= DASHBOARD_SYNC_MS)
 				.map(([scope]) => ({ scope, team }))
 		)
 		syncingDashboards = true
