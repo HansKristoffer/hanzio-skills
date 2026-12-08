@@ -27,6 +27,7 @@ test.each([
 	['#/issue/t1', 'Blue or green?'],
 	['#/done', 'Done'],
 	['#/', 'React now'],
+	['#/kanban', 'React now'],
 	['#/reviews', 'Reviews'],
 	['#/standup', 'Standup'],
 	['#/following', 'Following'],

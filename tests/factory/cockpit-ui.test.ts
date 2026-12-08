@@ -28,6 +28,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(ctx.cockpitRoute('')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
 		expect(ctx.cockpitRoute('#/')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
 		expect(ctx.cockpitRoute('#/cockpit')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
+		expect(ctx.cockpitRoute('#/kanban')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'kanban' })
 		expect(ctx.cockpitRoute('#/reviews')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' })
 		expect(ctx.cockpitRoute('#/standup')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'standup' })
 		expect(ctx.cockpitRoute('#/following')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'following' })
@@ -638,5 +639,292 @@ describe('Cockpit actions', () => {
 		expect(dialog().open).toBe(false)
 		expect(page.toasts).toEqual(['Sent note to T3 thread'])
 		expect(page.fetches.some((u) => u.startsWith('/api/cockpit?'))).toBe(true)
+	})
+})
+
+describe('Cockpit Kanban overview lens', () => {
+	function makeKanbanFixture() {
+		const now = Date.now()
+		const work = (overrides: Record<string, unknown>) => ({
+			key: 'work:1',
+			aliases: ['work:1'],
+			kind: 'work',
+			repo: 'acme/app',
+			title: 'Default title',
+			bucket: 'react',
+			tone: 'ok',
+			reasons: [],
+			nextStep: 'Review',
+			waitingOn: null,
+			missingLinear: null,
+			needsWrapUp: null,
+			snooze: null,
+			wokeFromSnooze: null,
+			unreadUpdates: [],
+			openComment: null,
+			mergeReadyPr: null,
+			updateBranchPr: null,
+			rebasePr: null,
+			linear: null,
+			prs: [],
+			threads: [],
+			factoryIssueId: null,
+			factoryStage: null,
+			factoryActionLabel: null,
+			note: null,
+			stackedOn: null,
+			splitRows: [],
+			updatedAt: now - 60_000,
+			...overrides
+		})
+		return {
+			scope: { kind: 'all' },
+			generatedAt: now,
+			cold: false,
+			refreshing: false,
+			counts: {
+				react: 2,
+				motion: 1,
+				waiting: 1,
+				pickup: 1,
+				wrapup: 18,
+				snoozed: 1,
+				unreadInbox: 0,
+				missingLinear: 1,
+				directReviews: 2,
+				ownTeamReviews: 1,
+				crossTeamReviews: 0,
+				untaggedReviews: 0,
+				teamReviews: 3,
+				following: 1,
+				followingDirect: 0
+			},
+			buckets: {
+				react: [
+					work({
+						key: 'linear:ENG-10',
+						title: 'Ship checkout polish (ENG-10)',
+						bucket: 'react',
+						tone: 'ok',
+						reasons: ['ready-to-merge'],
+						nextStep: 'Merge #101',
+						linear: { identifier: 'ENG-10', url: 'https://linear.app/acme/issue/ENG-10', stateName: 'In Review' },
+						mergeReadyPr: { repo: 'acme/app', number: 101, url: 'https://github.com/acme/app/pull/101', isInMergeQueue: false, factoryMergeHeld: false },
+						prs: [{ repo: 'acme/app', number: 101, url: 'https://github.com/acme/app/pull/101', title: 'Ship checkout polish', state: 'approved', mergeReadiness: 'ready', size: { additions: 42, deletions: 8, changedFiles: 3 } }]
+					}),
+					work({
+						key: 'pr:acme/api#102',
+						repo: 'acme/api',
+						title: 'Fix webhook retry',
+						bucket: 'react',
+						tone: 'bad',
+						reasons: ['ci-failing'],
+						missingLinear: 'required',
+						nextStep: 'Fix failing CI',
+						prs: [{ repo: 'acme/api', number: 102, url: 'https://github.com/acme/api/pull/102', title: 'Fix webhook retry', state: 'fix', checksState: 'failing', size: { additions: 12, deletions: 4, changedFiles: 1 } }]
+					})
+				],
+				motion: [
+					work({ key: 'linear:ENG-11', title: 'Run migration agent', bucket: 'motion', tone: 'live', nextStep: 'Agent running' })
+				],
+				waiting: [
+					work({ key: 'linear:ENG-12', title: 'Await API review', bucket: 'waiting', tone: '', waitingOn: { who: ['alice'], reason: 'Waiting on alice' }, nextStep: 'Waiting on review' })
+				],
+				pickup: [
+					work({ key: 'linear:ENG-13', title: 'Add keyboard shortcut help', bucket: 'pickup', tone: '', linear: { identifier: 'ENG-13', url: 'https://linear.app/acme/issue/ENG-13', stateName: 'Todo' }, nextStep: 'Start work' })
+				],
+				wrapup: Array.from({ length: 18 }, (_, i) => work({
+					key: `linear:ENG-${200 + i}`,
+					title: `Merged follow-up ${i + 1}`,
+					bucket: 'wrapup',
+					tone: 'ok',
+					needsWrapUp: { mergedAt: now - 3_600_000, linearState: 'In Review', reason: `Merged #${300 + i}` },
+					nextStep: 'Close Linear ticket'
+				}))
+			},
+			snoozed: [
+				work({ key: 'linear:ENG-99', title: 'Snoozed cleanup', bucket: 'waiting', tone: '', snooze: { groupId: 'g1', presetLabel: 'Tomorrow', note: '' } })
+			],
+			reviewQueue: [
+				{
+					key: 'rev:acme/app#201',
+					repo: 'acme/app',
+					title: 'Refactor auth middleware',
+					author: 'maja',
+					origin: 'direct',
+					via: 'direct',
+					linearId: 'ENG-50',
+					linearUrl: 'https://linear.app/acme/issue/ENG-50',
+					prs: [{ repo: 'acme/app', number: 201, url: 'https://github.com/acme/app/pull/201', state: 'review' }],
+					checksState: 'passing',
+					humanApprovals: [],
+					additions: 55,
+					deletions: 10,
+					changedFiles: 4,
+					oldestCreatedAt: now - 120_000,
+					factoryIssueId: null,
+					factoryReviewState: null,
+					skipped: false,
+					snooze: null
+				},
+				{
+					key: 'rev:acme/app#202',
+					repo: 'acme/app',
+					title: 'Running factory review',
+					author: 'oskar',
+					origin: 'direct',
+					via: 'direct',
+					prs: [{ repo: 'acme/app', number: 202, url: 'https://github.com/acme/app/pull/202', state: 'review' }],
+					checksState: 'passing',
+					humanApprovals: [],
+					additions: 20,
+					deletions: 5,
+					changedFiles: 2,
+					oldestCreatedAt: now - 180_000,
+					factoryIssueId: 'fac-r1',
+					factoryReviewState: 'running',
+					skipped: false,
+					snooze: null
+				},
+				{
+					key: 'rev:acme/app#203',
+					repo: 'acme/app',
+					title: 'Team review pick',
+					author: 'lina',
+					origin: 'own-team',
+					via: 'team:core',
+					prs: [{ repo: 'acme/app', number: 203, url: 'https://github.com/acme/app/pull/203', state: 'review' }],
+					checksState: 'passing',
+					humanApprovals: [],
+					additions: 30,
+					deletions: 6,
+					changedFiles: 2,
+					oldestCreatedAt: now - 240_000,
+					factoryIssueId: null,
+					factoryReviewState: null,
+					skipped: false,
+					snooze: null
+				}
+			],
+			following: [
+				{ alias: 'pr:acme/app#500', kind: 'pr', repo: 'acme/app', number: 500, title: 'Followed thread', url: 'https://github.com/acme/app/pull/500', unseenCount: 1, unseen: [], direct: false, lastActivityAt: now - 60_000 }
+			],
+			inbox: [],
+			sources: {
+				github: { ok: true, fetchedAt: now, error: null },
+				linear: { ok: true, connected: true, fetchedAt: now, error: null },
+				t3: { ok: true, fetchedAt: now, error: null, environments: [] }
+			}
+		}
+	}
+
+	test('cockpitKanbanModel groups buckets, routes reviews into React/Running/Pick up, and filters cleanly', () => {
+		const { ctx } = loadCockpitUi()
+		const data = makeKanbanFixture()
+
+		const all = ctx.cockpitKanbanModel(data, {})
+		expect(all.showRepo).toBe(true)
+		expect(all.columns.map((c: any) => [c.id, c.count])).toEqual([
+			['react', 3], // 2 work + 1 non-running direct review
+			['motion', 2], // 1 work + 1 running direct review
+			['waiting', 1],
+			['pickup', 2], // 1 work + 1 team review pick
+			['wrapup', 18]
+		])
+		expect(all.columns[0].readyCount).toBe(1)
+		expect(all.counts.mergeReady).toBe(1)
+		expect(all.counts.ciComments).toBe(1)
+		expect(all.counts.directReviews).toBe(2)
+		expect(all.following.length).toBe(1)
+
+		const mergeOnly = ctx.cockpitKanbanModel(data, { quick: 'merge' })
+		expect(mergeOnly.columns.map((c: any) => [c.id, c.count])).toEqual([
+			['react', 1],
+			['motion', 0],
+			['waiting', 0],
+			['pickup', 0],
+			['wrapup', 0]
+		])
+
+		const reviewsOnly = ctx.cockpitKanbanModel(data, { quick: 'reviews' })
+		expect(reviewsOnly.columns.map((c: any) => [c.id, c.count])).toEqual([
+			['react', 1],
+			['motion', 1],
+			['waiting', 0],
+			['pickup', 1],
+			['wrapup', 0]
+		])
+
+		const withSnoozed = ctx.cockpitKanbanModel(data, { showSnoozed: true })
+		expect(withSnoozed.columns.map((c: any) => c.id)).toEqual(['react', 'motion', 'waiting', 'pickup', 'wrapup', 'snoozed'])
+		expect(withSnoozed.columns[5].count).toBe(1)
+
+		const queried = ctx.cockpitKanbanModel(data, { query: 'webhook' })
+		expect(queried.totalVisible).toBe(1)
+		expect(queried.columns[0].work[0].key).toBe('pr:acme/api#102')
+	})
+
+	test('Now view toggle switches between List and Kanban, keeps five top lenses, and persists across reloads', () => {
+		const { ctx, page } = loadCockpitUi({ hash: '#/' })
+		const cockpitState = page.run('cockpitState')
+		cockpitState.data = makeKanbanFixture()
+		cockpitState.scope = ''
+
+		ctx.drawCockpit()
+		const main = page.document.getElementById('main')!
+		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
+		expect(main.classList.contains('ck-wide')).toBe(false)
+		// Top lens bar stays at the 5 lenses (no separate Kanban lens tab).
+		const lensBtns = main.querySelectorAll('[data-ck-lens-btn]').map((b: any) => b.getAttribute('data-ck-lens-btn'))
+		expect(lensBtns).toEqual(['now', 'reviews', 'following', 'standup', 'factory'])
+
+		// Toggle from List -> Kanban inside Now.
+		main.querySelector('[data-ck-view-btn="kanban"]')!.click()
+		expect(page.window.localStorage.getItem('factory-cockpit-now-view')).toBe('kanban')
+		expect(main.classList.contains('ck-wide')).toBe(true)
+		expect(main.querySelector('[data-ck-lens="kanban"]')).toBeTruthy()
+		expect(main.querySelector('[data-ck-lens-btn="now"]')!.classList.contains('on')).toBe(true)
+		expect(main.querySelectorAll('[data-kb-col]').length).toBe(5)
+
+		// Wrap up has 18 items, capped at 15 with a Show more button for the remaining 3.
+		const wrapCol = main.querySelector('[data-kb-col="wrapup"]')!
+		expect(wrapCol.querySelectorAll('.ck-kb-card').length).toBe(15)
+		const moreBtn = wrapCol.querySelector('.ck-kb-more')!
+		expect(moreBtn.textContent).toContain('Show 3 more (3 remaining)')
+		moreBtn.click()
+		expect(main.querySelector('[data-kb-col="wrapup"]')!.querySelectorAll('.ck-kb-card').length).toBe(18)
+
+		// Collapsing a column turns it into a slim rail and clicking it expands it again.
+		const waitCol = main.querySelector('[data-kb-col="waiting"]')!
+		waitCol.querySelector('.ck-kb-col-fold')!.click()
+		const rail = main.querySelector('[data-kb-col="waiting"]')!
+		expect(rail.classList.contains('is-collapsed')).toBe(true)
+		rail.click()
+		expect(main.querySelector('[data-kb-col="waiting"]')!.classList.contains('is-collapsed')).toBe(false)
+
+		// Density toggle switches between full and compact.
+		ctx.setKanbanDensity('compact')
+		expect(main.querySelector('[data-ck-lens="kanban"]')!.dataset.kbDensity).toBe('compact')
+
+		// Clicking a card opens the detail side sheet with its title.
+		const firstCard = main.querySelector('[data-kb-col="react"] .ck-kb-card')!
+		firstCard.click()
+		const dialog = page.document.body.querySelector('dialog')!
+		expect(dialog.open).toBe(true)
+		expect(dialog.textContent).toContain('Ship checkout polish')
+		dialog.close()
+
+		// A fresh page boot with saved localStorage opens Now directly in Kanban view.
+		const reloaded = loadPage({ hash: '#/', storage: { 'factory-cockpit-now-view': 'kanban' } })
+		reloaded.run('cockpitState').data = makeKanbanFixture()
+		reloaded.window.drawCockpit()
+		expect(reloaded.document.getElementById('main')!.classList.contains('ck-wide')).toBe(true)
+		expect(reloaded.document.getElementById('main')!.querySelector('[data-ck-lens="kanban"]')).toBeTruthy()
+
+		// Toggling back to List updates localStorage and removes the wide layout class.
+		main.querySelector('[data-ck-view-btn="list"]')!.click()
+		expect(page.window.localStorage.getItem('factory-cockpit-now-view')).toBe('list')
+		expect(main.classList.contains('ck-wide')).toBe(false)
+		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
 	})
 })
