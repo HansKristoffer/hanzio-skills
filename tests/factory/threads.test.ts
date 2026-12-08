@@ -128,7 +128,7 @@ test('history says who merged a shipped PR: the factory, or a person who approve
 		h.server.db.query('update issues set pr_url = $url where id = $id').run({ url: `https://github.com/acme/api/pull/${n}`, id })
 		if (merge) {
 			const decision = (await as('POST', '/api/issue/ask', { kind: 'merge', head: 'abc1234', question: 'Merge?', recommend: 'Merge' })).body.decision
-			await as('POST', '/api/issue/answer', { decision, text: merge })
+			await h.call('POST', `/api/issues/${id}/answers`, { answers: [{ decision, answer: merge }] })
 		}
 		await as('POST', '/api/issue/close', { outcome: 'shipped', deploy: 'none', summary: 'ok' })
 	}

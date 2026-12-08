@@ -2875,6 +2875,7 @@ const selections = new Map()
 const autoShipDraft = new Map()
 const planChangeOpen = new Set()
 const mergeChangeOpen = new Set()
+const rememberOpen = new Set()
 const opened = new Set()
 const findingSevFilter = new Map()
 let justSubmitted = null
@@ -12220,12 +12221,21 @@ function decisionWorkbench(data, pending, planRes) {
 				const diffNow = openPlan ? openQuestions.filter((d) => { const v = answerValueOf(d); return v && v !== d.recommendation }) : []
 				const reviseNow = !!openPlan && (diffNow.length > 0 || planChangeOpen.has(issue.id))
 				const fbNow = (drafts.get(fbKey) || '').trim()
-				const answers = openQuestions.map((d) => ({ decision: d.id, answer: answerValueOf(d) }))
+				const answers = openQuestions.map((d) => {
+					const remText = (drafts.get(`rem:${d.id}`) || '').trim()
+					const remDaysRaw = (drafts.get(`rem-days:${d.id}`) || '').trim()
+					const remDays = remDaysRaw ? Number(remDaysRaw) : undefined
+					return {
+						decision: d.id,
+						answer: answerValueOf(d),
+						...(remText ? { remember: remText, ...(remDays ? { rememberDays: remDays } : {}) } : {})
+					}
+				})
 				if (openPlan) answers.push({ decision: openPlan.id, answer: reviseNow ? (fbNow ? `Change: ${fbNow}` : 'Change') : 'Approve' })
 				await sendAnswers(box, issue, { answers, autoShip: !!openPlan && !reviseNow && !!autoShipDraft.get(issue.id) }, {
 					errorEl,
 					clear: () => {
-						for (const d of openQuestions) { selections.delete(d.id); drafts.delete(`custom:${d.id}`) }
+						for (const d of openQuestions) { selections.delete(d.id); drafts.delete(`custom:${d.id}`); drafts.delete(`rem:${d.id}`); drafts.delete(`rem-days:${d.id}`); rememberOpen.delete(d.id) }
 						drafts.delete(fbKey); planChangeOpen.delete(issue.id); autoShipDraft.delete(issue.id)
 					},
 					label: () => openPlan ? (reviseNow ? 'Sent choices to revise the plan' : 'Plan approved, implementation starting') : 'Answers sent to thread'
@@ -12294,6 +12304,39 @@ function decisionWorkbench(data, pending, planRes) {
 							onclick: () => { selections.set(d.id, { mode: 'custom', value: '' }); rebuild(); const el = box.querySelector(`[data-draft="${CSS.escape(`custom:${d.id}`)}"]`); if (el) el.focus() }
 						}, h('span', { class: 'radio' }), h('span', { class: 'opt-body' }, 'Answer in your own words...')),
 						isCustom ? h('div', { class: 'opt-custom-box' }, customInput) : null
+					),
+					h('div', { style: 'margin-top:8px' },
+						rememberOpen.has(d.id)
+							? h('div', { class: 'row', style: 'gap:8px;align-items:center;flex-wrap:wrap' },
+								h('input', {
+									type: 'text',
+									style: 'flex:1;min-width:220px',
+									placeholder: 'Standing ruling to remember for this repo (optional)',
+									'aria-label': `Standing ruling for ${ask}`,
+									'data-draft': `rem:${d.id}`,
+									value: drafts.get(`rem:${d.id}`) || '',
+									oninput: (e) => drafts.set(`rem:${d.id}`, e.target.value)
+								}),
+								h('input', {
+									type: 'number',
+									min: 1,
+									max: 3650,
+									style: 'width:110px',
+									placeholder: 'Days (opt)',
+									'aria-label': 'Ruling expiry in days',
+									'data-draft': `rem-days:${d.id}`,
+									value: drafts.get(`rem-days:${d.id}`) || '',
+									oninput: (e) => drafts.set(`rem-days:${d.id}`, e.target.value)
+								}),
+								h('button', {
+									type: 'button', class: 'btn sm quiet',
+									onclick: () => { drafts.delete(`rem:${d.id}`); drafts.delete(`rem-days:${d.id}`); rememberOpen.delete(d.id); rebuild() }
+								}, 'Cancel')
+							)
+							: h('button', {
+								type: 'button', class: 'btn sm quiet',
+								onclick: () => { rememberOpen.add(d.id); rebuild(); const el = box.querySelector(`[data-draft="${CSS.escape(`rem:${d.id}`)}"]`); if (el) el.focus() }
+							}, '+ Remember as standing ruling')
 					)
 				)
 			})
@@ -14965,6 +15008,7 @@ function settingsEditor(scope, layer, resolved, locked) {
 	const overdue = number('reviewOverdueHours', 1, 720)
 	const setup = h('textarea', { placeholder: resolved.settings.setup?.join('\n') || 'One command per line, e.g. pnpm install --frozen-lockfile', 'aria-label': 'setup commands', disabled: off }, (draft.setup || []).join('\n'))
 	const profile = h('input', { value: draft.previewProfile || '', placeholder: resolved.settings.previewProfile || "buncargo's default", 'aria-label': 'preview profile', disabled: off })
+	const riskPaths = h('input', { value: (draft.riskPaths || []).join(', '), placeholder: resolved.settings.riskPaths?.join(', ') || 'None, e.g. packages/billing/**, src/orders/', 'aria-label': 'risk paths', disabled: off })
 	const lists = Object.fromEntries(['reviewers', 'bots', 'trust', 'ignore'].map((k) => [k, h('input', { value: (draft[k] || []).join(', '), placeholder: resolved.settings[k]?.join(', ') || 'None', disabled: off })]))
 	const rpCur = draft.reviewPipeline || {}
 	const rpShown = resolved.settings.reviewPipeline || {}
@@ -14989,6 +15033,8 @@ function settingsEditor(scope, layer, resolved, locked) {
 		const commands = setup.value.split('\n').map((v) => v.trim()).filter(Boolean)
 		if (commands.length) draft.setup = commands; else delete draft.setup
 		if (profile.value.trim()) draft.previewProfile = profile.value.trim(); else delete draft.previewProfile
+		const riskPathValues = riskPaths.value.split(',').map((v) => v.trim()).filter(Boolean)
+		if (riskPathValues.length) draft.riskPaths = riskPathValues; else delete draft.riskPaths
 		for (const [k, inp] of Object.entries(lists)) {
 			const values = inp.value.split(',').map((v) => v.trim()).filter(Boolean)
 			if (values.length) draft[k] = values; else delete draft[k]
@@ -15041,7 +15087,8 @@ function settingsEditor(scope, layer, resolved, locked) {
 				field('Who merges', merge, 'auto merges when ready, ask makes it your decision, never leaves it to people'),
 				field('Review overdue after (hours)', overdue, 'Hours before a waiting review shows as overdue')
 			),
-			h('div', { class: 'fields' }, ...Object.entries(lists).map(([k, inp]) => field(listField[k][0], inp, `${listField[k][1]}. Comma-separated${shared(k) ? ', from all projects' : ''}`)))
+			h('div', { class: 'fields' }, ...Object.entries(lists).map(([k, inp]) => field(listField[k][0], inp, `${listField[k][1]}. Comma-separated${shared(k) ? ', from all projects' : ''}`))),
+			field('Risk paths', riskPaths, `Path globs whose diffs always trigger a leave-open risk rule. Comma-separated${shared('riskPaths') ? ', from all projects' : ''}`)
 		)),
 		locked ? null : h('div', { class: 'savebar' }, saveButton, state, error)
 	)
@@ -15092,6 +15139,57 @@ function reviewIntakeEditor(scope, repo) {
 	)
 }
 
+function rememberedRulingsCard(repoName) {
+	const box = h('section', { class: 'card', style: 'margin-top:14px', 'aria-label': 'Remembered rulings' })
+	const error = h('span', { class: 'error' })
+	const input = h('input', { type: 'text', style: 'flex:1;min-width:220px', placeholder: 'Add a standing ruling for this repository', 'aria-label': 'New standing ruling' })
+	const days = h('input', { type: 'number', min: 1, max: 3650, style: 'width:110px', placeholder: 'Days (opt)', 'aria-label': 'Expiry in days' })
+	const listBox = h('div', { class: 'stack', style: 'margin-top:10px' }, h('p', { class: 'subtle' }, 'Loading...'))
+	const refresh = async () => {
+		try {
+			const res = await api('GET', `/api/rulings?repo=${encodeURIComponent(repoName)}`)
+			const rows = res.rulings || []
+			fill(listBox, ...(rows.length
+				? rows.map((r) => h('div', { class: 'row', style: 'justify-content:space-between;gap:10px;align-items:center' },
+					h('span', {}, h('code', { class: 'subtle', style: 'margin-right:6px' }, r.id), r.text, r.expiresAt ? h('span', { class: 'subtle', style: 'margin-left:8px' }, `expires ${new Date(r.expiresAt).toLocaleDateString()}`) : null),
+					h('button', {
+						type: 'button', class: 'btn sm quiet danger',
+						onclick: async () => {
+							error.textContent = ''
+							try { await api('POST', `/api/rulings/${encodeURIComponent(r.id)}/expire`, {}); toast('Ruling expired'); refresh() }
+							catch (e) { error.textContent = e.message }
+						}
+					}, 'Expire')
+				))
+				: [h('p', { class: 'subtle' }, 'No remembered rulings yet. Add one here or when answering a decision.')]))
+		} catch (e) {
+			fill(listBox, h('p', { class: 'error' }, e.message))
+		}
+	}
+	const add = async () => {
+		if (!input.value.trim()) return
+		error.textContent = ''
+		try {
+			await api('POST', '/api/rulings', { repo: repoName, text: input.value.trim(), ...(days.value ? { days: Number(days.value) } : {}) })
+			input.value = ''; days.value = ''; toast('Ruling saved'); refresh()
+		} catch (e) { error.textContent = e.message }
+	}
+	fill(box,
+		h('div', { class: 'part' },
+			h('h3', {}, 'Remembered rulings'),
+			h('p', {}, 'Precedents saved from answers or added here. Applied to every brief for this repository, whichever settings store it uses.'),
+			listBox,
+			h('div', { class: 'row', style: 'margin-top:12px;gap:8px;flex-wrap:wrap' },
+				input, days,
+				h('button', { type: 'button', class: 'btn primary', onclick: add }, 'Add'),
+				error
+			)
+		)
+	)
+	refresh()
+	return box
+}
+
 function projectSettings(scope, name, repo) {
 	const ref = repo.branch || 'the default branch'
 	const error = h('p', { class: 'error', style: 'margin-top:10px' })
@@ -15127,7 +15225,8 @@ function projectSettings(scope, name, repo) {
 			option('file', 'In the repository', `Read from factory.config.yaml on ${ref}. Changes apply once merged.`)
 		),
 		error, body,
-		reviewIntakeEditor(scope, repo)
+		reviewIntakeEditor(scope, repo),
+		rememberedRulingsCard(name)
 	]
 }
 

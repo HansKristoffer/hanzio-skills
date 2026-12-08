@@ -415,7 +415,19 @@ export const MIGRATIONS = [
 	create index if not exists idx_decisions_answered on decisions (answered_at);
 	create index if not exists idx_notices_at on notices (at);`,
 	// Private notes for the human reviewer (domain/direction checks, unverified assumptions) shown in the review drawer, never posted to GitHub.
-	`alter table pr_reviews add column reviewer_notes text;`
+	`alter table pr_reviews add column reviewer_notes text;`,
+	// Standing rulings remembered from decision answers or added by hand. Applied to every brief for the
+	// repository (whatever its settings store), with optional expiry.
+	`create table rulings (
+		id text primary key,
+		repo text not null,
+		text text not null,
+		decision_id text,
+		created_at integer not null,
+		expires_at integer,
+		expired_at integer
+	);
+	create index idx_rulings_repo on rulings (repo, expired_at);`
 ]
 
 export const MAX_EVENT = 2000
@@ -758,6 +770,16 @@ export type DecisionRow = {
 }
 
 export type EventRow = { id: number; issue_id: string; run_id: string | null; at: number; kind: string; text: string }
+
+export type RulingRow = {
+	id: string
+	repo: string
+	text: string
+	decision_id: string | null
+	created_at: number
+	expires_at: number | null
+	expired_at: number | null
+}
 
 export const randomId = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`
 

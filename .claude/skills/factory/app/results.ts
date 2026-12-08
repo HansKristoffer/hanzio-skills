@@ -221,3 +221,40 @@ export function check(value: unknown, shape: Shape, path = 'result'): string | n
 		}
 	}
 }
+
+const CIRCULAR_RECOMMENDATION =
+	/\b(?:authorize|approve) the (?:mitigations|items|changes|options) you approve\b|\bdecide (?:what|which) (?:you approve|to approve)\b|\bspecify the approved scope\b|\breview and decide\b/i
+const OPAQUE_REFERENCE =
+	/\b(?:described in|see|refer to|per) the (?:private )?(?:review )?material\b|\blinked from the issue\b|\bdescribed in the issue\b/i
+const INLINE_URL = /https?:\/\/[^\s<>)\]]+/
+const MAX_LABEL_CHARS = 240
+
+/** Checks a `factory ask` payload before it reaches Needs you. Returns every problem to fix, or an empty list. */
+export function lintAsk(input: {
+	kind: string
+	question: string
+	recommendation: string
+	options: string[]
+	body?: string | null
+}): string[] {
+	const missing: string[] = []
+	if ((input.kind === 'question' || input.kind === 'plan' || input.kind === 'merge') && !input.question.includes('?')) {
+		missing.push("question: start with a clear question ending in '?' so it is answerable as the page headline")
+	}
+	if (CIRCULAR_RECOMMENDATION.test(input.recommendation)) {
+		missing.push('recommend: give a concrete recommendation the reviewer can accept in one tap, not a circular prompt')
+	}
+	if (/[\r\n]/.test(input.recommendation) || input.recommendation.length > MAX_LABEL_CHARS) {
+		missing.push(`recommend: keep the choice label to one short line (at most ${MAX_LABEL_CHARS} characters); put tradeoffs in --question`)
+	}
+	for (const [i, opt] of input.options.entries()) {
+		if (/[\r\n]/.test(opt) || opt.length > MAX_LABEL_CHARS) {
+			missing.push(`options[${i}]: keep each choice label to one short line (at most ${MAX_LABEL_CHARS} characters)`)
+		}
+	}
+	const fullText = `${input.question}\n${input.body ?? ''}`
+	if (OPAQUE_REFERENCE.test(input.question) && !INLINE_URL.test(fullText)) {
+		missing.push('question: inline concrete facts or a direct https:// link instead of pointing vaguely at linked material')
+	}
+	return missing
+}

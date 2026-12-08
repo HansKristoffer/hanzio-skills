@@ -32,6 +32,8 @@ export type PrState = {
 	mergedBy?: string
 	/** The lines the PR adds and deletes against its base, and in how many files. Absent in a state stored before this was read. */
 	size?: { added: number; deleted: number; files: number }
+	/** Changed file paths on the PR, when GitHub returned them. */
+	files?: string[]
 	syncedAt: number
 }
 
@@ -248,6 +250,11 @@ export function normalize(raw: RawPr, settings: Settings, written: Set<string> =
 		...(typeof view.additions === 'number' && {
 			size: { added: view.additions, deleted: Number(view.deletions ?? 0), files: Number(view.changedFiles ?? 0) }
 		}),
+		...(Array.isArray(view.files) && {
+			files: (view.files as unknown[])
+				.map((entry) => (typeof entry === 'string' ? entry : typeof entry === 'object' && entry !== null ? String((entry as { path?: unknown }).path ?? '') : ''))
+				.filter(Boolean)
+		}),
 		syncedAt: now
 	}
 	return { pr, items }
@@ -385,7 +392,89 @@ export type GateInput = {
 	hasUnrelated?: boolean
 	riskHead: string | null
 	riskRule: string | null
+	/** Structural leave-open rules computed deterministically from the PR diff, paths and review risk. */
+	riskFloor?: string[]
 	roundBudget: string | null
+}
+
+export const DEFAULT_RISK_MAX_LINES = 400
+const BUILTIN_RISK_PATHS: { label: string; pattern: string }[] = [
+	{ label: 'workflow change', pattern: '.github/workflows/**' },
+	{ label: 'database migration', pattern: 'migrations/**' },
+	{ label: 'database migration', pattern: '**/migrations/**' }
+]
+
+/** Matches a repo-relative file path against a glob pattern (`**`, `*`, `?`, or a trailing `/` prefix). */
+export function matchPathPattern(filePath: string, rawPattern: string): boolean {
+	const path = filePath.replaceAll('\\', '/').replace(/^\/+/, '')
+	let pattern = rawPattern.trim().replaceAll('\\', '/').replace(/^\/+/, '')
+	if (!pattern) return false
+	if (pattern.endsWith('/')) pattern = `${pattern}**`
+	let regex = '^'
+	for (let i = 0; i < pattern.length; i++) {
+		const ch = pattern[i]!
+		if (ch === '*' && pattern[i + 1] === '*') {
+			if (pattern[i + 2] === '/') {
+				regex += '(?:.*/)?'
+				i += 2
+			} else {
+				regex += '.*'
+				i += 1
+			}
+		} else if (ch === '*') {
+			regex += '[^/]*'
+		} else if (ch === '?') {
+			regex += '[^/]'
+		} else {
+			regex += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+		}
+	}
+	regex += '$'
+	return new RegExp(regex).test(path)
+}
+
+export type RiskFloorInput = {
+	pr: PrState | null
+	reviewRisk?: { door?: string; reach?: string } | null
+	riskPaths?: string[]
+	maxLines?: number
+}
+
+/** Deterministic leave-open rules an LLM cannot waive with `factory risk --none`. */
+export function riskFloor(input: RiskFloorInput): string[] {
+	const reasons: string[] = []
+	const maxLines = input.maxLines ?? DEFAULT_RISK_MAX_LINES
+	if (input.pr?.size) {
+		const total = input.pr.size.added + input.pr.size.deleted
+		if (total > maxLines) reasons.push(`diff exceeds ${maxLines} changed lines (${total})`)
+	}
+	const files = input.pr?.files ?? []
+	if (files.length) {
+		const matchedBuiltin = new Map<string, string[]>()
+		for (const file of files) {
+			for (const entry of BUILTIN_RISK_PATHS) {
+				if (matchPathPattern(file, entry.pattern)) {
+					const list = matchedBuiltin.get(entry.label) ?? []
+					if (!list.includes(file)) list.push(file)
+					matchedBuiltin.set(entry.label, list)
+				}
+			}
+		}
+		for (const [label, list] of matchedBuiltin) {
+			const sample = list.slice(0, 2).join(', ')
+			reasons.push(`${label} (${sample}${list.length > 2 ? ` +${list.length - 2} more` : ''})`)
+		}
+		for (const pattern of input.riskPaths ?? []) {
+			const hits = files.filter((file) => matchPathPattern(file, pattern))
+			if (hits.length) {
+				const sample = hits.slice(0, 2).join(', ')
+				reasons.push(`matches riskPaths ${pattern} (${sample}${hits.length > 2 ? ` +${hits.length - 2} more` : ''})`)
+			}
+		}
+	}
+	if (input.reviewRisk?.door === 'one-way') reasons.push('internal review marked a one-way door')
+	if (input.reviewRisk?.reach === 'data') reasons.push('internal review marked data reach')
+	return reasons
 }
 
 /** Nothing more to wait for from checks: they pass, or the repository runs none. */
@@ -439,8 +528,10 @@ export function computeGate(input: GateInput): Gate {
 	if (!input.internalCovered) add('internal-review', `the head ${pr.head.slice(0, 7)} has no clean internal review and no approval on it`)
 	if (input.openDecisions) add('decisions', `${input.openDecisions} decision${input.openDecisions === 1 ? ' waits' : 's wait'} for an answer`)
 	const autoMergeAllowed = input.autoShip === true && !input.hasUnrelated
+	const floor = input.riskFloor ?? []
+	const riskReasons = [input.riskRule, ...floor].filter((r): r is string => !!r)
 	if (input.riskHead !== pr.head) add('risk-unchecked', `the leave-open rules were not checked on ${pr.head.slice(0, 7)}: run factory risk`)
-	else if (input.riskRule && !input.mergeApproved && !autoMergeAllowed) add('risk', `a leave-open rule holds: ${input.riskRule}`)
+	else if (riskReasons.length && !input.mergeApproved && !autoMergeAllowed) add('risk', `a leave-open rule holds: ${riskReasons.join('; ')}`)
 	if (input.merge === 'never') add('merge-setting', 'merge is never: a person merges this PR')
 	else if (input.merge === 'ask' && !input.mergeApproved && !autoMergeAllowed) add('merge-setting', 'merge is ask: a merge decision on this head must be answered Merge')
 	if (input.roundBudget) add('round-budget', input.roundBudget)

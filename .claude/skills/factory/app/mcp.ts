@@ -45,7 +45,10 @@ export type FactoryApi = {
 	startProjectThread: (body: Json) => Promise<unknown>
 	refreshPr: (issue: string) => Promise<unknown>
 	newThread: (body: Json, loopback: boolean) => Promise<unknown>
-	answer: (decision: string, answer: string) => Promise<unknown>
+	answer: (decision: string, answer: string, remember?: string, rememberDays?: number) => Promise<unknown>
+	rulings: (repo?: string, includeExpired?: boolean) => unknown
+	addRuling: (body: Json) => unknown
+	expireRuling: (id: string) => unknown
 	decision: (id: string) => unknown
 	answered: (limit: number) => Json[]
 	drop: (issue: string, reason: unknown) => Promise<unknown>
@@ -384,13 +387,64 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			name: 'answer_decision',
 			title: 'Answer decision',
 			description:
-				"Answers a decision, as the page does, and passes the answer to the issue's thread. Give one of its options exactly, \"recommended\" to take the thread's recommendation, or your own words, which the thread reads. A merge decision is approved only by the exact answer Merge, which also accepts each open provisional recommendation the head was built on. A plan decision is refused while a question of its issue is open: answer those first, and an answer other than its recommendation sends the plan back to be written again. While another blocking decision of the issue waits, the answer is kept and sent with the rest.",
+				"Answers a decision, as the page does, and passes the answer to the issue's thread. Give one of its options exactly, \"recommended\" to take the thread's recommendation, or your own words, which the thread reads. A merge decision is approved only by the exact answer Merge, which also accepts each open provisional recommendation the head was built on. A plan decision is refused while a question of its issue is open: answer those first, and an answer other than its recommendation sends the plan back to be written again. While another blocking decision of the issue waits, the answer is kept and sent with the rest. Pass remember (and optional rememberDays) to save a standing ruling for this repository in the same step.",
 			inputSchema: {
 				type: 'object',
-				properties: { decision: str('The decision id, such as d_1a2b3c4d.'), answer: str('One of its options, "recommended", or your own answer.') },
+				properties: {
+					decision: str('The decision id, such as d_1a2b3c4d.'),
+					answer: str('One of its options, "recommended", or your own answer.'),
+					remember: str('Optional standing ruling to save for this repository so future briefs follow it automatically.'),
+					rememberDays: { type: 'integer', minimum: 1, maximum: 3650, description: 'Optional expiry for the remembered ruling, in days.' }
+				},
 				required: ['decision', 'answer']
 			},
-			run: (args) => api.answer(args.decision as string, args.answer as string)
+			run: (args) =>
+				api.answer(
+					args.decision as string,
+					args.answer as string,
+					args.remember as string | undefined,
+					args.rememberDays as number | undefined
+				)
+		},
+		{
+			name: 'list_rulings',
+			title: 'List standing rulings',
+			description: 'Lists remembered standing rulings (precedents) applied to stage briefs, optionally filtered to one repository.',
+			inputSchema: {
+				type: 'object',
+				properties: {
+					repo: str('Only this repository, as owner/name.'),
+					includeExpired: { type: 'boolean', description: 'Include expired rulings too.' }
+				}
+			},
+			readOnly: true,
+			run: (args) => ({ rulings: api.rulings(args.repo as string | undefined, args.includeExpired === true) })
+		},
+		{
+			name: 'add_ruling',
+			title: 'Add standing ruling',
+			description: 'Adds a standing ruling for a repository so future stage briefs follow it automatically (applies regardless of settings store).',
+			inputSchema: {
+				type: 'object',
+				properties: {
+					repo: str('owner/name.'),
+					text: str('The standing ruling text (at most 500 characters).'),
+					days: { type: 'integer', minimum: 1, maximum: 3650, description: 'Optional expiry in days.' }
+				},
+				required: ['repo', 'text']
+			},
+			run: (args) => api.addRuling({ repo: args.repo, text: args.text, ...(args.days !== undefined && { days: args.days }) })
+		},
+		{
+			name: 'expire_ruling',
+			title: 'Expire standing ruling',
+			description: 'Marks a remembered standing ruling as expired so future briefs stop receiving it.',
+			inputSchema: {
+				type: 'object',
+				properties: { ruling: str('The ruling id, such as ru_1a2b3c4d.') },
+				required: ['ruling']
+			},
+			run: (args) => api.expireRuling(args.ruling as string)
 		},
 		{
 			name: 'create_issue',

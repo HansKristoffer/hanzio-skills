@@ -69,7 +69,8 @@ ignore: [copilot-pull-request-reviewer]
 - `previewProfile`: the buncargo profile `factory preview up` starts when it is given neither `--apps` nor `--profile`. Empty starts buncargo's default.
 - `planApproval`: `auto` (the default), `always` or `never`: whether a plan waits for the user's approval. Step 6 of `SKILL.md` says which plans `auto` shows.
 - `reviewRounds`: review rounds on a PR before the merge becomes a decision, 0 to 5, default 2; 0 skips the review.
-- `rulings`: standing rules added to every brief.
+- `rulings`: standing rules added to every brief. Remembered rulings saved from decision answers or `factory ruling add` are added beside them (with optional expiry) regardless of the project's store.
+- `riskPaths`: repo-relative path globs (such as `packages/billing/**` or `src/orders/`) whose diffs always trigger a leave-open risk rule on the merge gate, alongside the built-in floor (over 400 changed lines, `.github/workflows/**`, `migrations/**`, and review `one-way` or `data` risk). Test changes against past issues with `factory replay --fail-on-leak`.
 
 The review on GitHub (see `review-loop.md`):
 
