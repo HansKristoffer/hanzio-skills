@@ -85,13 +85,13 @@ Start both with the same brief in one message, so neither sees the other's findi
 
 | Reviewer | Provider | Model | Options |
 | --- | --- | --- | --- |
-| Claude Opus 5.5 | `claudeAgent` | `claude-opus-5-5` | `effort: high` |
-| Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: high` (on `cursor`: `reasoning_effort: high`) |
+| Claude Fable 5.2 | `claudeAgent` | `claude-fable-5-2` | `effort: high` |
+| Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: xhigh` (on `cursor`: `reasoning_effort: xhigh`) |
 
 Reviewers named in the user's prompt or the repository's instructions replace these.
 
 - **T3 Code:** call `orchestrator_capabilities` once to confirm the targets, then `delegate_task` twice with `role: "review"` and the target above. In **GitHub PR mode**, pass `isolation: "worktree"` so each reviewer checks out the PR head cleanly. In **Local code mode**, run without `isolation: "worktree"` (strictly read-only against the current checkout so both reviewers see uncommitted and untracked changes without touching the working tree). Follow each task's `next`; never poll.
-- **Claude Code without T3:** the Agent tool reaches Opus (`model: "opus"`, `effort: "high"`, with `isolation: "worktree"` in PR mode only).
+- **Claude Code without T3:** the Agent tool reaches Fable 5.2 (`model: "claude-fable-5-2"`, `effort: "high"`, with `isolation: "worktree"` in PR mode only).
 - **Other harnesses without `delegate_task`:** use the harness's native subagent tool when it can run a listed reviewer, otherwise follow the fallback below.
 - A reviewer the harness cannot start is skipped, and its absence is named in your reply (and in the review's footer in PR mode). Never swap in another model for it, except in factory mode, which takes the brief's spares. With no reviewer at all, follow [references/reviewer.md](references/reviewer.md) yourself and call the review single-model.
 
