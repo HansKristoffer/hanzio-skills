@@ -13,6 +13,7 @@ import { answers, buncargoDown, buncargoUp, devSelection, ownAlive, ownLog, ownS
 import { withOverview, withSections } from './pr.ts'
 import { pushTaken, takeIn } from './takein.ts'
 import { UNIT, install, uninstall, unitInstalled } from './service.ts'
+import { t3Binary } from './t3.ts'
 
 class UsageError extends Error {}
 
@@ -849,6 +850,176 @@ const SECTIONS: Section[] = [
 				}
 			},
 			{ usage: ['history [--days <n>]'], run: (v) => call('GET', `/api/history?days=${encodeURIComponent(v.days ?? '7')}`) },
+			{
+				usage: ['ruling list [--repo <owner/name>] [--all]'],
+				about: ['list remembered standing rulings applied to stage briefs'],
+				run: (v) => {
+					const qs = new URLSearchParams()
+					if (v.repo) qs.set('repo', v.repo)
+					if (v.all) qs.set('all', '1')
+					return call('GET', `/api/rulings${qs.size ? `?${qs}` : ''}`)
+				}
+			},
+			{
+				usage: ['ruling add --repo <owner/name> [--days <n>] <text | ->'],
+				about: ['add a standing ruling for a repository (optional expiry in days)'],
+				run: async (v, positionals) => {
+					const text = await textOf(positionals)
+					if (!v.repo || !text) throw new UsageError('ruling add: give --repo <owner/name> and the ruling text (or - on stdin)')
+					const days = v.days === undefined ? undefined : strictNum(v.days)
+					return post('/api/rulings', { repo: v.repo, text, ...(days !== undefined && { days }) })
+				}
+			},
+			{
+				usage: ['ruling expire <id>'],
+				about: ['expire a remembered standing ruling so future briefs stop receiving it'],
+				run: async (_, [id]) => {
+					if (!id) throw new UsageError('ruling expire: give the ruling id, such as ru_1a2b3c4d')
+					return post(`/api/rulings/${encodeURIComponent(id)}/expire`, {})
+				}
+			},
+			{
+				usage: ['replay [--repo <owner/name>] [--days <n>] [--max-lines <n>] [--risk-path <glob>]... [--fail-on-leak]'],
+				about: [
+					'Replay historical closed issues against candidate risk-floor settings and report leaks vs added holds.',
+					'With --fail-on-leak, exits 2 when any previously held or rejected issue would now clear the floor.'
+				],
+				run: async (v) => {
+					const days = v.days === undefined ? undefined : strictNum(v.days)
+					const maxLines = v['max-lines'] === undefined ? undefined : strictNum(v['max-lines'])
+					const riskPaths = v['risk-path'] as string[] | undefined
+					const result = await post('/api/replay', {
+						...(v.repo && { repo: v.repo }),
+						...(days !== undefined && { days }),
+						...(maxLines !== undefined && { maxLines }),
+						...(riskPaths?.length && { riskPaths })
+					})
+					if (v['fail-on-leak'] && Array.isArray(result.leaks) && result.leaks.length > 0) {
+						console.log(JSON.stringify(result, null, 2))
+						process.exit(2)
+					}
+					return result
+				}
+			},
+			{
+				usage: ['inbox [--json] [--hook]'],
+				about: [
+					'Open issues waiting on a person (decisions, stuck threads, ready reviews).',
+					'--hook prints nothing when empty and a compact plain-text summary otherwise, for agent hooks.'
+				],
+				run: async (v) => {
+					const board = await call('GET', '/api/board')
+					const items = (board.issues as Record<string, any>[])
+						.filter((i) => i.needsYou)
+						.map((i) => {
+							const openDecisions = ((i.decisions ?? []) as Record<string, any>[])
+								.filter((d) => d.answer === null && !d.supersededBy)
+								.map((d) => ({
+									id: d.id,
+									kind: d.kind,
+									provisional: !!d.provisional,
+									question: String(d.question ?? '').split('\n')[0]
+								}))
+							return {
+								id: i.id,
+								title: i.title,
+								repo: i.repo,
+								stage: i.stage,
+								status: i.derived?.label ?? (i.stuck ? 'Stuck' : 'Needs you'),
+								url: i.url,
+								decisions: openDecisions
+							}
+						})
+					if (v.hook) {
+						if (!items.length) return undefined
+						const lines = [`factory: ${items.length} open issue${items.length === 1 ? '' : 's'} need your attention.`]
+						for (const item of items.slice(0, 8)) {
+							const firstQ = item.decisions[0]?.question
+							lines.push(`- [${item.repo}] ${item.title}: ${firstQ ?? item.status} (${item.url})`)
+						}
+						if (items.length > 8) lines.push(`- ...and ${items.length - 8} more`)
+						console.log(lines.join('\n'))
+						return undefined
+					}
+					return { needsYou: items.length, items }
+				}
+			},
+			{
+				usage: ['doctor'],
+				about: ['check server health, service unit, t3, gh auth, webhook delivery and repo factory.config.yaml; exits 1 on failure'],
+				local: true,
+				run: async () => {
+					type Check = { name: string; status: 'ok' | 'warn' | 'failed'; detail: string }
+					const checks: Check[] = []
+					const running = await health()
+					const version = appVersion()
+					if (!running) {
+						checks.push({ name: 'server', status: 'failed', detail: `not reachable on 127.0.0.1:${port} (start with: factory service install, or factory serve)` })
+					} else if (running.version !== version) {
+						checks.push({ name: 'server', status: 'warn', detail: `running version ${running.version}, CLI is ${version}` })
+					} else {
+						checks.push({ name: 'server', status: 'ok', detail: `healthy on 127.0.0.1:${port} (${running.version})` })
+					}
+					checks.push({
+						name: 'service',
+						status: unitInstalled() ? 'ok' : 'warn',
+						detail: unitInstalled() ? 'service unit installed' : 'service unit not installed (run: factory service install)'
+					})
+					const t3Bin = t3Binary()
+					const t3Res = sh([t3Bin, '--version'])
+					checks.push({
+						name: 't3',
+						status: t3Res.ok ? 'ok' : 'failed',
+						detail: t3Res.ok ? `${t3Bin} (${t3Res.out.split('\n')[0]})` : `${t3Bin} not runnable: ${t3Res.err || t3Res.out}`
+					})
+					const ghRes = await gh.gh(['auth', 'status'])
+					checks.push({
+						name: 'gh',
+						status: ghRes.ok ? 'ok' : 'failed',
+						detail: ghRes.ok ? 'authenticated' : ghRes.err || ghRes.out || 'not authenticated'
+					})
+					if (running) {
+						try {
+							const mcp = await call('GET', '/api/mcp')
+							const ev = mcp.t3Events as { state?: string; error?: string } | undefined
+							if (ev) {
+								const status = ev.state === 'live' ? 'ok' : 'warn'
+								checks.push({ name: 't3Events', status, detail: ev.error ? `${ev.state}: ${ev.error}` : String(ev.state ?? 'unknown') })
+							}
+						} catch (error) {
+							checks.push({ name: 't3Events', status: 'warn', detail: (error as Error).message })
+						}
+						try {
+							const wh = await call('GET', '/api/webhook')
+							const failed = ((wh.deliveries ?? []) as { state?: string }[]).filter((d) => d.state === 'failed').length
+							checks.push({
+								name: 'webhook',
+								status: failed > 0 ? 'warn' : 'ok',
+								detail: !wh.url ? 'not configured' : failed > 0 ? `${failed} failed delivery post(s)` : `configured (${wh.url})`
+							})
+						} catch (error) {
+							checks.push({ name: 'webhook', status: 'warn', detail: (error as Error).message })
+						}
+						const inGit = sh(['git', 'rev-parse', '--show-toplevel']).ok
+						if (inGit) {
+							try {
+								const resolved = await post('/api/settings/resolve', { cwd: process.cwd() })
+								checks.push({
+									name: 'config',
+									status: resolved.configError ? 'failed' : 'ok',
+									detail: resolved.configError ? String(resolved.configError) : `${resolved.repo} (store: ${resolved.store})`
+								})
+							} catch (error) {
+								checks.push({ name: 'config', status: 'warn', detail: (error as Error).message })
+							}
+						}
+					}
+					const ok = !checks.some((c) => c.status === 'failed')
+					console.log(JSON.stringify({ ok, checks }, null, 2))
+					if (!ok) process.exit(1)
+					return undefined
+				}
+			},
 			{
 				usage: ['mcp'],
 				about: ['the MCP server\'s addresses, on this machine and the tailnet, and the', 'commands that add it to Claude Code and Codex, with the webhook\'s state'],

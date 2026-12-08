@@ -33,17 +33,20 @@ export function fenced(text: string, lang = 'untrusted') {
 	return `${fence}${lang}\n${text}\n${fence}`
 }
 
+export type Precedent = { id: string; text: string }
+
 export type BriefInput = {
 	stage: DelegatedStage
 	on?: 'plan' | 'pr'
 	runId: string
 	settings: Settings
+	precedents?: Precedent[]
 	context?: string
 	issue: { title: string; source: string | null; body: string | null }
 }
 
 /** The issue in its fence, the rulings and the rules: every brief ends its body with these. */
-function shared(input: { settings: Settings; issue: BriefInput['issue'] }, includeStageRules = true) {
+function shared(input: { settings: Settings; precedents?: Precedent[]; issue: BriefInput['issue'] }, includeStageRules = true) {
 	const issue = `Title: ${input.issue.title}${input.issue.source ? `\nSource: ${input.issue.source}` : ''}\n\n${input.issue.body ?? ''}`
 	const parts = [
 		[
@@ -52,8 +55,12 @@ function shared(input: { settings: Settings; issue: BriefInput['issue'] }, inclu
 			fenced(issue.trimEnd())
 		].join('\n\n')
 	]
-	if (input.settings.rulings.trim()) {
-		parts.push(`## Rulings\n\nThe maintainer's standing rulings:\n\n${input.settings.rulings.trim()}`)
+	const rulingBlocks = [
+		input.settings.rulings.trim(),
+		...(input.precedents?.length ? [input.precedents.map((p) => `- [${p.id}] ${p.text}`).join('\n')] : [])
+	].filter(Boolean)
+	if (rulingBlocks.length) {
+		parts.push(`## Rulings\n\nThe maintainer's standing rulings:\n\n${rulingBlocks.join('\n\n')}`)
 	}
 	const rules = includeStageRules ? RULES : SHARED_RULES
 	parts.push(`## Rules\n\n${rules.map((rule) => `- ${rule}`).join('\n')}`)
@@ -62,6 +69,7 @@ function shared(input: { settings: Settings; issue: BriefInput['issue'] }, inclu
 
 export type OverviewBriefInput = {
 	settings: Settings
+	precedents?: Precedent[]
 	/** The folder for `gather.sh`'s facts, and the page's path inside it. */
 	folder: string
 	page: string

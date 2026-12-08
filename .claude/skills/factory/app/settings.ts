@@ -54,12 +54,14 @@ export type Settings = {
 	setup: string[]
 	/** The buncargo profile `preview up` starts when it names neither apps nor a profile. Empty: buncargo's default. */
 	previewProfile: string
+	/** Path globs (e.g. `packages/billing/**`, `src/orders/`) whose diffs always trigger a leave-open risk rule. */
+	riskPaths: string[]
 }
 
 const LISTS = ['reviewers', 'bots', 'trust', 'ignore'] as const
 const SCALARS = ['planApproval', 'reviewRounds', 'rulings', 'approval', 'merge', 'reviewOverdueHours'] as const
 /** How the factory sets up and starts a checkout. */
-const CHECKOUT = ['setup', 'previewProfile'] as const
+const CHECKOUT = ['setup', 'previewProfile', 'riskPaths'] as const
 
 export type PartialSettings = {
 	orchestrator?: Target
@@ -93,7 +95,8 @@ export const defaults: Settings = {
 	ignore: [],
 	reviewOverdueHours: 24,
 	setup: [],
-	previewProfile: ''
+	previewProfile: '',
+	riskPaths: []
 }
 
 const APPROVALS = ['auto', 'always', 'never']
@@ -241,6 +244,14 @@ export function validate(value: unknown, where = 'settings', layer?: Layer): Par
 	if (value.previewProfile !== undefined) {
 		checkString(value.previewProfile, 'previewProfile')
 		if (!/^[\w.-]*$/.test(value.previewProfile as string)) throw new Error(`previewProfile: ${value.previewProfile} is not a profile name`)
+	}
+	if (value.riskPaths !== undefined) {
+		if (!Array.isArray(value.riskPaths)) throw new Error('riskPaths: must be a list of path patterns')
+		value.riskPaths.forEach((pattern, i) => {
+			if (typeof pattern !== 'string' || !pattern.trim() || /[\r\n]/.test(pattern) || pattern.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(pattern)) {
+				throw new Error(`riskPaths[${i}]: ${String(pattern)} is not a relative path pattern`)
+			}
+		})
 	}
 	return value as PartialSettings
 }

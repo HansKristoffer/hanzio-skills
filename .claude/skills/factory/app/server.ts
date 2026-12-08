@@ -50,6 +50,7 @@ import {
 	type ItemRow,
 	type PrReviewRow,
 	type RoundRow,
+	type RulingRow,
 	type RunRow,
 	type StackEntry
 } from './db.ts'
@@ -144,12 +145,14 @@ import {
 	normalize,
 	printable,
 	rerequestable,
+	riskFloor,
 	type Gate,
 	type Handling,
 	type Item,
 	type PrState
 } from './pr.ts'
-import { check, outcomeShape } from './results.ts'
+import { check, lintAsk, outcomeShape } from './results.ts'
+import { runReplay } from './replay.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
@@ -733,6 +736,7 @@ export function startServer(options: ServerOptions) {
 			const target = stageTarget(settings, 'plan')!
 			const brief = buildOverviewBrief({
 				settings,
+				precedents: activeRulingsOf(issue.repo),
 				folder,
 				page,
 				prUrl,
@@ -1236,12 +1240,35 @@ export function startServer(options: ServerOptions) {
 		).run({ id: issueId })
 	}
 
-	/** Gives the thread a message, and keeps its start so `checkDeliveries` can see it arrive. */
+	/** Human/lifecycle sends that never count against the rolling automated send cap. */
+	const UNTHROTTLED_SENDS = new Set(['answer', 'note', 'start', 'close'])
+	const maxAutoSends24h = () => {
+		const raw = Number(process.env.FACTORY_MAX_SENDS_24H ?? 30)
+		return Number.isInteger(raw) && raw > 0 ? raw : 30
+	}
+
+	/** Gives the thread a message, and keeps its start so `checkDeliveries` can see it arrive.
+	 * Automated sends (nudges, PR sync pokes, comment updates, wakes) are capped per thread per 24h in SQLite
+	 * so a loop or restart storm can never spam a thread. */
 	async function sendTo(issueId: string, kind: string, message: string) {
+		const now = Date.now()
+		if (!UNTHROTTLED_SENDS.has(kind)) {
+			const limit = maxAutoSends24h()
+			const since = now - 24 * 60 * 60 * 1000
+			const row = db
+				.query(
+					`select count(*) as n from sends where issue_id = $issueId and at > $since and kind not in ('answer', 'note', 'start', 'close')`
+				)
+				.get({ issueId, since }) as { n: number }
+			if (row.n >= limit) {
+				addEvent(issueId, 'send-cap', `Skipped automated ${kind} send: reached ${limit} automated sends in 24h`)
+				throw new Error(`send cap reached: ${row.n} automated sends to ${issueId} in the last 24h`)
+			}
+		}
 		await threadSend(issueId, message)
 		db.query('insert into sends (issue_id, at, kind, head) values ($issueId, $now, $kind, $head)').run({
 			issueId,
-			now: Date.now(),
+			now,
 			kind,
 			head: message.slice(0, 200)
 		})
@@ -1793,6 +1820,7 @@ export function startServer(options: ServerOptions) {
 			on: subject ?? undefined,
 			runId: id,
 			settings,
+			precedents: activeRulingsOf(issue.repo),
 			context,
 			issue: { title: issue.title, source: issue.source, body: issue.body }
 		})
@@ -1975,6 +2003,8 @@ export function startServer(options: ServerOptions) {
 			options = [...ROUND_OPTIONS]
 		}
 		const givenBody = text(body.body, 'body')
+		const missing = lintAsk({ kind, question, recommendation, options: options as string[], body: givenBody })
+		if (missing.length) fail(400, `ask bounced: ${missing.join('; ')}`, { missing })
 		// A plan decision pulls the latest stored plan automatically when --body-file is omitted.
 		const planBody = !givenBody && kind === 'plan' ? ((latestResult(runsOf(issue.id), 'plan')?.result.plan as string | undefined) ?? undefined) : undefined
 		const id = randomId('d')
@@ -2070,6 +2100,9 @@ export function startServer(options: ServerOptions) {
 	async function issueAnswer(issue: IssueRow, body: Record<string, unknown>) {
 		const decision = decisionOf(text(body.decision, 'decision', { required: true })!, issue.id)
 		const answer = text(body.text, 'text', { required: true, max: MAX_EVENT })!
+		if (decision.kind === 'merge' && answer === 'Merge') {
+			fail(403, 'a merge decision cannot be approved from its own thread: approve it on the factory page or through the MCP server')
+		}
 		answering(issue.id, 'thread', null, (how) => {
 			answerDecision(how, decision, answer, `Answered in the thread: ${decision.question} → ${answer}`)
 			acceptWithMerge(how, decision, answer)
@@ -2077,6 +2110,85 @@ export function startServer(options: ServerOptions) {
 		})
 		await deliver(issue.id)
 		return { ok: true }
+	}
+
+	const MAX_RULING_TEXT = 500
+	const DAY_MS = 24 * 60 * 60 * 1000
+
+	function activeRulingsOf(repo: string, now = Date.now()): RulingRow[] {
+		return db
+			.query(
+				`select * from rulings where repo = $repo and expired_at is null and (expires_at is null or expires_at > $now) order by created_at asc, rowid asc`
+			)
+			.all({ repo: repo.toLowerCase(), now }) as RulingRow[]
+	}
+
+	function publicRuling(r: RulingRow, now = Date.now()) {
+		const active = r.expired_at === null && (r.expires_at === null || r.expires_at > now)
+		return {
+			id: r.id,
+			repo: r.repo,
+			text: r.text,
+			decisionId: r.decision_id,
+			createdAt: r.created_at,
+			expiresAt: r.expires_at,
+			expiredAt: r.expired_at,
+			active
+		}
+	}
+
+	function parseRulingDays(raw: unknown, name: string): number | null {
+		if (raw === undefined || raw === null || raw === '') return null
+		const n = typeof raw === 'number' ? raw : Number(raw)
+		if (!Number.isInteger(n) || n < 1 || n > 3650) fail(400, `${name}: must be a whole number of days from 1 to 3650`)
+		return n
+	}
+
+	function insertRuling(repo: string, ruleText: string, decisionId: string | null, days: number | null, now = Date.now()): RulingRow {
+		const clean = ruleText.trim()
+		if (!clean) fail(400, 'ruling text cannot be empty')
+		if (clean.length > MAX_RULING_TEXT) fail(400, `ruling text is ${clean.length} characters, the limit is ${MAX_RULING_TEXT}`)
+		const id = randomId('ru')
+		const expiresAt = days ? now + days * DAY_MS : null
+		db.query(
+			`insert into rulings (id, repo, text, decision_id, created_at, expires_at) values ($id, $repo, $text, $decisionId, $now, $expiresAt)`
+		).run({ id, repo: repo.toLowerCase(), text: clean, decisionId, now, expiresAt })
+		return db.query('select * from rulings where id = $id').get({ id }) as RulingRow
+	}
+
+	function listRulings(repo?: string | null, includeExpired = false) {
+		const now = Date.now()
+		const where: string[] = []
+		const params: Record<string, string | number> = {}
+		if (repo?.trim()) {
+			where.push('repo = $repo')
+			params.repo = repo.trim().toLowerCase()
+		}
+		if (!includeExpired) {
+			where.push('expired_at is null and (expires_at is null or expires_at > $now)')
+			params.now = now
+		}
+		const sql = `select * from rulings${where.length ? ` where ${where.join(' and ')}` : ''} order by created_at desc, rowid desc`
+		return (db.query(sql).all(params) as RulingRow[]).map((r) => publicRuling(r, now))
+	}
+
+	function addRuling(body: Record<string, unknown>) {
+		const repo = text(body.repo, 'repo', { required: true, max: 200 })!.trim().toLowerCase()
+		if (!REPO_NAME.test(repo)) fail(400, `repo: ${repo} is not <owner/name>`)
+		const ruleText = text(body.text, 'text', { required: true, max: MAX_RULING_TEXT })!
+		const days = parseRulingDays(body.days, 'days')
+		const row = insertRuling(repo, ruleText, null, days)
+		emit(null)
+		return publicRuling(row)
+	}
+
+	function expireRuling(id: string) {
+		const row = (db.query('select * from rulings where id = $id').get({ id }) as RulingRow | null) ?? fail(404, `no ruling ${id}`)
+		if (row.expired_at !== null) fail(409, `ruling ${id} is already expired`)
+		const now = Date.now()
+		db.query('update rulings set expired_at = $now where id = $id').run({ now, id })
+		emit(null)
+		return publicRuling({ ...row, expired_at: now }, now)
 	}
 
 	/** Answers one or more decisions on an issue atomically (from the page, native app, or MCP server). */
@@ -2090,9 +2202,12 @@ export function startServer(options: ServerOptions) {
 			const item = (raw ?? {}) as Record<string, unknown>
 			const id = text(item.decision, `answers[${n}].decision`, { required: true })!
 			const answer = text(item.answer, `answers[${n}].answer`, { required: true, max: MAX_EVENT })!
+			const remember = text(item.remember, `answers[${n}].remember`, { max: MAX_RULING_TEXT })?.trim() || null
+			const rememberDays = parseRulingDays(item.rememberDays, `answers[${n}].rememberDays`)
+			if (rememberDays !== null && !remember) fail(400, `answers[${n}].rememberDays: give remember text with rememberDays`)
 			if (seen.has(id)) fail(400, `answers: duplicate decision ${id}`)
 			seen.add(id)
-			return { decision: decisionOf(id, issue.id), answer }
+			return { decision: decisionOf(id, issue.id), answer, remember, rememberDays }
 		})
 		const planEntry = entries.find((e) => e.decision.kind === 'plan')
 		if (planEntry) {
@@ -2103,16 +2218,27 @@ export function startServer(options: ServerOptions) {
 		}
 		const viaLabel = from === 'mcp' ? 'through the MCP' : 'on the page'
 		let enabledAutoShip = false
+		const remembered: ReturnType<typeof publicRuling>[] = []
 		answering(issue.id, 'page', from === 'mcp' ? 'mcp' : null, (how) => {
-			for (const { decision, answer } of entries.filter((e) => e.decision.kind !== 'plan')) {
+			for (const { decision, answer, remember, rememberDays } of entries.filter((e) => e.decision.kind !== 'plan')) {
 				answerDecision(how, decision, answer, `Answered ${viaLabel}: ${decision.question} → ${answer}`)
 				acceptWithMerge(how, decision, answer)
+				if (remember) {
+					const saved = insertRuling(issue.repo, remember, decision.id, rememberDays, how.now)
+					remembered.push(publicRuling(saved, how.now))
+					insertEvent(issue.id, 'ruling', `Remembered standing ruling [${saved.id}]: ${saved.text}`, null, how.now)
+				}
 			}
 			planFollowsAnswers(how, planEntry && planEntry.answer !== 'Approve' && planEntry.answer !== 'Change' ? planEntry.answer : undefined)
 			if (!planEntry) return
 			const plan = db.query('select * from decisions where id = $id').get({ id: planEntry.decision.id }) as DecisionRow
 			if (!isOpenDecision(plan)) return
 			answerDecision(how, plan, planEntry.answer, `Answered ${viaLabel}: ${plan.question} → ${planEntry.answer}`)
+			if (planEntry.remember) {
+				const saved = insertRuling(issue.repo, planEntry.remember, plan.id, planEntry.rememberDays, how.now)
+				remembered.push(publicRuling(saved, how.now))
+				insertEvent(issue.id, 'ruling', `Remembered standing ruling [${saved.id}]: ${saved.text}`, null, how.now)
+			}
 			if (autoShip && planEntry.answer === 'Approve') {
 				db.query('update issues set auto_ship = 1 where id = $id').run({ id: issue.id })
 				insertEvent(issue.id, 'report', 'Auto-ship enabled: will merge automatically once CI and reviews pass', null, how.now)
@@ -2120,8 +2246,14 @@ export function startServer(options: ServerOptions) {
 			}
 		})
 		if (enabledAutoShip) emit(issue.id, 'report')
+		if (remembered.length) emit(null)
 		const delivered = await deliver(issue.id)
-		return { ok: true, autoShip: enabledAutoShip || !!getIssue(issue.id)!.auto_ship, ...delivered }
+		return {
+			ok: true,
+			autoShip: enabledAutoShip || !!getIssue(issue.id)!.auto_ship,
+			...(remembered.length && { remembered }),
+			...delivered
+		}
 	}
 
 	/** Sends the user's note, from the factory page or through the MCP server, to an open issue's thread. */
@@ -2852,11 +2984,18 @@ export function startServer(options: ServerOptions) {
 					: pr
 						? `Work this item with the factory skill. It takes in the open pull request ${pr}. The factory has registered it for this thread; begin with \`factory start --pr ${pr}\` as the skill says.`
 						: 'Work this item with the factory skill. The factory has registered it for this thread; begin with `factory start` as the skill says.'
+		const rememberedRulings = activeRulingsOf(info.repo)
+		const allRulings = [
+			resolved.settings.rulings.trim(),
+			...(rememberedRulings.length ? [rememberedRulings.map((r) => `- [${r.id}] ${r.text}`).join('\n')] : [])
+		]
+			.filter(Boolean)
+			.join('\n\n')
 		const projectNotes =
 			review
 				? [
 						resolved.settings.reviewPipeline.note?.trim() ? `Project review notes (from settings):\n${resolved.settings.reviewPipeline.note.trim()}` : null,
-						resolved.settings.rulings.trim() ? `Standing rulings (from settings):\n${resolved.settings.rulings.trim()}` : null
+						allRulings ? `Standing rulings (from settings):\n${allRulings}` : null
 					]
 						.filter(Boolean)
 						.join('\n\n')
@@ -3283,6 +3422,43 @@ export function startServer(options: ServerOptions) {
 		return approved || effectiveMerge(issue, settings) === 'never' ? 'person' : 'factory'
 	}
 
+	function replayHistory(body: Record<string, unknown>) {
+		const repo = text(body.repo, 'repo', { max: 200 })?.trim().toLowerCase() || null
+		if (repo && !REPO_NAME.test(repo)) fail(400, `repo: ${repo} is not <owner/name>`)
+		const daysRaw = body.days === undefined ? 90 : Number(body.days)
+		if (!Number.isInteger(daysRaw) || daysRaw < 1 || daysRaw > 3650) fail(400, 'days: must be a whole number from 1 to 3650')
+		const maxLinesRaw = body.maxLines === undefined ? undefined : Number(body.maxLines)
+		if (maxLinesRaw !== undefined && (!Number.isInteger(maxLinesRaw) || maxLinesRaw < 1 || maxLinesRaw > 100000)) {
+			fail(400, 'maxLines: must be a whole number from 1 to 100000')
+		}
+		let riskPaths: string[] | undefined
+		if (body.riskPaths !== undefined) {
+			if (!Array.isArray(body.riskPaths) || body.riskPaths.some((p) => typeof p !== 'string' || !p.trim())) {
+				fail(400, 'riskPaths: must be a list of path patterns')
+			}
+			riskPaths = body.riskPaths as string[]
+		}
+		const since = Date.now() - daysRaw * 24 * 60 * 60 * 1000
+		const where = repo
+			? `state != 'open' and pipeline = 'build' and closed_at > $since and lower(repo) = $repo`
+			: `state != 'open' and pipeline = 'build' and closed_at > $since`
+		const closed = loadIssues(where, repo ? { since, repo } : { since })
+		return runReplay(
+			closed.map((d) => ({
+				id: d.issue.id,
+				title: d.issue.title,
+				repo: d.issue.repo,
+				outcome: d.issue.outcome,
+				pr: d.pr,
+				reviewRisk: prRiskFrom(d.runs),
+				riskRule: d.issue.risk_rule,
+				decisions: d.decisions.map((x) => ({ kind: x.kind, answer: x.answer })),
+				repoRiskPaths: d.settings.riskPaths ?? []
+			})),
+			{ ...(maxLinesRaw !== undefined && { maxLines: maxLinesRaw }), ...(riskPaths !== undefined && { riskPaths }) }
+		)
+	}
+
 	function history(days: number) {
 		const since = Date.now() - days * 24 * 60 * 60 * 1000
 		const closed = loadIssues(`state != 'open' and closed_at > $since`, { since }).sort((a, b) => (a.issue.closed_at ?? 0) - (b.issue.closed_at ?? 0))
@@ -3596,6 +3772,7 @@ export function startServer(options: ServerOptions) {
 	function gateOf(d: IssueData): Gate {
 		const { issue, pr, settings, decisions } = d
 		const risk = prRiskFrom(d.runs)
+		const floor = riskFloor({ pr, reviewRisk: risk, riskPaths: settings.riskPaths })
 		return computeGate({
 			pr,
 			items: d.items,
@@ -3608,6 +3785,7 @@ export function startServer(options: ServerOptions) {
 			hasUnrelated: (risk?.unrelated.length ?? 0) > 0,
 			riskHead: issue.risk_head && pr && coversCommit(issue, pr, issue.risk_head) ? pr.head : issue.risk_head,
 			riskRule: issue.risk_rule,
+			riskFloor: floor,
 			roundBudget: roundBudget(d)
 		})
 	}
@@ -4802,9 +4980,19 @@ export function startServer(options: ServerOptions) {
 		const rule = text(body.rule, 'rule', { max: MAX_EVENT }) ?? null
 		if (!rule && !body.none) fail(400, 'risk: give --none or --rule <the rule that holds>')
 		if (rule && body.none) fail(400, 'risk: --none and --rule exclude each other')
+		const pr = prOf(issue)
+		const prMatchesHead = pr && (pr.head === head || coversCommit(issue, pr, head)) ? pr : null
+		const floor = riskFloor({
+			pr: prMatchesHead,
+			reviewRisk: prRiskFrom(runsOf(issue.id)),
+			riskPaths: parseResolved(issue).settings.riskPaths
+		})
+		if (body.none && floor.length) {
+			fail(400, `risk --none refused: structural leave-open rules hold on ${head.slice(0, 7)}: ${floor.join('; ')}. Record them with --rule instead.`)
+		}
 		db.query('update issues set risk_head = $head, risk_rule = $rule where id = $id').run({ head, rule, id: issue.id })
 		addEvent(issue.id, 'risk', rule ? `Leave-open rule on ${head.slice(0, 7)}: ${rule}` : `No leave-open rule holds on ${head.slice(0, 7)}`)
-		return { ok: true }
+		return { ok: true, ...(floor.length && { floor }) }
 	}
 
 	let reconcileInflight: Promise<void> | null = null
@@ -5561,11 +5749,16 @@ export function startServer(options: ServerOptions) {
 			// The title can come from the PR, and the repo from the checkout: say what was started.
 			return issue ? { ...started, title: issue.title, repo: issue.repo, source: issue.source } : started
 		},
-		answer: async (id, given) => {
+		answer: async (id, given, remember, rememberDays) => {
 			const decision = decisionOf(id)
 			const answer = given === 'recommended' ? decision.recommendation : given
-			return { answer, ...deliveryOf(await pageAnswers(decision.issue_id, { answers: [{ decision: id, answer }] }, 'mcp')) }
+			const entry = { decision: id, answer, ...(remember !== undefined && { remember }), ...(rememberDays !== undefined && { rememberDays }) }
+			const res = await pageAnswers(decision.issue_id, { answers: [entry] }, 'mcp')
+			return { answer, ...(res.remembered && { remembered: res.remembered }), ...deliveryOf(res) }
 		},
+		rulings: (repo, includeExpired) => listRulings(repo, includeExpired),
+		addRuling: (body) => addRuling(body),
+		expireRuling: (id) => expireRuling(id),
 		decision: (given) => {
 			const id = given.startsWith('d_') ? given : `d_${given}`
 			const d = (db.query('select * from decisions where id = $id').get({ id }) as DecisionRow | null) ?? fail(404, `no decision ${given}: decision ids look like d_1a2b3c4d`)
@@ -6025,6 +6218,10 @@ export function startServer(options: ServerOptions) {
 		),
 
 		'POST /api/threads': async ({ body, loopback }) => newThread(await body(), loopback),
+		'GET /api/rulings': ({ query }) => ({ rulings: listRulings(query('repo'), query('all') === '1') }),
+		'POST /api/rulings': async ({ body }) => addRuling(await body()),
+		'POST /api/rulings/:id/expire': ({ id }) => expireRuling(id),
+		'POST /api/replay': async ({ body }) => replayHistory(await body()),
 		'GET /api/mcp': () => info(),
 		'GET /api/webhook': () => webhook.view()
 	}
@@ -6136,7 +6333,8 @@ export function startServer(options: ServerOptions) {
 			return out instanceof Response ? out : respond(req, JSON.stringify(out))
 		} catch (error) {
 			const status = error instanceof HttpError ? error.status : error instanceof WorkspaceValidationError ? 400 : 500
-			return Response.json({ error: (error as Error).message }, { status })
+			const extra = error instanceof HttpError && error.extra ? error.extra : {}
+			return Response.json({ error: (error as Error).message, ...extra }, { status })
 		}
 	}
 
