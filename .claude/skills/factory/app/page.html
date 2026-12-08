@@ -4410,7 +4410,7 @@ async function triggerDashboardRefresh() {
 	dashState.rev++
 	drawDashboard()
 	try {
-		await api('POST', '/api/dashboard/refresh', { scope, devs, team: isTeam, force: true })
+		await api('POST', '/api/dashboard/refresh', { scope, devs, team: isTeam, async: true, force: true })
 		await fetchDashboardStats({ force: true })
 	} catch (e) {
 		toast(`Refresh failed: ${e.message}`)

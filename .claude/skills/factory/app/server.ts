@@ -6141,7 +6141,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function listen(hostname: string) {
-		servers.push(Bun.serve({ hostname, port: options.port, fetch }))
+		servers.push(Bun.serve({ hostname, port: options.port, fetch, idleTimeout: 120 }))
 	}
 
 	/** Listens on the tailnet address, then allows its names: the IP, the full name, and the short name

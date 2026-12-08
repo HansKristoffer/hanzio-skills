@@ -500,13 +500,39 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 					if (c?.state?.type?.nin && Array.isArray(c.state.type.nin)) {
 						return !c.state.type.nin.includes(i.stateType)
 					}
+					if (typeof c?.state?.type?.eq === 'string') {
+						return i.stateType === c.state.type.eq
+					}
 					const key = c?.team?.key?.eq
 					const num = c?.number?.eq
 					if (key === undefined && num === undefined) return null
 					return (key !== undefined && key === i.teamKey) || (num !== undefined && Number(i.identifier.split('-')[1]) === num)
 				}
-				let matched = orList ? issues.filter((i) => orList.some((clause: any) => part(clause, i) === true)) : issues
+				let matched = orList ? issues.filter((i) => orList.some((clause: any) => part(clause, i) === true)) : [...issues]
+				if (typeof filter.updatedAt?.gte === 'string') {
+					const since = Date.parse(filter.updatedAt.gte)
+					matched = matched.filter((i) => Date.parse(i.updatedAt ?? '2026-12-02T09:00:00Z') >= since)
+				}
 				if (teamIn) matched = matched.filter((i) => teamIn.includes(i.teamKey.toUpperCase()))
+				const firstMatch = query.match(/\bissues\([^)]*\bfirst:\s*(\d+)/)
+				const pageSize = firstMatch ? Number(firstMatch[1]) : 50
+				const hasAfter = query.includes('$after') || variables.after !== undefined
+				if (hasAfter && matched.length > pageSize) {
+					matched.sort((a, b) => Date.parse(b.updatedAt ?? '2026-12-02T09:00:00Z') - Date.parse(a.updatedAt ?? '2026-12-02T09:00:00Z'))
+					const offset = typeof variables.after === 'string' && /^\d+$/.test(variables.after) ? Number(variables.after) : 0
+					const slice = matched.slice(offset, offset + pageSize)
+					const nextOffset = offset + slice.length
+					const hasNextPage = nextOffset < matched.length
+					return Response.json({
+						data: {
+							viewer: { id: 'viewer-1' },
+							issues: {
+								nodes: slice.map(toGraphIssue),
+								pageInfo: { hasNextPage, endCursor: hasNextPage ? String(nextOffset) : null }
+							}
+						}
+					})
+				}
 				return Response.json({ data: { viewer: { id: 'viewer-1' }, issues: { nodes: matched.map(toGraphIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
 			}
 
