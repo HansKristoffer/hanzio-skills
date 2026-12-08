@@ -26,7 +26,7 @@ Because you are already a blind subagent in your own isolated worktree (never th
 
 ## 3. Test in the browser
 
-The factory's dev environment is the app: the orchestrator starts it with `factory preview up` before the review when the change touches UI or a user flow, and This run's `App:` line gives its address. Apply the skill's browser rule on that address, in a session named for your run (`agent-browser --session review-<run>`), and leave the app running. Start no app of your own. With no `App:` line and the browser rule applying, write `Browser: no app was running` in `notChecked`, and settle UI-shaped findings from the code.
+The factory's dev environment is the app: the orchestrator starts it with `factory preview up` before the review when the change triggers the skill's **browser rule**, and This run's `App:` line gives its address. When `App:` is present and the browser rule applies, running `agent-browser` (in a session named `agent-browser --session review-<run>`) and visually inspecting captured screenshots is a **hard gate**, run in parallel while Reviewer 2 works on M/L. Leave the app running and start no app of your own. With no `App:` line when the browser rule applies, write `Browser verification skipped: no App: line in brief; <what rests on code reading>` in `notChecked`, and settle UI-shaped findings from the code.
 
 Keep captures under `/tmp`, and name a reproduced finding's capture path in its `text`, so the implementer on this machine can open it. They stay out of `factory evidence add`: the factory's evidence is the implementer's proof of the change, and the PR's body shows it.
 
@@ -48,4 +48,4 @@ Each requirement goes in `ask` as `met`, `partial` or `missing`. For each earlie
 
 Edit nothing, run no `unslop`, and post nothing to GitHub. Write the result in the shape the brief's Reporting section shows: the findings, `reproductionOnHead`, `testsFailWithoutFix`, `risk`, `upheld`, `reviewers` (every model that read the diff), `ask`, `undecided`, and `notChecked` (a skipped reviewer, a browser skip, a lens left unread). File it as the brief says. The orchestrator reads it from the service.
 
-**Done when** every reviewer you started has returned or been replaced, every finding is confirmed or dropped and mapped, the brief's own checks have their outcomes, and the service accepted the result.
+**Done when** every reviewer you started has returned or been replaced, every finding is confirmed or dropped and mapped, the brief's own checks have their outcomes, the browser rule has a gate result (not needed, tested with screenshots inspected, or blocked with the exact reason in `notChecked`), and the service accepted the result.
