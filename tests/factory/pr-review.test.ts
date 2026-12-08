@@ -469,6 +469,37 @@ test('review discard deletes the pending review and runs the next round at once'
 	expect((await cli(['review', 'submit', 'comment'])).err).toContain('round 1 is discarded, not pending')
 })
 
+test("the page's Drop deletes the pending review under the service's login and starts no new round", async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const drop = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/discard`, body)
+	const deletes = () => ghCalls('repos/acme/api/pulls/7/reviews/11').filter((c) => c.args.includes('DELETE'))
+
+	expect((await drop({})).status).toBe(400)
+	const stale = await drop({ reviewId: 99 })
+	expect(stale.status).toBe(409)
+	expect(stale.body.error).toContain('changed since the page loaded')
+	h.gh.replies({ user: { out: 'another-login' } })
+	const stranger = await drop({ reviewId: 11 })
+	expect(stranger.status).toBe(409)
+	expect(stranger.body.error).toContain('saved by @factory-user')
+	expect(deletes()).toHaveLength(0)
+
+	h.gh.replies({ user: { out: 'factory-user' } })
+	const done = await drop({ pr: PR, reviewId: 11 })
+	expect(done.status).toBe(200)
+	expect(done.body).toEqual({ pr: PR, round: 1, state: 'discarded' })
+	expect(deletes()).toHaveLength(1)
+	expect(roundRow().state).toBe('discarded')
+	const item = await boardItem()
+	expect(item.needsYou).toBe(false)
+	expect(item.derived.label).not.toContain('Review round 2')
+
+	const again = await drop({ reviewId: 11 })
+	expect(again.status).toBe(409)
+	expect(again.body.error).toContain('round 1 is discarded, not pending')
+})
+
 test('Check GitHub reads the pending round at once and takes a submitted one out of Needs you', async () => {
 	await startReview()
 	await saved(HEAD, pending(11))

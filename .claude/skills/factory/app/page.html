@@ -1487,6 +1487,7 @@
 	.rv-eyes { padding: 11px 13px; border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--border)); border-radius: var(--radius-box); background: color-mix(in oklab, var(--accent-soft) 55%, var(--panel)); gap: 8px; }
 	.rv-eyes-body { font-size: var(--text-sm); }
 	.rv-done-box { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent); border-radius: var(--radius-box); background: var(--ok-soft); color: var(--ok); font-size: var(--text-sm); font-weight: 500; }
+	.rv-done-box.is-dropped { border-color: var(--border); background: var(--hover); color: var(--fg-muted); }
 	.rv-foot-note { display: grid; gap: 4px; min-width: 0; flex: 1 1 200px; }
 	.rv-foot-note .error:empty { display: none; }
 	.rv-foot-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -7575,6 +7576,17 @@ async function openCockpitReviewSheet(factoryIssueId) {
 					return { ok: false, error: e.message }
 				}
 			},
+			drop: async (payload) => {
+				try {
+					await api('POST', `/api/issues/${encodeURIComponent(factoryIssueId)}/review/discard`, payload)
+					markIssueDirty(factoryIssueId)
+					toast('Dropped the review: nothing was posted')
+					scheduleCockpitRefetch(50)
+					return { ok: true, error: '' }
+				} catch (e) {
+					return { ok: false, error: e.message }
+				}
+			},
 			onReload: () => api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
 		})
 	} catch (e) {
@@ -12915,6 +12927,7 @@ function steerCard(issue) {
 const RECOMMEND_NAMES = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
 const VERDICT_SHORT = { approve: 'Approve', 'request-changes': 'Changes', comment: 'Comment' }
 const SUBMITTED_NAMES = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', COMMENTED: 'Commented' }
+const DONE_NAMES = { submitted: 'Submitted', dropped: 'Dropped' }
 const FILE_STATUS_CHIP = { added: ['Added', 'ok'], removed: ['Removed', 'bad'], renamed: ['Renamed', 'accent'], copied: ['Copied', 'accent'] }
 
 function roundChip(r) {
@@ -12932,8 +12945,9 @@ const reviewErrors = new Map()
 const reviewSheet = { el: null, seq: 0 }
 /** Side drawer for inspecting, editing, and submitting one pending review or every pending PR in a stack.
  * Shows an editable review summary, inline review comments (each removable before submit), and the PR's changed
- * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR. */
-function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {}) {
+ * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR.
+ * Drop deletes the open tab's pending review on GitHub instead, so nothing is posted. */
+function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload } = {}) {
 	const el = lazySheet(reviewSheet, { class: 'sheet wide rv-sheet', 'aria-label': 'Review and submit' })
 	const seq = ++reviewSheet.seq
 	const current = () => el.open && reviewSheet.seq === seq
@@ -12950,11 +12964,12 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		originalBody: '',
 		bodyMode: 'edit',
 		removed: new Set(),
-		submitted: false,
+		done: '', // 'submitted' or 'dropped' once it is no longer pending
 		filesOpen: new Set()
 	}))
 	let activeIdx = 0
 	let submitting = false
+	let dropping = false
 	let submitError = ''
 
 	const isDirty = (st) => st.loaded && (st.body !== st.originalBody || st.removed.size > 0)
@@ -13008,14 +13023,14 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		if (!tabBtn) return false
 		const s = states[idx]
 		const sBlocked = s.loaded && blockersOf(s).length > 0
-		const badgeCls = s.submitted ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
-		const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
+		const badgeCls = s.done ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
+		const badgeText = s.done ? DONE_NAMES[s.done] : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
 		const badge = tabBtn.querySelector('.rv-tab-verdict')
 		if (badge) {
 			badge.className = `rv-tab-verdict ${badgeCls}`
 			badge.textContent = badgeText
 		}
-		const remaining = states.filter((x) => !x.submitted)
+		const remaining = states.filter((x) => !x.done)
 		const anyBlocked = remaining.some((x) => x.loaded && blockersOf(x).length > 0)
 		const submitBtn = el.querySelector('.sheet-foot .btn.primary')
 		if (submitBtn && !submitting) submitBtn.disabled = anyBlocked || !remaining.length
@@ -13024,7 +13039,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 
 	async function loadState(idx, { forceFresh = false, initial = false } = {}) {
 		const st = states[idx]
-		if (!st || st.submitted) return
+		if (!st || st.done) return
 		if (!initial && (st.loading || st.loaded)) return
 		st.loading = true
 		st.revalidating = false
@@ -13047,10 +13062,10 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 				redrawForIdx()
 				try {
 					const fresh = await api('GET', `${baseUrl}&revalidate=1`)
-					if (!current() || st.submitted) return
+					if (!current() || st.done) return
 					applyDetail(st, fresh)
 				} catch (e) {
-					if (!current() || st.submitted) return
+					if (!current() || st.done) return
 					st.revalidateError = `Could not refresh latest GitHub state: ${e.message}`
 				} finally {
 					st.revalidating = false
@@ -13068,7 +13083,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 	}
 
 	async function doSubmit() {
-		const remaining = states.filter((s) => !s.submitted)
+		const remaining = states.filter((s) => !s.done)
 		if (!remaining.length || submitting) return
 		submitting = true
 		submitError = ''
@@ -13112,15 +13127,15 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			const byId = new Map(latest.reviews.map((r) => [r.reviewId, r]))
 			for (const s of states) {
 				const fresh = byId.get(s.entry.r.reviewId)
-				if (fresh && fresh.state !== 'pending') s.submitted = true
+				if (fresh && fresh.state !== 'pending') s.done = fresh.state === 'discarded' ? 'dropped' : 'submitted'
 			}
-			const firstOpen = states.findIndex((s) => !s.submitted)
-			if (firstOpen !== -1 && states[activeIdx]?.submitted) activeIdx = firstOpen
+			const firstOpen = states.findIndex((s) => !s.done)
+			if (firstOpen !== -1 && states[activeIdx]?.done) activeIdx = firstOpen
 		}
 		// If any unsubmitted tab had removals queued and failed mid-submit, re-read it so deleted comments stay in sync with GitHub.
 		for (let i = 0; i < states.length; i++) {
 			const s = states[i]
-			if (!s.submitted && s.removed.size > 0) {
+			if (!s.done && s.removed.size > 0) {
 				s.loaded = false
 				s.removed.clear()
 				loadState(i, { forceFresh: true })
@@ -13129,9 +13144,36 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		draw()
 	}
 
+	async function doDrop() {
+		const st = states[activeIdx]
+		if (!st || st.done || submitting) return
+		const lost = isDirty(st) ? ' Your edits here are lost too.' : ''
+		if (!(await ask(`Drop the pending review of ${st.entry.name}? It is deleted on GitHub and nothing is posted.${lost}`, { action: 'Drop review', danger: true }))) return
+		if (!current() || st.done || submitting) return
+		submitting = dropping = true
+		submitError = ''
+		draw()
+		const res = await drop({ pr: st.entry.r.prUrl || issue.prUrl, reviewId: st.entry.r.reviewId })
+		submitting = dropping = false
+		if (!current()) return
+		if (!res.ok) {
+			submitError = res.error || 'Drop failed'
+			draw()
+			return
+		}
+		st.done = 'dropped'
+		const next = states.findIndex((s) => !s.done)
+		if (next === -1) {
+			el.close()
+			return
+		}
+		activeIdx = next
+		draw({ resetScroll: true })
+	}
+
 	function draw({ resetScroll = false } = {}) {
 		const st = states[activeIdx]
-		const remaining = states.filter((s) => !s.submitted)
+		const remaining = states.filter((s) => !s.done)
 		const blockers = st.loaded ? blockersOf(st) : []
 		const moved = st.loaded ? movedOf(st) : null
 		const blocked = blockers.length > 0
@@ -13141,8 +13183,8 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			? h('div', { class: 'rv-pr-tabs', role: 'tablist', 'aria-label': 'Pending PRs in stack' },
 				...states.map((s, idx) => {
 					const sBlocked = s.loaded && blockersOf(s).length > 0
-					const badgeCls = s.submitted ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
-					const badgeText = s.submitted ? 'Submitted' : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
+					const badgeCls = s.done ? 'v-done' : sBlocked ? 'v-blocked' : `v-${s.verdict}`
+					const badgeText = s.done ? DONE_NAMES[s.done] : sBlocked ? 'Blocked' : VERDICT_SHORT[s.verdict]
 					return h('button', {
 						type: 'button',
 						role: 'tab',
@@ -13153,13 +13195,13 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 						onclick: () => {
 							if (activeIdx === idx) return
 							activeIdx = idx
-							if (!s.submitted && !s.loading && !s.loaded) loadState(idx, { initial: true })
+							if (!s.done && !s.loading && !s.loaded) loadState(idx, { initial: true })
 							draw({ resetScroll: true })
 						}
 					},
 						h('span', { class: 'mono' }, s.entry.number ? `#${s.entry.number}` : s.entry.name),
 						h('span', { class: `rv-tab-verdict ${badgeCls}` }, badgeText),
-						!s.submitted && isDirty(s) ? h('span', { class: 'rv-tab-dirty', title: 'Edited' }) : null
+						!s.done && isDirty(s) ? h('span', { class: 'rv-tab-dirty', title: 'Edited' }) : null
 					)
 				})
 			)
@@ -13180,9 +13222,9 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		)
 
 		let bodyNodes = []
-		if (st.submitted) {
+		if (st.done) {
 			bodyNodes = [
-				h('div', { class: 'rv-done-box' }, icon('checkCircle', 'sm'), `Review of ${st.entry.name} was submitted on GitHub.`)
+				h('div', { class: `rv-done-box${st.done === 'dropped' ? ' is-dropped' : ''}` }, icon(st.done === 'dropped' ? 'trash' : 'checkCircle', 'sm'), `Review of ${st.entry.name} ${st.done === 'dropped' ? 'was dropped: nothing was posted on GitHub' : 'was submitted on GitHub'}.`)
 			]
 		} else if (st.loading) {
 			bodyNodes = [h('p', { class: 'muted' }, 'Reading the review and changes on GitHub...')]
@@ -13397,7 +13439,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		const noteParts = [`Round ${st.entry.r.round} recommends ${RECOMMEND_NAMES[st.entry.r.recommend]}`]
 		if (st.revalidating) noteParts.push('Refreshing from GitHub...')
 		if (st.removed.size > 0) noteParts.push(`${count(st.removed.size, 'comment')} will be removed`)
-		const verdictSeg = !st.submitted
+		const verdictSeg = !st.done
 			? h('div', { class: 'seg rv-verdict', role: 'radiogroup', 'aria-label': `Verdict for ${st.entry.name}` },
 				...Object.entries(RECOMMEND_NAMES).map(([value, label]) => h('button', {
 					type: 'button',
@@ -13412,7 +13454,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
 		const anyNotLoaded = remaining.some((s) => s.loading || s.revalidating || !!s.error || !s.loaded)
 		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
-		const submitLabel = submitting
+		const submitLabel = submitting && !dropping
 			? 'Submitting...'
 			: multi && remaining.length > 1
 				? `Submit all ${remaining.length}`
@@ -13426,13 +13468,24 @@ function openReviewSheet(issue, entries, { multi = false, submit, onReload } = {
 			disabled: submitDisabled,
 			onclick: () => doSubmit()
 		}, submitLabel)
+		// A blocked review is no longer pending on GitHub (or not the round shown), so there is nothing to drop.
+		const dropBtn = drop && !st.done
+			? h('button', {
+				type: 'button',
+				class: 'btn quiet danger',
+				'aria-label': `Drop review of ${st.entry.name}`,
+				title: 'Delete this pending review on GitHub without posting it',
+				disabled: submitting || blocked,
+				onclick: () => doDrop()
+			}, icon('trash', 'sm'), dropping ? 'Dropping...' : 'Drop')
+			: null
 
 		const foot = h('div', { class: 'sheet-foot' },
 			h('div', { class: 'rv-foot-note' },
 				h('span', { class: 'subtle' }, noteParts.join(' · ')),
 				h('div', { class: 'error', role: 'alert' }, submitError)
 			),
-			h('div', { class: 'rv-foot-controls' }, verdictSeg, submitBtn)
+			h('div', { class: 'rv-foot-controls' }, dropBtn, verdictSeg, submitBtn)
 		)
 
 		const prevScroll = resetScroll ? 0 : el.querySelector('.sheet-body')?.scrollTop || 0
@@ -13521,9 +13574,27 @@ function reviewView(data, status) {
 		await reload()
 		return res
 	}
+	// Drop deletes one PR's pending review on GitHub, under the service's login, and starts no new round.
+	const dropFromSheet = async ({ pr, reviewId }) => {
+		setBusy(true); showError('')
+		let res = { ok: false, error: '' }
+		try {
+			// The review request stays on GitHub, so the PR keeps its row in the review queue.
+			await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/discard`, { pr, reviewId })
+			toast('Dropped the review: nothing was posted')
+			res = { ok: true, error: '' }
+		} catch (e) {
+			showError(e.message)
+			res = { ok: false, error: e.message }
+		}
+		setBusy(false)
+		reload().catch(() => {})
+		return res
+	}
 	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
 		multi,
 		submit: submitFromSheet,
+		drop: dropFromSheet,
 		onReload: () => readSlot(issueReadKey(i.id)).data
 	})
 	const submitBtn = (entry) => control(h('button', {

@@ -97,6 +97,7 @@ import {
 } from './settings.ts'
 import {
 	cachedLogin,
+	deletePendingReview,
 	deleteReviewComments,
 	forgetReviewNode,
 	gh,
@@ -4439,6 +4440,32 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	/** The page's Drop: deletes one PR's pending review on GitHub under the service's login, which saved it, so nothing
+	 * is posted. Unlike the thread's `review discard`, it starts no new round: the issue waits for the next re-request. */
+	async function pageReviewDiscard(issueId: string, body: Record<string, unknown>) {
+		const issue = openOnly(issueOr404(issueId))
+		if (!Number.isInteger(body.reviewId)) fail(400, 'reviewId: give the review id the page showed')
+		if (pageSubmits.has(issue.id)) fail(409, 'a submit for this issue is still running')
+		pageSubmits.add(issue.id)
+		try {
+			const me = await login(prHost(issue.pr_url ?? undefined)).catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+			const { url, reviewId } = pendingRound(issue, me, body.pr)
+			if (reviewId !== body.reviewId) fail(409, 'the pending review changed since the page loaded: read it again before dropping it')
+			const round = roundOfReview(issue, reviewId)
+			invalidateReviewCache(issue.id, url)
+			try {
+				await deletePendingReview(url, reviewId)
+			} catch (error) {
+				fail(502, `GitHub refused dropping the review on #${url.split('/').pop()}: ${(error as Error).message.slice(0, 300)}`)
+			}
+			forgetReviewNode(url, reviewId)
+			recordDiscarded(issue, round, 'was dropped from the page; nothing was posted')
+			return { pr: url, round: round.round, state: 'discarded' }
+		} finally {
+			pageSubmits.delete(issue.id)
+		}
+	}
+
 	/** Every round, and what the issue waits for now. */
 	function reviewStatus(issue: IssueRow) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
@@ -5898,6 +5925,7 @@ export function startServer(options: ServerOptions) {
 			return prefetchReviewIssue(id, typeof input.pr === 'string' ? input.pr : null)
 		},
 		'POST /api/issues/:id/review/submit': async ({ id, body }) => pageReviewSubmit(id, await body()),
+		'POST /api/issues/:id/review/discard': async ({ id, body }) => pageReviewDiscard(id, await body()),
 		// Under /api/issues/, not the CLI's /api/issue/, so agentgate's proxy can let the embedded page reach it.
 		'POST /api/issues/:id/review/check': ({ id }) => reviewCheck(id),
 
