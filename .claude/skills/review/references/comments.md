@@ -79,7 +79,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 **Good to merge.** <One or two sentences to the author: on round 1, what you tried that they would otherwise check by hand; on a re-review, that their fixes for the earlier blockers hold. Mention any non-blocking inline comments in a short phrase, so they know they can skip them.>
 
 - **Still open (non-blocking):** <only if an earlier thread remains open, linked>
-- **Not checked:** <only if a material risk or browser pass was skipped, one line>
+- **Not checked:** <only if a material risk or browser pass was skipped, one line; if browser verification was skipped, say so explicitly with the blocker and command tried>
 - **After merge:** <only if there is a deploy order, migration, or sensitive path to watch, one line>
 
 <sub>Read independently by Claude Opus 5.5 and Gemini 4 Neon, confirmed against <short sha>.</sub>
@@ -109,7 +109,7 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 
 **Not checked / what CI could miss**
 - <what was out of reach, or what green automated checks still do not prove>
-- <a skipped browser step, in one line with its reason>
+- <if browser verification was skipped, state explicitly that it was skipped, naming the exact blocker and command tried>
 
 **After merge**
 - <a deploy order, a migration to run, sensitive paths touched (auth, billing, CI/release), or a number to watch>
