@@ -998,7 +998,7 @@
 	/* Compact Team Pulse (Overview) */
 	.tpulse-list { display: flex; flex-direction: column; gap: 2px; }
 	.tpulse-row {
-		display: grid; grid-template-columns: 20px minmax(0, 1fr) 58px 46px 42px 60px;
+		display: grid; grid-template-columns: 20px minmax(0, 1fr) 78px 46px 42px 60px;
 		align-items: center; gap: 8px; width: 100%; padding: 6px 8px; margin: 0 -8px;
 		border: 0; border-radius: 7px; background: transparent; text-align: left;
 		font-size: var(--text-xs); color: var(--fg);
@@ -1020,7 +1020,7 @@
 	.tpulse-num.warn { color: var(--warn); }
 	.tpulse-num.bad { color: var(--bad); }
 	@container (max-width: 520px) {
-		.tpulse-row { grid-template-columns: 20px minmax(0, 1fr) 54px 46px 42px; }
+		.tpulse-row { grid-template-columns: 20px minmax(0, 1fr) 72px 46px 42px; }
 		.tpulse-row .hide-sm { display: none; }
 	}
 	.repo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1170,7 +1170,18 @@
 	.sc-sig-chip.warn strong { color: var(--warn); }
 
 	/* Developer Score badge + floating breakdown popover */
-	.sc-score-wrap { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+	.sc-score-cell { display: inline-flex; align-items: flex-start; gap: 5px; }
+	.sc-score-cell.compact { align-items: center; gap: 4px; }
+	.sc-score-wrap { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; }
+	.sc-score-delta {
+		display: inline-flex; align-items: center; min-width: 26px; height: 22px;
+		font: 600 10.5px/1 var(--mono); font-variant-numeric: tabular-nums;
+		color: var(--fg-subtle); white-space: nowrap;
+	}
+	.sc-score-cell.compact .sc-score-delta { min-width: 22px; font-size: 10px; }
+	.sc-score-delta.up { color: var(--ok); }
+	.sc-score-delta.down { color: var(--bad); }
+	.sc-score-delta.flat { color: var(--fg-subtle); opacity: 0.72; }
 	.sc-score-badge {
 		display: inline-flex; align-items: center; justify-content: center; gap: 2px;
 		min-width: 34px; height: 22px; padding: 0 7px; border-radius: 6px;
@@ -1229,6 +1240,13 @@
 		font: 500 11px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-muted);
 	}
 	.score-pop-foot strong { color: var(--fg); }
+	.score-pop-prev {
+		margin-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		font: 500 10.5px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-subtle);
+	}
+	.score-pop-prev strong { color: var(--fg-muted); }
+	.score-pop-prev strong.up { color: var(--ok); }
+	.score-pop-prev strong.down { color: var(--bad); }
 
 	/* In-flight WIP cell, inline PR drawer & In flight tab */
 	.sc-wip-btn {
@@ -5851,7 +5869,7 @@ function buildPaceCard(data) {
 
 /** Overview hero right: both sides of code review at a glance (authored PRs received + peer reviews given). */
 const DASH_METRIC_TIPS = {
-	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (40%, distinct work units + per-PR capped code scope so stacked PRs cannot inflate volume), Review leverage (30%), Quality (15%), and Flow & hygiene (15%). Small samples are smoothed and scaled by shipped evidence. Hover any score pill to see that developer\'s exact breakdown.',
+	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (40%, distinct work units + per-PR capped code scope so stacked PRs cannot inflate volume), Review leverage (30%), Quality (15%), and Flow & hygiene (15%). Small samples are smoothed and scaled by shipped evidence. The +/- number beside each badge shows point change vs the previous period when history covers 2x the window. Hover any score pill to see that developer\'s exact breakdown.',
 	inFlight: 'Currently open PRs (draft + in review), total lines changed, and latest push/update. Click a cell to inspect the open PRs. Drafts idle >7d or reviews waiting >4d are flagged stale.',
 	firstPass: 'Authored, peer-reviewed PRs approved on the first pass without CHANGES_REQUESTED, blocking comments, or a prior comment round. Unreviewed merges are excluded. Sub-line shows average review comments per reviewed PR.',
 	actedOn: "Inline review threads this developer started on other people's PRs: resolved or addressed (code changed or author replied) out of settled threads (resolved, addressed, or ignored on merge). Excludes open and closed-unmerged PRs.",
@@ -6083,11 +6101,22 @@ const SCORE_PILLAR_COLOR = {
 }
 const scoreBreakdownMap = new WeakMap()
 
-function renderScoreBadge(dev, { showBars = true } = {}) {
+function formatScoreDelta(delta, prevTotal, days) {
+	if (typeof delta !== 'number') return null
+	const period = days ? `prev ${days}d` : 'prev period'
+	const prevNote = typeof prevTotal === 'number' ? ` (${prevTotal})` : ''
+	if (delta > 0) return { text: `+${delta}`, cls: 'up', title: `Up ${delta} pts vs ${period}${prevNote}` }
+	if (delta < 0) return { text: String(delta), cls: 'down', title: `Down ${Math.abs(delta)} pts vs ${period}${prevNote}` }
+	return { text: '0', cls: 'flat', title: `Same as ${period}${prevNote}` }
+}
+
+function renderScoreBadge(dev, { showBars = true, days = null, reserveDelta = false } = {}) {
 	const sc = dev?.score
 	if (!sc || typeof sc.total !== 'number') return h('span', { class: 'sc-cell-sub' }, '-')
 	const tone = sc.total >= 75 ? 'high' : sc.total >= 50 ? 'mid' : 'low'
-	const label = `${dev.name || `@${dev.login}`} score ${sc.total} out of 100${sc.provisional ? ' (provisional)' : ''}`
+	const deltaInfo = formatScoreDelta(sc.delta, sc.prevTotal, days)
+	const deltaAria = deltaInfo ? `, ${deltaInfo.title}` : ''
+	const label = `${dev.name || `@${dev.login}`} score ${sc.total} out of 100${sc.provisional ? ' (provisional)' : ''}${deltaAria}`
 	const badge = h('span', {
 		class: `sc-score-badge ${tone}${sc.provisional ? ' prov' : ''}`,
 		tabindex: '0',
@@ -6095,15 +6124,21 @@ function renderScoreBadge(dev, { showBars = true } = {}) {
 		'aria-label': label,
 		onclick: (e) => { e.preventDefault(); e.stopPropagation(); showScorePop(e.currentTarget) }
 	}, sc.provisional ? `~${sc.total}` : String(sc.total))
-	scoreBreakdownMap.set(badge, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc })
-	if (!showBars || !Array.isArray(sc.pillars) || !sc.pillars.length) return badge
-	return h('span', { class: 'sc-score-wrap' },
-		badge,
-		h('span', { class: 'sc-score-bars', 'aria-hidden': 'true' }, ...sc.pillars.map((p) => {
-			const hPx = Math.max(2, Math.round((Math.max(0, Math.min(100, p.score || 0)) / 100) * 8))
-			return h('i', { style: `height:${hPx}px;background:${SCORE_PILLAR_COLOR[p.key] || 'var(--accent)'}` })
-		}))
-	)
+	scoreBreakdownMap.set(badge, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc, days })
+	const core = showBars && Array.isArray(sc.pillars) && sc.pillars.length
+		? h('span', { class: 'sc-score-wrap' },
+			badge,
+			h('span', { class: 'sc-score-bars', 'aria-hidden': 'true' }, ...sc.pillars.map((p) => {
+				const hPx = Math.max(2, Math.round((Math.max(0, Math.min(100, p.score || 0)) / 100) * 8))
+				return h('i', { style: `height:${hPx}px;background:${SCORE_PILLAR_COLOR[p.key] || 'var(--accent)'}` })
+			}))
+		)
+		: badge
+	if (!deltaInfo && !reserveDelta) return core
+	const deltaEl = deltaInfo
+		? h('span', { class: `sc-score-delta ${deltaInfo.cls}`, title: deltaInfo.title }, deltaInfo.text)
+		: h('span', { class: 'sc-score-delta flat', 'aria-hidden': 'true' }, '')
+	return h('span', { class: `sc-score-cell${showBars ? '' : ' compact'}` }, core, deltaEl)
 }
 
 function formatOpenPrStatus(status) {
@@ -6143,6 +6178,7 @@ function buildTeamPulseCard(data) {
 		.sort((a, b) => (b.score?.total ?? -1) - (a.score?.total ?? -1) || (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0))
 		.slice(0, 6)
 	const showRepos = data.repoBreakdown.length > 1
+	const hasScoreDelta = top.some((d) => typeof d.score?.delta === 'number')
 
 	return chartCard({
 		title: 'Team pulse',
@@ -6175,7 +6211,7 @@ function buildTeamPulseCard(data) {
 						h('span', { class: 'name' }, d.name || `@${d.login}`),
 						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
 					),
-					h('span', { class: 'tpulse-num' }, renderScoreBadge(d, { showBars: false })),
+					h('span', { class: 'tpulse-num' }, renderScoreBadge(d, { showBars: false, days: data.days, reserveDelta: hasScoreDelta })),
 					h('span', { class: 'tpulse-num hi', title: openTotal > 0 ? `${d.prsMerged || 0} merged · ${openTotal} in flight` : `${d.prsMerged || 0} merged` },
 						openTotal > 0 ? `${d.prsMerged || 0}+${openTotal}` : String(d.prsMerged || 0)
 					),
@@ -7475,7 +7511,7 @@ function buildTeamScorecardCard(data) {
 							hasIssues ? sortTh('issuesCompleted', 'Issues') : null
 						)
 					),
-					h('tbody', {}, ...ordered.flatMap((d, idx) => {
+					h('tbody', {}, ...(() => { const hasScoreDelta = ordered.some((r) => typeof r.score?.delta === 'number'); return ordered.flatMap((d, idx) => {
 						const rank = idx + 1
 						const loginKey = String(d.login).toLowerCase()
 						const c = colors.get(loginKey) || 'var(--series-1)'
@@ -7538,7 +7574,7 @@ function buildTeamScorecardCard(data) {
 									)
 								)
 							),
-							h('td', {}, renderScoreBadge(d)),
+							h('td', {}, renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta })),
 							h('td', {},
 								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
 								d.activeDays > 0 && d.activeWindowDays > 0
@@ -7584,7 +7620,7 @@ function buildTeamScorecardCard(data) {
 							)
 						)
 						return [mainRow, expandRow]
-					}))
+					}) })())
 				)
 			)
 		)
@@ -18723,7 +18759,7 @@ let scorePopFor = null
 let scorePopTimer = 0
 let scorePopClosedAt = 0
 function placeScorePop(target) {
-	const r = target.getBoundingClientRect()
+	const r = (target.closest?.('.sc-score-cell') || target).getBoundingClientRect()
 	const p = scorePopEl.getBoundingClientRect()
 	let left = r.right + 10
 	if (left + p.width > window.innerWidth - 12) left = r.left - p.width - 10
@@ -18745,6 +18781,8 @@ function showScorePop(target) {
 	const sc = info.score
 	const pillars = Array.isArray(sc.pillars) ? sc.pillars : []
 	const eq = pillars.map((p) => p.points.toFixed(1)).join(' + ')
+	const deltaInfo = formatScoreDelta(sc.delta, sc.prevTotal, info.days)
+	const periodLbl = info.days ? `prev ${info.days}d` : 'prev period'
 	fill(scorePopEl,
 		h('div', { class: 'score-pop-head' },
 			h('div', { class: 'score-pop-who' },
@@ -18770,7 +18808,13 @@ function showScorePop(target) {
 		h('div', { class: 'score-pop-foot' },
 			h('span', {}, eq),
 			h('strong', {}, `= ${sc.total}`)
-		)
+		),
+		deltaInfo && typeof sc.prevTotal === 'number'
+			? h('div', { class: 'score-pop-prev' },
+				h('span', {}, `vs ${periodLbl} (${sc.prevTotal})`),
+				h('strong', { class: deltaInfo.cls }, `${deltaInfo.text} pts`)
+			)
+			: null
 	)
 	scorePopFor = target
 	if (scorePopEl.showPopover) {

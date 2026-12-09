@@ -84,6 +84,10 @@ export type DashboardScorePillar = {
 
 export type DashboardDeveloperScore = {
 	total: number
+	/** Score in the immediately preceding equal-length window (`null` when lookback lacks 2x coverage or is truncated). */
+	prevTotal: number | null
+	/** Point change vs `prevTotal` (`total - prevTotal`), or `null` when `prevTotal` is unavailable. */
+	delta: number | null
 	provisional: boolean
 	pillars: DashboardScorePillar[]
 }
@@ -1655,6 +1659,8 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	if (!hasAnyActivity) {
 		return {
 			total: 0,
+			prevTotal: null,
+			delta: null,
 			provisional: true,
 			pillars: [
 				{ key: 'delivery', label: 'Delivery & WIP', weight: 0.4, score: 0, points: 0, smoothed: false, detail: 'No activity in window' },
@@ -1828,7 +1834,7 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	const sumPoints = Number(pillars.reduce((sum, p) => sum + p.points, 0).toFixed(1))
 	const total = clamp100(sumPoints)
 	const provisional = workUnits + activeOpenWorkUnits + input.reviewsDone < 3
-	return { total, provisional, pillars }
+	return { total, prevTotal: null, delta: null, provisional, pillars }
 }
 
 /** Pure end-to-end statistics computation for the Factory Dashboard. */
@@ -3499,6 +3505,174 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	}
 
 	const activeWindowDays = expectedWorkdaysInWindow(days)
+	const canComparePrevScore = hasPrevCoverage && !input.snapshot.github.authoredTruncated && !input.snapshot.github.reviewsTruncated
+	type PrevDevAccum = {
+		prsMerged: number
+		mergedWorkUnitKeys: Set<string>
+		mergedLines: number
+		mergedScopedLines: number
+		closedUnmerged: number
+		activeDayKeys: Set<string>
+		activeOpenPrs: number
+		activeOpenWorkUnitKeys: Set<string>
+		activeOpenScopedLines: number
+		openDraftPrs: number
+		openReviewPrs: number
+		openLines: number
+		staleOpenPrs: number
+		reviewsDone: number
+		reviewResponseTimes: number[]
+		givenThreads: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[]
+		feedbackPrs: DashboardPr[]
+		prLines: number[]
+		leadTimes: number[]
+		reviewTimes: number[]
+		draftTimes: number[]
+	}
+	const prevByDev = new Map<string, PrevDevAccum>()
+	if (canComparePrevScore && byDev.size > 0) {
+		const getPrev = (rawLogin: string | null | undefined): PrevDevAccum | null => {
+			const key = rawLogin?.trim().toLowerCase()
+			if (!key || !byDev.has(key)) return null
+			let pa = prevByDev.get(key)
+			if (!pa) {
+				pa = {
+					prsMerged: 0,
+					mergedWorkUnitKeys: new Set(),
+					mergedLines: 0,
+					mergedScopedLines: 0,
+					closedUnmerged: 0,
+					activeDayKeys: new Set(),
+					activeOpenPrs: 0,
+					activeOpenWorkUnitKeys: new Set(),
+					activeOpenScopedLines: 0,
+					openDraftPrs: 0,
+					openReviewPrs: 0,
+					openLines: 0,
+					staleOpenPrs: 0,
+					reviewsDone: 0,
+					reviewResponseTimes: [],
+					givenThreads: [],
+					feedbackPrs: [],
+					prLines: [],
+					leadTimes: [],
+					reviewTimes: [],
+					draftTimes: []
+				}
+				prevByDev.set(key, pa)
+			}
+			return pa
+		}
+		const markPrevDay = (pa: PrevDevAccum, ts: number | null | undefined) => {
+			if (!ts || ts < prevStartAt || ts >= startAt) return
+			pa.activeDayKeys.add(utcDayKey(ts))
+		}
+		const markPrevCommits = (pa: PrevDevAccum, p: DashboardPr) => {
+			markPrevDay(pa, p.lastCommitAt)
+			for (const ts of p.commitDates ?? []) markPrevDay(pa, ts)
+		}
+		const prevSizePool = prsCreatedPrev.length ? prsCreatedPrev : prsMergedPrev
+		for (const p of prsCreatedPrev) {
+			const pa = getPrev(prAuthorOf(p))
+			if (!pa) continue
+			markPrevDay(pa, p.createdAt)
+			markPrevCommits(pa, p)
+		}
+		for (const p of prsMergedPrev) {
+			const pa = getPrev(prAuthorOf(p))
+			if (!pa) continue
+			const lines = p.additions + p.deletions
+			pa.prsMerged++
+			for (const unitKey of prWorkUnitKeys(p)) pa.mergedWorkUnitKeys.add(unitKey)
+			pa.mergedLines += lines
+			pa.mergedScopedLines += Math.min(lines, PR_SCOPE_LINE_CAP)
+			const mergedAt = p.mergedAt ?? p.updatedAt
+			markPrevDay(pa, mergedAt)
+			markPrevCommits(pa, p)
+			if (mergedAt >= p.createdAt) pa.leadTimes.push(mergedAt - p.createdAt)
+			const revAt = prReviewEnteredAt(p)
+			if (revAt && mergedAt >= revAt) pa.reviewTimes.push(mergedAt - revAt)
+			if (p.readyForReviewAt && p.readyForReviewAt > p.createdAt) pa.draftTimes.push(p.readyForReviewAt - p.createdAt)
+		}
+		for (const p of prevSizePool) {
+			const pa = getPrev(prAuthorOf(p))
+			if (pa) pa.prLines.push(p.additions + p.deletions)
+		}
+		for (const p of feedbackPrsPrev) {
+			const pa = getPrev(prAuthorOf(p))
+			if (pa) pa.feedbackPrs.push(p)
+		}
+		for (const p of scopedPrs) {
+			const pa = getPrev(prAuthorOf(p))
+			if (!pa) continue
+			if (p.state === 'closed') {
+				const closedAt = p.closedAt ?? p.updatedAt
+				if (closedAt >= prevStartAt && closedAt < startAt) pa.closedUnmerged++
+			}
+			// Reconstruct PRs that were open at the previous window boundary (`startAt`).
+			const openAtBoundary =
+				p.createdAt < startAt &&
+				(p.state === 'open' ||
+					(p.state === 'merged' && (p.mergedAt ?? p.updatedAt) >= startAt) ||
+					(p.state === 'closed' && (p.closedAt ?? p.updatedAt) >= startAt))
+			if (!openAtBoundary) continue
+			const lines = p.additions + p.deletions
+			const isDraftAtBoundary = p.isDraft || (p.readyForReviewAt !== null && p.readyForReviewAt !== undefined && p.readyForReviewAt > startAt)
+			if (isDraftAtBoundary) pa.openDraftPrs++
+			else pa.openReviewPrs++
+			pa.openLines += lines
+			let lastPrevAct = p.createdAt
+			if (p.lastCommitAt && p.lastCommitAt < startAt && p.lastCommitAt > lastPrevAct) lastPrevAct = p.lastCommitAt
+			for (const ts of p.commitDates ?? []) {
+				if (ts < startAt && ts > lastPrevAct) lastPrevAct = ts
+			}
+			if (p.readyForReviewAt && p.readyForReviewAt < startAt && p.readyForReviewAt > lastPrevAct) lastPrevAct = p.readyForReviewAt
+			for (const rev of p.humanReviews ?? []) {
+				if (rev.at < startAt && rev.at > lastPrevAct) lastPrevAct = rev.at
+			}
+			const idleMs = Math.max(0, startAt - lastPrevAct)
+			let staleAtBoundary = false
+			if (isDraftAtBoundary) {
+				staleAtBoundary = idleMs > 7 * DAY_MS
+			} else {
+				const revEnteredAt = prReviewEnteredAt(p) ?? p.createdAt
+				const waitingMs = Math.max(0, startAt - revEnteredAt)
+				staleAtBoundary = waitingMs > 4 * DAY_MS && idleMs > 3 * DAY_MS
+			}
+			if (staleAtBoundary) {
+				pa.staleOpenPrs++
+			} else if (p.createdAt >= prevStartAt || lastPrevAct >= prevStartAt) {
+				pa.activeOpenPrs++
+				for (const unitKey of prWorkUnitKeys(p)) pa.activeOpenWorkUnitKeys.add(unitKey)
+				pa.activeOpenScopedLines += Math.min(lines, PR_SCOPE_LINE_CAP)
+			}
+			markPrevCommits(pa, p)
+		}
+		for (const r of scopedReviews) {
+			const pa = getPrev(reviewerOf(r))
+			if (!pa) continue
+			const inPrev = r.myReviews.filter((e) => e.at >= prevStartAt && e.at < startAt)
+			if (inPrev.length) {
+				pa.reviewsDone++
+				let firstAt = inPrev[0]!.at
+				for (const e of inPrev) {
+					if (e.at < firstAt) firstAt = e.at
+					markPrevDay(pa, e.at)
+				}
+				const baseline = r.prReadyAt ?? r.prCreatedAt
+				if (baseline > 0 && firstAt >= baseline && firstAt - baseline <= 30 * DAY_MS) {
+					pa.reviewResponseTimes.push(firstAt - baseline)
+				}
+			}
+			for (const thread of r.threads ?? []) {
+				if (thread.at >= prevStartAt && thread.at < startAt) {
+					pa.givenThreads.push({ thread, prState: r.prState })
+					markPrevDay(pa, thread.at)
+				}
+			}
+		}
+	}
+
 	const builtDevelopers: { acc: DevAccum; row: DashboardDeveloperComparison }[] = [...byDev.values()].map((acc) => {
 		const fb = acc.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(acc.feedbackPrs) : null
 		const given = givenCommentOutcomes(acc.givenThreads)
@@ -3553,6 +3727,47 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			medianReviewTimeMs,
 			medianDraftTimeMs
 		})
+		if (canComparePrevScore) {
+			const pa = prevByDev.get(acc.login.toLowerCase())
+			let prevTotal = 0
+			if (pa) {
+				const pfb = pa.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(pa.feedbackPrs) : null
+				const pGiven = givenCommentOutcomes(pa.givenThreads)
+				prevTotal = computeDeveloperScore({
+					days,
+					prsMerged: pa.prsMerged,
+					mergedWorkUnits: pa.mergedWorkUnitKeys.size,
+					mergedLines: pa.mergedLines,
+					mergedScopedLines: pa.mergedScopedLines,
+					closedUnmergedPrs: pa.closedUnmerged,
+					activeDays: pa.activeDayKeys.size,
+					activeWindowDays,
+					activeOpenPrs: pa.activeOpenPrs,
+					activeOpenWorkUnits: pa.activeOpenWorkUnitKeys.size,
+					openDraftPrs: pa.openDraftPrs,
+					openReviewPrs: pa.openReviewPrs,
+					openLines: pa.openLines,
+					activeOpenScopedLines: pa.activeOpenScopedLines,
+					staleOpenPrs: pa.staleOpenPrs,
+					reviewsDone: pa.reviewsDone,
+					medianReviewResponseMs: median(pa.reviewResponseTimes),
+					reviewCommentsActedOnPct: pGiven.actedOnPct,
+					reviewCommentsSettled: pGiven.resolved + pGiven.addressed + pGiven.ignored,
+					reviewCommentsTotal: pGiven.total,
+					reviewedPrs: pfb?.reviewedPrs ?? 0,
+					firstPassApprovedPct: pfb?.firstPassApprovedPct ?? null,
+					avgCommentsPerPr: pfb?.avgCommentsPerPr ?? null,
+					blockingCommentsPerPr: pfb?.avgBlockingPerPr ?? null,
+					medianPrLines: median(pa.prLines),
+					leadTimeSamples: pa.leadTimes.length,
+					medianLeadTimeMs: median(pa.leadTimes),
+					medianReviewTimeMs: median(pa.reviewTimes),
+					medianDraftTimeMs: median(pa.draftTimes)
+				}).total
+			}
+			score.prevTotal = prevTotal
+			score.delta = score.total - prevTotal
+		}
 		return {
 			acc,
 			row: {
