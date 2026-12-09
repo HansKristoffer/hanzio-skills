@@ -162,7 +162,14 @@ async function request(host: string, path: string, init: ApiInit = {}): Promise<
 				signal: AbortSignal.timeout(API_TIMEOUT_MS)
 			})
 			const text = res.status === 204 || res.status === 304 ? '' : await res.text()
-			return { ok: res.ok, status: res.status, text, etag: res.headers.get('etag'), error: res.ok ? '' : formatApiError(res.status, text) }
+			const emptyGraphQl = graphql && res.ok && !text.trim()
+			return {
+				ok: res.ok,
+				status: res.status,
+				text,
+				etag: res.headers.get('etag'),
+				error: !res.ok ? formatApiError(res.status, text) : emptyGraphQl ? 'GitHub returned an empty 200 response' : ''
+			}
 		}
 		const res = await send(token)
 		if (res.status !== 401 || envTokenFor(host)) return res
@@ -193,7 +200,7 @@ async function request(host: string, path: string, init: ApiInit = {}): Promise<
 }
 
 /** Gateway and network errors a read can safely try again. */
-const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing|GitHub answered with no data/i
+const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing|empty 200 response/i
 
 /** Waits before each retry of a read GitHub failed in passing; FACTORY_GH_RETRY_MS (comma-separated ms) overrides them. */
 const retryDelays = () => {
@@ -201,13 +208,14 @@ const retryDelays = () => {
 	return raw === undefined ? [400, 1200] : raw.split(',').filter(Boolean).map(Number)
 }
 
-async function withRetry<T>(attempt: () => Promise<T>): Promise<T> {
+async function withRetry<T>(attempt: () => Promise<T>, shouldRetry?: (message: string) => boolean): Promise<T> {
 	const delays = retryDelays()
 	for (let i = 0; ; i++) {
 		try {
 			return await attempt()
 		} catch (error) {
-			if (i >= delays.length || !TRANSIENT_GH_RE.test((error as Error).message ?? '')) throw error
+			const msg = (error as Error).message ?? ''
+			if (i >= delays.length || !TRANSIENT_GH_RE.test(msg) || (shouldRetry && !shouldRetry(msg))) throw error
 			await Bun.sleep(delays[i]!)
 		}
 	}
@@ -231,7 +239,7 @@ export async function ghRest(path: string, init: ApiInit & { host?: string } = {
 export async function ghGraphQl<T = Record<string, any>>(
 	query: string,
 	variables: Record<string, unknown> = {},
-	opts: { host?: string; partial?: boolean; retry?: boolean } = {}
+	opts: { host?: string; partial?: boolean; retry?: boolean | ((message: string) => boolean) } = {}
 ): Promise<T> {
 	const vars = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== null && v !== undefined))
 	const call = async () => {
@@ -247,7 +255,8 @@ export async function ghGraphQl<T = Record<string, any>>(
 		if (parsed?.data && (!errors.length || ignorable)) return parsed.data
 		throw new Error(errors.length ? errors.map((e) => e.message || e.type || 'GraphQL error').join('; ') : res.error || 'GitHub answered with no data')
 	}
-	return /^\s*mutation\b/.test(query) || opts.retry === false ? call() : withRetry(call)
+	if (/^\s*mutation\b/.test(query) || opts.retry === false) return call()
+	return withRetry(call, typeof opts.retry === 'function' ? opts.retry : undefined)
 }
 
 export type SearchPage = { nodes: Record<string, any>[]; issueCount: number; truncated: boolean }

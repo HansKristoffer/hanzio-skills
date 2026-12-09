@@ -143,7 +143,16 @@ function deltaSyncWindow(
 	return { deltaSinceMs: Math.max(sinceMs, prev.fetchedAt - DELTA_OVERLAP_MS), fullSyncedAt: prev.fullSyncedAt }
 }
 
-const GRAPHQL_TIMEOUT_RE = /GitHub answered with no data|HTTP 50[234]|timed? ?out|Something went wrong while executing/i
+const GRAPHQL_TIMEOUT_RE = /empty 200 response|HTTP 50[234]|timed? ?out|Something went wrong while executing/i
+
+/** Awaits every sibling promise before rethrowing the first rejection so failed syncs never leave stray retries behind. */
+async function allSettledOrThrow<T extends readonly Promise<unknown>[]>(
+	promises: T
+): Promise<{ [K in keyof T]: Awaited<T[K]> }> {
+	const settled = await Promise.allSettled(promises)
+	for (const r of settled) if (r.status === 'rejected') throw r.reason
+	return settled.map((r) => (r as PromiseFulfilledResult<unknown>).value) as { [K in keyof T]: Awaited<T[K]> }
+}
 
 /** Runs one GraphQL search page, stepping `first` down when GitHub hits its 10s query execution ceiling on heavy PRs. */
 async function ghSearchPageAdaptive(
@@ -155,7 +164,8 @@ async function ghSearchPageAdaptive(
 	let first = initialFirst
 	while (true) {
 		try {
-			const res = await ghGraphQl(query, { q, cursor, first }, { partial: true })
+			const retry = first <= 5 ? true : (msg: string) => !GRAPHQL_TIMEOUT_RE.test(msg)
+			const res = await ghGraphQl(query, { q, cursor, first }, { partial: true, retry })
 			return { res, usedFirst: first }
 		} catch (error) {
 			const msg = errorText(error)
@@ -741,7 +751,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				const emptyWin = { nodes: [] as Record<string, any>[], issueCount: 0, truncated: createdRes.rateStopped, rateStopped: createdRes.rateStopped }
 				const [mergedRes, olderReviewedRes] = createdRes.rateStopped
 					? [emptyWin, emptyWin]
-					: await Promise.all([
+					: await allSettledOrThrow([
 							ghSearchWindowed({
 								query: DASHBOARD_AUTHORED_PRS_QUERY,
 								baseQ: `is:pr is:merged ${repoQual} created:<${sinceTs}`,
@@ -876,7 +886,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 					reviewByKey.set(`${r.repo}#${r.number}`, r)
 				}
 			}
-			const [authoredDelta, reviewsDelta] = await Promise.all([
+			const [authoredDelta, reviewsDelta] = await allSettledOrThrow([
 				ghSearchWindowed({
 					query: DASHBOARD_AUTHORED_PRS_QUERY,
 					baseQ: `is:pr author:@me${repoClause}`,
@@ -938,7 +948,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true, retry: false }).catch(() => null)
 			: Promise.resolve(null)
 
-		const [createdRes, mergedRes, olderOpenNodes, reviewsRes, discoveryRes] = await Promise.all([
+		const [createdRes, mergedRes, olderOpenNodes, reviewsRes, discoveryRes] = await allSettledOrThrow([
 			ghSearchWindowed({
 				query: DASHBOARD_AUTHORED_PRS_QUERY,
 				baseQ: `is:pr author:@me${repoClause}`,

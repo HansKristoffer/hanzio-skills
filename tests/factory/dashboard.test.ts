@@ -3492,9 +3492,9 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 			expect(snap.ok).toBe(true)
 			expect(snap.error).toBeNull()
 			expect(snap.authoredPrs.length).toBe(30)
-			// Proves ghSearchPageAdaptive stepped down from 50 -> 25 -> 12 to recover from empty 200s.
-			expect(ghServer.queries.some((q) => q.first === 50)).toBe(true)
-			expect(ghServer.queries.some((q) => q.first === 12)).toBe(true)
+			// Proves ghSearchPageAdaptive stepped down from 50 -> 25 -> 12 without wasting retries on heavy pages.
+			const createdFirsts = ghServer.queries.filter((q) => q.q.includes('created:>=')).map((q) => q.first)
+			expect(createdFirsts.slice(0, 3)).toEqual([50, 25, 12])
 		} finally {
 			ghServer.stop()
 			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
@@ -3520,7 +3520,7 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 		process.env.FACTORY_GH_API_URL = ghServer.url
 		process.env.GH_TOKEN = 'test-token'
 		delete process.env.FACTORY_GH
-		const h: Harness = setup({ t3Events: false })
+		const h: Harness = setup({ t3Events: false, selfUpdate: false })
 		try {
 			// Seed all 3 repos into a workspace so "All repos" tracks all three.
 			await h.call('POST', '/api/workspaces', { name: 'All Three', repos: ['acme/app', 'acme/api', 'acme/other'] })
