@@ -11,7 +11,7 @@ Build the **smallest engine that is correct**: the core below, plus the rows of 
 
 ## Learn the repository first
 
-Read the root and nearest `AGENTS.md` / `CLAUDE.md`, any design doc for the engine, and the existing registries before writing anything. If the repo already has an engine rulebook, it wins over this skill; where they disagree, ask. Note the lint, typecheck and test commands, and which pieces already exist (an `fn` route wrapper, a queue, a Result type, `typedSwitch`, ID helpers). Reuse them.
+Read the root and nearest `AGENTS.md` / `CLAUDE.md`, any design doc for the engine, and the existing registries before writing anything. If the repo already has an engine rulebook, it wins over this skill; where they disagree, ask. Note the lint, typecheck and test commands, and which pieces already exist (an `fn` route wrapper, a queue, a `Result` type, `typedSwitch`, `hasKey`, ID helpers, an API client/probe). When `hanzio` is installed, reuse its exports (`Result`/`ok`/`err`, `hasKey`, `typedSwitch`, `typedKeysNonEmpty`, `typedEntries`, `stableStringify`, `hanzio/zod` `Id`/`createIdHelpers`/`zJsonValue`/`parseJson`, `hanzio/api-wrapper` `api.safe`, `hanzio/api-wrapper/dev` `createApiProbe`) instead of re-declaring local copies; otherwise keep the small local equivalent.
 
 If you are extending an existing engine, skip to **Add to an existing engine**.
 
@@ -63,9 +63,10 @@ Each row is a mechanism with a cost. It enters when its need is true for this do
 
 | Need | Add | Skip it while |
 | --- | --- | --- |
-| The engine reads or writes an external system | adapters; probes that record expected, observed and verdict for each assumption about its API; types generated from its published schema at a pinned version | the engine owns all its data |
-| It writes there | one shared write wrapper with client retries off that classifies each result as applied, rejected or `unknown`; a timeout is `unknown` until read back | the engine is read-only |
+| The engine reads or writes an external system | adapters; probes (`hanzio/api-wrapper/dev` `createApiProbe` for REST) that record expected, observed and verdict for each assumption about its API; types generated from its published schema at a pinned version | the engine owns all its data |
+| It writes there | one shared write wrapper with client retries off (`retries: 0`) that classifies each result as applied, rejected or `unknown`; a timeout is `unknown` until read back | the engine is read-only |
 | A run outlives one request (batches, a queue, crash recovery) | every write a persisted attempt recorded before sending; guarantees derived from adapter facts; a run driver | each change is one request the user watches, and repeating it is safe |
+| Entities move through explicit lifecycles (orders, approvals, runs, device sessions) | pure `(state, event) => Result<{ nextState; effects }>` transitions with graph-level conformance checks ([execution.md](references/execution.md), **State machines**) | a single status field with one or two states suffices |
 | The external API has no compare token or ETag | checked write: re-read, write, read back | it supports conditional writes |
 | A stored plan is approved after it was made (later, or by someone else) | intent, sealed plan, receipt; approval binds to the plan hash | apply follows preview in one sitting and carries the values the user saw |
 | Users must reverse changes | undo planned from receipts through a total inverse map | changes are trivially re-editable |

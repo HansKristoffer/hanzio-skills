@@ -6,11 +6,11 @@ Read this when the engine reads or writes a system it doesn't own. **Adapters** 
 
 - An adapter translates. One folder per external workflow holds its payload schemas, reads, writes and test harness; the rules stay in the engine.
 - Parse every response with a schema. When the external system publishes one (GraphQL, OpenAPI), generate its types from a pinned version and key any map over its enums by the generated enum.
-- Probe before relying: every assumption about the API (scopes, pagination caps, nullability, what "success" returns) gets a probe against a sandbox account. See the real-system leg in [proof.md](proof.md).
+- Probe before relying: every assumption about the API (scopes, pagination caps, nullability, what "success" returns) gets a probe against a sandbox account. For REST APIs in repos using `hanzio`, start with `hanzio/api-wrapper/dev`'s `createApiProbe` (read-only by default, prints redacted `defineEndpoint` stubs). See the real-system leg in [proof.md](proof.md).
 
 ## Every write
 
-Send through one shared write wrapper that forces the client library's retries to 0 for mutations and classifies the result: applied, rejected, or unknown. Only known pre-execution error codes count as "not applied". An HTTP 200 is not success; read the body. A timeout is `unknown`: read the target back before retrying it or reporting it as failed.
+Send through one shared write wrapper that forces the client library's retries to 0 for mutations and classifies the result: applied, rejected, or unknown. With `hanzio/api-wrapper`, call mutations through `api.safe` with explicit `retries: 0` (even non-idempotent `POST`/`PATCH` still retry HTTP `429` by default unless `retries: 0` is passed). Only known pre-execution error codes count as "not applied". An HTTP 200 is not success; read the body. A timeout is `unknown`: read the target back before retrying it or reporting it as failed.
 
 ## Intent, plan, receipt
 
@@ -76,3 +76,11 @@ When the external system has a bulk API, tag the attempt ID inside the remote pa
 ## Query semantics
 
 If the same selection runs in two places (SQL for planning, in memory for preview or admission), implement it twice and test both against truth tables stored as data, never against each other's output. Values are always bound parameters. Paging is keyset with an ID tie-breaker. Null, blank, negation and quantifiers belong to the compiler, not to each operator.
+
+## State machines
+
+Model entity lifecycles (orders, approvals, runs, device sessions) as pure calculations inside `engine/`, never as imperative callbacks that mix async I/O or in-place mutation into transitions:
+
+- **Pure `(state, event) => Result<{ nextState; effects }>` transitions.** Return the next state plus declarative effects (outbox jobs, notifications, audit records) with plain TypeScript inline guards (`if (...) return err(...)`) instead of guard-combinator DSLs. The runtime persists `nextState` and enqueues `effects` in one SQL transaction. Freeze snapshots in tests so an accidental in-place write fails immediately.
+- **Versioned restore is distinct from fresh start.** Persist snapshots through a versioned envelope ([types.md](types.md), **Persisted JSON is versioned**) and route restored runs through reconciliation before advancing.
+- **Plain TypeScript vs XState v6:** Keep flat 4 to 8 state lifecycles as discriminated-union reducers with `typedSwitch` (or a pure transition table that also feeds guarded SQL updates `WHERE status IN (...)`). Reach for XState v6 directly (once stable, never `xstate@beta` or experimental `xstate/durable` for core financial flows) only when a workflow genuinely needs statechart machinery: parallel independent regions, hierarchical nested states with shared `onError`/`onTimeout` boundaries, or Stately Studio diagrams for stakeholders. Test every state machine with graph-level conformance checks ([proof.md](proof.md)).
