@@ -2703,7 +2703,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (stopped || syncingDashboards || (typeof rate === 'number' && rate < 500)) return []
 		const due = [false, true].flatMap((team) =>
 			[...(team ? dashboardTeamSnapshots : dashboardSnapshots)]
-				.filter(([, snap]) => snap.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION || now - snap.fetchedAt >= DASHBOARD_SYNC_MS)
+				.filter(([scope, snap]) => {
+					// Ad-hoc multi-repo selections are synced on demand; background sweeps keep All, single repos, and saved lists warm.
+					if (parseScope(scope).kind === 'repos') return false
+					return snap.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION || now - snap.fetchedAt >= DASHBOARD_SYNC_MS
+				})
 				.map(([scope]) => ({ scope, team }))
 		)
 		syncingDashboards = true

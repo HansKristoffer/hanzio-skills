@@ -11,7 +11,7 @@ import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from '.
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 5
+export const DASHBOARD_SNAPSHOT_VERSION = 6
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -51,15 +51,54 @@ export type DashboardDeveloper = {
 	reviewsDone: number
 }
 
+export type DashboardDeveloperOpenPrStatus = 'draft' | 'needs-review' | 'changes-requested' | 'approved'
+
+export type DashboardDeveloperOpenPr = {
+	repo: string
+	number: number
+	url: string
+	title: string
+	isDraft: boolean
+	status: DashboardDeveloperOpenPrStatus
+	additions: number
+	deletions: number
+	changedFiles: number
+	commitCount: number | null
+	createdAt: number
+	updatedAt: number
+	lastCommitAt: number | null
+	lastActivityAt: number
+	ageMs: number
+	stale: boolean
+}
+
+export type DashboardScorePillar = {
+	key: 'delivery' | 'reviews' | 'quality' | 'speed'
+	label: string
+	weight: number
+	score: number
+	points: number
+	smoothed: boolean
+	detail: string
+}
+
+export type DashboardDeveloperScore = {
+	total: number
+	provisional: boolean
+	pillars: DashboardScorePillar[]
+}
+
 export type DashboardDeveloperComparison = DashboardDeveloper & {
 	mergeRatePct: number | null
 	reviewRounds: number
 	issuesCompleted: number
 	medianLeadTimeMs: number | null
 	medianReviewTimeMs: number | null
+	medianDraftTimeMs: number | null
 	medianPrLines: number | null
 	firstPassApprovedPct: number | null
 	avgCommentsPerPr: number | null
+	blockingCommentsPerPr: number | null
 	medianReviewResponseMs: number | null
 	reviewCommentsTotal: number
 	reviewCommentsActedOnPct: number | null
@@ -70,6 +109,21 @@ export type DashboardDeveloperComparison = DashboardDeveloper & {
 	createdDeletions: number
 	inReviewAdditions: number
 	inReviewDeletions: number
+	activeDays: number
+	activeWindowDays: number
+	openDraftPrs: number
+	openReviewPrs: number
+	openChangesRequestedPrs: number
+	openApprovedPrs: number
+	openAdditions: number
+	openDeletions: number
+	openLines: number
+	openCommitCount: number
+	openLastActivityAt: number | null
+	oldestOpenPrAgeMs: number | null
+	staleOpenPrs: number
+	openPrs: DashboardDeveloperOpenPr[]
+	score: DashboardDeveloperScore
 }
 
 export type DashboardDeveloperVelocity = {
@@ -129,6 +183,9 @@ export type DashboardPr = {
 	additions: number
 	deletions: number
 	changedFiles: number
+	commitCount?: number
+	lastCommitAt?: number | null
+	commitDates?: number[]
 	readyForReviewAt: number | null
 	firstReviewRequestedAt: number | null
 	firstHumanReviewAt: number | null
@@ -1432,6 +1489,285 @@ function isMergedStateName(name: string): boolean {
 function shortDayLabel(ms: number): string {
 	const d = new Date(ms)
 	return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+}
+
+const HOUR_MS = 60 * 60 * 1000
+const utcDayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
+
+function fmtDurationShort(ms: number | null): string {
+	if (ms === null || !Number.isFinite(ms) || ms < 0) return '-'
+	const mins = Math.round(ms / 60_000)
+	if (mins < 60) return `${Math.max(1, mins)}m`
+	const hrs = Math.floor(mins / 60)
+	const remMins = mins % 60
+	if (hrs < 24) return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`
+	const days = Math.floor(hrs / 24)
+	const remHrs = hrs % 24
+	return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`
+}
+
+function fmtLinesShort(n: number): string {
+	const v = Math.abs(Math.round(n))
+	if (v >= 1000) return `${(v / 1000).toFixed(v >= 10_000 ? 0 : 1)}k`
+	return String(v)
+}
+
+function expectedWorkdaysInWindow(days: DashboardDays): number {
+	if (days <= 7) return 5
+	if (days <= 14) return 10
+	if (days <= 30) return 22
+	return 65
+}
+
+function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr {
+	const lastCommitAt = pr.lastCommitAt ?? null
+	const lastActivityAt = Math.max(lastCommitAt ?? 0, pr.updatedAt || 0, pr.createdAt || 0)
+	const ageMs = Math.max(0, now - pr.createdAt)
+	const idleMs = Math.max(0, now - lastActivityAt)
+
+	let status: DashboardDeveloperOpenPrStatus = 'draft'
+	let stale = false
+	if (pr.isDraft) {
+		status = 'draft'
+		stale = idleMs > 7 * DAY_MS
+	} else {
+		const latestByReviewer = new Map<string, { at: number; state: ReviewState }>()
+		for (const rev of pr.humanReviews ?? []) {
+			// Match GitHub standing-review semantics (see pr.ts): COMMENTED leaves APPROVED/CHANGES_REQUESTED standing, while DISMISSED clears them.
+			if (rev.state !== 'APPROVED' && rev.state !== 'CHANGES_REQUESTED' && rev.state !== 'DISMISSED') continue
+			const key = rev.author.toLowerCase()
+			const prev = latestByReviewer.get(key)
+			if (!prev || rev.at >= prev.at) latestByReviewer.set(key, { at: rev.at, state: rev.state })
+		}
+		const states = [...latestByReviewer.values()].map((v) => v.state)
+		if (states.includes('CHANGES_REQUESTED')) {
+			status = 'changes-requested'
+			stale = idleMs > 4 * DAY_MS
+		} else if (states.includes('APPROVED')) {
+			status = 'approved'
+			stale = idleMs > 3 * DAY_MS
+		} else {
+			status = 'needs-review'
+			const revEnteredAt = prReviewEnteredAt(pr) ?? pr.createdAt
+			const waitingMs = Math.max(0, now - revEnteredAt)
+			stale = waitingMs > 4 * DAY_MS && idleMs > 3 * DAY_MS
+		}
+	}
+
+	return {
+		repo: pr.repo,
+		number: pr.number,
+		url: pr.url,
+		title: pr.title,
+		isDraft: pr.isDraft,
+		status,
+		additions: pr.additions,
+		deletions: pr.deletions,
+		changedFiles: pr.changedFiles,
+		commitCount: pr.commitCount ?? null,
+		createdAt: pr.createdAt,
+		updatedAt: pr.updatedAt,
+		lastCommitAt,
+		lastActivityAt,
+		ageMs,
+		stale
+	}
+}
+
+export type DeveloperScoreInput = {
+	days: DashboardDays
+	prsMerged: number
+	mergedLines: number
+	closedUnmergedPrs: number
+	activeDays: number
+	activeWindowDays: number
+	activeOpenPrs: number
+	openDraftPrs: number
+	openReviewPrs: number
+	openLines: number
+	staleOpenPrs: number
+	reviewsDone: number
+	medianReviewResponseMs: number | null
+	reviewCommentsActedOnPct: number | null
+	reviewCommentsSettled: number
+	reviewCommentsTotal: number
+	reviewedPrs: number
+	firstPassApprovedPct: number | null
+	avgCommentsPerPr: number | null
+	blockingCommentsPerPr: number | null
+	medianPrLines: number | null
+	leadTimeSamples: number
+	medianLeadTimeMs: number | null
+	medianReviewTimeMs: number | null
+	medianDraftTimeMs: number | null
+}
+
+/** Diminishing-returns saturation curve: 0 -> 0, target -> 100, capped at 100. */
+function satLog(val: number, target: number): number {
+	if (val <= 0 || target <= 0) return 0
+	const k = 0.35
+	return Math.min(100, Math.max(0, (100 * Math.log1p(val / (target * k))) / Math.log1p(1 / k)))
+}
+
+/** Empirical-Bayes smoothing of a 0..100 rate toward `prior` when sample count `n` is small. */
+function smoothRate(raw: number | null, n: number, prior: number, priorWeight: number): { value: number; smoothed: boolean } {
+	if (raw === null || n <= 0) return { value: prior, smoothed: true }
+	return {
+		value: (raw * n + prior * priorWeight) / (n + priorWeight),
+		smoothed: n < Math.max(3, priorWeight)
+	}
+}
+
+/**
+ * Transparent 4-pillar developer score (0-100) using absolute window-scaled benchmarks and
+ * Empirical-Bayes smoothing on small samples so individual scores are auditable and fair.
+ */
+export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeveloperScore {
+	const wScale = input.days / 14
+	const clamp100 = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
+	const openTotal = input.openDraftPrs + input.openReviewPrs
+	const hasAnyActivity =
+		input.prsMerged > 0 ||
+		openTotal > 0 ||
+		input.reviewsDone > 0 ||
+		input.activeDays > 0 ||
+		input.closedUnmergedPrs > 0 ||
+		input.reviewedPrs > 0 ||
+		input.leadTimeSamples > 0
+	if (!hasAnyActivity) {
+		return {
+			total: 0,
+			provisional: true,
+			pillars: [
+				{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 0, points: 0, smoothed: false, detail: 'No activity in window' },
+				{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 0, points: 0, smoothed: false, detail: 'No activity in window' },
+				{ key: 'quality', label: 'Quality', weight: 0.2, score: 0, points: 0, smoothed: true, detail: 'No activity in window' },
+				{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: 0, points: 0, smoothed: true, detail: 'No activity in window' }
+			]
+		}
+	}
+
+	// ---- 1. Delivery & WIP (35%) ----
+	const mergedTarget = Math.max(3, 10 * wScale)
+	const wipPrEquiv = Math.min(2.5, input.activeOpenPrs * 0.45)
+	const shipAndWipScore = satLog(input.prsMerged + wipPrEquiv, mergedTarget)
+	const activeDaysScore = Math.min(100, (input.activeDays / Math.max(1, input.activeWindowDays * 0.75)) * 100)
+	const effectiveLines = input.mergedLines + Math.min(input.openLines, 1500) * 0.35
+	const linesScore = satLog(effectiveLines, Math.max(400, 2500 * wScale))
+	const deliveryScore = clamp100(0.6 * shipAndWipScore + 0.25 * activeDaysScore + 0.15 * linesScore)
+	const deliveryParts: string[] = []
+	if (input.prsMerged > 0) deliveryParts.push(`${input.prsMerged} merged`)
+	if (openTotal > 0) {
+		const wipLabel = input.openLines > 0 ? `${openTotal} in flight (+${fmtLinesShort(input.openLines)})` : `${openTotal} in flight`
+		deliveryParts.push(wipLabel)
+	}
+	if (input.activeDays > 0) {
+		deliveryParts.push(
+			input.activeDays > input.activeWindowDays ? `${input.activeDays}d active` : `${input.activeDays}/${input.activeWindowDays}d active`
+		)
+	}
+	const deliveryDetail = deliveryParts.length ? deliveryParts.join(' · ') : 'No PRs or commits in window'
+
+	// ---- 2. Review Leverage (25%) ----
+	let reviewsScore = 0
+	let reviewsSmoothed = false
+	let reviewsDetail = 'No peer reviews in window'
+	if (input.reviewsDone > 0) {
+		const revVolScore = satLog(input.reviewsDone, Math.max(4, 16 * wScale))
+		let respScore = 70
+		if (input.medianReviewResponseMs !== null) {
+			const hrs = input.medianReviewResponseMs / HOUR_MS
+			respScore = Math.max(15, Math.min(100, 100 - 15 * Math.log2(Math.max(1, hrs / 4))))
+		} else {
+			reviewsSmoothed = true
+		}
+		const acted = smoothRate(input.reviewCommentsActedOnPct, input.reviewCommentsSettled, 72, 4)
+		if (acted.smoothed && input.reviewCommentsSettled > 0) reviewsSmoothed = true
+		reviewsScore = clamp100(0.5 * revVolScore + 0.25 * respScore + 0.25 * acted.value)
+		const revParts = [`${input.reviewsDone} ${input.reviewsDone === 1 ? 'review' : 'reviews'}`]
+		if (input.medianReviewResponseMs !== null) revParts.push(`${fmtDurationShort(input.medianReviewResponseMs)} resp`)
+		if (input.reviewCommentsActedOnPct !== null && input.reviewCommentsTotal > 0) {
+			revParts.push(`${input.reviewCommentsActedOnPct}% acted on (${input.reviewCommentsTotal} cmt)`)
+		}
+		reviewsDetail = revParts.join(' · ')
+	}
+
+	// ---- 3. Quality & Readiness (20%) ----
+	let qualityScore = 60
+	let qualitySmoothed = true
+	let qualityDetail = 'No reviewed PRs yet, neutral baseline'
+	if (input.reviewedPrs > 0 || input.medianPrLines !== null) {
+		const fp = smoothRate(input.firstPassApprovedPct, input.reviewedPrs, 68, 3)
+		const rawRework =
+			input.avgCommentsPerPr !== null
+				? Math.max(20, Math.min(100, 100 - input.avgCommentsPerPr * 12 - (input.blockingCommentsPerPr ?? 0) * 15))
+				: null
+		const rework = smoothRate(rawRework, input.reviewedPrs, 70, 3)
+		const sizeScore =
+			input.medianPrLines === null
+				? 70
+				: input.medianPrLines <= 350
+					? 100
+					: Math.max(35, 100 - ((input.medianPrLines - 350) / 1200) * 65)
+		qualityScore = clamp100(0.55 * fp.value + 0.25 * rework.value + 0.2 * sizeScore)
+		qualitySmoothed = fp.smoothed
+		const qParts: string[] = []
+		if (input.firstPassApprovedPct !== null && input.reviewedPrs > 0) {
+			qParts.push(`${input.firstPassApprovedPct}% first-pass (${input.reviewedPrs} PR${input.reviewedPrs === 1 ? '' : 's'})`)
+		}
+		if (input.avgCommentsPerPr !== null) qParts.push(`${input.avgCommentsPerPr} cmt/PR`)
+		if (input.medianPrLines !== null) qParts.push(`med ${fmtLinesShort(input.medianPrLines)} lines`)
+		qualityDetail = qParts.length ? qParts.join(' · ') : qualityDetail
+	}
+
+	// ---- 4. Speed & Flow (20%) ----
+	let speedScore = 55
+	let speedSmoothed = true
+	let speedDetail = 'No merged PRs yet, neutral baseline'
+	const settledPrs = input.prsMerged + input.closedUnmergedPrs
+	const settledMergePct = settledPrs > 0 ? Math.round((input.prsMerged / settledPrs) * 100) : null
+	if (input.leadTimeSamples > 0 && input.medianLeadTimeMs !== null) {
+		const hrs = input.medianLeadTimeMs / HOUR_MS
+		const rawLead = Math.max(15, Math.min(100, 100 - 15 * Math.log2(Math.max(1, hrs / 12))))
+		const lead = smoothRate(rawLead, input.leadTimeSamples, 65, 2)
+		const mergeBase = settledMergePct !== null ? settledMergePct : 85
+		const stalePenalty = input.staleOpenPrs * 12
+		const flowHealth = Math.max(20, Math.min(100, mergeBase - stalePenalty))
+		speedScore = clamp100(0.65 * lead.value + 0.35 * flowHealth)
+		speedSmoothed = lead.smoothed
+		const sParts = [`${fmtDurationShort(input.medianLeadTimeMs)} lead`]
+		if (input.medianDraftTimeMs !== null && input.medianReviewTimeMs !== null) {
+			sParts[0] = `${fmtDurationShort(input.medianLeadTimeMs)} lead (${fmtDurationShort(input.medianDraftTimeMs)} draft · ${fmtDurationShort(input.medianReviewTimeMs)} rev)`
+		} else if (input.medianReviewTimeMs !== null) {
+			sParts[0] = `${fmtDurationShort(input.medianLeadTimeMs)} lead (${fmtDurationShort(input.medianReviewTimeMs)} rev)`
+		}
+		if (settledMergePct !== null) sParts.push(`${settledMergePct}% merged`)
+		if (input.staleOpenPrs > 0) sParts.push(`${input.staleOpenPrs} stale`)
+		speedDetail = sParts.join(' · ')
+	} else if (openTotal > 0) {
+		const flowHealth = Math.max(15, 66 - input.staleOpenPrs * 22)
+		speedScore = clamp100(0.5 * 50 + 0.5 * flowHealth)
+		speedSmoothed = true
+		speedDetail =
+			input.staleOpenPrs > 0
+				? `No merged PRs yet · ${input.staleOpenPrs} stale of ${openTotal} open`
+				: `No merged PRs yet · ${openTotal} active in flight`
+	}
+
+	const rawPillars: Omit<DashboardScorePillar, 'points'>[] = [
+		{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: deliveryScore, smoothed: false, detail: deliveryDetail },
+		{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: reviewsScore, smoothed: reviewsSmoothed, detail: reviewsDetail },
+		{ key: 'quality', label: 'Quality', weight: 0.2, score: qualityScore, smoothed: qualitySmoothed, detail: qualityDetail },
+		{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: speedScore, smoothed: speedSmoothed, detail: speedDetail }
+	]
+	const pillars: DashboardScorePillar[] = rawPillars.map((p) => ({
+		...p,
+		points: Number((p.score * p.weight).toFixed(1))
+	}))
+	const sumPoints = Number(pillars.reduce((sum, p) => sum + p.points, 0).toFixed(1))
+	const total = clamp100(sumPoints)
+	const provisional = input.prsMerged + openTotal + input.reviewsDone < 3
+	return { total, provisional, pillars }
 }
 
 /** Pure end-to-end statistics computation for the Factory Dashboard. */
@@ -2843,16 +3179,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		isMe: boolean
 		prsCreated: number
 		createdMerged: number
+		closedUnmerged: number
 		prsMerged: number
 		reviewsDone: number
 		reviewRounds: number
 		issuesCompleted: number
 		leadTimes: number[]
 		reviewTimes: number[]
+		draftTimes: number[]
 		prLines: number[]
 		feedbackPrs: DashboardPr[]
 		reviewResponseTimes: number[]
 		givenThreads: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[]
+		openPrs: DashboardDeveloperOpenPr[]
+		activeDayKeys: Set<string>
 		additions: number
 		deletions: number
 		createdAdditions: number
@@ -2866,6 +3206,14 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		velIssues: number[]
 	}
 	const byDev = new Map<string, DevAccum>()
+	const markActiveDay = (acc: DevAccum, ts: number | null | undefined) => {
+		if (!ts || ts < startAt || ts > now) return
+		acc.activeDayKeys.add(utcDayKey(ts))
+	}
+	const markPrCommitDays = (acc: DevAccum, p: DashboardPr) => {
+		markActiveDay(acc, p.lastCommitAt)
+		for (const ts of p.commitDates ?? []) markActiveDay(acc, ts)
+	}
 	const ensureDevAccum = (rawLogin: string | null | undefined, name?: string | null): DevAccum | null => {
 		const login = rawLogin?.trim()
 		if (!login || login.endsWith('[bot]')) return null
@@ -2879,16 +3227,20 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				isMe: !!viewerLogin && sameLogin(login, viewerLogin),
 				prsCreated: 0,
 				createdMerged: 0,
+				closedUnmerged: 0,
 				prsMerged: 0,
 				reviewsDone: 0,
 				reviewRounds: 0,
 				issuesCompleted: 0,
 				leadTimes: [],
 				reviewTimes: [],
+				draftTimes: [],
 				prLines: [],
 				feedbackPrs: [],
 				reviewResponseTimes: [],
 				givenThreads: [],
+				openPrs: [],
+				activeDayKeys: new Set(),
 				additions: 0,
 				deletions: 0,
 				createdAdditions: 0,
@@ -2926,6 +3278,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		acc.createdAdditions += p.additions
 		acc.createdDeletions += p.deletions
 		if (p.state === 'merged') acc.createdMerged++
+		markActiveDay(acc, p.createdAt)
+		markPrCommitDays(acc, p)
 		const idx = bucketIdx(p.createdAt)
 		if (idx >= 0) acc.velCreated[idx]!++
 	}
@@ -2934,6 +3288,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (!acc) continue
 		acc.inReviewAdditions += p.additions
 		acc.inReviewDeletions += p.deletions
+		markActiveDay(acc, prReviewEnteredAt(p))
 	}
 	for (const p of prsMergedInWin) {
 		const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
@@ -2942,13 +3297,25 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		acc.additions += p.additions
 		acc.deletions += p.deletions
 		const mergedAt = p.mergedAt ?? p.updatedAt
+		markActiveDay(acc, mergedAt)
+		markPrCommitDays(acc, p)
 		if (mergedAt >= p.createdAt) acc.leadTimes.push(mergedAt - p.createdAt)
 		const revAt = prReviewEnteredAt(p)
 		if (revAt && mergedAt >= revAt) acc.reviewTimes.push(mergedAt - revAt)
+		if (p.readyForReviewAt && p.readyForReviewAt > p.createdAt) acc.draftTimes.push(p.readyForReviewAt - p.createdAt)
 		const idx = bucketIdx(mergedAt)
 		if (idx >= 0) {
 			acc.velMerged[idx]!++
 			acc.velMergedLines[idx]! += p.additions + p.deletions
+		}
+	}
+	// Track closed-unmerged PRs in window for clean merge rate.
+	for (const p of scopedPrs) {
+		if (p.state !== 'closed') continue
+		const closedAt = p.closedAt ?? p.updatedAt
+		if (closedAt >= startAt && closedAt <= now) {
+			const acc = ensureDevAccum(prAuthorOf(p), p.authorName)
+			if (acc) acc.closedUnmerged++
 		}
 	}
 	for (const p of sizePool) {
@@ -2964,6 +3331,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (!acc) continue
 		acc.reviewsDone++
 		acc.reviewRounds += r.roundsInWin.length
+		for (const round of r.roundsInWin) markActiveDay(acc, round.at)
 		const baseline = r.pr.prReadyAt ?? r.pr.prCreatedAt
 		if (baseline > 0 && r.firstReviewAt >= baseline && r.firstReviewAt - baseline <= 30 * DAY_MS) {
 			acc.reviewResponseTimes.push(r.firstReviewAt - baseline)
@@ -2976,7 +3344,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (!inWinThreads.length) continue
 		const acc = ensureDevAccum(reviewerOf(r), r.reviewerName)
 		if (!acc) continue
-		for (const thread of inWinThreads) acc.givenThreads.push({ thread, prState: r.prState })
+		for (const thread of inWinThreads) {
+			acc.givenThreads.push({ thread, prState: r.prState })
+			markActiveDay(acc, thread.at)
+		}
 	}
 	// Attribute completed issues in window to developers via Linear user mapping or linked PR author.
 	for (const f of activeFunnelItems) {
@@ -3004,51 +3375,143 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const acc = ensureDevAccum(ownerLogin)
 		if (acc) {
 			acc.issuesCompleted++
+			markActiveDay(acc, f.mergedAt)
 			const idx = bucketIdx(f.mergedAt)
 			if (idx >= 0) acc.velIssues[idx]!++
 		}
 	}
+	// Attach all currently open PRs (draft + in review) in two passes after every other activity source populates `byDev`,
+	// so iteration order and review-only developers never drop older/stale open PRs.
+	const openPrEntries: { pr: DashboardPr; authorKey: string; openInfo: DashboardDeveloperOpenPr }[] = []
+	for (const p of scopedPrs) {
+		if (p.state !== 'open') continue
+		const author = prAuthorOf(p)
+		if (!author) continue
+		const openInfo = classifyOpenPr(p, now)
+		const authorKey = author.toLowerCase()
+		openPrEntries.push({ pr: p, authorKey, openInfo })
+		const hasCommitInWin = (p.commitDates ?? []).some((ts) => ts >= startAt && ts <= now)
+		const touchedRecently = p.createdAt >= startAt || openInfo.lastActivityAt >= startAt || hasCommitInWin
+		if (touchedRecently) ensureDevAccum(author, p.authorName)
+	}
+	for (const { pr, authorKey, openInfo } of openPrEntries) {
+		const acc = byDev.get(authorKey)
+		if (!acc) continue
+		acc.openPrs.push(openInfo)
+		markPrCommitDays(acc, pr)
+		if (!pr.lastCommitAt && !(pr.commitDates && pr.commitDates.length)) markActiveDay(acc, pr.updatedAt)
+	}
 
-	const sortedDevAccums = [...byDev.values()]
-		.sort(
-			(a, b) =>
-				b.prsMerged + b.prsCreated + b.reviewsDone + b.issuesCompleted - (a.prsMerged + a.prsCreated + a.reviewsDone + a.issuesCompleted) ||
-				a.login.localeCompare(b.login)
-		)
-
-	const developerBreakdown: DashboardDeveloperComparison[] = sortedDevAccums.map((acc) => {
+	const activeWindowDays = expectedWorkdaysInWindow(days)
+	const builtDevelopers: { acc: DevAccum; row: DashboardDeveloperComparison }[] = [...byDev.values()].map((acc) => {
 		const fb = acc.feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(acc.feedbackPrs) : null
 		const given = givenCommentOutcomes(acc.givenThreads)
-		return {
-			login: acc.login,
-			name: acc.name,
-			isMe: acc.isMe,
-			prsCreated: acc.prsCreated,
+		const openPrsSorted = [...acc.openPrs].sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+		const openDraftPrs = openPrsSorted.filter((p) => p.isDraft).length
+		const openReviewPrs = openPrsSorted.filter((p) => !p.isDraft).length
+		const openChangesRequestedPrs = openPrsSorted.filter((p) => p.status === 'changes-requested').length
+		const openApprovedPrs = openPrsSorted.filter((p) => p.status === 'approved').length
+		const openAdditions = openPrsSorted.reduce((s, p) => s + p.additions, 0)
+		const openDeletions = openPrsSorted.reduce((s, p) => s + p.deletions, 0)
+		const openLines = openAdditions + openDeletions
+		const openCommitCount = openPrsSorted.reduce((s, p) => s + (p.commitCount ?? 0), 0)
+		const openLastActivityAt = openPrsSorted.length > 0 ? openPrsSorted[0]!.lastActivityAt : null
+		const oldestOpenPrAgeMs = openPrsSorted.length > 0 ? Math.max(...openPrsSorted.map((p) => p.ageMs)) : null
+		const staleOpenPrs = openPrsSorted.filter((p) => p.stale).length
+		const activeOpenPrs = openPrsSorted.filter((p) => !p.stale && (p.createdAt >= startAt || p.lastActivityAt >= startAt)).length
+		const activeDays = acc.activeDayKeys.size
+		const medianLeadTimeMs = median(acc.leadTimes)
+		const medianReviewTimeMs = median(acc.reviewTimes)
+		const medianDraftTimeMs = median(acc.draftTimes)
+		const medianPrLines = median(acc.prLines)
+		const medianReviewResponseMs = median(acc.reviewResponseTimes)
+		const mergedLines = acc.additions + acc.deletions
+		const score = computeDeveloperScore({
+			days,
 			prsMerged: acc.prsMerged,
-			mergedAdditions: acc.additions,
-			mergedDeletions: acc.deletions,
-			mergedLines: acc.additions + acc.deletions,
-			mergeRatePct: pct(acc.createdMerged, acc.prsCreated),
+			mergedLines,
+			closedUnmergedPrs: acc.closedUnmerged,
+			activeDays,
+			activeWindowDays,
+			activeOpenPrs,
+			openDraftPrs,
+			openReviewPrs,
+			openLines,
+			staleOpenPrs,
 			reviewsDone: acc.reviewsDone,
-			reviewRounds: acc.reviewRounds,
-			issuesCompleted: acc.issuesCompleted,
-			medianLeadTimeMs: median(acc.leadTimes),
-			medianReviewTimeMs: median(acc.reviewTimes),
-			medianPrLines: median(acc.prLines),
+			medianReviewResponseMs,
+			reviewCommentsActedOnPct: given.actedOnPct,
+			reviewCommentsSettled: given.resolved + given.addressed + given.ignored,
+			reviewCommentsTotal: given.total,
+			reviewedPrs: fb?.reviewedPrs ?? 0,
 			firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
 			avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
-			medianReviewResponseMs: median(acc.reviewResponseTimes),
-			reviewCommentsTotal: given.total,
-			reviewCommentsActedOnPct: given.actedOnPct,
-			reviewCommentsIgnored: given.ignored,
-			additions: acc.additions,
-			deletions: acc.deletions,
-			createdAdditions: acc.createdAdditions,
-			createdDeletions: acc.createdDeletions,
-			inReviewAdditions: acc.inReviewAdditions,
-			inReviewDeletions: acc.inReviewDeletions
+			blockingCommentsPerPr: fb?.avgBlockingPerPr ?? null,
+			medianPrLines,
+			leadTimeSamples: acc.leadTimes.length,
+			medianLeadTimeMs,
+			medianReviewTimeMs,
+			medianDraftTimeMs
+		})
+		return {
+			acc,
+			row: {
+				login: acc.login,
+				name: acc.name,
+				isMe: acc.isMe,
+				prsCreated: acc.prsCreated,
+				prsMerged: acc.prsMerged,
+				mergedAdditions: acc.additions,
+				mergedDeletions: acc.deletions,
+				mergedLines,
+				mergeRatePct: pct(acc.createdMerged, acc.prsCreated),
+				reviewsDone: acc.reviewsDone,
+				reviewRounds: acc.reviewRounds,
+				issuesCompleted: acc.issuesCompleted,
+				medianLeadTimeMs,
+				medianReviewTimeMs,
+				medianDraftTimeMs,
+				medianPrLines,
+				firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
+				avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
+				blockingCommentsPerPr: fb?.avgBlockingPerPr ?? null,
+				medianReviewResponseMs,
+				reviewCommentsTotal: given.total,
+				reviewCommentsActedOnPct: given.actedOnPct,
+				reviewCommentsIgnored: given.ignored,
+				additions: acc.additions,
+				deletions: acc.deletions,
+				createdAdditions: acc.createdAdditions,
+				createdDeletions: acc.createdDeletions,
+				inReviewAdditions: acc.inReviewAdditions,
+				inReviewDeletions: acc.inReviewDeletions,
+				activeDays,
+				activeWindowDays,
+				openDraftPrs,
+				openReviewPrs,
+				openChangesRequestedPrs,
+				openApprovedPrs,
+				openAdditions,
+				openDeletions,
+				openLines,
+				openCommitCount,
+				openLastActivityAt,
+				oldestOpenPrAgeMs,
+				staleOpenPrs,
+				openPrs: openPrsSorted.slice(0, 12),
+				score
+			}
 		}
 	})
+
+	builtDevelopers.sort(
+		(a, b) =>
+			b.row.score.total - a.row.score.total ||
+			b.row.prsMerged + b.row.reviewsDone - (a.row.prsMerged + a.row.reviewsDone) ||
+			a.row.login.localeCompare(b.row.login)
+	)
+	const developerBreakdown: DashboardDeveloperComparison[] = builtDevelopers.map((x) => x.row)
+	const sortedDevAccums = builtDevelopers.map((x) => x.acc)
 
 	const developerVelocity: DashboardDeveloperVelocity[] =
 		sortedDevAccums.length > 1

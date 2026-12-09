@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { computeMergeReadiness, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
+import { buildStandup, computeMergeReadiness, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import { joinCockpit } from './fixtures/cockpit.ts'
 import {
 	extractLinearIds,
@@ -826,6 +826,156 @@ describe('a tag on my own open PR', () => {
 		const acked = join(['gh-cmt:IC_tag'])
 		expect(acked.inbox).toEqual([])
 		expect(Object.values(acked.buckets).flat().find((w) => w.key === row.key)!.unreadUpdates).toEqual([])
+	})
+
+	test('multi-repo scope and saved list without linearTeams filter PRs, follows, and Linear issues identically in Cockpit and Standup', () => {
+		const savedList: Workspace = {
+			id: 'ws_22334455',
+			name: 'Core Pair',
+			repos: ['acme/app', 'acme/api'],
+			linearTeams: [],
+			requireLinearOnPr: false,
+			requireReviewToMerge: true,
+			standupTime: '09:40',
+			standupTimezone: 'UTC'
+		}
+		const github: GitHubCockpitSnapshot = {
+			ok: true,
+			fetchedAt: NOW,
+			error: null,
+			login: 'dev-user',
+			rateRemaining: 4500,
+			openPrs: [
+				makePr({ repo: 'acme/app', number: 1, title: 'App feature' }),
+				makePr({ repo: 'acme/api', number: 2, title: 'Api feature' }),
+				makePr({ repo: 'acme/other', number: 3, title: 'Other feature' })
+			],
+			mergedPrs: [
+				makePr({ repo: 'acme/api', number: 4, state: 'merged', mergedAt: NOW - 2 * 3600_000, title: 'Api shipped' }),
+				makePr({ repo: 'acme/other', number: 5, state: 'merged', mergedAt: NOW - 2 * 3600_000, title: 'Other shipped' })
+			],
+			reviewsGiven: [],
+			reviewHits: []
+		}
+		const linear: LinearCockpitSnapshot = {
+			ok: true,
+			connected: true,
+			fetchedAt: NOW,
+			error: null,
+			teams: [
+				{ key: 'CORE', name: 'Core' },
+				{ key: 'OTHER', name: 'Other' }
+			],
+			issues: [
+				{
+					id: 'l-open-unlinked',
+					identifier: 'OTHER-9',
+					teamKey: 'OTHER',
+					title: 'Unlinked open issue',
+					url: 'https://linear.app/acme/issue/OTHER-9',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true,
+					linkedPrUrls: [],
+					updatedAt: NOW - 3600_000,
+					blockedBy: [],
+					comments: []
+				},
+				{
+					id: 'l-done-unlinked',
+					identifier: 'OTHER-10',
+					teamKey: 'OTHER',
+					title: 'Unlinked completed issue',
+					url: 'https://linear.app/acme/issue/OTHER-10',
+					stateName: 'Done',
+					stateType: 'completed',
+					assignedToMe: true,
+					linkedPrUrls: [],
+					updatedAt: NOW - 3600_000,
+					completedAt: NOW - 3600_000,
+					blockedBy: [],
+					comments: []
+				},
+				{
+					id: 'l-open-linked',
+					identifier: 'CORE-1',
+					teamKey: 'CORE',
+					title: 'Linked app issue',
+					url: 'https://linear.app/acme/issue/CORE-1',
+					stateName: 'In Progress',
+					stateType: 'started',
+					assignedToMe: true,
+					linkedPrUrls: ['https://github.com/acme/app/pull/1'],
+					updatedAt: NOW - 3600_000,
+					blockedBy: [],
+					comments: []
+				}
+			],
+			notifications: []
+		}
+		const follows = [
+			{
+				alias: 'pr:acme/api#99',
+				kind: 'pr' as const,
+				repo: 'acme/api',
+				title: 'Followed api PR',
+				url: 'https://github.com/acme/api/pull/99',
+				state: 'open',
+				events: [],
+				lastEventAt: NOW - 1000,
+				lastSeenAt: 0,
+				addedBy: 'auto' as const,
+				addedAt: NOW - 2000
+			},
+			{
+				alias: 'pr:acme/other#88',
+				kind: 'pr' as const,
+				repo: 'acme/other',
+				title: 'Followed other PR',
+				url: 'https://github.com/acme/other/pull/88',
+				state: 'open',
+				events: [],
+				lastEventAt: NOW - 1000,
+				lastSeenAt: 0,
+				addedBy: 'auto' as const,
+				addedAt: NOW - 2000
+			}
+		]
+		const runScope = (scope: { kind: 'repos'; repos: string[] } | { kind: 'workspace'; id: string }) => {
+			const cockpit = joinCockpit({
+				scope,
+				workspaces: [savedList],
+				github,
+				linear,
+				t3: null,
+				factoryIssues: [],
+				reviewSkips: new Set(),
+				unconfiguredReviewRepos: [],
+				ackedIds: new Set(),
+				snoozes: [],
+				follows,
+				agentgate: null,
+				digestEnabled: false,
+				cold: false,
+				refreshing: false,
+				now: NOW
+			})
+			const standup = buildStandup({ notes: [], cockpit, github, linear, t3: null, windowMode: '24h', now: NOW })
+			return { cockpit, standup }
+		}
+
+		const byRepos = runScope({ kind: 'repos', repos: ['acme/app', 'acme/api'] })
+		const byWs = runScope({ kind: 'workspace', id: savedList.id })
+
+		const itemKeys = (c: typeof byRepos.cockpit) => Object.values(c.buckets).flat().map((w) => w.key).sort()
+		expect(itemKeys(byRepos.cockpit)).toEqual(itemKeys(byWs.cockpit))
+		expect(itemKeys(byRepos.cockpit)).toEqual(['linear:CORE-1', 'pr:acme/api#2', 'pr:acme/api#4'])
+		expect(itemKeys(byRepos.cockpit)).not.toContain('linear:OTHER-9')
+		expect(itemKeys(byRepos.cockpit)).not.toContain('pr:acme/other#3')
+
+		const shippedKeys = (s: typeof byRepos.standup) => s.sections.shipped.map((i) => i.key).sort()
+		expect(shippedKeys(byRepos.standup)).toEqual(shippedKeys(byWs.standup))
+		expect(shippedKeys(byRepos.standup)).toEqual(['pr:acme/api#4'])
 	})
 })
 

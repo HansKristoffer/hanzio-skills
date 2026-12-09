@@ -205,6 +205,8 @@ describe('Following: what is new', () => {
 		const ws = [{ id: 'ws_00000001', name: 'Other', repos: ['other/app'], linearTeams: [], requireLinearOnPr: false, requireReviewToMerge: true, standupTime: '09:40', standupTimezone: 'UTC' }]
 		expect(buildFollowing({ follows: [follow()], threads: [moved], ownedAliases: new Set(), viewer: VIEWER, scope: { kind: 'workspace', id: 'ws_00000001' }, workspaces: ws })).toEqual([])
 		expect(buildFollowing({ follows: [follow()], threads: [moved], ownedAliases: new Set(), viewer: VIEWER, scope: { kind: 'repo', repo: 'acme/decisions' }, workspaces: ws })).toHaveLength(1)
+		expect(buildFollowing({ follows: [follow()], threads: [moved], ownedAliases: new Set(), viewer: VIEWER, scope: { kind: 'repos', repos: ['other/app', 'acme/decisions'] }, workspaces: ws })).toHaveLength(1)
+		expect(buildFollowing({ follows: [follow()], threads: [moved], ownedAliases: new Set(), viewer: VIEWER, scope: { kind: 'repos', repos: ['other/app', 'other/api'] }, workspaces: ws })).toEqual([])
 	})
 
 	test('direct and ambient: a reply in his review thread is direct and reaches the Inbox; a comment in another thread does not', () => {

@@ -181,10 +181,10 @@ describe('workspaces and cockpit config HTTP routes', () => {
 		expect((await h.call('DELETE', `/api/workspaces/${id}`)).status).toBe(404)
 
 		// Minimal saved list payload (name + repos) works with sensible defaults.
-		const quickList = await h.call('POST', '/api/workspaces', { name: 'Kanpla Core', repos: ['kanpla/backend', 'kanpla/kanpla'] })
+		const quickList = await h.call('POST', '/api/workspaces', { name: 'Globex Core', repos: ['globex/backend', 'globex/web'] })
 		expect(quickList.status).toBe(201)
-		expect(quickList.body.name).toBe('Kanpla Core')
-		expect(quickList.body.repos).toEqual(['kanpla/backend', 'kanpla/kanpla'])
+		expect(quickList.body.name).toBe('Globex Core')
+		expect(quickList.body.repos).toEqual(['globex/backend', 'globex/web'])
 		expect(quickList.body.linearTeams).toEqual([])
 		expect(quickList.body.requireReviewToMerge).toBe(true)
 	})

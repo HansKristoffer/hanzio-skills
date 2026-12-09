@@ -796,7 +796,8 @@
 		a.stat-tile:hover, button.stat-tile:hover { background: var(--hover); }
 	}
 	.stat-tile.active { background: var(--hover); box-shadow: inset 0 -2px 0 var(--accent); }
-	.stat-lbl { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.stat-lbl { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-xs); color: var(--fg-muted); white-space: nowrap; }
+	.stat-lbl-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.stat-lbl .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
 	.stat-val-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 2px; }
 	.stat-val { font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
@@ -962,7 +963,7 @@
 	.pulse-block { display: flex; flex-direction: column; gap: 8px; }
 	.pulse-block + .pulse-block { padding-top: 14px; border-top: 1px solid var(--border); }
 	.pulse-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-	.pulse-lbl { font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); }
+	.pulse-lbl { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); }
 	.pulse-val-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 	.pulse-big { font-size: 26px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--fg); }
 	.pulse-note { font-size: var(--text-xs); color: var(--fg-muted); }
@@ -997,15 +998,21 @@
 	/* Compact Team Pulse (Overview) */
 	.tpulse-list { display: flex; flex-direction: column; gap: 2px; }
 	.tpulse-row {
-		display: grid; grid-template-columns: 20px minmax(0, 1fr) 46px 46px 56px 50px;
+		display: grid; grid-template-columns: 20px minmax(0, 1fr) 58px 46px 42px 60px;
 		align-items: center; gap: 8px; width: 100%; padding: 6px 8px; margin: 0 -8px;
 		border: 0; border-radius: 7px; background: transparent; text-align: left;
 		font-size: var(--text-xs); color: var(--fg);
 		transition: background-color .12s var(--ease-out);
 	}
 	.tpulse-row.head { padding: 0 8px 6px; margin: 0 -8px 2px; border-bottom: 1px solid var(--border); border-radius: 0; font-size: var(--text-2xs); color: var(--fg-subtle); cursor: default; }
-	@media (hover: hover) { button.tpulse-row:hover { background: var(--hover); } }
+	@media (hover: hover) { .tpulse-row.item:hover { background: var(--hover); } }
 	.tpulse-who { display: flex; align-items: center; gap: 7px; min-width: 0; }
+	.tpulse-who-btn {
+		padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 5px; background: transparent;
+		color: inherit; font: inherit; text-align: left; cursor: pointer;
+		transition: color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .tpulse-who-btn:hover { color: var(--accent-text); } }
 	.tpulse-who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 	.tpulse-num { text-align: right; font: 500 var(--text-xs)/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.tpulse-num.hi { color: var(--fg); font-weight: 600; }
@@ -1013,7 +1020,7 @@
 	.tpulse-num.warn { color: var(--warn); }
 	.tpulse-num.bad { color: var(--bad); }
 	@container (max-width: 520px) {
-		.tpulse-row { grid-template-columns: 20px minmax(0, 1fr) 44px 44px 52px; }
+		.tpulse-row { grid-template-columns: 20px minmax(0, 1fr) 54px 46px 42px; }
 		.tpulse-row .hide-sm { display: none; }
 	}
 	.repo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1107,6 +1114,17 @@
 	}
 	@media (hover: hover) { .sc-sort-btn:hover { background: var(--hover); color: var(--fg); } }
 	.sc-sort-btn.on { color: var(--fg); font-weight: 600; }
+	.sc-th-wrap { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
+	.sc-th-wrap .sc-sort-btn { margin-right: 0; }
+	.info-tip-btn {
+		display: inline-flex; align-items: center; justify-content: center; flex: none;
+		width: 15px; height: 15px; border-radius: 99px; color: var(--fg-subtle); opacity: 0.72;
+		cursor: help; vertical-align: middle;
+		transition: opacity .12s var(--ease-out), color .12s var(--ease-out), background-color .12s var(--ease-out);
+	}
+	.info-tip-btn .ic { width: 13px; height: 13px; }
+	.info-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; color: var(--fg); }
+	@media (hover: hover) { .info-tip-btn:hover { opacity: 1; color: var(--fg); background: var(--hover); } }
 	.sc-table td {
 		padding: 9px 8px; border-bottom: 1px solid var(--border);
 		text-align: right; vertical-align: middle; white-space: nowrap;
@@ -1114,7 +1132,7 @@
 	}
 	.sc-table tr:last-child td { border-bottom: 0; }
 	.sc-table td:first-child { text-align: center; padding-left: 4px; }
-	.sc-table td:nth-child(2) { text-align: left; font-family: var(--sans); white-space: normal; min-width: 150px; }
+	.sc-table td:nth-child(2) { text-align: left; font-family: var(--sans); white-space: nowrap; min-width: 168px; }
 	@media (hover: hover) { .sc-table tbody tr:hover td { background: color-mix(in oklab, var(--hover) 62%, transparent); } }
 	.sc-dev-btn {
 		display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
@@ -1135,6 +1153,145 @@
 	.sc-mini-bar i { display: block; height: 100%; border-radius: 2px; }
 	.sc-lines .add { color: var(--ok); }
 	.sc-lines .del { color: var(--bad); margin-left: 5px; }
+	.sc-idx { font: 500 11px/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+
+	/* Team Signals strip above Scorecard */
+	.sc-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.sc-sig-chip {
+		display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
+		border-radius: 99px; border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg-muted); font: 500 var(--text-2xs)/1 var(--sans); white-space: nowrap; cursor: pointer;
+		transition: background-color .12s var(--ease-out), border-color .12s var(--ease-out), color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .sc-sig-chip:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); } }
+	.sc-sig-chip strong { color: var(--fg); font-weight: 600; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+	.sc-sig-chip .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+	.sc-sig-chip.warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+	.sc-sig-chip.warn strong { color: var(--warn); }
+
+	/* Developer Score badge + floating breakdown popover */
+	.sc-score-wrap { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+	.sc-score-badge {
+		display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+		min-width: 34px; height: 22px; padding: 0 7px; border-radius: 6px;
+		border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+		font: 600 12px/1 var(--mono); font-variant-numeric: tabular-nums; cursor: help;
+		transition: border-color .12s var(--ease-out), background-color .12s var(--ease-out), transform .12s var(--ease-out);
+	}
+	.sc-score-badge.high { border-color: color-mix(in oklab, var(--ok) 32%, transparent); background: var(--ok-soft); color: var(--ok); }
+	.sc-score-badge.mid { border-color: color-mix(in oklab, var(--accent) 30%, transparent); background: var(--accent-soft); color: var(--accent-text); }
+	.sc-score-badge.low { border-color: var(--border); background: var(--surface); color: var(--fg-muted); }
+	.sc-score-badge.prov { border-style: dashed; opacity: 0.78; }
+	.sc-score-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+	@media (hover: hover) { .sc-score-badge:hover { transform: translateY(-0.5px); border-color: var(--border-strong); } }
+	.sc-score-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 8px; }
+	.sc-score-bars i { display: block; width: 5px; border-radius: 1.5px; min-height: 2px; opacity: 0.85; }
+	.score-pop {
+		position: fixed; inset: auto; margin: 0; z-index: 1001; pointer-events: none;
+		width: min(352px, calc(100vw - 24px)); padding: 12px 14px; border-radius: 10px;
+		border: 1px solid var(--border-strong);
+		background: color-mix(in srgb, var(--glass-tint, var(--t3-surface-overlay)) var(--glass-opacity), transparent);
+		-webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+		backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+		color: var(--fg); box-shadow: var(--shadow-lg, var(--shadow-md));
+		opacity: 0; transform: translateY(3px);
+		transition: opacity 110ms var(--ease), transform 110ms var(--ease);
+	}
+	.score-pop.on { opacity: 1; transform: none; }
+	.score-pop-head {
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		padding-bottom: 9px; margin-bottom: 9px; border-bottom: 1px solid var(--border);
+	}
+	.score-pop-who { display: flex; align-items: center; gap: 6px; min-width: 0; font: 600 13px/1.2 var(--sans); color: var(--fg); }
+	.score-pop-who span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.score-pop-prov {
+		padding: 1px 5px; border-radius: 99px; border: 1px dashed var(--border-strong);
+		font: 500 10px/1.3 var(--sans); color: var(--fg-subtle); flex: none;
+	}
+	.score-pop-total { font: 700 14px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); flex: none; }
+	.score-pop-total span { font-weight: 400; font-size: 11px; color: var(--fg-subtle); }
+	.score-pop-pillars { display: flex; flex-direction: column; gap: 9px; }
+	.score-pop-p { display: flex; flex-direction: column; gap: 3px; }
+	.score-pop-ptop { display: flex; align-items: center; gap: 6px; font: 500 11.5px/1.2 var(--sans); color: var(--fg); }
+	.score-pop-wt { font: 400 10.5px/1 var(--mono); color: var(--fg-subtle); }
+	.score-pop-sm {
+		padding: 1px 4px; border-radius: 4px; background: var(--muted); color: var(--fg-subtle);
+		font: 500 9.5px/1.2 var(--sans);
+	}
+	.score-pop-pts { margin-left: auto; font: 600 11.5px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); }
+	.score-pop-pts em { font-style: normal; font-weight: 400; color: var(--fg-subtle); margin-right: 5px; }
+	.score-pop-track { height: 4px; border-radius: 2px; background: var(--chart-empty); overflow: hidden; }
+	.score-pop-track i { display: block; height: 100%; border-radius: 2px; }
+	.score-pop-det { font: 400 11px/1.3 var(--sans); color: var(--fg-muted); }
+	.score-pop-foot {
+		margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border);
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		font: 500 11px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-muted);
+	}
+	.score-pop-foot strong { color: var(--fg); }
+
+	/* In-flight WIP cell, inline PR drawer & In flight tab */
+	.sc-wip-btn {
+		display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px;
+		padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: 6px; background: transparent;
+		text-align: right; cursor: pointer;
+		transition: background-color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .sc-wip-btn:hover { background: var(--hover); } }
+	.sc-wip-btn.open { background: color-mix(in srgb, var(--accent-soft) 70%, transparent); }
+	.sc-wip-top { display: inline-flex; align-items: center; gap: 4px; font: 600 var(--text-xs)/1.2 var(--mono); color: var(--fg); }
+	.sc-wip-top .rev { color: var(--accent-text); }
+	.sc-wip-top .draft { color: var(--fg-muted); font-weight: 500; }
+	.sc-wip-top .sep { color: var(--fg-subtle); font-weight: 400; }
+	.sc-wip-top .ic { width: 11px; height: 11px; color: var(--fg-subtle); transition: transform .14s var(--ease-out); }
+	.sc-wip-btn.open .sc-wip-top .ic { transform: rotate(90deg); color: var(--accent-text); }
+	.sc-wip-stale { color: var(--warn); font-weight: 600; }
+	.sc-expand-row td {
+		padding: 0 12px 12px 42px !important; text-align: left !important; font-family: var(--sans) !important;
+		white-space: normal !important; background: color-mix(in oklab, var(--surface) 75%, transparent) !important;
+	}
+	.sc-pr-list { display: flex; flex-direction: column; gap: 5px; padding-top: 8px; }
+	.sc-pr-item {
+		display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+		padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--panel);
+		font-size: var(--text-xs); color: var(--fg);
+	}
+	.sc-pr-status {
+		display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 99px; flex: none;
+		font: 500 10.5px/1 var(--sans);
+	}
+	.sc-pr-status.draft { background: var(--muted); color: var(--fg-muted); }
+	.sc-pr-status.needs-review { background: var(--accent-soft); color: var(--accent-text); }
+	.sc-pr-status.changes-requested { background: var(--bad-soft); color: var(--bad); }
+	.sc-pr-status.approved { background: var(--ok-soft); color: var(--ok); }
+	.sc-pr-status.stale { background: var(--warn-soft); color: var(--warn); }
+	.sc-pr-link {
+		color: var(--fg); font-weight: 500; text-decoration: none; min-width: 0; flex: 1;
+		overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+	}
+	@media (hover: hover) { .sc-pr-link:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; } }
+	.sc-pr-num { font-family: var(--mono); color: var(--fg-subtle); margin-right: 5px; font-weight: 500; }
+	.sc-pr-meta {
+		margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none;
+		font: 400 11px/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums;
+	}
+	.sc-pr-meta .add { color: var(--ok); }
+	.sc-pr-meta .del { color: var(--bad); }
+	.wip-dev-list { display: flex; flex-direction: column; gap: 10px; }
+	.wip-dev-card {
+		padding: 10px 12px; border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface);
+		display: flex; flex-direction: column; gap: 8px;
+	}
+	.wip-dev-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.wip-dev-stats {
+		display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap;
+		font: 500 11.5px/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+	}
+	.wip-dev-stats strong { color: var(--fg); }
+	.wip-dev-stats .add { color: var(--ok); }
+	.wip-dev-stats .del { color: var(--bad); }
+	.wip-dev-stats .warn { color: var(--warn); }
+	.wip-quiet { font-size: var(--text-xs); color: var(--fg-subtle); padding: 4px 2px 0; }
 
 	/* Factory Impact & Comment Outcomes comparison */
 	.fac-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -1190,11 +1347,13 @@
 	@container (max-width: 720px) { .dash-grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
 	.chart-card { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
-	.chart-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-	.chart-top > div:first-child { min-width: 0; }
+	.chart-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; }
+	.chart-top > div:first-child { min-width: 0; flex: 1 1 200px; }
 	.chart-top h3 { font-size: var(--text-sm); font-weight: 600; color: var(--fg); line-height: 1.3; }
 	.chart-top p { margin-top: 2px; font-size: var(--text-xs); color: var(--fg-muted); line-height: 1.4; }
-	.chart-head-meta { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+	.chart-top .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+	.chart-top .seg::-webkit-scrollbar { display: none; }
+	.chart-head-meta { display: flex; align-items: center; gap: 8px; flex: none; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 	.chart-badge {
 		display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
 		border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
@@ -3193,9 +3352,10 @@ const dashState = {
 	heroMode: 'activity', // 'activity' | 'code'
 	flowFilter: 'all', // 'all' | 'assigned' | 'ideas'
 	pieMode: 'workedOn', // 'assigned' | 'workedOn'
-	teamView: 'table', // 'table' | 'output' | 'speed' | 'quality' | 'reviews' | 'code'
-	teamTableSort: 'prsMerged', // column key
+	teamView: 'table', // 'table' | 'wip' | 'output' | 'speed' | 'quality' | 'reviews' | 'code'
+	teamTableSort: 'score', // column key
 	teamTableDir: 'desc', // 'desc' | 'asc'
+	expandedDevs: new Set(), // lowercase logins with expanded open PR drawers in Scorecard
 	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
 	lbScale: 'cumulative', // 'daily' | 'cumulative'
 	lbSelected: null, // null = top 6; Set<string> of lowercase logins (max 8)
@@ -3340,15 +3500,32 @@ function openSheet(slot, attrs, title, body) {
 
 /** A stat tile: a label with an optional colour dot, the value with an optional delta or arrow, and an optional line
  * under it. `onclick` makes it a toggle button (`active` when on), `href` a link. */
-function statTile({ label, dot, value, tone = '', delta, arrow = false, sub, onclick, href, active = false }) {
+function infoHelp(tip, label = 'About this metric', { nested = false } = {}) {
+	return h('span', {
+		class: 'info-tip-btn',
+		tabindex: nested ? undefined : '0',
+		role: 'img',
+		'aria-label': `${label}: ${tip}`,
+		'data-tip': tip,
+		onclick: (e) => { e.preventDefault(); e.stopPropagation() }
+	}, icon('help', 'sm'))
+}
+
+function statTile({ label, help = null, dot, value, tone = '', delta, arrow = false, sub, onclick, href, active = false }) {
+	const interactive = !!(onclick || href)
 	return h(onclick ? 'button' : href ? 'a' : 'div', {
 		type: onclick ? 'button' : undefined,
 		href,
 		class: `stat-tile${active ? ' active' : ''}`,
 		'aria-pressed': onclick ? String(active) : undefined,
+		'aria-description': interactive && help ? help : undefined,
 		onclick
 	},
-		h('span', { class: 'stat-lbl' }, dot ? h('span', { class: 'dot', style: `background:${dot}` }) : null, label),
+		h('span', { class: 'stat-lbl' },
+			dot ? h('span', { class: 'dot', style: `background:${dot}` }) : null,
+			h('span', { class: 'stat-lbl-txt' }, label),
+			help ? infoHelp(help, label, { nested: interactive }) : null
+		),
 		h('span', { class: 'stat-val-row' },
 			h('span', { class: `stat-val${tone ? ` ${tone}` : ''}` }, value),
 			delta ? h('span', { class: `stat-delta${delta.cls ? ` ${delta.cls}` : ''}` }, delta.text) : null,
@@ -3709,6 +3886,7 @@ function parseScope(raw) {
 			if (!slug) continue
 			if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(slug)) return { kind: 'all' }
 			seen.add(slug)
+			if (seen.size > 100) return { kind: 'all' }
 		}
 		const repos = [...seen].sort()
 		if (!repos.length) return { kind: 'all' }
@@ -3757,7 +3935,7 @@ function isValidScope(scope, repos, workspaces) {
 	const spec = parseScope(scope)
 	if (spec.kind === 'all') return true
 	if (spec.kind === 'workspace') return !!workspaceById(spec.id, workspaces)
-	if (spec.kind === 'repos') return !repos.length || spec.repos.every((sr) => repos.some((r) => String(r).toLowerCase() === sr))
+	if (spec.kind === 'repos') return spec.repos.length >= 2
 	return !repos.length || repos.some((r) => String(r).toLowerCase() === spec.repo)
 }
 
@@ -3792,13 +3970,25 @@ function setRepoScope(next, { keepOpen = false } = {}) {
 	notifyHostState()
 }
 
+function closeScopeMenu() {
+	if (!scopeMenuOpen) return
+	scopeMenuOpen = false
+	scopeSearch = ''
+	scopeSaveName = ''
+	drawSidebar()
+	if (route().page === 'dashboard') drawDashboard()
+}
+
 function toggleScopeRepo(repo) {
 	const rl = String(repo || '').trim().toLowerCase()
 	if (!rl) return
-	const nextSet = new Set(selectedScopeRepos(repoScope, knownWorkspaces()))
+	const workspaces = knownWorkspaces()
+	const nextSet = new Set(selectedScopeRepos(repoScope, workspaces))
 	if (nextSet.has(rl)) nextSet.delete(rl)
 	else nextSet.add(rl)
-	setRepoScope(formatRepoScopeList([...nextSet]), { keepOpen: true })
+	const nextRepos = [...nextSet]
+	const matched = matchedWorkspaceForRepos(nextRepos, workspaces)
+	setRepoScope(matched ? `ws:${matched.id}` : formatRepoScopeList(nextRepos), { keepOpen: true })
 }
 
 function syncSavedWorkspaces(nextList) {
@@ -3837,8 +4027,14 @@ async function saveScopeList(name, repos) {
 }
 
 async function deleteScopeList(ws) {
-	const hasExtraConfig = (ws.linearTeams && ws.linearTeams.length > 0) || !!ws.linearOrg || !!ws.requireLinearOnPr
-	if (hasExtraConfig && !(await ask(`Delete workspace "${ws.name}"? This also removes its Linear team and workspace settings.`, { action: 'Delete', danger: true }))) {
+	const localTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' } })()
+	const hasExtraConfig = (ws.linearTeams && ws.linearTeams.length > 0)
+		|| !!ws.linearOrg
+		|| !!ws.requireLinearOnPr
+		|| ws.requireReviewToMerge === false
+		|| (!!ws.standupTime && ws.standupTime !== '09:40')
+		|| (!!ws.standupTimezone && ws.standupTimezone !== 'UTC' && ws.standupTimezone !== localTz)
+	if (hasExtraConfig && !(await ask(`Delete workspace "${ws.name}"? This also removes its custom workspace settings.`, { action: 'Delete', danger: true }))) {
 		return
 	}
 	try {
@@ -3858,7 +4054,10 @@ async function deleteScopeList(ws) {
 }
 
 function knownRepoList() {
-	return [...new Set([...(board.repos || []), ...board.issues.map((i) => i.repo), ...board.done.map((i) => i.repo)])].filter(Boolean).sort()
+	const workspaces = knownWorkspaces()
+	const wsRepos = workspaces.flatMap((w) => w.repos || [])
+	const activeRepos = selectedScopeRepos(repoScope, workspaces)
+	return [...new Set([...(board.repos || []), ...wsRepos, ...activeRepos, ...board.issues.map((i) => i.repo), ...board.done.map((i) => i.repo)])].filter(Boolean).sort()
 }
 
 function inScope(item, scope, workspaces) {
@@ -4553,9 +4752,12 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 					onclick: (e) => {
 						e.stopPropagation()
 						closeCockpitPopovers()
-						scopeMenuOpen = !scopeMenuOpen
-						if (!scopeMenuOpen) { scopeSearch = ''; scopeSaveName = '' }
-						drawSidebar()
+						if (scopeMenuOpen) {
+							closeScopeMenu()
+						} else {
+							scopeMenuOpen = true
+							drawSidebar()
+						}
 					}
 				},
 					icon(scopeBtnIcon, 'sm'),
@@ -5179,7 +5381,7 @@ async function fetchDashboardStats({ force = false } = {}) {
 		const autoKey = `${scope}|${isTeam ? 'team' : 'me'}`
 		const lastAuto = dashState.autoTriggeredFor.get(autoKey) || 0
 		const staleHistory = !data.warm || !newestFetch || Date.now() - newestFetch > 5 * 60_000
-		if (staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
+		if (!scopeMenuOpen && staleHistory && !data.refreshing && Date.now() - lastAuto > 60_000) {
 			dashState.autoTriggeredFor.set(autoKey, Date.now())
 			api('POST', '/api/dashboard/refresh', { scope, devs, team: isTeam, async: true, auto: true }).catch(() => {})
 		}
@@ -5221,7 +5423,7 @@ async function triggerDashboardRefresh() {
 
 function dashboardViewSig(scope = repoScope || '') {
 	const tab = route().page === 'dashboard' ? route().tab : 'overview'
-	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -5648,6 +5850,16 @@ function buildPaceCard(data) {
 }
 
 /** Overview hero right: both sides of code review at a glance (authored PRs received + peer reviews given). */
+const DASH_METRIC_TIPS = {
+	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (35%), Review leverage (25%), Quality (20%), and Speed & flow (20%). Small samples are smoothed toward a neutral baseline. Hover any score pill to see that developer\'s exact breakdown.',
+	inFlight: 'Currently open PRs (draft + in review), total lines changed, and latest push/update. Click a cell to inspect the open PRs. Drafts idle >7d or reviews waiting >4d are flagged stale.',
+	firstPass: 'Authored, peer-reviewed PRs approved on the first pass without CHANGES_REQUESTED, blocking comments, or a prior comment round. Unreviewed merges are excluded. Sub-line shows average review comments per reviewed PR.',
+	actedOn: "Inline review threads this developer started on other people's PRs: resolved or addressed (code changed or author replied) out of settled threads (resolved, addressed, or ignored on merge). Excludes open and closed-unmerged PRs.",
+	leadTime: 'Median time from PR opened to merged, for PRs merged in this window. Sub-line splits draft time and review time (entering review to merge).',
+	reviews: 'Distinct PRs by other authors reviewed in this window (multiple rounds on one PR count once). Sub-line (resp) is median time from PR ready-for-review (or opened) to first review.',
+	issueCycle: "Median time from when work started (In Progress, or assigned if never marked started) until the issue's PRs merged or the ticket completed."
+}
+
 function buildReviewPulseCard(data) {
 	const fb = data.prFeedback
 	const rev = data.reviews
@@ -5682,7 +5894,7 @@ function buildReviewPulseCard(data) {
 	},
 		h('div', { class: 'pulse-block' },
 			h('div', { class: 'pulse-top' },
-				h('span', { class: 'pulse-lbl' }, isTeam ? 'Authored PRs received' : 'Your PRs received'),
+				h('span', { class: 'pulse-lbl' }, isTeam ? 'Authored PRs received' : 'Your PRs received', infoHelp(DASH_METRIC_TIPS.firstPass, 'First-pass approval')),
 				passDelta ? h('span', { class: `stat-delta${passDelta.cls ? ` ${passDelta.cls}` : ''}` }, passDelta.text) : null
 			),
 			fb.reviewedPrs > 0 ? [
@@ -5705,7 +5917,7 @@ function buildReviewPulseCard(data) {
 		),
 		h('div', { class: 'pulse-block' },
 			h('div', { class: 'pulse-top' },
-				h('span', { class: 'pulse-lbl' }, isTeam ? 'Peer review comments left' : 'Your review comments'),
+				h('span', { class: 'pulse-lbl' }, isTeam ? 'Peer review comments left' : 'Your review comments', infoHelp(DASH_METRIC_TIPS.actedOn, 'Comments acted on')),
 				givenDelta ? h('span', { class: `stat-delta${givenDelta.cls ? ` ${givenDelta.cls}` : ''}` }, givenDelta.text) : null
 			),
 			c && c.total > 0 ? [
@@ -5856,47 +6068,112 @@ function buildFlowSummaryCard(data) {
 	)
 }
 
+const SCORE_PILLAR_COLOR = {
+	delivery: 'var(--series-3)',
+	reviews: 'var(--series-5)',
+	quality: 'var(--ok)',
+	speed: 'var(--series-1)'
+}
+const scoreBreakdownMap = new WeakMap()
+
+function renderScoreBadge(dev, { showBars = true } = {}) {
+	const sc = dev?.score
+	if (!sc || typeof sc.total !== 'number') return h('span', { class: 'sc-cell-sub' }, '-')
+	const tone = sc.total >= 75 ? 'high' : sc.total >= 50 ? 'mid' : 'low'
+	const label = `${dev.name || `@${dev.login}`} score ${sc.total} out of 100${sc.provisional ? ' (provisional)' : ''}`
+	const badge = h('span', {
+		class: `sc-score-badge ${tone}${sc.provisional ? ' prov' : ''}`,
+		tabindex: '0',
+		role: 'button',
+		'aria-label': label,
+		onclick: (e) => { e.preventDefault(); e.stopPropagation(); showScorePop(e.currentTarget) }
+	}, sc.provisional ? `~${sc.total}` : String(sc.total))
+	scoreBreakdownMap.set(badge, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc })
+	if (!showBars || !Array.isArray(sc.pillars) || !sc.pillars.length) return badge
+	return h('span', { class: 'sc-score-wrap' },
+		badge,
+		h('span', { class: 'sc-score-bars', 'aria-hidden': 'true' }, ...sc.pillars.map((p) => {
+			const hPx = Math.max(2, Math.round((Math.max(0, Math.min(100, p.score || 0)) / 100) * 8))
+			return h('i', { style: `height:${hPx}px;background:${SCORE_PILLAR_COLOR[p.key] || 'var(--accent)'}` })
+		}))
+	)
+}
+
+function formatOpenPrStatus(status) {
+	if (status === 'draft') return 'Draft'
+	if (status === 'changes-requested') return 'Changes req'
+	if (status === 'approved') return 'Approved'
+	return 'In review'
+}
+
+function renderOpenPrItem(pr) {
+	const statusLbl = formatOpenPrStatus(pr.status)
+	const linkEl = extLink(pr.url, { class: 'sc-pr-link', title: `${pr.repo}#${pr.number} · ${pr.title}` },
+		h('span', { class: 'sc-pr-num' }, `#${pr.number}`),
+		pr.title || '(untitled PR)'
+	) || h('span', { class: 'sc-pr-link' }, h('span', { class: 'sc-pr-num' }, `#${pr.number}`), pr.title || '(untitled PR)')
+	const lastTs = pr.lastCommitAt || pr.lastActivityAt || pr.updatedAt
+	return h('div', { class: 'sc-pr-item' },
+		h('span', { class: `sc-pr-status ${pr.status}` }, statusLbl),
+		pr.stale ? h('span', { class: 'sc-pr-status stale' }, 'Stale') : null,
+		repoChip(pr.repo),
+		linkEl,
+		h('span', { class: 'sc-pr-meta' },
+			h('span', { class: 'add' }, `+${formatShortLines(pr.additions || 0)}`),
+			h('span', { class: 'del' }, `-${formatShortLines(pr.deletions || 0)}`),
+			typeof pr.commitCount === 'number' && pr.commitCount > 0 ? h('span', {}, `${pr.commitCount}c`) : null,
+			h('span', { title: `Opened ${ago(pr.createdAt)}` }, `${formatDashDuration(pr.ageMs)} old`),
+			lastTs ? h('span', { title: `Last activity ${ago(lastTs)}` }, `act ${ago(lastTs)}`) : null
+		)
+	)
+}
+
 /** Overview row 3 right (multi-developer mode): compact top contributors + clickable top repos. */
 function buildTeamPulseCard(data) {
 	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
 	const colors = devColorMap(rows)
-	const top = [...rows].sort((a, b) => (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0)).slice(0, 6)
+	const top = [...rows]
+		.sort((a, b) => (b.score?.total ?? -1) - (a.score?.total ?? -1) || (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0))
+		.slice(0, 6)
 	const showRepos = data.repoBreakdown.length > 1
 
 	return chartCard({
 		title: 'Team pulse',
-		sub: `${count(rows.length, 'active developer')} · click a name to inspect`,
+		sub: `${count(rows.length, 'active developer')} · hover score for breakdown · click a name to inspect`,
 		badge: h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('team') }, 'Full team', icon('arrowR', 'sm'))
 	},
 		h('div', { class: 'tpulse-list' },
 			h('div', { class: 'tpulse-row head' },
 				h('span', {}, '#'),
 				h('span', {}, 'Developer'),
+				h('span', { class: 'tpulse-num' }, h('span', { class: 'sc-th-wrap' }, 'Score', infoHelp(DASH_METRIC_TIPS.score, 'Score'))),
 				h('span', { class: 'tpulse-num' }, 'PRs'),
 				h('span', { class: 'tpulse-num' }, 'Rev'),
-				h('span', { class: 'tpulse-num' }, 'Acted'),
-				h('span', { class: 'tpulse-num hide-sm' }, 'Lead')
+				h('span', { class: 'tpulse-num hide-sm' }, h('span', { class: 'sc-th-wrap' }, 'Acted', infoHelp(DASH_METRIC_TIPS.actedOn, 'Acted on')))
 			),
 			...top.map((d, idx) => {
 				const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
 				const acted = d.reviewCommentsActedOnPct
 				const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
-				return h('button', {
-					type: 'button',
-					class: 'tpulse-row',
-					title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
-					onclick: () => focusDashDev(d.login)
-				},
+				const openTotal = (d.openDraftPrs || 0) + (d.openReviewPrs || 0)
+				return h('div', { class: 'tpulse-row item' },
 					h('span', { class: 'tpulse-num', style: 'text-align:center' }, idx + 1),
-					h('span', { class: 'tpulse-who' },
+					h('button', {
+						type: 'button',
+						class: 'tpulse-who tpulse-who-btn',
+						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+						onclick: () => focusDashDev(d.login)
+					},
 						h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 						h('span', { class: 'name' }, d.name || `@${d.login}`),
 						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
 					),
-					h('span', { class: 'tpulse-num hi' }, d.prsMerged || 0),
+					h('span', { class: 'tpulse-num' }, renderScoreBadge(d, { showBars: false })),
+					h('span', { class: 'tpulse-num hi', title: openTotal > 0 ? `${d.prsMerged || 0} merged · ${openTotal} in flight` : `${d.prsMerged || 0} merged` },
+						openTotal > 0 ? `${d.prsMerged || 0}+${openTotal}` : String(d.prsMerged || 0)
+					),
 					h('span', { class: 'tpulse-num' }, d.reviewsDone || 0),
-					h('span', { class: `tpulse-num${actedCls}`, title: d.reviewCommentsTotal ? `${acted ?? '-'}% acted on (${d.reviewCommentsIgnored || 0} ignored of ${d.reviewCommentsTotal})` : 'No settled inline review comments' }, acted !== null ? `${acted}%` : '-'),
-					h('span', { class: 'tpulse-num hide-sm' }, formatDashDuration(d.medianLeadTimeMs))
+					h('span', { class: `tpulse-num hide-sm${actedCls}`, title: d.reviewCommentsTotal ? `${acted ?? '-'}% acted on (${d.reviewCommentsIgnored || 0} ignored of ${d.reviewCommentsTotal})` : 'No settled inline review comments' }, acted !== null ? `${acted}%` : '-')
 				)
 			})
 		),
@@ -7070,6 +7347,7 @@ function buildTeamScorecardCard(data) {
 	const viewSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Scorecard view' },
 		...[
 			['table', 'Scorecard'],
+			['wip', 'In flight'],
 			['output', 'Output'],
 			['speed', 'Speed'],
 			['quality', 'Quality'],
@@ -7078,10 +7356,54 @@ function buildTeamScorecardCard(data) {
 		].map(([k, lbl]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => switchView(k) }, lbl))
 	)
 
+	// Compact actionable team signals strip (only when comparing multiple developers)
+	const buildSignalsStrip = () => {
+		if (rows.length < 2) return null
+		const totalRevOpen = rows.reduce((s, d) => s + (d.openReviewPrs || 0), 0)
+		const totalDraftOpen = rows.reduce((s, d) => s + (d.openDraftPrs || 0), 0)
+		const totalOpen = totalRevOpen + totalDraftOpen
+		const totalStale = rows.reduce((s, d) => s + (d.staleOpenPrs || 0), 0)
+		const highReworkDevs = rows.filter((d) => d.firstPassApprovedPct !== null && d.firstPassApprovedPct < 50 && ((d.prsMerged || 0) + (d.openReviewPrs || 0)) >= 2).length
+		const topReviewer = [...rows].filter((d) => (d.reviewsDone || 0) >= 3).sort((a, b) => (b.reviewsDone || 0) - (a.reviewsDone || 0) || (a.medianReviewResponseMs ?? Infinity) - (b.medianReviewResponseMs ?? Infinity))[0] || null
+		const chips = []
+		if (totalOpen > 0) {
+			chips.push(h('button', { type: 'button', class: 'sc-sig-chip', onclick: () => switchView('wip') },
+				h('span', { class: 'dot', style: 'background:var(--accent)' }),
+				'In flight ', h('strong', {}, totalOpen),
+				` (${totalRevOpen} rev · ${totalDraftOpen} draft)`
+			))
+		}
+		if (totalStale > 0) {
+			chips.push(h('button', { type: 'button', class: 'sc-sig-chip warn', onclick: () => switchView('wip') },
+				h('span', { class: 'dot', style: 'background:var(--warn-dot)' }),
+				h('strong', {}, totalStale),
+				totalStale === 1 ? ' stale open PR' : ' stale open PRs'
+			))
+		}
+		if (highReworkDevs > 0) {
+			chips.push(h('button', { type: 'button', class: 'sc-sig-chip', onclick: () => switchView('quality') },
+				h('span', { class: 'dot', style: 'background:var(--bad)' }),
+				h('strong', {}, highReworkDevs),
+				` ${highReworkDevs === 1 ? 'dev' : 'devs'} <50% first-pass`
+			))
+		}
+		if (topReviewer) {
+			chips.push(h('button', { type: 'button', class: 'sc-sig-chip', onclick: () => switchView('reviews') },
+				h('span', { class: 'dot', style: 'background:var(--series-5)' }),
+				'Top reviewer: ', h('strong', {}, topReviewer.name ? topReviewer.name.split(/\s+/)[0] : `@${topReviewer.login}`),
+				` (${topReviewer.reviewsDone} rev${topReviewer.medianReviewResponseMs !== null ? ` · ${formatDashDuration(topReviewer.medianReviewResponseMs)}` : ''})`
+			))
+		}
+		return chips.length ? h('div', { class: 'sc-signals', role: 'region', 'aria-label': 'Team highlights' }, ...chips) : null
+	}
+
 	if (view === 'table') {
-		const sortCol = dashState.teamTableSort || 'prsMerged'
+		const sortCol = dashState.teamTableSort || 'score'
 		const dir = dashState.teamTableDir === 'asc' ? 'asc' : 'desc'
+		const openCountOf = (d) => (d.openDraftPrs || 0) + (d.openReviewPrs || 0)
 		const valOf = (d, col) => {
+			if (col === 'score') return d.score?.total ?? null
+			if (col === 'inFlight') return openCountOf(d) * 100_000 + (d.openLines || 0)
 			if (col === 'mergedLines') return linesOf(d)
 			if (col === 'medianLeadTimeMs') return d.medianLeadTimeMs
 			if (col === 'firstPassApprovedPct') return d.firstPassApprovedPct
@@ -7093,64 +7415,106 @@ function buildTeamScorecardCard(data) {
 		const ordered = [...rows].sort((a, b) => {
 			const av = valOf(a, sortCol)
 			const bv = valOf(b, sortCol)
-			if (av === null && bv === null) return (b.prsMerged || 0) - (a.prsMerged || 0)
+			if (av === null && bv === null) return (b.score?.total ?? 0) - (a.score?.total ?? 0) || (b.prsMerged || 0) - (a.prsMerged || 0)
 			if (av === null) return 1
 			if (bv === null) return -1
 			const diff = dir === 'asc' ? av - bv : bv - av
-			return diff || (b.prsMerged || 0) - (a.prsMerged || 0) || String(a.login).localeCompare(String(b.login))
+			return diff || (b.score?.total ?? 0) - (a.score?.total ?? 0) || (b.prsMerged || 0) - (a.prsMerged || 0) || String(a.login).localeCompare(String(b.login))
 		})
 		const maxPrs = Math.max(1, ...ordered.map((d) => d.prsMerged || 0))
+		const colSpan = hasIssues ? 11 : 10
 
-		const sortTh = (col, label, defaultDir = 'desc') => {
+		const sortTh = (col, label, defaultDir = 'desc', tip = null) => {
 			const on = sortCol === col
-			return h('th', {},
-				h('button', {
-					type: 'button',
-					class: `sc-sort-btn${on ? ' on' : ''}`,
-					onclick: () => {
-						if (dashState.teamTableSort === col) {
-							dashState.teamTableDir = dashState.teamTableDir === 'desc' ? 'asc' : 'desc'
-						} else {
-							dashState.teamTableSort = col
-							dashState.teamTableDir = defaultDir
-						}
-						rebuildCard(card, () => buildTeamScorecardCard(data))
+			const btn = h('button', {
+				type: 'button',
+				class: `sc-sort-btn${on ? ' on' : ''}`,
+				onclick: () => {
+					if (dashState.teamTableSort === col) {
+						dashState.teamTableDir = dashState.teamTableDir === 'desc' ? 'asc' : 'desc'
+					} else {
+						dashState.teamTableSort = col
+						dashState.teamTableDir = defaultDir
 					}
-				}, label, on ? (dir === 'asc' ? ' ↑' : ' ↓') : null)
-			)
+					rebuildCard(card, () => buildTeamScorecardCard(data))
+				}
+			}, label, on ? (dir === 'asc' ? ' ↑' : ' ↓') : null)
+			return h('th', {}, tip ? h('span', { class: 'sc-th-wrap' }, btn, infoHelp(tip, label)) : btn)
 		}
 
 		card = chartCard({
 			title: 'Developer scorecard',
-			sub: 'Click any column to sort · click a developer to inspect their dashboard',
+			sub: 'Hover any score for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect',
 			cls: 'dash-section',
 			badge: viewSeg
 		},
+			buildSignalsStrip(),
 			h('div', { class: 'sc-table-wrap' },
 				h('table', { class: 'sc-table' },
 					h('thead', {},
 						h('tr', {},
 							h('th', {}, '#'),
 							h('th', {}, 'Developer'),
+							sortTh('score', 'Score', 'desc', DASH_METRIC_TIPS.score),
 							sortTh('prsMerged', 'PRs merged'),
+							sortTh('inFlight', 'In flight', 'desc', DASH_METRIC_TIPS.inFlight),
 							sortTh('mergedLines', 'Lines'),
-							sortTh('medianLeadTimeMs', 'Lead time', 'asc'),
-							sortTh('firstPassApprovedPct', 'First-pass'),
-							sortTh('reviewsDone', 'Reviews'),
-							sortTh('reviewCommentsActedOnPct', 'Acted on'),
+							sortTh('medianLeadTimeMs', 'Lead time', 'asc', DASH_METRIC_TIPS.leadTime),
+							sortTh('firstPassApprovedPct', 'First-pass', 'desc', DASH_METRIC_TIPS.firstPass),
+							sortTh('reviewsDone', 'Reviews', 'desc', DASH_METRIC_TIPS.reviews),
+							sortTh('reviewCommentsActedOnPct', 'Acted on', 'desc', DASH_METRIC_TIPS.actedOn),
 							hasIssues ? sortTh('issuesCompleted', 'Issues') : null
 						)
 					),
-					h('tbody', {}, ...ordered.map((d, idx) => {
+					h('tbody', {}, ...ordered.flatMap((d, idx) => {
 						const rank = idx + 1
-						const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+						const loginKey = String(d.login).toLowerCase()
+						const c = colors.get(loginKey) || 'var(--series-1)'
 						const fp = d.firstPassApprovedPct
 						const fpCls = fp === null ? '' : fp >= 75 ? ' ok' : fp < 50 ? ' bad' : ' warn'
 						const acted = d.reviewCommentsActedOnPct
 						const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
 						const prBarPct = d.prsMerged > 0 ? Math.max(8, Math.round((d.prsMerged / maxPrs) * 100)) : 0
-						return h('tr', {},
-							h('td', {}, h('span', { class: `lb-rank${rank <= 3 ? ` r${rank}` : ''}` }, rank)),
+						const openDraft = d.openDraftPrs || 0
+						const openRev = d.openReviewPrs || 0
+						const openTotal = openDraft + openRev
+						const hasOpenList = Array.isArray(d.openPrs) && d.openPrs.length > 0
+						const isExpanded = hasOpenList && dashState.expandedDevs.has(loginKey)
+						const wipSubParts = []
+						if (d.openLines > 0) wipSubParts.push(`+${formatShortLines(d.openAdditions || 0)} -${formatShortLines(d.openDeletions || 0)}`)
+						if (d.staleOpenPrs > 0) wipSubParts.push(`${d.staleOpenPrs} stale`)
+						else if (d.openLastActivityAt) wipSubParts.push(ago(d.openLastActivityAt))
+						const leadSub = d.medianDraftTimeMs !== null && d.medianDraftTimeMs !== undefined && d.medianReviewTimeMs !== null
+							? `${formatDashDuration(d.medianDraftTimeMs)} dr · ${formatDashDuration(d.medianReviewTimeMs)} rev`
+							: d.medianReviewTimeMs !== null
+								? `${formatDashDuration(d.medianReviewTimeMs)} rev`
+								: null
+
+						const wipCell = openTotal > 0
+							? h('button', {
+								type: 'button',
+								class: `sc-wip-btn${isExpanded ? ' open' : ''}`,
+								'aria-expanded': isExpanded ? 'true' : 'false',
+								title: hasOpenList ? 'Click to inspect open draft & review PRs' : undefined,
+								onclick: () => {
+									if (!hasOpenList) return
+									if (dashState.expandedDevs.has(loginKey)) dashState.expandedDevs.delete(loginKey)
+									else dashState.expandedDevs.add(loginKey)
+									rebuildCard(card, () => buildTeamScorecardCard(data))
+								}
+							},
+								h('span', { class: 'sc-wip-top' },
+									openRev > 0 ? h('span', { class: 'rev' }, `${openRev} rev`) : null,
+									openRev > 0 && openDraft > 0 ? h('span', { class: 'sep' }, '·') : null,
+									openDraft > 0 ? h('span', { class: 'draft' }, `${openDraft} dr`) : null,
+									hasOpenList ? icon('chevR', 'sm') : null
+								),
+								wipSubParts.length ? h('span', { class: `sc-cell-sub${d.staleOpenPrs > 0 ? ' sc-wip-stale' : ''}` }, wipSubParts.join(' · ')) : null
+							)
+							: h('span', { class: 'sc-cell-sub' }, '-')
+
+						const mainRow = h('tr', {},
+							h('td', {}, h('span', { class: 'sc-idx' }, rank)),
 							h('td', {},
 								h('button', {
 									type: 'button',
@@ -7165,10 +7529,19 @@ function buildTeamScorecardCard(data) {
 									)
 								)
 							),
+							h('td', {}, renderScoreBadge(d)),
 							h('td', {},
 								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
-								h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
+								d.activeDays > 0 && d.activeWindowDays > 0
+									? h('span', {
+										class: 'sc-cell-sub',
+										title: d.activeDays > d.activeWindowDays
+											? `Active on ${d.activeDays} distinct days in the last ${data.days} days (~${d.activeWindowDays} workdays)`
+											: `Active on ${d.activeDays} of ~${d.activeWindowDays} workdays in window`
+									}, d.activeDays > d.activeWindowDays ? `${d.activeDays}d act` : `${d.activeDays}/${d.activeWindowDays}d act`)
+									: h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
 							),
+							h('td', {}, wipCell),
 							h('td', {},
 								h('span', { class: 'sc-lines' },
 									h('span', { class: 'add' }, `+${formatShortLines(d.additions || 0)}`),
@@ -7178,7 +7551,7 @@ function buildTeamScorecardCard(data) {
 							),
 							h('td', {},
 								h('span', { class: 'sc-cell-main' }, formatDashDuration(d.medianLeadTimeMs)),
-								d.medianReviewTimeMs !== null ? h('span', { class: 'sc-cell-sub' }, `${formatDashDuration(d.medianReviewTimeMs)} rev`) : null
+								leadSub ? h('span', { class: 'sc-cell-sub' }, leadSub) : null
 							),
 							h('td', {},
 								h('span', { class: `sc-cell-main${fpCls}` }, fp !== null ? `${fp}%` : '-'),
@@ -7194,9 +7567,87 @@ function buildTeamScorecardCard(data) {
 							),
 							hasIssues ? h('td', {}, h('span', { class: 'sc-cell-main' }, d.issuesCompleted || 0)) : null
 						)
+
+						if (!isExpanded) return [mainRow]
+						const expandRow = h('tr', { class: 'sc-expand-row' },
+							h('td', { colspan: colSpan },
+								h('div', { class: 'sc-pr-list' }, ...d.openPrs.map((pr) => renderOpenPrItem(pr)))
+							)
+						)
+						return [mainRow, expandRow]
 					}))
 				)
 			)
+		)
+		return card
+	}
+
+	if (view === 'wip') {
+		const withWip = [...rows]
+			.filter((d) => (d.openDraftPrs || 0) + (d.openReviewPrs || 0) > 0)
+			.sort((a, b) =>
+				((b.openReviewPrs || 0) + (b.openDraftPrs || 0)) - ((a.openReviewPrs || 0) + (a.openDraftPrs || 0)) ||
+				(b.openLines || 0) - (a.openLines || 0) ||
+				(b.openLastActivityAt || 0) - (a.openLastActivityAt || 0)
+			)
+		const withoutWip = rows.length - withWip.length
+		const wipCards = withWip.map((d) => {
+			const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+			const prs = Array.isArray(d.openPrs) ? d.openPrs : []
+			const draftCnt = d.openDraftPrs || 0
+			const revCnt = d.openReviewPrs || 0
+			const parts = [
+				{ count: Math.max(0, revCnt - (d.openChangesRequestedPrs || 0) - (d.openApprovedPrs || 0)), color: 'var(--accent)', label: 'In review' },
+				{ count: d.openChangesRequestedPrs || 0, color: 'var(--bad)', label: 'Changes requested' },
+				{ count: d.openApprovedPrs || 0, color: 'var(--ok)', label: 'Approved' },
+				{ count: draftCnt, color: 'var(--fg-subtle)', label: 'Draft' }
+			].filter((p) => p.count > 0)
+			return h('div', { class: 'wip-dev-card' },
+				h('div', { class: 'wip-dev-head' },
+					h('button', {
+						type: 'button',
+						class: 'dev-comp-who',
+						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+						onclick: () => focusDashDev(d.login)
+					},
+						h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+						h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+					),
+					h('div', { class: 'wip-dev-stats' },
+						h('span', {}, h('strong', {}, revCnt + draftCnt), ` open (${revCnt} rev · ${draftCnt} draft)`),
+						d.openLines > 0 ? h('span', {}, h('span', { class: 'add' }, `+${formatShortLines(d.openAdditions || 0)}`), ' ', h('span', { class: 'del' }, `-${formatShortLines(d.openDeletions || 0)}`)) : null,
+						d.openCommitCount > 0 ? h('span', {}, `${d.openCommitCount} commits`) : null,
+						d.staleOpenPrs > 0 ? h('span', { class: 'warn' }, `${d.staleOpenPrs} stale`) : null,
+						d.oldestOpenPrAgeMs !== null ? h('span', {}, `oldest ${formatDashDuration(d.oldestOpenPrAgeMs)}`) : null
+					)
+				),
+				parts.length > 0 ? h('div', { class: 'seg-bar', role: 'img', 'aria-label': parts.map((p) => `${p.count} ${p.label.toLowerCase()}`).join(', ') },
+					...parts.map((p) => h('div', { class: 'seg-bar-part', style: `flex:${p.count};background:${p.color}`, title: `${p.label}: ${p.count}` }))
+				) : null,
+				prs.length > 0 ? h('div', { class: 'sc-pr-list' }, ...prs.map((pr) => renderOpenPrItem(pr))) : null
+			)
+		})
+
+		card = chartCard({
+			title: 'Developer scorecard',
+			sub: 'Open draft & in-review PRs right now, with code volume, commit counts, and stale flags',
+			cls: 'dash-section',
+			badge: viewSeg
+		},
+			buildSignalsStrip(),
+			h('div', { class: 'legend' },
+				h('span', {}, h('i', { style: 'background:var(--accent)' }), 'In review'),
+				h('span', {}, h('i', { style: 'background:var(--bad)' }), 'Changes requested'),
+				h('span', {}, h('i', { style: 'background:var(--ok)' }), 'Approved'),
+				h('span', {}, h('i', { style: 'background:var(--fg-subtle)' }), 'Draft')
+			),
+			withWip.length
+				? h('div', { class: 'wip-dev-list' }, ...wipCards)
+				: h('div', { class: 'empty' }, h('p', {}, 'No open draft or review PRs right now.')),
+			withoutWip > 0 && withWip.length > 0
+				? h('div', { class: 'wip-quiet' }, `${withoutWip} other ${withoutWip === 1 ? 'developer has' : 'developers have'} no open PRs right now.`)
+				: null
 		)
 		return card
 	}
@@ -7760,6 +8211,7 @@ function buildOverviewLens(data) {
 			}),
 			statTile({
 				label: 'Median lead time',
+				help: DASH_METRIC_TIPS.leadTime,
 				value: formatDashDuration(k.prLeadTime.medianMs),
 				delta: leadDelta,
 				sub: leadSub,
@@ -7767,6 +8219,7 @@ function buildOverviewLens(data) {
 			}),
 			statTile({
 				label: 'First-pass approval',
+				help: DASH_METRIC_TIPS.firstPass,
 				dot: fb.firstPassApprovedPct !== null && fb.firstPassApprovedPct < 50 ? 'var(--warn-dot)' : 'var(--ok)',
 				value: fb.firstPassApprovedPct !== null ? `${fb.firstPassApprovedPct}%` : '-',
 				delta: passDelta,
@@ -7775,6 +8228,7 @@ function buildOverviewLens(data) {
 			}),
 			statTile({
 				label: 'Reviews given',
+				help: DASH_METRIC_TIPS.reviews,
 				dot: 'var(--series-5)',
 				value: k.reviewsDone.value,
 				delta: formatDashDelta(k.reviewsDone.delta, data.days),
@@ -7820,6 +8274,7 @@ function buildReviewsLens(data) {
 		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Review statistics' },
 			statTile({
 				label: 'First-pass approval',
+				help: DASH_METRIC_TIPS.firstPass,
 				dot: 'var(--ok)',
 				value: fb.firstPassApprovedPct !== null ? `${fb.firstPassApprovedPct}%` : '-',
 				delta: passDelta,
@@ -7834,6 +8289,7 @@ function buildReviewsLens(data) {
 			}),
 			statTile({
 				label: 'Peer reviews given',
+				help: DASH_METRIC_TIPS.reviews,
 				dot: 'var(--series-5)',
 				value: rev.prsReviewed,
 				delta: formatDashDelta(data.kpis.reviewsDone.delta, data.days),
@@ -7841,6 +8297,7 @@ function buildReviewsLens(data) {
 			}),
 			statTile({
 				label: 'Comments acted on',
+				help: DASH_METRIC_TIPS.actedOn,
 				dot: c && c.actedOnPct !== null && c.actedOnPct < 50 ? 'var(--bad)' : 'var(--series-3)',
 				value: c && c.actedOnPct !== null ? `${c.actedOnPct}%` : '-',
 				delta: actedDelta,
@@ -7887,12 +8344,14 @@ function buildFlowLens(data) {
 		h('section', { class: 'stat-strip cols-4', 'aria-label': 'Flow statistics' },
 			statTile({
 				label: 'Median issue cycle',
+				help: DASH_METRIC_TIPS.issueCycle,
 				dot: 'var(--sk-work)',
 				value: formatDashDuration(data.issuesFunnel.endToEndMedianMs),
 				sub: `${k.issuesCompleted.value} completed · ${k.issuesCompleted.openInFlow} in flow`
 			}),
 			statTile({
 				label: 'Median PR lead time',
+				help: DASH_METRIC_TIPS.leadTime,
 				dot: 'var(--sk-review)',
 				value: formatDashDuration(k.prLeadTime.medianMs),
 				delta: leadDelta,
@@ -7962,14 +8421,16 @@ async function drawDashboard() {
 	drawBreadcrumb(repoScope ? [{ label: 'Dashboard', href: '#/dashboard', onclick: () => setRepoScope('') }, { label: scopeLabel(repoScope) }] : [])
 
 	// A scope, range, or developer switch paints at once from what this tab read before, then reads again.
+	// While the sidebar repo scope menu stays open for multi-repo checkbox toggling, hold cold fetches and auto-syncs
+	// until the menu closes so intermediate selections do not trigger throwaway 90-day GitHub backfills.
 	const read = readSlot(dashReadKey(scope, dashDays, devs))
 	if (dashState.scope !== scope || dashState.days !== dashDays || dashState.devs !== devs) {
-		// Keep previous data on screen while the developer picker stays open so multi-select checkboxes never flicker.
-		const nextData = read.data || (dashState.devMenuOpen && dashState.scope === scope ? dashState.data : null)
+		const keepCurrent = (dashState.devMenuOpen && dashState.scope === scope) || scopeMenuOpen
+		const nextData = read.data || (keepCurrent ? dashState.data : null)
 		Object.assign(dashState, { data: nextData, scope, days: dashDays, devs, error: null })
 		dashState.rev++
 	}
-	if ((!read.data || read.dirty) && !read.inflight && !dashState.error) {
+	if (!scopeMenuOpen && (!read.data || read.dirty) && !read.inflight && !dashState.error) {
 		fetchDashboardStats().then(() => { if (route().page === 'dashboard') drawDashboard() })
 	}
 
@@ -17990,10 +18451,7 @@ setInterval(() => { if (document.visibilityState === 'visible') refreshTimeNodes
 // Close repo scope, developer picker, inbox, agentgate, and row menus when clicking outside
 window.addEventListener('click', (e) => {
 	if (scopeMenuOpen && !e.target.closest('.scope-wrap')) {
-		scopeMenuOpen = false
-		scopeSearch = ''
-		scopeSaveName = ''
-		drawSidebar()
+		closeScopeMenu()
 	}
 	if (dashState.devMenuOpen && !e.target.closest('.dash-dev-wrap')) {
 		dashState.devMenuOpen = false
@@ -18011,10 +18469,7 @@ let chord = null
 let chordTimer = null
 window.addEventListener('keydown', (e) => {
 	if (e.key === 'Escape' && scopeMenuOpen) {
-		scopeMenuOpen = false
-		scopeSearch = ''
-		scopeSaveName = ''
-		drawSidebar()
+		closeScopeMenu()
 		return
 	}
 	if (e.key === 'Escape' && dashState.devMenuOpen) {
@@ -18252,6 +18707,98 @@ document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hideHoverTi
 document.addEventListener('pointerdown', hideHoverTip, { passive: true })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHoverTip() })
 window.addEventListener('scroll', hideHoverTip, { passive: true, capture: true })
+
+// Rich per-developer Score breakdown popover (hover or keyboard focus on any .sc-score-badge).
+let scorePopEl = null
+let scorePopFor = null
+let scorePopTimer = 0
+let scorePopClosedAt = 0
+function placeScorePop(target) {
+	const r = target.getBoundingClientRect()
+	const p = scorePopEl.getBoundingClientRect()
+	let left = r.right + 10
+	if (left + p.width > window.innerWidth - 12) left = r.left - p.width - 10
+	if (left < 12) left = Math.max(12, Math.min(window.innerWidth - p.width - 12, r.left + r.width / 2 - p.width / 2))
+	let top = r.top - 12
+	if (top + p.height > window.innerHeight - 12) top = window.innerHeight - p.height - 12
+	if (top < 12) top = 12
+	scorePopEl.style.left = `${Math.round(left)}px`
+	scorePopEl.style.top = `${Math.round(top)}px`
+}
+function showScorePop(target) {
+	const info = scoreBreakdownMap.get(target)
+	if (!info?.score) return
+	hideHoverTip()
+	if (!scorePopEl) {
+		scorePopEl = h('div', { class: 'score-pop', role: 'tooltip', popover: 'manual' })
+		document.body.append(scorePopEl)
+	}
+	const sc = info.score
+	const pillars = Array.isArray(sc.pillars) ? sc.pillars : []
+	const eq = pillars.map((p) => p.points.toFixed(1)).join(' + ')
+	fill(scorePopEl,
+		h('div', { class: 'score-pop-head' },
+			h('div', { class: 'score-pop-who' },
+				h('span', {}, info.name),
+				sc.provisional ? h('span', { class: 'score-pop-prov', title: 'Fewer than 3 PRs/reviews in window' }, 'Provisional') : null
+			),
+			h('div', { class: 'score-pop-total' }, String(sc.total), h('span', {}, ' / 100'))
+		),
+		h('div', { class: 'score-pop-pillars' }, ...pillars.map((p) =>
+			h('div', { class: 'score-pop-p' },
+				h('div', { class: 'score-pop-ptop' },
+					h('span', {}, p.label),
+					h('span', { class: 'score-pop-wt' }, `${Math.round(p.weight * 100)}%`),
+					p.smoothed ? h('span', { class: 'score-pop-sm' }, 'smoothed') : null,
+					h('span', { class: 'score-pop-pts' }, h('em', {}, `${p.score}/100`), `+${p.points.toFixed(1)}`)
+				),
+				h('div', { class: 'score-pop-track' },
+					h('i', { style: `width:${Math.max(0, Math.min(100, p.score))}%;background:${SCORE_PILLAR_COLOR[p.key] || 'var(--accent)'}` })
+				),
+				h('div', { class: 'score-pop-det' }, p.detail)
+			)
+		)),
+		h('div', { class: 'score-pop-foot' },
+			h('span', {}, eq),
+			h('strong', {}, `= ${sc.total}`)
+		)
+	)
+	scorePopFor = target
+	if (scorePopEl.showPopover) {
+		if (scorePopEl.matches(':popover-open')) scorePopEl.hidePopover()
+		try { scorePopEl.showPopover() } catch { scorePopFor = null; return }
+	}
+	placeScorePop(target)
+	scorePopEl.classList.add('on')
+}
+function hideScorePop() {
+	clearTimeout(scorePopTimer)
+	if (!scorePopFor) return
+	scorePopFor = null
+	scorePopClosedAt = Date.now()
+	scorePopEl.classList.remove('on')
+	if (scorePopEl.hidePopover && scorePopEl.matches(':popover-open')) scorePopEl.hidePopover()
+}
+function onScorePopEnter(e) {
+	if (scorePopFor && !scorePopFor.isConnected) hideScorePop()
+	const target = e.target?.closest?.('.sc-score-badge')
+	if (target === scorePopFor) return
+	const warm = !!scorePopFor || Date.now() - scorePopClosedAt < 350
+	hideScorePop()
+	if (!target) return
+	if (warm) showScorePop(target)
+	else scorePopTimer = setTimeout(() => { if (target.isConnected) showScorePop(target) }, 90)
+}
+document.addEventListener('mouseover', onScorePopEnter, { passive: true })
+document.addEventListener('focusin', (e) => {
+	const target = e.target?.closest?.('.sc-score-badge')
+	if (target) showScorePop(target)
+}, { passive: true })
+document.addEventListener('focusout', hideScorePop, { passive: true })
+document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) hideScorePop() }, { passive: true })
+document.addEventListener('pointerdown', (e) => { if (!e.target?.closest?.('.sc-score-badge')) hideScorePop() }, { passive: true })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideScorePop() })
+window.addEventListener('scroll', hideScorePop, { passive: true, capture: true })
 
 // A reload or an iframe remount paints from what this tab read before (see Reads). Standup, Dashboard and Intake
 // take theirs when they draw.

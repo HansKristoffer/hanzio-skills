@@ -54,8 +54,10 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String) {
 				number title url state isDraft createdAt updatedAt mergedAt closedAt baseRefName headRefName
 				author { login __typename ... on User { name } }
 				additions deletions changedFiles
+				commits(last: 30) { totalCount nodes { commit { committedDate } } }
 				reviewRequests { totalCount }
 				reviews(first: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
+				recentReviews: reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt } }
 				reviewThreads(first: 40) {
 					nodes {
 						isResolved
@@ -307,6 +309,7 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 	let firstHumanReviewAt: number | null = null
 	let humanReviewCount = 0
 	const humanReviews: DashboardPrReview[] = []
+	const seenHumanReviews = new Set<string>()
 	const reviewComments: DashboardReviewComment[] = []
 	for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
 		if (!isOtherHuman(rev?.author, prAuthor) || rev.state === 'PENDING') continue
@@ -315,7 +318,9 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
 		const revState = reviewStateOf(rev.state)
 		if (revState) {
-			humanReviews.push({ at, author: String(rev.author.login), state: revState })
+			const author = String(rev.author.login)
+			seenHumanReviews.add(`${author.toLowerCase()}|${at}|${revState}`)
+			humanReviews.push({ at, author, state: revState })
 			const inlineCount = Number(rev.comments?.totalCount ?? 0)
 			const body = typeof rev.body === 'string' ? rev.body : ''
 			if (inlineCount === 0 && isSubstantiveReviewSummary(body, revState)) {
@@ -329,6 +334,19 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 				})
 			}
 		}
+	}
+	for (const rev of Array.isArray(node.recentReviews?.nodes) ? node.recentReviews.nodes : []) {
+		if (!isOtherHuman(rev?.author, prAuthor) || rev.state === 'PENDING') continue
+		const at = parseMs(rev.submittedAt)
+		const revState = reviewStateOf(rev.state)
+		if (!revState) continue
+		const author = String(rev.author.login)
+		const dedupeKey = `${author.toLowerCase()}|${at}|${revState}`
+		if (seenHumanReviews.has(dedupeKey)) continue
+		seenHumanReviews.add(dedupeKey)
+		humanReviewCount++
+		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
+		humanReviews.push({ at, author, state: revState })
 	}
 	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
 		const first = Array.isArray(th?.comments?.nodes) ? th.comments.nodes[0] : null
@@ -345,6 +363,20 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 			resolved: th?.isResolved === true
 		})
 	}
+
+	const commitCount = typeof node.commits?.totalCount === 'number' ? Number(node.commits.totalCount) : undefined
+	const commitNodes = Array.isArray(node.commits?.nodes) ? node.commits.nodes : []
+	const commitDayLatest = new Map<number, number>()
+	let lastCommitAt: number | null = null
+	for (const c of commitNodes) {
+		const ts = parseMs(c?.commit?.committedDate)
+		if (!ts) continue
+		if (lastCommitAt === null || ts > lastCommitAt) lastCommitAt = ts
+		const dayBucket = Math.floor(ts / DAY_MS)
+		const prevTs = commitDayLatest.get(dayBucket)
+		if (prevTs === undefined || ts > prevTs) commitDayLatest.set(dayBucket, ts)
+	}
+	const commitDates = [...commitDayLatest.values()].sort((a, b) => a - b)
 
 	return {
 		repo,
@@ -365,6 +397,9 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		additions: Number(node.additions ?? 0),
 		deletions: Number(node.deletions ?? 0),
 		changedFiles: Number(node.changedFiles ?? 0),
+		...(commitCount !== undefined ? { commitCount } : {}),
+		...(lastCommitAt ? { lastCommitAt } : {}),
+		...(commitDates.length ? { commitDates } : {}),
 		readyForReviewAt,
 		firstReviewRequestedAt,
 		firstHumanReviewAt,
@@ -446,8 +481,12 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 		const at = parseMs(ev?.createdAt)
 		if (at && (prReadyAt === null || at < prReadyAt)) prReadyAt = at
 	}
-	const byReviewer = new Map<string, { login: string; name: string | null; entries: DashboardReviewEntry[] }>()
-	for (const r of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
+	const byReviewer = new Map<string, { login: string; name: string | null; seen: Set<string>; entries: DashboardReviewEntry[] }>()
+	const rawReviews = [
+		...(Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []),
+		...(Array.isArray(node.recentReviews?.nodes) ? node.recentReviews.nodes : [])
+	]
+	for (const r of rawReviews) {
 		if (!isOtherHuman(r?.author, prAuthor) || r.state === 'PENDING') continue
 		const at = parseMs(r.submittedAt)
 		const state = reviewStateOf(r.state)
@@ -456,11 +495,14 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 		const key = login.toLowerCase()
 		let bucket = byReviewer.get(key)
 		if (!bucket) {
-			bucket = { login, name: actorName(r.author), entries: [] }
+			bucket = { login, name: actorName(r.author), seen: new Set(), entries: [] }
 			byReviewer.set(key, bucket)
 		} else if (!bucket.name) {
 			bucket.name = actorName(r.author)
 		}
+		const entryKey = `${at}|${state}`
+		if (bucket.seen.has(entryKey)) continue
+		bucket.seen.add(entryKey)
 		bucket.entries.push({ at, state })
 	}
 	const threadsByReviewer = givenThreadsByReviewer(node)
@@ -573,7 +615,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				}
 				for (const p of prev.authoredPrs) {
 					if (!effectiveSet.has(p.repo)) continue
-					if (p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
+					if (p.state === 'open' || p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
 						prByKey.set(`${p.repo}#${p.number}`, p)
 					}
 				}
@@ -605,6 +647,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 					for (const node of deltaRes.nodes) {
 						collectActor(contributorsMap, node.author)
 						for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+						for (const rev of Array.isArray(node.recentReviews?.nodes) ? node.recentReviews.nodes : []) collectActor(contributorsMap, rev?.author)
 						const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 						const number = Number(node.number ?? 0)
 						if (!repo || !number || !effectiveSet.has(repo)) continue
@@ -656,7 +699,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 						openEndedEnd: true
 					}),
 					ghSearchWindowed({
-						query: DASHBOARD_REVIEWS_GIVEN_QUERY,
+						query: DASHBOARD_AUTHORED_PRS_QUERY,
 						baseQ: `is:pr ${repoQual} created:<${sinceTs}`,
 						dateField: 'updated',
 						startMs: sinceMs,
@@ -685,6 +728,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...mergedOverflowNodes]) {
 					collectActor(contributorsMap, node.author)
 					for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+					for (const rev of Array.isArray(node.recentReviews?.nodes) ? node.recentReviews.nodes : []) collectActor(contributorsMap, rev?.author)
 					const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 					const number = Number(node.number ?? 0)
 					if (!repo || !number || !effectiveSet.has(repo)) continue
@@ -696,11 +740,16 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				for (const node of olderReviewedRes.nodes) {
 					collectActor(contributorsMap, node.author)
 					for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
+					for (const rev of Array.isArray(node.recentReviews?.nodes) ? node.recentReviews.nodes : []) collectActor(contributorsMap, rev?.author)
 					const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 					const number = Number(node.number ?? 0)
 					if (!repo || !number || !effectiveSet.has(repo)) continue
 					const key = `${repo}#${number}`
 					if (!reviewNodeByKey.has(key)) reviewNodeByKey.set(key, node)
+					if (prStateOf(node) === 'open' && !prByKey.has(key)) {
+						const parsed = parseDashboardPr(node, '', options.knownTeamKeys, true)
+						if (parsed) prByKey.set(key, parsed)
+					}
 				}
 			}
 
@@ -764,7 +813,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			const prByKey = new Map<string, DashboardPr>()
 			for (const p of prev.authoredPrs) {
 				if (reposSet && !reposSet.has(p.repo)) continue
-				if (p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
+				if (p.state === 'open' || p.createdAt >= sinceMs || (p.mergedAt ?? 0) >= sinceMs || p.updatedAt >= sinceMs) {
 					prByKey.set(`${p.repo}#${p.number}`, p)
 				}
 			}
@@ -837,7 +886,22 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true }).catch(() => null)
 			: Promise.resolve(null)
 
-		const [createdRes, mergedRes, reviewsRes, discoveryRes] = await Promise.all([
+		const fetchOlderOpen = async (): Promise<Record<string, any>[]> => {
+			const out: Record<string, any>[] = []
+			const q = `is:pr is:open author:@me${repoClause} created:<${sinceTs}`
+			let cursor: string | null = null
+			for (let page = 0; page < 2; page++) {
+				const res = await ghGraphQl(DASHBOARD_AUTHORED_PRS_QUERY, { q, cursor }, { partial: true })
+				const search: Record<string, any> | undefined = res?.search
+				const nodes = Array.isArray(search?.nodes) ? search.nodes.filter((n: any) => n && typeof n === 'object' && n.number) : []
+				out.push(...nodes)
+				if (!search?.pageInfo?.hasNextPage || !search?.pageInfo?.endCursor || !nodes.length) break
+				cursor = String(search.pageInfo.endCursor)
+			}
+			return out
+		}
+
+		const [createdRes, mergedRes, olderOpenNodes, reviewsRes, discoveryRes] = await Promise.all([
 			ghSearchWindowed({
 				query: DASHBOARD_AUTHORED_PRS_QUERY,
 				baseQ: `is:pr author:@me${repoClause}`,
@@ -856,6 +920,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				maxTotal: 500,
 				openEndedEnd: true
 			}),
+			fetchOlderOpen(),
 			ghSearchWindowed({
 				query: DASHBOARD_REVIEWS_GIVEN_QUERY,
 				baseQ: `is:pr reviewed-by:@me -author:@me${repoClause}`,
@@ -889,7 +954,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		}
 
 		const prByKey = new Map<string, DashboardPr>()
-		for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...mergedOverflowNodes]) {
+		for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...olderOpenNodes, ...mergedOverflowNodes]) {
 			collectActor(contributorsMap, node.author)
 			for (const rev of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) collectActor(contributorsMap, rev?.author)
 			const parsed = parseDashboardPr(node, viewer, options.knownTeamKeys, false)
@@ -1322,6 +1387,20 @@ export async function fetchDashboardSnapshot(options: {
 		: activeWs?.linearTeams?.length
 			? activeWs.linearTeams
 			: undefined
+	// When the snapshot schema version advances, clear fullSyncedAt so deltaSyncWindow forces a one-time full backfill
+	// (while keeping the previous payload as fallback if a source request fails).
+	const schemaStale = !!options.previous && options.previous.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION
+	const prevGithub = options.previous?.github
+		? schemaStale
+			? { ...options.previous.github, fullSyncedAt: null }
+			: options.previous.github
+		: null
+	const prevLinear = options.previous?.linear
+		? schemaStale
+			? { ...options.previous.linear, fullSyncedAt: null }
+			: options.previous.linear
+		: null
+
 	// Fetch GitHub, Linear, and T3 side-by-side (T3 threads are local to the current user, so team snapshots skip T3).
 	const [github, linear, t3] = await Promise.all([
 		fetchGitHubDashboardSnapshot({
@@ -1332,7 +1411,7 @@ export async function fetchDashboardSnapshot(options: {
 			teamMode,
 			trackedRepos: options.trackedRepos,
 			lookbackDays,
-			previous: options.previous?.github,
+			previous: prevGithub,
 			now: nowFn
 		}),
 		fetchLinearDashboardSnapshot({
@@ -1340,7 +1419,7 @@ export async function fetchDashboardSnapshot(options: {
 			teamKeys,
 			teamMode,
 			lookbackDays,
-			previous: options.previous?.linear,
+			previous: prevLinear,
 			now: nowFn
 		}),
 		teamMode

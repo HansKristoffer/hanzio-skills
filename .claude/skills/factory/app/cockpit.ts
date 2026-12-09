@@ -1508,12 +1508,15 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Add remaining assigned-to-me open Linear issues in workspace team scope (when workspace specifies linearTeams).
+	// A workspace with no Linear teams acts like a saved repo list and only includes Linear issues linked to its repos.
 	const scopeRepoList =
 		input.scope.kind === 'repo'
 			? [input.scope.repo.toLowerCase()]
 			: input.scope.kind === 'repos'
 				? input.scope.repos.map((r) => r.toLowerCase())
-				: null
+				: input.scope.kind === 'workspace' && wsTeamSet.size === 0 && scopeReposSet && scopeReposSet.size > 0
+					? [...scopeReposSet]
+					: null
 	for (const issue of input.linear?.issues ?? []) {
 		if (!issue.assignedToMe || !isOpenLinear(issue)) continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(issue.teamKey.toUpperCase())) continue
@@ -2962,7 +2965,9 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			? [input.cockpit.scope.repo.toLowerCase()]
 			: input.cockpit.scope.kind === 'repos'
 				? input.cockpit.scope.repos.map((r) => r.toLowerCase())
-				: null
+				: input.cockpit.scope.kind === 'workspace' && wsTeamSet.size === 0 && scopeReposSet && scopeReposSet.size > 0
+					? [...scopeReposSet]
+					: null
 	for (const lin of input.linear?.issues ?? []) {
 		if (!lin.assignedToMe || lin.stateType !== 'completed') continue
 		if (seenLinearIds.has(lin.identifier.toUpperCase())) continue
