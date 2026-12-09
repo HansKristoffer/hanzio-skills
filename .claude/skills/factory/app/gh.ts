@@ -231,7 +231,7 @@ export async function ghRest(path: string, init: ApiInit & { host?: string } = {
 export async function ghGraphQl<T = Record<string, any>>(
 	query: string,
 	variables: Record<string, unknown> = {},
-	opts: { host?: string; partial?: boolean } = {}
+	opts: { host?: string; partial?: boolean; retry?: boolean } = {}
 ): Promise<T> {
 	const vars = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== null && v !== undefined))
 	const call = async () => {
@@ -247,7 +247,7 @@ export async function ghGraphQl<T = Record<string, any>>(
 		if (parsed?.data && (!errors.length || ignorable)) return parsed.data
 		throw new Error(errors.length ? errors.map((e) => e.message || e.type || 'GraphQL error').join('; ') : res.error || 'GitHub answered with no data')
 	}
-	return /^\s*mutation\b/.test(query) ? call() : withRetry(call)
+	return /^\s*mutation\b/.test(query) || opts.retry === false ? call() : withRetry(call)
 }
 
 export type SearchPage = { nodes: Record<string, any>[]; issueCount: number; truncated: boolean }

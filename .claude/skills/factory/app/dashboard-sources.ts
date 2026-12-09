@@ -198,7 +198,7 @@ async function ghSearchWindowed(opts: {
 	openEndedEnd?: boolean
 	concurrency?: number
 	pageSize?: number
-}): Promise<{ nodes: Record<string, any>[]; issueCount: number; truncated: boolean }> {
+}): Promise<{ nodes: Record<string, any>[]; issueCount: number; truncated: boolean; rateStopped: boolean }> {
 	const seen = new Map<string, Record<string, any>>()
 	let fallbackId = 0
 	const state = { truncated: false, rateStopped: false }
@@ -294,7 +294,8 @@ async function ghSearchWindowed(opts: {
 	return {
 		nodes: [...seen.values()],
 		issueCount: Math.max(rootIssueCount, seen.size),
-		truncated: state.truncated
+		truncated: state.truncated,
+		rateStopped: state.rateStopped
 	}
 }
 
@@ -737,43 +738,48 @@ export async function fetchGitHubDashboardSnapshot(options: {
 					maxTotal: 4000,
 					openEndedEnd: true
 				})
-				const [mergedRes, olderReviewedRes] = await Promise.all([
-					ghSearchWindowed({
-						query: DASHBOARD_AUTHORED_PRS_QUERY,
-						baseQ: `is:pr is:merged ${repoQual} created:<${sinceTs}`,
-						dateField: 'merged',
-						startMs: sinceMs,
-						endMs: now,
-						maxTotal: 500,
-						openEndedEnd: true
-					}),
-					ghSearchWindowed({
-						query: DASHBOARD_REVIEWS_GIVEN_QUERY,
-						baseQ: `is:pr ${repoQual} created:<${sinceTs}`,
-						dateField: 'updated',
-						startMs: sinceMs,
-						endMs: now,
-						maxTotal: 500,
-						openEndedEnd: true
-					})
-				])
-				const olderOpenNodes = await fetchOlderOpenPrs(`is:pr is:open ${repoQual}`, sinceTs)
-				const mergedOverflowNodes = createdRes.truncated
-					? (
-							await ghSearchWindowed({
+				const emptyWin = { nodes: [] as Record<string, any>[], issueCount: 0, truncated: createdRes.rateStopped, rateStopped: createdRes.rateStopped }
+				const [mergedRes, olderReviewedRes] = createdRes.rateStopped
+					? [emptyWin, emptyWin]
+					: await Promise.all([
+							ghSearchWindowed({
 								query: DASHBOARD_AUTHORED_PRS_QUERY,
-								baseQ: `is:pr is:merged ${repoQual}`,
+								baseQ: `is:pr is:merged ${repoQual} created:<${sinceTs}`,
 								dateField: 'merged',
 								startMs: sinceMs,
 								endMs: now,
 								maxTotal: 500,
 								openEndedEnd: true
+							}),
+							ghSearchWindowed({
+								query: DASHBOARD_REVIEWS_GIVEN_QUERY,
+								baseQ: `is:pr ${repoQual} created:<${sinceTs}`,
+								dateField: 'updated',
+								startMs: sinceMs,
+								endMs: now,
+								maxTotal: 500,
+								openEndedEnd: true
 							})
-						).nodes
-					: []
+						])
+				const hitRateFloor = createdRes.rateStopped || mergedRes.rateStopped || olderReviewedRes.rateStopped
+				const olderOpenNodes = hitRateFloor ? [] : await fetchOlderOpenPrs(`is:pr is:open ${repoQual}`, sinceTs)
+				const mergedOverflowNodes =
+					createdRes.truncated && !hitRateFloor
+						? (
+								await ghSearchWindowed({
+									query: DASHBOARD_AUTHORED_PRS_QUERY,
+									baseQ: `is:pr is:merged ${repoQual}`,
+									dateField: 'merged',
+									startMs: sinceMs,
+									endMs: now,
+									maxTotal: 500,
+									openEndedEnd: true
+								})
+							).nodes
+						: []
 
-				if (createdRes.truncated || mergedRes.truncated) authoredTruncated = true
-				if (createdRes.truncated || olderReviewedRes.truncated) reviewsTruncated = true
+				if (createdRes.truncated || mergedRes.truncated || hitRateFloor) authoredTruncated = true
+				if (createdRes.truncated || olderReviewedRes.truncated || hitRateFloor) reviewsTruncated = true
 
 				for (const node of [...createdRes.nodes, ...mergedRes.nodes, ...olderOpenNodes, ...mergedOverflowNodes]) {
 					collectActor(contributorsMap, node.author)
@@ -796,6 +802,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 					const key = `${repo}#${number}`
 					if (!reviewNodeByKey.has(key)) reviewNodeByKey.set(key, node)
 				}
+				if (hitRateFloor) break
 			}
 
 			const reviewsGiven: DashboardReviewGiven[] = []
@@ -928,7 +935,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		}
 
 		const discoverContributors = discoveryRepoQual
-			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true }).catch(() => null)
+			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true, retry: false }).catch(() => null)
 			: Promise.resolve(null)
 
 		const [createdRes, mergedRes, olderOpenNodes, reviewsRes, discoveryRes] = await Promise.all([
@@ -962,9 +969,10 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			}),
 			discoverContributors
 		])
-		// When `createdRes` still hit the safety cap or rate floor, fetch recently merged PRs created inside the window too.
-		const mergedOverflowNodes = createdRes.truncated
-			? (
+		// When `createdRes` hit the result cap (but not the rate floor), fetch recently merged PRs created inside the window too.
+		const mergedOverflowNodes =
+			createdRes.truncated && !createdRes.rateStopped
+				? (
 					await ghSearchWindowed({
 						query: DASHBOARD_AUTHORED_PRS_QUERY,
 						baseQ: `is:pr is:merged author:@me${repoClause}`,
