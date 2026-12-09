@@ -96,13 +96,12 @@ gh api graphql -F thread="$THREAD_ID" -f query='
   mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }'
 ```
 
-Start every comment posted on the user's behalf with this note, with the model name the harness reports (the harness name when it reports none) and the user's GitHub login:
+End every comment posted on the user's behalf with this footer, with the model name the harness reports (the harness name when it reports none) and the user's GitHub login:
 
 ```md
-> [!NOTE]
-> 🤖 **<model> responding on behalf of <login>**
-
 <reply>
+
+<sub>*Via <model> on behalf of <login>*</sub>
 ```
 
-Lead the reply with the conclusion and cite the code, check or reproduction behind it, in a few sentences. Keep the tone casual and direct (no sycophancy like "Great catch!", no stiff filler, no em dashes), and include clickable links for any referenced commit, issue, or PR. Before posting, check the whole comment, quotes included, for secrets and private details. The note goes on replies, review comments, a review's body and top-level comments; PR bodies and commit messages carry none.
+Lead the reply with the conclusion and cite the code, check or reproduction behind it, in a few sentences. Keep the tone casual and direct (no sycophancy like "Great catch!", no stiff filler, no em dashes), and include clickable links for any referenced commit, issue, or PR. Before posting, check the whole comment, quotes included, for secrets and private details. The footer goes on replies, review comments, a review's body and top-level comments; PR bodies and commit messages carry none.

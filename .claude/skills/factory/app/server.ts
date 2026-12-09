@@ -3914,8 +3914,8 @@ export function startServer(options: ServerOptions) {
 		return loadItems(issueId).find((l) => l.item.id === id) ?? fail(404, `no review item ${id} on this issue; the ids are in factory pr sync`)
 	}
 
-	const noteFor = (issue: IssueRow, who: string) =>
-		`> [!NOTE]\n> 🤖 **${parseResolved(issue).settings.orchestrator.model ?? 'The factory'} responding on behalf of ${who}**`
+	const footerFor = (issue: IssueRow, who: string) =>
+		`<sub>*Via ${parseResolved(issue).settings.orchestrator.model ?? 'The factory'} on behalf of ${who}*</sub>`
 
 	/** Which model did each stage, from the runs that finished. A stage that fell back to another model names both. */
 	function whoDidTheWork(issue: IssueRow) {
@@ -4038,11 +4038,11 @@ export function startServer(options: ServerOptions) {
 		const nits = rows.filter((f) => f.severity === 'nit')
 		const focus = (last.result.risk?.focus ?? []) as string[]
 		const body = [
-			noteFor(issue, who),
 			`Reviewed at ${commitRef(commit, web)}.${rows.length ? '' : ' No findings.'}`,
 			important.length ? `### To fix\n\n${important.map(line).join('\n')}` : null,
 			nits.length ? `### Nits\n\n${nits.map(line).join('\n')}` : null,
 			focus.length ? `### Worth a look\n\n${focus.map((f) => `- ${f}`).join('\n')}` : null,
+			footerFor(issue, who),
 			MARKER(issue.id)
 		]
 			.filter(Boolean)
@@ -4079,7 +4079,7 @@ export function startServer(options: ServerOptions) {
 			const outcome = oneOf(body.outcome, ['fixed', 'declined', 'answered'] as const, 'outcome')
 			const commit = outcome === 'fixed' ? text(body.commit, 'commit', { required: true, max: 64 })! : null
 			const words = text(body.text, 'text', { required: outcome !== 'fixed', max: 20_000 })
-			const lines = [noteFor(issue, who)]
+			const lines: string[] = []
 			if (item.kind !== 'thread') lines.push(`Re: ${item.url}`)
 			const fixedLead = commit ? `Fixed in ${commitRef(commit, repoWebBase(url))}.` : null
 			if (fixedLead && words && !words.includes('\n')) {
@@ -4088,7 +4088,7 @@ export function startServer(options: ServerOptions) {
 				if (fixedLead) lines.push(fixedLead)
 				if (words) lines.push(words)
 			}
-			lines.push(marker)
+			lines.push(footerFor(issue, who), marker)
 			const botOwned = !item.comments.some((c) => c.trusted && !c.byFactory && c.authorKind === 'person')
 			return {
 				url,
@@ -4107,7 +4107,7 @@ export function startServer(options: ServerOptions) {
 		const summary = text(body.text, 'text', { required: true, max: 20_000 })!
 		return {
 			url,
-			body: [noteFor(issue, who), summary, marker].join('\n\n'),
+			body: [summary, footerFor(issue, who), marker].join('\n\n'),
 			rerequest: rerequestable(pr, loadItems(issue.id), parseResolved(issue).settings)
 		}
 	}
@@ -5252,7 +5252,7 @@ export function startServer(options: ServerOptions) {
 		const prNum = issue.pr_url?.match(/\/pull\/(\d+)$/)?.[1]
 		const prRef = issue.pr_url ? (prNum ? `[#${prNum}](${issue.pr_url})` : issue.pr_url) : null
 		const intro = prRef ? `Shipped in ${prRef}:` : 'What changed:'
-		return { to, body: [noteFor(issue, who), intro, evidenceMarkdown(onGithub, repoWebBase(issue.pr_url)), MARKER(issue.id)].join('\n\n') }
+		return { to, body: [intro, evidenceMarkdown(onGithub, repoWebBase(issue.pr_url)), footerFor(issue, who), MARKER(issue.id)].join('\n\n') }
 	}
 
 	function setPreview(issueId: string, preview: Preview | null) {
