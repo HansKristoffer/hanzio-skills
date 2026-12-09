@@ -1388,7 +1388,8 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(globalStats.issuesFunnel.cohorts.assigned.total).toBe(2) // ADM-10 (PM->Hans), ADM-12 (PM->Bob)
 		expect(globalStats.issuesFunnel.cohorts.ideas.total).toBe(2) // ADM-11 (Alice->Alice) + Bob draft PR stack (no local T3 thread!)
 		expect(globalStats.ideasFunnel.origins.localThreads).toBe(0)
-		expect(globalStats.developerBreakdown.map((d) => d.login)).toEqual(['hans', 'alice-gh', 'bob'])
+		// alice-gh and hans tie on identical 1-PR/1-review output and sort alphabetically ahead of open-only bob.
+		expect(globalStats.developerBreakdown.map((d) => d.login)).toEqual(['alice-gh', 'hans', 'bob'])
 		expect(globalStats.developerBreakdown[0]!.score.total).toBeGreaterThanOrEqual(globalStats.developerBreakdown[1]!.score.total)
 		expect(globalStats.developerBreakdown[1]!.score.total).toBeGreaterThanOrEqual(globalStats.developerBreakdown[2]!.score.total)
 		const aliceRow = globalStats.developerBreakdown.find((d) => d.login === 'alice-gh')!
@@ -2043,13 +2044,13 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 						{ repo: 'acme/app', number: 52, url: 'https://github.com/acme/app/pull/52', title: 'Draft cache', isDraft: true, status: 'draft', additions: 120, deletions: 30, changedFiles: 2, commitCount: 2, createdAt: NOW - 2 * DAY, updatedAt: NOW - 5 * HOUR, lastCommitAt: NOW - 5 * HOUR, lastActivityAt: NOW - 5 * HOUR, ageMs: 2 * DAY, stale: false }
 					],
 					score: {
-						total: 81,
+						total: 80,
 						provisional: false,
 						pillars: [
-							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 78, points: 27.3, smoothed: false, detail: '2 merged · 2 in flight (+400) · 7/10d active' },
-							{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 76, points: 19.0, smoothed: false, detail: '4 reviews · 4h resp · 75% acted on (4 cmt)' },
-							{ key: 'quality', label: 'Quality', weight: 0.2, score: 88, points: 17.6, smoothed: false, detail: '100% first-pass (2 PRs) · 0.5 cmt/PR · med 80 lines' },
-							{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: 86, points: 17.2, smoothed: false, detail: '8h lead (4h draft · 4h rev) · 100% merged' }
+							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.4, score: 78, points: 31.2, smoothed: false, detail: '2 merged · 160 lines · 2 in flight (+400) · 7/10d active' },
+							{ key: 'reviews', label: 'Review leverage', weight: 0.3, score: 76, points: 22.8, smoothed: false, detail: '4 reviews · 4h resp · 75% acted on (4 cmt)' },
+							{ key: 'quality', label: 'Quality', weight: 0.15, score: 88, points: 13.2, smoothed: false, detail: '100% first-pass (2 PRs) · 0.5 cmt/PR · med 80 lines' },
+							{ key: 'speed', label: 'Flow & hygiene', weight: 0.15, score: 86, points: 12.9, smoothed: false, detail: '8h lead (4h draft · 4h rev) · 100% merged' }
 						]
 					}
 				},
@@ -2062,13 +2063,13 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 					openAdditions: 0, openDeletions: 0, openLines: 0, openCommitCount: 0, openLastActivityAt: null, oldestOpenPrAgeMs: null, staleOpenPrs: 0,
 					openPrs: [],
 					score: {
-						total: 52,
+						total: 50,
 						provisional: true,
 						pillars: [
-							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 40, points: 14.0, smoothed: false, detail: '1 merged · 3/10d active' },
-							{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 44, points: 11.0, smoothed: true, detail: '1 review · 9h resp · 50% acted on (2 cmt)' },
-							{ key: 'quality', label: 'Quality', weight: 0.2, score: 66, points: 13.2, smoothed: true, detail: '50% first-pass (2 PRs) · 2 cmt/PR · med 100 lines' },
-							{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: 70, points: 14.0, smoothed: true, detail: '14h lead (8h rev) · 100% merged' }
+							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.4, score: 40, points: 16.0, smoothed: false, detail: '1 merged · 100 lines · 3/10d active' },
+							{ key: 'reviews', label: 'Review leverage', weight: 0.3, score: 44, points: 13.2, smoothed: true, detail: '1 review · 9h resp · 50% acted on (2 cmt)' },
+							{ key: 'quality', label: 'Quality', weight: 0.15, score: 66, points: 9.9, smoothed: true, detail: '50% first-pass (2 PRs) · 2 cmt/PR · med 100 lines' },
+							{ key: 'speed', label: 'Flow & hygiene', weight: 0.15, score: 70, points: 10.5, smoothed: true, detail: '14h lead (8h rev) · 100% merged' }
 						]
 					}
 				}
@@ -2124,8 +2125,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(scorePop).not.toBeNull()
 		expect(scorePop.textContent).toContain('Alice')
 		expect(scorePop.textContent).toContain('Delivery & WIP')
-		expect(scorePop.textContent).toContain('27.3 + 19.0 + 17.6 + 17.2')
-		expect(scorePop.textContent).toContain('= 81')
+		expect(scorePop.textContent).toContain('31.2 + 22.8 + 13.2 + 12.9')
+		expect(scorePop.textContent).toContain('= 80')
 
 		// Its view tabs swap the mounted card in place, including In flight & inline open-PR drilldown
 		fn.document.body.appendChild(scorecard)
@@ -2228,12 +2229,12 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 			medianReviewTimeMs: 16 * HOUR,
 			medianDraftTimeMs: 8 * HOUR
 		})
-		expect(balanced.total).toBeGreaterThanOrEqual(84)
+		expect(balanced.total).toBeGreaterThanOrEqual(80)
 		expect(balanced.provisional).toBe(false)
 		expect(balanced.pillars).toHaveLength(4)
 		expect(Math.round(balanced.pillars.reduce((s, p) => s + p.points, 0))).toBe(balanced.total)
 
-		// Active in-flight contributor with 0 merged PRs still receives real Delivery credit (not 0)
+		// Active in-flight contributor with 0 merged PRs still receives real Delivery credit (not 0) without free Quality/Flow jackpots
 		const inFlightOnly = computeDeveloperScore({
 			days: 14,
 			prsMerged: 0,
@@ -2263,10 +2264,10 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		})
 		const delivPillar = inFlightOnly.pillars.find((p) => p.key === 'delivery')!
 		const revPillar = inFlightOnly.pillars.find((p) => p.key === 'reviews')!
-		expect(delivPillar.score).toBeGreaterThan(25)
+		expect(delivPillar.score).toBeGreaterThan(15)
 		expect(delivPillar.detail).toContain('2 in flight')
 		expect(revPillar.smoothed).toBe(true)
-		expect(revPillar.score).toBeGreaterThan(35) // 1 ignored comment did not crater review leverage to 0
+		expect(revPillar.score).toBeGreaterThan(30) // 1 ignored comment did not crater review leverage to 0
 
 		// Heavy fast reviewer beats slow low-review contributor on Review leverage
 		const reviewer = computeDeveloperScore({
@@ -2296,8 +2297,263 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 			medianReviewTimeMs: 2 * HOUR,
 			medianDraftTimeMs: null
 		})
-		expect(reviewer.pillars.find((p) => p.key === 'reviews')!.score).toBeGreaterThanOrEqual(95)
-		expect(reviewer.total).toBeGreaterThanOrEqual(70)
+		expect(reviewer.pillars.find((p) => p.key === 'reviews')!.score).toBeGreaterThanOrEqual(85)
+		expect(reviewer.total).toBeGreaterThanOrEqual(50)
+
+		// Anti-stacking invariance: splitting 1 feature into a 4x150 stack gives identical Delivery and Flow as 1x600 PR
+		const stacker = computeDeveloperScore({
+			days: 7,
+			prsMerged: 4,
+			mergedWorkUnits: 1,
+			mergedLines: 600,
+			mergedScopedLines: 600,
+			closedUnmergedPrs: 0,
+			activeDays: 4,
+			activeWindowDays: 5,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 5,
+			medianReviewResponseMs: 8 * HOUR,
+			reviewCommentsActedOnPct: 80,
+			reviewCommentsSettled: 5,
+			reviewCommentsTotal: 5,
+			reviewedPrs: 4,
+			firstPassApprovedPct: 75,
+			avgCommentsPerPr: 1,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 150,
+			leadTimeSamples: 4,
+			medianLeadTimeMs: 24 * HOUR,
+			medianReviewTimeMs: 12 * HOUR,
+			medianDraftTimeMs: 12 * HOUR
+		})
+		const monolith = computeDeveloperScore({
+			days: 7,
+			prsMerged: 1,
+			mergedWorkUnits: 1,
+			mergedLines: 600,
+			mergedScopedLines: 600,
+			closedUnmergedPrs: 0,
+			activeDays: 4,
+			activeWindowDays: 5,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 5,
+			medianReviewResponseMs: 8 * HOUR,
+			reviewCommentsActedOnPct: 80,
+			reviewCommentsSettled: 5,
+			reviewCommentsTotal: 5,
+			reviewedPrs: 1,
+			firstPassApprovedPct: 75,
+			avgCommentsPerPr: 1,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 600,
+			leadTimeSamples: 1,
+			medianLeadTimeMs: 24 * HOUR,
+			medianReviewTimeMs: 12 * HOUR,
+			medianDraftTimeMs: 12 * HOUR
+		})
+		expect(stacker.pillars[0]!.score).toBe(monolith.pillars[0]!.score)
+		expect(stacker.pillars[3]!.score).toBe(monolith.pillars[3]!.score)
+		expect(stacker.pillars[0]!.detail).toContain('4 merged (1 work unit)')
+		expect(Math.abs(stacker.total - monolith.total)).toBeLessThanOrEqual(2)
+
+		// High-volume unblocker (19 PRs, 43 reviews w/ 22h resp, 91% acted on) clearly beats moderate fast-only reviewer (6 PRs, 8 reviews w/ 4h resp)
+		const highImpact = computeDeveloperScore({
+			days: 7,
+			prsMerged: 19,
+			mergedWorkUnits: 19,
+			mergedLines: 9900,
+			mergedScopedLines: 8500,
+			closedUnmergedPrs: 0,
+			activeDays: 7,
+			activeWindowDays: 5,
+			activeOpenPrs: 10,
+			openDraftPrs: 4,
+			openReviewPrs: 6,
+			openLines: 4000,
+			staleOpenPrs: 0,
+			reviewsDone: 43,
+			medianReviewResponseMs: 22 * HOUR,
+			reviewCommentsActedOnPct: 91,
+			reviewCommentsSettled: 86,
+			reviewCommentsTotal: 86,
+			reviewedPrs: 19,
+			firstPassApprovedPct: 73,
+			avgCommentsPerPr: 1.6,
+			blockingCommentsPerPr: 0.1,
+			medianPrLines: 485,
+			leadTimeSamples: 19,
+			medianLeadTimeMs: 77 * HOUR,
+			medianReviewTimeMs: 42 * HOUR,
+			medianDraftTimeMs: 5 * HOUR
+		})
+		const lightFast = computeDeveloperScore({
+			days: 7,
+			prsMerged: 6,
+			mergedWorkUnits: 6,
+			mergedLines: 1700,
+			mergedScopedLines: 1700,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 1,
+			openDraftPrs: 0,
+			openReviewPrs: 1,
+			openLines: 1100,
+			staleOpenPrs: 0,
+			reviewsDone: 8,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 6,
+			firstPassApprovedPct: 43,
+			avgCommentsPerPr: 2.7,
+			blockingCommentsPerPr: 0.5,
+			medianPrLines: 162,
+			leadTimeSamples: 6,
+			medianLeadTimeMs: 100 * HOUR,
+			medianReviewTimeMs: 14 * HOUR,
+			medianDraftTimeMs: 86 * HOUR
+		})
+		expect(highImpact.total).toBeGreaterThan(lightFast.total + 15)
+		expect(highImpact.pillars[1]!.score).toBeGreaterThan(lightFast.pillars[1]!.score + 25)
+		expect(lightFast.pillars[1]!.detail).toContain('no inline comments')
+
+		// Zero PRs + zero reviews + 2 active days gets no free Quality/Flow baseline points
+		const zeroPrs = computeDeveloperScore({
+			days: 7,
+			prsMerged: 0,
+			mergedLines: 0,
+			closedUnmergedPrs: 0,
+			activeDays: 2,
+			activeWindowDays: 5,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 0,
+			medianReviewResponseMs: null,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 0,
+			firstPassApprovedPct: null,
+			avgCommentsPerPr: null,
+			blockingCommentsPerPr: null,
+			medianPrLines: null,
+			leadTimeSamples: 0,
+			medianLeadTimeMs: null,
+			medianReviewTimeMs: null,
+			medianDraftTimeMs: null
+		})
+		expect(zeroPrs.pillars[2]!.score).toBe(0)
+		expect(zeroPrs.pillars[3]!.score).toBe(0)
+		expect(zeroPrs.total).toBeLessThan(10)
+
+		// Capped proportional stale penalty does not drop a 10-PR contributor below a 1-PR tiny-diff contributor
+		const heavyWithStale = computeDeveloperScore({
+			days: 7,
+			prsMerged: 10,
+			mergedWorkUnits: 10,
+			mergedLines: 15_900,
+			mergedScopedLines: 6500,
+			closedUnmergedPrs: 0,
+			activeDays: 7,
+			activeWindowDays: 5,
+			activeOpenPrs: 21,
+			openDraftPrs: 13,
+			openReviewPrs: 17,
+			openLines: 50_000,
+			staleOpenPrs: 9,
+			reviewsDone: 3,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 10,
+			firstPassApprovedPct: 50,
+			avgCommentsPerPr: 3.5,
+			blockingCommentsPerPr: 0.5,
+			medianPrLines: 233,
+			leadTimeSamples: 10,
+			medianLeadTimeMs: 20 * DAY,
+			medianReviewTimeMs: 11 * DAY,
+			medianDraftTimeMs: 34 * HOUR
+		})
+		const tinySinglePr = computeDeveloperScore({
+			days: 7,
+			prsMerged: 1,
+			mergedWorkUnits: 1,
+			mergedLines: 100,
+			mergedScopedLines: 100,
+			closedUnmergedPrs: 0,
+			activeDays: 4,
+			activeWindowDays: 5,
+			activeOpenPrs: 3,
+			openDraftPrs: 1,
+			openReviewPrs: 2,
+			openLines: 800,
+			staleOpenPrs: 0,
+			reviewsDone: 5,
+			medianReviewResponseMs: 24 * HOUR,
+			reviewCommentsActedOnPct: 100,
+			reviewCommentsSettled: 10,
+			reviewCommentsTotal: 10,
+			reviewedPrs: 1,
+			firstPassApprovedPct: 50,
+			avgCommentsPerPr: 1.0,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 100,
+			leadTimeSamples: 1,
+			medianLeadTimeMs: 23 * HOUR,
+			medianReviewTimeMs: 22 * HOUR,
+			medianDraftTimeMs: 1 * HOUR
+		})
+		expect(heavyWithStale.total).toBeGreaterThan(tinySinglePr.total + 15)
+	})
+
+	test('computeDashboardStats collapses stacked and shared-Linear PRs into work units and caps per-PR diff scope for scoring', () => {
+		const snap = makeSnapshot({
+			prs: [
+				// Stacker: 3 stacked PRs for ENG-10 (150 lines each = 450 lines total)
+				makePr({ number: 1, author: 'stacker', title: 'ENG-10 part 1', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 100, deletions: 50, headRef: 'eng-10-a', baseRef: 'main', linearIds: ['ENG-10'] }),
+				makePr({ number: 2, author: 'stacker', title: 'ENG-10 part 2', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 100, deletions: 50, headRef: 'eng-10-b', baseRef: 'eng-10-a', linearIds: ['ENG-10'] }),
+				makePr({ number: 3, author: 'stacker', title: 'ENG-10 part 3', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 100, deletions: 50, headRef: 'eng-10-c', baseRef: 'eng-10-b', linearIds: ['ENG-10'] }),
+				// Monolith: 1 PR for ENG-11 with identical 450 lines total
+				makePr({ number: 4, author: 'monolith', title: 'ENG-11 full feature', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 300, deletions: 150, headRef: 'eng-11', baseRef: 'main', linearIds: ['ENG-11'] }),
+				// Generated-dump: 1 giant 12,000-line PR capped to 1,000 scoped lines
+				makePr({ number: 5, author: 'lockfile', title: 'chore: regenerate lockfile', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 10_000, deletions: 2000, headRef: 'regen', baseRef: 'main' })
+			]
+		})
+		const stats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const byLogin = new Map(stats.developerBreakdown.map((d) => [d.login, d]))
+		const stackerRow = byLogin.get('stacker')!
+		const monolithRow = byLogin.get('monolith')!
+		const lockfileRow = byLogin.get('lockfile')!
+		expect(stackerRow.score.pillars[0]!.detail).toContain('3 merged (1 work unit)')
+		expect(stackerRow.score.pillars[0]!.score).toBe(monolithRow.score.pillars[0]!.score)
+		expect(lockfileRow.score.pillars[0]!.detail).toContain('1.0k scoped lines')
+		expect(lockfileRow.score.pillars[0]!.score).toBeLessThan(50)
 	})
 
 	test('computeDashboardStats surfaces developers with active draft & in-review PRs even with 0 merged PRs', () => {
