@@ -2226,9 +2226,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const repos =
 			parsed.kind === 'repo'
 				? [parsed.repo]
-				: activeWs
-					? activeWs.repos
-					: [...trackedRepos()]
+				: parsed.kind === 'repos'
+					? parsed.repos
+					: activeWs
+						? activeWs.repos
+						: [...trackedRepos()]
 		const teamKeys = activeWs?.linearTeams ?? []
 
 		return singleFlight(`search:${cacheKey}`, async (): Promise<SearchResult> => {
@@ -2309,14 +2311,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			for (const repo of ws?.repos ?? []) {
 				for (const k of intakeTeams.get(repo.toLowerCase()) ?? []) teams.add(k.toUpperCase())
 			}
-		} else if (scope.kind === 'repo') {
-			const target = scope.repo.toLowerCase()
-			for (const ws of workspaces) {
-				if (ws.repos.some((r) => r.toLowerCase() === target)) {
-					for (const k of ws.linearTeams) teams.add(k.toUpperCase())
+		} else if (scope.kind === 'repo' || scope.kind === 'repos') {
+			const targets = scope.kind === 'repos' ? scope.repos : [scope.repo]
+			for (const rawTarget of targets) {
+				const target = rawTarget.toLowerCase()
+				for (const ws of workspaces) {
+					if (ws.repos.some((r) => r.toLowerCase() === target)) {
+						for (const k of ws.linearTeams) teams.add(k.toUpperCase())
+					}
 				}
+				for (const k of intakeTeams.get(target) ?? []) teams.add(k.toUpperCase())
 			}
-			for (const k of intakeTeams.get(target) ?? []) teams.add(k.toUpperCase())
 		}
 		return teams.size > 0 ? [...teams] : undefined
 	}
@@ -2698,7 +2703,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (stopped || syncingDashboards || (typeof rate === 'number' && rate < 500)) return []
 		const due = [false, true].flatMap((team) =>
 			[...(team ? dashboardTeamSnapshots : dashboardSnapshots)]
-				.filter(([, snap]) => snap.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION || now - snap.fetchedAt >= DASHBOARD_SYNC_MS)
+				.filter(([scope, snap]) => {
+					// Ad-hoc multi-repo selections are synced on demand; background sweeps keep All, single repos, and saved lists warm.
+					if (parseScope(scope).kind === 'repos') return false
+					return snap.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION || now - snap.fetchedAt >= DASHBOARD_SYNC_MS
+				})
 				.map(([scope]) => ({ scope, team }))
 		)
 		syncingDashboards = true

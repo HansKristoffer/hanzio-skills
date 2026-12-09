@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
 	DASHBOARD_LINEAR_ISSUES_QUERY,
 	DASHBOARD_LINEAR_USERS_QUERY,
+	fetchDashboardSnapshot,
 	fetchGitHubDashboardSnapshot,
 	fetchLinearDashboardSnapshot,
 	fetchT3DashboardSnapshot
@@ -10,6 +11,7 @@ import {
 	classifyIssueType,
 	classifyReviewComment,
 	computeDashboardStats,
+	computeDeveloperScore,
 	DASHBOARD_SNAPSHOT_VERSION,
 	formatDashboardDevs,
 	inferScopeLinearTeams,
@@ -1386,7 +1388,9 @@ describe('Dashboard server routes, caching, and scope isolation', () => {
 		expect(globalStats.issuesFunnel.cohorts.assigned.total).toBe(2) // ADM-10 (PM->Hans), ADM-12 (PM->Bob)
 		expect(globalStats.issuesFunnel.cohorts.ideas.total).toBe(2) // ADM-11 (Alice->Alice) + Bob draft PR stack (no local T3 thread!)
 		expect(globalStats.ideasFunnel.origins.localThreads).toBe(0)
-		expect(globalStats.developerBreakdown.map((d) => d.login)).toEqual(['alice-gh', 'hans', 'bob'])
+		expect(globalStats.developerBreakdown.map((d) => d.login)).toEqual(['hans', 'alice-gh', 'bob'])
+		expect(globalStats.developerBreakdown[0]!.score.total).toBeGreaterThanOrEqual(globalStats.developerBreakdown[1]!.score.total)
+		expect(globalStats.developerBreakdown[1]!.score.total).toBeGreaterThanOrEqual(globalStats.developerBreakdown[2]!.score.total)
 		const aliceRow = globalStats.developerBreakdown.find((d) => d.login === 'alice-gh')!
 		expect(aliceRow.prsMerged).toBe(1)
 		expect(aliceRow.reviewsDone).toBe(1)
@@ -2029,15 +2033,44 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 			developerBreakdown: [
 				{
 					login: 'alice', name: 'Alice', isMe: true, prsCreated: 3, prsMerged: 2, mergedAdditions: 120, mergedDeletions: 40, mergedLines: 160,
-					reviewsDone: 2, reviewRounds: 2, issuesCompleted: 2, medianLeadTimeMs: 8 * HOUR, medianReviewTimeMs: 4 * HOUR, medianPrLines: 80,
-					firstPassApprovedPct: 100, avgCommentsPerPr: 0.5, medianReviewResponseMs: 4 * HOUR, reviewCommentsTotal: 4, reviewCommentsActedOnPct: 75,
-					reviewCommentsIgnored: 1, additions: 120, deletions: 40, createdAdditions: 120, createdDeletions: 40, inReviewAdditions: 120, inReviewDeletions: 40
+					reviewsDone: 4, reviewRounds: 4, issuesCompleted: 2, medianLeadTimeMs: 8 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: 4 * HOUR, medianPrLines: 80,
+					firstPassApprovedPct: 100, avgCommentsPerPr: 0.5, blockingCommentsPerPr: 0, medianReviewResponseMs: 4 * HOUR, reviewCommentsTotal: 4, reviewCommentsActedOnPct: 75,
+					reviewCommentsIgnored: 1, additions: 120, deletions: 40, createdAdditions: 120, createdDeletions: 40, inReviewAdditions: 120, inReviewDeletions: 40,
+					activeDays: 7, activeWindowDays: 10, openDraftPrs: 1, openReviewPrs: 1, openChangesRequestedPrs: 0, openApprovedPrs: 0,
+					openAdditions: 320, openDeletions: 80, openLines: 400, openCommitCount: 6, openLastActivityAt: NOW - 2 * HOUR, oldestOpenPrAgeMs: 2 * DAY, staleOpenPrs: 0,
+					openPrs: [
+						{ repo: 'acme/app', number: 51, url: 'https://github.com/acme/app/pull/51', title: 'Live filters', isDraft: false, status: 'needs-review', additions: 200, deletions: 50, changedFiles: 4, commitCount: 4, createdAt: NOW - DAY, updatedAt: NOW - 2 * HOUR, lastCommitAt: NOW - 2 * HOUR, lastActivityAt: NOW - 2 * HOUR, ageMs: DAY, stale: false },
+						{ repo: 'acme/app', number: 52, url: 'https://github.com/acme/app/pull/52', title: 'Draft cache', isDraft: true, status: 'draft', additions: 120, deletions: 30, changedFiles: 2, commitCount: 2, createdAt: NOW - 2 * DAY, updatedAt: NOW - 5 * HOUR, lastCommitAt: NOW - 5 * HOUR, lastActivityAt: NOW - 5 * HOUR, ageMs: 2 * DAY, stale: false }
+					],
+					score: {
+						total: 81,
+						provisional: false,
+						pillars: [
+							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 78, points: 27.3, smoothed: false, detail: '2 merged · 2 in flight (+400) · 7/10d active' },
+							{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 76, points: 19.0, smoothed: false, detail: '4 reviews · 4h resp · 75% acted on (4 cmt)' },
+							{ key: 'quality', label: 'Quality', weight: 0.2, score: 88, points: 17.6, smoothed: false, detail: '100% first-pass (2 PRs) · 0.5 cmt/PR · med 80 lines' },
+							{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: 86, points: 17.2, smoothed: false, detail: '8h lead (4h draft · 4h rev) · 100% merged' }
+						]
+					}
 				},
 				{
 					login: 'bob', name: 'Bob', isMe: false, prsCreated: 2, prsMerged: 1, mergedAdditions: 80, mergedDeletions: 20, mergedLines: 100,
-					reviewsDone: 1, reviewRounds: 1, issuesCompleted: 1, medianLeadTimeMs: 14 * HOUR, medianReviewTimeMs: 8 * HOUR, medianPrLines: 100,
-					firstPassApprovedPct: 50, avgCommentsPerPr: 2.0, medianReviewResponseMs: 9 * HOUR, reviewCommentsTotal: 2, reviewCommentsActedOnPct: 50,
-					reviewCommentsIgnored: 1, additions: 80, deletions: 20, createdAdditions: 80, createdDeletions: 20, inReviewAdditions: 80, inReviewDeletions: 20
+					reviewsDone: 1, reviewRounds: 1, issuesCompleted: 1, medianLeadTimeMs: 14 * HOUR, medianReviewTimeMs: 8 * HOUR, medianDraftTimeMs: null, medianPrLines: 100,
+					firstPassApprovedPct: 50, avgCommentsPerPr: 2.0, blockingCommentsPerPr: 1, medianReviewResponseMs: 9 * HOUR, reviewCommentsTotal: 2, reviewCommentsActedOnPct: 50,
+					reviewCommentsIgnored: 1, additions: 80, deletions: 20, createdAdditions: 80, createdDeletions: 20, inReviewAdditions: 80, inReviewDeletions: 20,
+					activeDays: 3, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openChangesRequestedPrs: 0, openApprovedPrs: 0,
+					openAdditions: 0, openDeletions: 0, openLines: 0, openCommitCount: 0, openLastActivityAt: null, oldestOpenPrAgeMs: null, staleOpenPrs: 0,
+					openPrs: [],
+					score: {
+						total: 52,
+						provisional: true,
+						pillars: [
+							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 40, points: 14.0, smoothed: false, detail: '1 merged · 3/10d active' },
+							{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 44, points: 11.0, smoothed: true, detail: '1 review · 9h resp · 50% acted on (2 cmt)' },
+							{ key: 'quality', label: 'Quality', weight: 0.2, score: 66, points: 13.2, smoothed: true, detail: '50% first-pass (2 PRs) · 2 cmt/PR · med 100 lines' },
+							{ key: 'speed', label: 'Speed & flow', weight: 0.2, score: 70, points: 14.0, smoothed: true, detail: '14h lead (8h rev) · 100% merged' }
+						]
+					}
 				}
 			],
 			developerVelocity: [
@@ -2068,17 +2101,44 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		const tipEl = trends.querySelector('.vel-tip')
 		expect(tipEl.getAttribute('style')).toBeNull()
 
-		// Team scorecard renders sortable columns including Acted on
+		// Team scorecard renders sortable columns with Score, In flight, and hover help badges
 		const scorecard = fn.buildTeamScorecardCard(sample)
 		expect(scorecard.textContent).toContain('Developer scorecard')
+		expect(scorecard.textContent).toContain('Score')
+		expect(scorecard.textContent).toContain('In flight')
 		expect(scorecard.textContent).toContain('Acted on')
+		const helpBadges = scorecard.querySelectorAll('.info-tip-btn')
+		expect(helpBadges).toHaveLength(6)
+		expect(helpBadges.map((el: any) => el.getAttribute('data-tip')).join('\n')).toContain("other people's PRs")
+		expect(helpBadges.map((el: any) => el.getAttribute('data-tip')).join('\n')).toContain('first pass')
 		expect(scorecard.textContent).toContain('75%')
 		expect(scorecard.textContent).toContain('1 ign / 4')
+		expect(scorecard.textContent).toContain('1 rev')
+		expect(scorecard.textContent).toContain('1 dr')
 
-		// Its view tabs swap the mounted card in place, from the table view and back to it
+		// Hovering / opening the per-user Score breakdown popover shows exact pillar points & sum
+		const firstScoreBadge = scorecard.querySelector('.sc-score-badge')
+		expect(firstScoreBadge).not.toBeNull()
+		fn.showScorePop(firstScoreBadge)
+		const scorePop = fn.document.querySelector('.score-pop')
+		expect(scorePop).not.toBeNull()
+		expect(scorePop.textContent).toContain('Alice')
+		expect(scorePop.textContent).toContain('Delivery & WIP')
+		expect(scorePop.textContent).toContain('27.3 + 19.0 + 17.6 + 17.2')
+		expect(scorePop.textContent).toContain('= 81')
+
+		// Its view tabs swap the mounted card in place, including In flight & inline open-PR drilldown
 		fn.document.body.appendChild(scorecard)
 		const mounted = () => fn.document.querySelector('.dash-section')
 		const tab = (label: string) => mounted().querySelectorAll('.seg button').find((b: any) => b.textContent === label)
+		// Clicking In flight cell expands Alice's open draft & review PRs inline
+		mounted().querySelector('.sc-wip-btn').click()
+		expect(mounted().textContent).toContain('Live filters')
+		expect(mounted().textContent).toContain('Draft cache')
+		tab('In flight').click()
+		expect(page.run('dashState').teamView).toBe('wip')
+		expect(mounted().textContent).toContain('Live filters')
+		expect(mounted().textContent).toContain('6 commits')
 		tab('Output').click()
 		expect(page.run('dashState').teamView).toBe('output')
 		expect(mounted()).not.toBe(scorecard)
@@ -2138,6 +2198,169 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(flowSummary.querySelectorAll('.flow-step')[3].getAttribute('title')).toContain('One item can span multiple PRs')
 		const workFlowCard = fn.buildIssuesFunnelCard(flowData)
 		expect(workFlowCard.textContent).toContain('49 work items (13 assigned · 36 ideas) over the last 7 days · 4.1 PRs/issue')
+	})
+
+	test('computeDeveloperScore balances delivery, in-flight WIP, reviews, quality, and speed with Empirical-Bayes smoothing', () => {
+		const balanced = computeDeveloperScore({
+			days: 14,
+			prsMerged: 12,
+			mergedLines: 4500,
+			closedUnmergedPrs: 0,
+			activeDays: 9,
+			activeWindowDays: 10,
+			activeOpenPrs: 1,
+			openDraftPrs: 0,
+			openReviewPrs: 1,
+			openLines: 300,
+			staleOpenPrs: 0,
+			reviewsDone: 30,
+			medianReviewResponseMs: 6 * HOUR,
+			reviewCommentsActedOnPct: 92,
+			reviewCommentsSettled: 40,
+			reviewCommentsTotal: 45,
+			reviewedPrs: 12,
+			firstPassApprovedPct: 80,
+			avgCommentsPerPr: 1.2,
+			blockingCommentsPerPr: 0.2,
+			medianPrLines: 250,
+			leadTimeSamples: 12,
+			medianLeadTimeMs: 24 * HOUR,
+			medianReviewTimeMs: 16 * HOUR,
+			medianDraftTimeMs: 8 * HOUR
+		})
+		expect(balanced.total).toBeGreaterThanOrEqual(84)
+		expect(balanced.provisional).toBe(false)
+		expect(balanced.pillars).toHaveLength(4)
+		expect(Math.round(balanced.pillars.reduce((s, p) => s + p.points, 0))).toBe(balanced.total)
+
+		// Active in-flight contributor with 0 merged PRs still receives real Delivery credit (not 0)
+		const inFlightOnly = computeDeveloperScore({
+			days: 14,
+			prsMerged: 0,
+			mergedLines: 0,
+			closedUnmergedPrs: 0,
+			activeDays: 6,
+			activeWindowDays: 10,
+			activeOpenPrs: 2,
+			openDraftPrs: 1,
+			openReviewPrs: 1,
+			openLines: 900,
+			staleOpenPrs: 0,
+			reviewsDone: 4,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: 0,
+			reviewCommentsSettled: 1, // single ignored comment -> smoothed toward baseline
+			reviewCommentsTotal: 1,
+			reviewedPrs: 1,
+			firstPassApprovedPct: 50,
+			avgCommentsPerPr: 2.0,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 450,
+			leadTimeSamples: 0,
+			medianLeadTimeMs: null,
+			medianReviewTimeMs: null,
+			medianDraftTimeMs: null
+		})
+		const delivPillar = inFlightOnly.pillars.find((p) => p.key === 'delivery')!
+		const revPillar = inFlightOnly.pillars.find((p) => p.key === 'reviews')!
+		expect(delivPillar.score).toBeGreaterThan(25)
+		expect(delivPillar.detail).toContain('2 in flight')
+		expect(revPillar.smoothed).toBe(true)
+		expect(revPillar.score).toBeGreaterThan(35) // 1 ignored comment did not crater review leverage to 0
+
+		// Heavy fast reviewer beats slow low-review contributor on Review leverage
+		const reviewer = computeDeveloperScore({
+			days: 14,
+			prsMerged: 2,
+			mergedLines: 200,
+			closedUnmergedPrs: 0,
+			activeDays: 8,
+			activeWindowDays: 10,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 35,
+			medianReviewResponseMs: 3 * HOUR,
+			reviewCommentsActedOnPct: 96,
+			reviewCommentsSettled: 50,
+			reviewCommentsTotal: 54,
+			reviewedPrs: 2,
+			firstPassApprovedPct: 100,
+			avgCommentsPerPr: 1.0,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 100,
+			leadTimeSamples: 2,
+			medianLeadTimeMs: 2 * HOUR,
+			medianReviewTimeMs: 2 * HOUR,
+			medianDraftTimeMs: null
+		})
+		expect(reviewer.pillars.find((p) => p.key === 'reviews')!.score).toBeGreaterThanOrEqual(95)
+		expect(reviewer.total).toBeGreaterThanOrEqual(70)
+	})
+
+	test('computeDashboardStats surfaces developers with active draft & in-review PRs even with 0 merged PRs', () => {
+		const openOnlySnap = makeSnapshot({
+			prs: [
+				makePr({
+					number: 70,
+					title: 'Refactor invoice sync',
+					author: 'francesco',
+					authorName: 'Francesco Rossi',
+					state: 'open',
+					isDraft: false,
+					createdAt: NOW - 2 * DAY,
+					updatedAt: NOW - 2 * HOUR,
+					additions: 420,
+					deletions: 80,
+					commitCount: 5,
+					lastCommitAt: NOW - 2 * HOUR,
+					readyForReviewAt: NOW - 1 * DAY,
+					humanReviews: [{ at: NOW - 6 * HOUR, author: 'hans', state: 'CHANGES_REQUESTED' }]
+				}),
+				makePr({
+					number: 71,
+					title: 'WIP billing cache',
+					author: 'francesco',
+					authorName: 'Francesco Rossi',
+					state: 'open',
+					isDraft: true,
+					createdAt: NOW - 10 * DAY,
+					updatedAt: NOW - 9 * DAY,
+					additions: 200,
+					deletions: 50,
+					commitCount: 2,
+					lastCommitAt: NOW - 9 * DAY
+				})
+			]
+		})
+		openOnlySnap.github.teamMode = true
+		const stats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [],
+			snapshot: openOnlySnap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const fran = stats.developerBreakdown.find((d) => d.login === 'francesco')!
+		expect(fran).toBeDefined()
+		expect(fran.prsMerged).toBe(0)
+		expect(fran.openReviewPrs).toBe(1)
+		expect(fran.openDraftPrs).toBe(1)
+		expect(fran.openChangesRequestedPrs).toBe(1)
+		expect(fran.openLines).toBe(750)
+		expect(fran.openCommitCount).toBe(7)
+		expect(fran.staleOpenPrs).toBe(1) // draft untouched for 9d > 7d
+		expect(fran.activeDays).toBeGreaterThanOrEqual(2)
+		expect(fran.openPrs).toHaveLength(2)
+		expect(fran.score.total).toBeGreaterThan(0)
+		expect(fran.score.pillars.find((p) => p.key === 'delivery')!.detail).toContain('2 in flight')
 	})
 
 	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {
@@ -2278,6 +2501,7 @@ function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRema
 		const tokens = q.trim().split(/\s+/).filter(Boolean)
 		const repos: string[] = []
 		let mergedOnly = false
+		let openOnly = false
 		let authorIsMe = false
 		let excludeAuthorMe = false
 		let reviewedByMe = false
@@ -2286,6 +2510,7 @@ function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRema
 		for (const tok of tokens) {
 			if (tok.startsWith('repo:')) repos.push(tok.slice(5).toLowerCase())
 			else if (tok === 'is:merged') mergedOnly = true
+			else if (tok === 'is:open') openOnly = true
 			else if (tok === 'author:@me') authorIsMe = true
 			else if (tok === '-author:@me') excludeAuthorMe = true
 			else if (tok === 'reviewed-by:@me') reviewedByMe = true
@@ -2298,6 +2523,7 @@ function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRema
 			.filter((pr) => {
 				if (repos.length && !repos.includes(String(pr.repository?.nameWithOwner ?? '').toLowerCase())) return false
 				if (mergedOnly && pr.state !== 'MERGED') return false
+				if (openOnly && pr.state !== 'OPEN') return false
 				const author = String(pr.author?.login ?? '').toLowerCase()
 				if (authorIsMe && author !== 'dev-user') return false
 				if (excludeAuthorMe && author === 'dev-user') return false
@@ -2800,6 +3026,473 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 		} finally {
 			burstServer.stop()
 			lowRateServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
+	})
+
+	test('open PR two-pass collection keeps stale PRs for review-only devs and regardless of authoredPrs order, and standing reviews survive COMMENTED replies', () => {
+		const snapshot: DashboardSnapshot = {
+			schemaVersion: DASHBOARD_SNAPSHOT_VERSION,
+			scopeKey: 'acme/app',
+			fetchedAt: NOW,
+			lookbackDays: 90,
+			github: {
+				ok: true,
+				fetchedAt: NOW,
+				error: null,
+				login: 'dev-user',
+				teamMode: true,
+				authoredPrs: [
+					// Stale open PR #10 appears BEFORE active open PR #9 in authoredPrs.
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 10,
+						url: 'https://github.com/acme/app/pull/10',
+						title: 'Stale draft',
+						author: 'alice',
+						state: 'open',
+						isDraft: true,
+						baseRef: 'main',
+						headRef: 'feat/stale',
+						createdAt: NOW - 10 * DAY,
+						updatedAt: NOW - 10 * DAY,
+						mergedAt: null,
+						closedAt: null,
+						additions: 50,
+						deletions: 10,
+						changedFiles: 2,
+						readyForReviewAt: null,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: null,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 0,
+						linearIds: []
+					},
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 9,
+						url: 'https://github.com/acme/app/pull/9',
+						title: 'Active draft with multi-day commits',
+						author: 'alice',
+						state: 'open',
+						isDraft: true,
+						baseRef: 'main',
+						headRef: 'feat/active',
+						createdAt: NOW - 20 * DAY,
+						updatedAt: NOW - 1 * DAY,
+						mergedAt: null,
+						closedAt: null,
+						additions: 120,
+						deletions: 20,
+						changedFiles: 4,
+						commitCount: 6,
+						lastCommitAt: NOW - 1 * DAY,
+						commitDates: [NOW - 5 * DAY, NOW - 4 * DAY, NOW - 3 * DAY, NOW - 2 * DAY, NOW - 1 * DAY],
+						readyForReviewAt: null,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: null,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 0,
+						linearIds: []
+					},
+					// Review-only dev bob has an old stale draft PR #20.
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 20,
+						url: 'https://github.com/acme/app/pull/20',
+						title: 'Bob stale draft',
+						author: 'bob',
+						state: 'open',
+						isDraft: true,
+						baseRef: 'main',
+						headRef: 'feat/bob-stale',
+						createdAt: NOW - 12 * DAY,
+						updatedAt: NOW - 10 * DAY,
+						mergedAt: null,
+						closedAt: null,
+						additions: 30,
+						deletions: 5,
+						changedFiles: 1,
+						readyForReviewAt: null,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: null,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 0,
+						linearIds: []
+					},
+					// PR #30: CHANGES_REQUESTED followed by COMMENTED thread reply -> must remain changes-requested.
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 30,
+						url: 'https://github.com/acme/app/pull/30',
+						title: 'Changes requested then commented',
+						author: 'carol',
+						state: 'open',
+						isDraft: false,
+						baseRef: 'main',
+						headRef: 'feat/cr',
+						createdAt: NOW - 2 * DAY,
+						updatedAt: NOW - 1 * HOUR,
+						mergedAt: null,
+						closedAt: null,
+						additions: 60,
+						deletions: 10,
+						changedFiles: 2,
+						readyForReviewAt: NOW - 2 * DAY,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: NOW - 4 * HOUR,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 2,
+						humanReviews: [
+							{ at: NOW - 4 * HOUR, author: 'bob', state: 'CHANGES_REQUESTED' },
+							{ at: NOW - 1 * HOUR, author: 'bob', state: 'COMMENTED' }
+						],
+						linearIds: []
+					},
+					// PR #31: APPROVED followed by COMMENTED reply -> must remain approved.
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 31,
+						url: 'https://github.com/acme/app/pull/31',
+						title: 'Approved then commented',
+						author: 'carol',
+						state: 'open',
+						isDraft: false,
+						baseRef: 'main',
+						headRef: 'feat/app',
+						createdAt: NOW - 2 * DAY,
+						updatedAt: NOW - 1 * HOUR,
+						mergedAt: null,
+						closedAt: null,
+						additions: 40,
+						deletions: 5,
+						changedFiles: 1,
+						readyForReviewAt: NOW - 2 * DAY,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: NOW - 4 * HOUR,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 2,
+						humanReviews: [
+							{ at: NOW - 4 * HOUR, author: 'bob', state: 'APPROVED' },
+							{ at: NOW - 1 * HOUR, author: 'bob', state: 'COMMENTED' }
+						],
+						linearIds: []
+					},
+					// PR #32: APPROVED then DISMISSED -> reverts to needs-review.
+					{
+						repo: 'acme/app',
+						defaultBranch: 'main',
+						number: 32,
+						url: 'https://github.com/acme/app/pull/32',
+						title: 'Approved then dismissed',
+						author: 'carol',
+						state: 'open',
+						isDraft: false,
+						baseRef: 'main',
+						headRef: 'feat/dismissed',
+						createdAt: NOW - 2 * DAY,
+						updatedAt: NOW - 1 * HOUR,
+						mergedAt: null,
+						closedAt: null,
+						additions: 20,
+						deletions: 2,
+						changedFiles: 1,
+						readyForReviewAt: NOW - 2 * DAY,
+						firstReviewRequestedAt: null,
+						firstHumanReviewAt: NOW - 4 * HOUR,
+						hasActiveReviewRequest: false,
+						humanReviewCount: 2,
+						humanReviews: [
+							{ at: NOW - 4 * HOUR, author: 'bob', state: 'APPROVED' },
+							{ at: NOW - 1 * HOUR, author: 'bob', state: 'DISMISSED' }
+						],
+						linearIds: []
+					}
+				],
+				authoredTruncated: false,
+				reviewsGiven: [
+					{
+						repo: 'acme/app',
+						number: 30,
+						url: 'https://github.com/acme/app/pull/30',
+						title: 'Changes requested then commented',
+						author: 'carol',
+						reviewer: 'bob',
+						prState: 'open',
+						prCreatedAt: NOW - 2 * DAY,
+						prReadyAt: NOW - 2 * DAY,
+						myReviews: [{ at: NOW - 4 * HOUR, state: 'CHANGES_REQUESTED' }],
+						threads: []
+					}
+				],
+				reviewsTruncated: false
+			},
+			linear: { ok: true, connected: false, fetchedAt: NOW, error: null, teams: [], issues: [], truncated: false },
+			t3: { ok: true, fetchedAt: NOW, error: null, threads: [], truncated: false }
+		}
+
+		const stats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const byLogin = new Map(stats.developerBreakdown.map((d) => [d.login, d]))
+		const alice = byLogin.get('alice')!
+		expect(alice.openPrs.map((p) => p.number).sort((a, b) => a - b)).toEqual([9, 10])
+		expect(alice.staleOpenPrs).toBe(1)
+		expect(alice.activeDays).toBe(5)
+
+		const bob = byLogin.get('bob')!
+		expect(bob.reviewsDone).toBe(1)
+		expect(bob.openPrs.map((p) => p.number)).toEqual([20])
+		expect(bob.staleOpenPrs).toBe(1)
+
+		const carol = byLogin.get('carol')!
+		const statusByNum = new Map(carol.openPrs.map((p) => [p.number, p.status]))
+		expect(statusByNum.get(30)).toBe('changes-requested')
+		expect(statusByNum.get(31)).toBe('approved')
+		expect(statusByNum.get(32)).toBe('needs-review')
+		expect(carol.openChangesRequestedPrs).toBe(1)
+		expect(carol.openApprovedPrs).toBe(1)
+	})
+
+	test('computeDeveloperScore scores zero-activity devs at 0, penalizes stale-only open PRs below neutral, and reconciles x.5 rounding', () => {
+		const idle = computeDeveloperScore({
+			days: 14,
+			prsMerged: 0,
+			mergedLines: 0,
+			closedUnmergedPrs: 0,
+			activeDays: 0,
+			activeWindowDays: 10,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 0,
+			medianReviewResponseMs: null,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 0,
+			firstPassApprovedPct: null,
+			avgCommentsPerPr: null,
+			blockingCommentsPerPr: null,
+			medianPrLines: null,
+			leadTimeSamples: 0,
+			medianLeadTimeMs: null,
+			medianReviewTimeMs: null,
+			medianDraftTimeMs: null
+		})
+		expect(idle.total).toBe(0)
+		expect(idle.provisional).toBe(true)
+		expect(idle.pillars.every((p) => p.score === 0 && p.points === 0)).toBe(true)
+
+		const staleOnly = computeDeveloperScore({
+			days: 14,
+			prsMerged: 0,
+			mergedLines: 0,
+			closedUnmergedPrs: 0,
+			activeDays: 0,
+			activeWindowDays: 10,
+			activeOpenPrs: 0,
+			openDraftPrs: 1,
+			openReviewPrs: 0,
+			openLines: 200,
+			staleOpenPrs: 1,
+			reviewsDone: 0,
+			medianReviewResponseMs: null,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 0,
+			firstPassApprovedPct: null,
+			avgCommentsPerPr: null,
+			blockingCommentsPerPr: null,
+			medianPrLines: null,
+			leadTimeSamples: 0,
+			medianLeadTimeMs: null,
+			medianReviewTimeMs: null,
+			medianDraftTimeMs: null
+		})
+		const speedPillar = staleOnly.pillars.find((p) => p.key === 'speed')!
+		expect(speedPillar.score).toBeLessThan(55)
+
+		// Verify sum of rounded pillar points matches score.total with standard half-up rounding on x.5 sums.
+		const weekend = computeDeveloperScore({
+			days: 7,
+			prsMerged: 3,
+			mergedLines: 500,
+			closedUnmergedPrs: 0,
+			activeDays: 7,
+			activeWindowDays: 5,
+			activeOpenPrs: 1,
+			openDraftPrs: 1,
+			openReviewPrs: 0,
+			openLines: 100,
+			staleOpenPrs: 0,
+			reviewsDone: 4,
+			medianReviewResponseMs: 6 * HOUR,
+			reviewCommentsActedOnPct: 80,
+			reviewCommentsSettled: 5,
+			reviewCommentsTotal: 5,
+			reviewedPrs: 3,
+			firstPassApprovedPct: 75,
+			avgCommentsPerPr: 1.5,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 200,
+			leadTimeSamples: 3,
+			medianLeadTimeMs: 14 * HOUR,
+			medianReviewTimeMs: 5 * HOUR,
+			medianDraftTimeMs: 2 * HOUR
+		})
+		const exactSum = Number(weekend.pillars.reduce((s, p) => s + p.points, 0).toFixed(1))
+		expect(weekend.total).toBe(Math.round(exactSum))
+		expect(weekend.pillars[0]!.detail).toContain('7d active')
+		expect(weekend.pillars[0]!.detail).not.toContain('7/5d active')
+	})
+
+	test('GraphQL snapshot parses commits and recentReviews, captures older open PRs in personal mode, and forces full backfill on v5->v6 upgrade', async () => {
+		const olderOpen = {
+			...makeGhPrNode({
+				repo: 'acme/app',
+				number: 700,
+				author: 'dev-user',
+				createdAt: NOW - 110 * DAY,
+				mergedAt: null,
+				updatedAt: NOW - 2 * DAY
+			}),
+			isDraft: true,
+			commits: {
+				totalCount: 12,
+				nodes: [
+					{ commit: { committedDate: new Date(NOW - 5 * DAY).toISOString() } },
+					{ commit: { committedDate: new Date(NOW - 5 * DAY + 3600_000).toISOString() } },
+					{ commit: { committedDate: new Date(NOW - 2 * DAY).toISOString() } }
+				]
+			},
+			recentReviews: {
+				nodes: [
+					{
+						author: { login: 'carol', __typename: 'User', name: 'Carol' },
+						state: 'APPROVED',
+						submittedAt: new Date(NOW - 1 * DAY).toISOString()
+					}
+				]
+			}
+		}
+		const recentPr = {
+			...makeGhPrNode({
+				repo: 'acme/api',
+				number: 701,
+				author: 'alice',
+				createdAt: NOW - 3 * DAY,
+				mergedAt: NOW - 1 * DAY
+			}),
+			commits: {
+				totalCount: 4,
+				nodes: [{ commit: { committedDate: new Date(NOW - 2 * DAY).toISOString() } }]
+			}
+		}
+
+		const ghServer = startFakeGitHubSearchServer([olderOpen, recentPr])
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+		try {
+			// Personal mode full sync captures older open PR (>90d old) and parses commits + deduplicated daily commitDates.
+			const personalSnap = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repos', repos: ['acme/app', 'acme/api'] },
+				workspaces: [],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: false,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+			expect(personalSnap.ok).toBe(true)
+			const parsedOpen = personalSnap.authoredPrs.find((p) => p.number === 700)!
+			expect(parsedOpen).toBeTruthy()
+			expect(parsedOpen.commitCount).toBe(12)
+			expect(parsedOpen.lastCommitAt).toBe(NOW - 2 * DAY)
+			expect(parsedOpen.commitDates).toHaveLength(2)
+			expect(parsedOpen.humanReviews?.some((r) => r.author === 'carol' && r.state === 'APPROVED')).toBe(true)
+
+			// Team mode preserves recentReviews past reviews(first: 30).
+			const teamSnap = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repos', repos: ['acme/app', 'acme/api'] },
+				workspaces: [],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+			expect(teamSnap.ok).toBe(true)
+			expect(teamSnap.reviewsGiven.some((r) => r.number === 700 && r.reviewer === 'carol')).toBe(true)
+
+			// v5 -> v6 upgrade via fetchDashboardSnapshot forces a full backfill instead of delta sync even when fullSyncedAt is fresh.
+			const staleV5: DashboardSnapshot = {
+				schemaVersion: DASHBOARD_SNAPSHOT_VERSION - 1,
+				scopeKey: 'acme/api,acme/app',
+				fetchedAt: NOW - 10 * 60_000,
+				lookbackDays: 90,
+				github: {
+					...teamSnap,
+					fetchedAt: NOW - 10 * 60_000,
+					fullSyncedAt: NOW - 10 * 60_000,
+					authoredPrs: [] // Simulate v5 snapshot missing commitCount/older open PRs
+				},
+				linear: { ok: true, connected: false, fetchedAt: NOW - 10 * 60_000, error: null, teams: [], issues: [], truncated: false },
+				t3: { ok: true, fetchedAt: NOW - 10 * 60_000, error: null, threads: [], truncated: false }
+			}
+			const upgraded = await fetchDashboardSnapshot({
+				scope: { kind: 'repos', repos: ['acme/app', 'acme/api'] },
+				workspaces: [],
+				knownTeamKeys: ['ADMIN'],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				linearApiKey: null,
+				callT3Tool: async () => ({ ok: false, error: 'unused' }),
+				includeLinkedMachines: false,
+				previous: staleV5,
+				now: () => NOW
+			})
+			expect(upgraded.schemaVersion).toBe(DASHBOARD_SNAPSHOT_VERSION)
+			expect(upgraded.github.authoredPrs.find((p) => p.number === 700)?.commitCount).toBe(12)
+			expect(upgraded.github.authoredPrs.find((p) => p.number === 701)?.commitCount).toBe(4)
+
+			// Multi-repo scope infers Linear teams across matched workspaces.
+			const wsApi: Workspace = { ...WS_ACME, id: 'ws_api22222', name: 'API', repos: ['acme/api'], linearTeams: ['API'] }
+			const inferred = inferScopeLinearTeams({
+				scope: { kind: 'repos', repos: ['acme/app', 'acme/api'] },
+				workspaces: [WS_ACME, wsApi],
+				scopedPrs: [],
+				allTeamKeys: ['ADMIN', 'API']
+			})
+			expect([...(inferred ?? [])].sort()).toEqual(['ADMIN', 'API'])
+		} finally {
+			ghServer.stop()
 			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
 			else process.env.FACTORY_GH_API_URL = prevApiUrl
 			if (prevToken === undefined) delete process.env.GH_TOKEN

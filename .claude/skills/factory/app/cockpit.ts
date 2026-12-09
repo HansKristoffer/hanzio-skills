@@ -1059,7 +1059,11 @@ export function followWorkspaceId(thread: Pick<CockpitFollowedThread, 'alias' | 
 
 function followInScope(thread: CockpitFollowedThread, scope: ScopeSpec, workspaces: Workspace[]): boolean {
 	if (scope.kind === 'all') return true
-	if (scope.kind === 'repo') return !!thread.repo && thread.repo === scope.repo.toLowerCase()
+	if (scope.kind === 'repo') return !!thread.repo && thread.repo.toLowerCase() === scope.repo.toLowerCase()
+	if (scope.kind === 'repos') {
+		const repo = thread.repo?.toLowerCase()
+		return !!repo && scope.repos.some((r) => r.toLowerCase() === repo)
+	}
 	return followWorkspaceId(thread, workspaces) === scope.id
 }
 
@@ -1504,12 +1508,23 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Add remaining assigned-to-me open Linear issues in workspace team scope (when workspace specifies linearTeams).
-	const scopeRepo = input.scope.kind === 'repo' ? input.scope.repo : null
+	// A workspace with no Linear teams acts like a saved repo list and only includes Linear issues linked to its repos.
+	const scopeRepoList =
+		input.scope.kind === 'repo'
+			? [input.scope.repo.toLowerCase()]
+			: input.scope.kind === 'repos'
+				? input.scope.repos.map((r) => r.toLowerCase())
+				: input.scope.kind === 'workspace' && wsTeamSet.size === 0 && scopeReposSet && scopeReposSet.size > 0
+					? [...scopeReposSet]
+					: null
 	for (const issue of input.linear?.issues ?? []) {
 		if (!issue.assignedToMe || !isOpenLinear(issue)) continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(issue.teamKey.toUpperCase())) continue
-		if (scopeRepo && !issue.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${scopeRepo}/`))) {
-			// Single-repo scope only includes Linear issues linked to PRs in that repo.
+		if (scopeRepoList && !issue.linkedPrUrls.some((u) => {
+			const lower = u.toLowerCase()
+			return scopeRepoList.some((r) => lower.includes(`/${r}/`))
+		})) {
+			// Repo-filtered scope only includes Linear issues linked to PRs in the selected repo(s).
 			continue
 		}
 		ensureLinearCluster(issue)
@@ -2945,12 +2960,22 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 	}
 
 	// Ensure PR-less Linear issues completed inside the window also appear under Shipped.
-	const standupScopeRepo = input.cockpit.scope.kind === 'repo' ? input.cockpit.scope.repo : null
+	const standupScopeRepos =
+		input.cockpit.scope.kind === 'repo'
+			? [input.cockpit.scope.repo.toLowerCase()]
+			: input.cockpit.scope.kind === 'repos'
+				? input.cockpit.scope.repos.map((r) => r.toLowerCase())
+				: input.cockpit.scope.kind === 'workspace' && wsTeamSet.size === 0 && scopeReposSet && scopeReposSet.size > 0
+					? [...scopeReposSet]
+					: null
 	for (const lin of input.linear?.issues ?? []) {
 		if (!lin.assignedToMe || lin.stateType !== 'completed') continue
 		if (seenLinearIds.has(lin.identifier.toUpperCase())) continue
 		if (wsTeamSet.size > 0 && !wsTeamSet.has(lin.teamKey.toUpperCase())) continue
-		if (standupScopeRepo && !lin.linkedPrUrls.some((u) => u.toLowerCase().includes(`/${standupScopeRepo}/`))) {
+		if (standupScopeRepos && !lin.linkedPrUrls.some((u) => {
+			const lower = u.toLowerCase()
+			return standupScopeRepos.some((r) => lower.includes(`/${r}/`))
+		})) {
 			continue
 		}
 		const doneAt = lin.completedAt ?? lin.updatedAt

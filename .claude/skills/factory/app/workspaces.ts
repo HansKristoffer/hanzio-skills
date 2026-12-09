@@ -37,7 +37,11 @@ export type CockpitConfig = {
 	following: CockpitFollowingConfig
 }
 
-export type ScopeSpec = { kind: 'all' } | { kind: 'workspace'; id: string } | { kind: 'repo'; repo: string }
+export type ScopeSpec =
+	| { kind: 'all' }
+	| { kind: 'workspace'; id: string }
+	| { kind: 'repo'; repo: string }
+	| { kind: 'repos'; repos: string[] }
 
 const WORKSPACE_ID_RE = /^ws_[0-9a-f]{8}$/
 export const REPO_SLUG_RE = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
@@ -100,7 +104,7 @@ function createWorkspaceId(): string {
 
 const SCOPE_WS_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 
-/** Parses `""` -> all, `"ws:<id>"` -> workspace, `"<owner/name>"` -> repo (preserving existing storage and embed format). */
+/** Parses `""` -> all, `"ws:<id>"` -> workspace, `"<owner/name>"` -> repo, `"<a/b>,<c/d>"` -> repos. */
 export function parseScope(raw: string | null | undefined): ScopeSpec {
 	const value = typeof raw === 'string' ? raw.trim() : ''
 	if (!value) return { kind: 'all' }
@@ -109,6 +113,20 @@ export function parseScope(raw: string | null | undefined): ScopeSpec {
 		if (id && SCOPE_WS_ID_RE.test(id)) return { kind: 'workspace', id }
 		return { kind: 'all' }
 	}
+	if (value.includes(',')) {
+		const seen = new Set<string>()
+		for (const part of value.split(',')) {
+			const slug = part.trim().toLowerCase()
+			if (!slug) continue
+			if (!REPO_SLUG_RE.test(slug)) return { kind: 'all' }
+			seen.add(slug)
+			if (seen.size > 100) return { kind: 'all' }
+		}
+		const repos = [...seen].sort()
+		if (repos.length === 0) return { kind: 'all' }
+		if (repos.length === 1) return { kind: 'repo', repo: repos[0]! }
+		return { kind: 'repos', repos }
+	}
 	if (!REPO_SLUG_RE.test(value)) return { kind: 'all' }
 	return { kind: 'repo', repo: value.toLowerCase() }
 }
@@ -116,12 +134,17 @@ export function parseScope(raw: string | null | undefined): ScopeSpec {
 export function formatScope(spec: ScopeSpec): string {
 	if (spec.kind === 'all') return ''
 	if (spec.kind === 'workspace') return `ws:${spec.id}`
+	if (spec.kind === 'repos') {
+		const list = [...new Set(spec.repos.map((r) => r.trim().toLowerCase()).filter((r) => REPO_SLUG_RE.test(r)))].sort()
+		return list.join(',')
+	}
 	return spec.repo.toLowerCase()
 }
 
 export function scopeRepos(spec: ScopeSpec, workspaces: Workspace[]): Set<string> | null {
 	if (spec.kind === 'all') return null
 	if (spec.kind === 'repo') return new Set([spec.repo.toLowerCase()])
+	if (spec.kind === 'repos') return new Set(spec.repos.map((r) => r.toLowerCase()))
 	const ws = workspaces.find((w) => w.id === spec.id)
 	if (!ws) return new Set()
 	return new Set(ws.repos.map((r) => r.toLowerCase()))

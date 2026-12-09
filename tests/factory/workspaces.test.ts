@@ -15,16 +15,23 @@ import {
 } from '../../.claude/skills/factory/app/workspaces.ts'
 
 describe('workspaces pure validation and scope helpers', () => {
-	test('parseScope and formatScope preserve raw owner/name alongside ws:<id>', () => {
+	test('parseScope and formatScope preserve raw owner/name alongside ws:<id> and multi-repo lists', () => {
 		expect(parseScope('')).toEqual({ kind: 'all' })
 		expect(parseScope(null)).toEqual({ kind: 'all' })
 		expect(parseScope('Acme/API')).toEqual({ kind: 'repo', repo: 'acme/api' })
 		expect(parseScope('ws:ws_1234abcd')).toEqual({ kind: 'workspace', id: 'ws_1234abcd' })
 		expect(parseScope('ws:')).toEqual({ kind: 'all' })
+		expect(parseScope('Acme/Web, acme/api, ACME/WEB')).toEqual({ kind: 'repos', repos: ['acme/api', 'acme/web'] })
+		expect(parseScope('acme/api, acme/api')).toEqual({ kind: 'repo', repo: 'acme/api' })
+		expect(parseScope('acme/api,not-a-slug')).toEqual({ kind: 'all' })
+		expect(parseScope(',,,')).toEqual({ kind: 'all' })
 
 		expect(formatScope({ kind: 'all' })).toBe('')
 		expect(formatScope({ kind: 'repo', repo: 'Acme/API' })).toBe('acme/api')
+		expect(formatScope({ kind: 'repos', repos: ['Acme/Web', 'acme/api', 'acme/web'] })).toBe('acme/api,acme/web')
 		expect(formatScope({ kind: 'workspace', id: 'ws_1234abcd' })).toBe('ws:ws_1234abcd')
+
+		expect([...(scopeRepos({ kind: 'repos', repos: ['Acme/Web', 'acme/api'] }, []) ?? [])]).toEqual(['acme/web', 'acme/api'])
 	})
 
 	test('validateNewWorkspace and validateWorkspacePatch normalize slugs, team keys, and reject invalid fields', () => {
@@ -172,5 +179,13 @@ describe('workspaces and cockpit config HTTP routes', () => {
 		expect(deleted.status).toBe(200)
 		expect((await h.call('GET', '/api/workspaces')).body.workspaces).toEqual([])
 		expect((await h.call('DELETE', `/api/workspaces/${id}`)).status).toBe(404)
+
+		// Minimal saved list payload (name + repos) works with sensible defaults.
+		const quickList = await h.call('POST', '/api/workspaces', { name: 'Globex Core', repos: ['globex/backend', 'globex/web'] })
+		expect(quickList.status).toBe(201)
+		expect(quickList.body.name).toBe('Globex Core')
+		expect(quickList.body.repos).toEqual(['globex/backend', 'globex/web'])
+		expect(quickList.body.linearTeams).toEqual([])
+		expect(quickList.body.requireReviewToMerge).toBe(true)
 	})
 })
