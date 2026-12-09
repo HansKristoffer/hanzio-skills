@@ -193,7 +193,7 @@ async function request(host: string, path: string, init: ApiInit = {}): Promise<
 }
 
 /** Gateway and network errors a read can safely try again. */
-const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing/i
+const TRANSIENT_GH_RE = /HTTP 50[234]|timed? ?out|ECONNRESET|connection reset|unexpected EOF|TLS handshake|Something went wrong while executing|GitHub answered with no data/i
 
 /** Waits before each retry of a read GitHub failed in passing; FACTORY_GH_RETRY_MS (comma-separated ms) overrides them. */
 const retryDelays = () => {
