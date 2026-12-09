@@ -2473,9 +2473,13 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
  * parses `created:`, `merged:`, `updated:`, `is:merged`, `author:`, `reviewed-by:`, `repo:` qualifiers,
  * and paginates `first: N` with cursors.
  */
-function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRemaining = 4500) {
+function startFakeGitHubSearchServer(
+	initialPrs: Record<string, any>[],
+	rateRemaining = 4500,
+	opts: { emptyBodyAboveFirst?: number } = {}
+) {
 	const prs = [...initialPrs]
-	const queries: { q: string; cursor: string | null }[] = []
+	const queries: { q: string; cursor: string | null; first?: number }[] = []
 
 	const parseDateBound = (raw: string, endOfDay: boolean) => {
 		if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return Date.parse(`${raw}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`)
@@ -2558,12 +2562,16 @@ function startFakeGitHubSearchServer(initialPrs: Record<string, any>[], rateRema
 			}
 			const q = String(vars.q ?? '')
 			const cursor = typeof vars.cursor === 'string' ? vars.cursor : null
-			queries.push({ q, cursor })
+			const firstMatch = query.match(/search\([^)]*first:\s*(\d+)/)
+			const pageSize = typeof vars.first === 'number' ? vars.first : firstMatch ? Number(firstMatch[1]) : 50
+			queries.push({ q, cursor, first: pageSize })
+			if (opts.emptyBodyAboveFirst !== undefined && pageSize > opts.emptyBodyAboveFirst) {
+				// Simulate GitHub GraphQL dropping an HTTP 200 with an empty body on 10s backend timeout.
+				return new Response('', { status: 200, headers: { 'content-type': 'application/json' } })
+			}
 			const matched = filterByQuery(q)
 			// Enforce GitHub Search's hard 1,000-result ceiling per query.
 			const capped = matched.slice(0, 1000)
-			const firstMatch = query.match(/search\([^)]*first:\s*(\d+)/)
-			const pageSize = firstMatch ? Number(firstMatch[1]) : 50
 			const offset = cursor && /^\d+$/.test(cursor) ? Number(cursor) : 0
 			const slice = capped.slice(offset, offset + pageSize)
 			const nextOffset = offset + slice.length
@@ -3492,6 +3500,98 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 			})
 			expect([...(inferred ?? [])].sort()).toEqual(['ADMIN', 'API'])
 		} finally {
+			ghServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
+	})
+
+	test('adaptive search page size recovers from GitHub empty HTTP 200 GraphQL timeout drops', async () => {
+		const nodes = Array.from({ length: 30 }, (_, i) =>
+			makeGhPrNode({
+				repo: i % 2 === 0 ? 'acme/app' : 'acme/api',
+				number: 800 + i,
+				author: i % 2 === 0 ? 'alice' : 'bob',
+				createdAt: NOW - (i + 1) * DAY
+			})
+		)
+		const ghServer = startFakeGitHubSearchServer(nodes, 4500, { emptyBodyAboveFirst: 20 })
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		const prevRetry = process.env.FACTORY_GH_RETRY_MS
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		process.env.FACTORY_GH_RETRY_MS = '1'
+		delete process.env.FACTORY_GH
+		try {
+			const snap = await fetchGitHubDashboardSnapshot({
+				scope: { kind: 'repos', repos: ['acme/app', 'acme/api'] },
+				workspaces: [],
+				knownTeamKeys: [],
+				viewerLogin: 'dev-user',
+				teamMode: true,
+				lookbackDays: 90,
+				now: () => NOW
+			})
+			expect(snap.ok).toBe(true)
+			expect(snap.error).toBeNull()
+			expect(snap.authoredPrs.length).toBe(30)
+			// Proves ghSearchPageAdaptive stepped down from 50 -> 25 -> 12 without wasting retries on heavy pages.
+			const createdFirsts = ghServer.queries.filter((q) => q.q.includes('created:>=')).map((q) => q.first)
+			expect(createdFirsts.slice(0, 3)).toEqual([50, 25, 12])
+		} finally {
+			ghServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+			if (prevRetry === undefined) delete process.env.FACTORY_GH_RETRY_MS
+			else process.env.FACTORY_GH_RETRY_MS = prevRetry
+		}
+	})
+
+	test('multi-repo and saved-list Dashboard stats immediately reuse a warm superset snapshot without a cold backfill', async () => {
+		const ghServer = startFakeGitHubSearchServer([
+			makeGhPrNode({ repo: 'acme/app', number: 11, author: 'alice', createdAt: NOW - 2 * DAY }),
+			makeGhPrNode({ repo: 'acme/api', number: 12, author: 'bob', createdAt: NOW - 3 * DAY }),
+			makeGhPrNode({ repo: 'acme/other', number: 13, author: 'carol', createdAt: NOW - 2 * DAY })
+		])
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+		const h: Harness = setup({ t3Events: false, selfUpdate: false })
+		try {
+			// Seed all 3 repos into a workspace so "All repos" tracks all three.
+			await h.call('POST', '/api/workspaces', { name: 'All Three', repos: ['acme/app', 'acme/api', 'acme/other'] })
+			const refAll = await h.call('POST', '/api/dashboard/refresh', { scope: '', devs: 'all', force: true })
+			expect(refAll.status).toBe(200)
+			const queriesAfterAll = ghServer.queries.length
+			expect(queriesAfterAll).toBeGreaterThan(0)
+
+			// Request multi-repo subset acme/app,acme/api: served warm from the superset snapshot with 0 new GitHub calls.
+			const sub = await h.call('GET', '/api/dashboard/stats?scope=acme/app,acme/api&days=14&devs=all')
+			expect(sub.status).toBe(200)
+			expect(sub.body.warm).toBe(true)
+			expect(sub.body.prFunnel.created).toBe(2) // acme/other #13 excluded!
+			expect(sub.body.developerBreakdown.map((d: any) => d.login).sort()).toEqual(['alice', 'bob'])
+			expect(ghServer.queries.length).toBe(queriesAfterAll)
+
+			// Request an uncovered repo: NOT served from superset (warm: false).
+			const uncovered = await h.call('GET', '/api/dashboard/stats?scope=acme/app,acme/untracked&days=14&devs=all')
+			expect(uncovered.status).toBe(200)
+			expect(uncovered.body.warm).toBe(false)
+		} finally {
+			h.close()
 			ghServer.stop()
 			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
 			else process.env.FACTORY_GH_API_URL = prevApiUrl

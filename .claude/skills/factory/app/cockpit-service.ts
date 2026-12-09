@@ -95,7 +95,7 @@ import { ENTRY_STAGES, sameLogin, type EntryStage } from './settings.ts'
 import { threadSend as sendT3ThreadMessage } from './t3.ts'
 import { buildStackGraph } from './review-intake.ts'
 import { readT3CockpitSnapshot, type T3CockpitSnapshot, type T3McpCaller } from './t3mcp.ts'
-import { formatScope, parseScope, workspaceForScope, type CockpitConfig, type Workspace } from './workspaces.ts'
+import { formatScope, parseScope, scopeRepos, workspaceForScope, type CockpitConfig, type Workspace } from './workspaces.ts'
 
 export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 
@@ -2326,6 +2326,49 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return teams.size > 0 ? [...teams] : undefined
 	}
 
+	/**
+	 * Reuses a fresh, non-truncated v6 snapshot that already covers every repo (and Linear team / T3 scope)
+	 * in `scope`, so slicing into a single repo, multi-repo selection, or newly saved list renders instantly
+	 * without burning GitHub Search quota on a duplicate 90-day backfill.
+	 */
+	function findSupersetSnapshot(
+		store: Map<string, DashboardSnapshot>,
+		scope: ReturnType<typeof parseScope>,
+		workspaces: Workspace[],
+		isTeam: boolean
+	): DashboardSnapshot | null {
+		if (scope.kind === 'all') return null
+		const wantRepos = scopeRepos(scope, workspaces)
+		if (!wantRepos || wantRepos.size === 0) return null
+		const wantTeams = scopeLinearTeamKeys(scope, workspaces) ?? []
+		let best: DashboardSnapshot | null = null
+		for (const cand of store.values()) {
+			if (cand.schemaVersion !== DASHBOARD_SNAPSHOT_VERSION) continue
+			if (!cand.github.ok || cand.github.authoredTruncated || cand.github.reviewsTruncated) continue
+			const candReposKey = cand.github.reposKey ?? ''
+			if (isTeam) {
+				if (!candReposKey) continue
+				const covered = new Set(candReposKey.split(',').filter(Boolean))
+				if (![...wantRepos].every((r) => covered.has(r))) continue
+			} else if (candReposKey !== '') {
+				const covered = new Set(candReposKey.split(',').filter(Boolean))
+				if (![...wantRepos].every((r) => covered.has(r))) continue
+			}
+			if (cand.linear.connected) {
+				if (!cand.linear.ok || cand.linear.truncated) continue
+				const candTeamsKey = cand.linear.teamsKey ?? ''
+				if (candTeamsKey !== '') {
+					if (!wantTeams.length) continue
+					const coveredTeams = new Set(candTeamsKey.split(',').filter(Boolean))
+					if (!wantTeams.every((k) => coveredTeams.has(k.toUpperCase()))) continue
+				}
+			}
+			if (!isTeam && (!cand.t3.ok || cand.t3.truncated || cand.scopeKey !== '')) continue
+			if (!best || cand.fetchedAt > best.fetchedAt) best = cand
+		}
+		return best
+	}
+
 	function dashboardStatsCached(
 		rawScope: string | null,
 		rawDays: string | number | null,
@@ -2339,8 +2382,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const devFilter = parseDashboardDevs(rawDevs, viewerLogin, developerGroups)
 		const devsKey = formatDashboardDevs(devFilter)
 		const isTeamView = devFilter.mode !== 'me'
-		const personalSnap = dashboardSnapshots.get(scopeKey) ?? null
-		const teamSnap = dashboardTeamSnapshots.get(scopeKey) ?? null
+		const workspaces = loadWorkspaces()
+		const personalSnap = dashboardSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardSnapshots, scope, workspaces, false)
+		const teamSnap = dashboardTeamSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardTeamSnapshots, scope, workspaces, true)
 		const stored = isTeamView ? teamSnap : personalSnap
 		const refreshKey = isTeamView ? `dashboard-team:${scopeKey}` : `dashboard:${scopeKey}`
 		// Without a snapshot of its own the Dashboard is drawn from the Cockpit's sources, so it follows their revision.
@@ -2362,7 +2406,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				knownContributors,
 				teamSnapshot: teamSnap,
 				developerGroups,
-				workspaces: loadWorkspaces(),
+				workspaces,
 				intakeRepoTeams: deps.intakeRepoTeams(),
 				snapshot,
 				factoryIssues: factoryData.issues,
