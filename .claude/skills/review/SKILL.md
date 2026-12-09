@@ -169,7 +169,7 @@ Unless the user asked for "review only":
 
 1. **Fix confirmed findings in scope:** every confirmed blocking finding, and every clear `suggestion` or `chore` inside the change's goal. Fix a grouped class in one pass.
 2. **Hold back decisions and big pivots:** a `question` (product intent or external behavior), a **direction** concern, or a refactor outside the change's scope stays untouched and goes in your report with your recommendation.
-3. **Verify the review fixes:** run the repository's lint, typecheck, and focused tests (plus any new regression test) until green, and click a scenario through again when its fix changed what the UI does. A fix passes on its own merits: suppressions (`@ts-ignore`, `eslint-disable`, `as any`), skipped tests and weakened checks are not fixes.
+3. **Verify the review fixes:** run the repository's lint, typecheck, and focused tests (plus any new regression test) until green, and click a scenario through again when its fix changed what the UI does. When a fix rewrites a core mechanism (such as navigation or history management, state ownership, caching, or auth) instead of patching locally, run a scoped re-review (step 2's reviewers and browser probes on the fix diff) before moving on to `unslop`. A fix passes on its own merits: suppressions (`@ts-ignore`, `eslint-disable`, `as any`), skipped tests and weakened checks are not fixes.
 4. **Run `unslop` on a fast subagent** once the fixes are verified, so the review models spend no time on mechanical cleanup. Skip it when the user said to, or when no code, test or prose change is left to clean:
 
    | Cleanup agent | Provider | Model | Options |
