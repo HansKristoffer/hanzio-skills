@@ -70,27 +70,22 @@ Test each sentence by asking whether the author does anything with it. "I traced
 
 ### Approving (first round or re-review)
 
-Keep an approval brief: one or two sentences, plus at most one short bullet each for `Still open (non-blocking)`, `Not checked`, or `After merge` when applicable. Omit any bullet that has nothing to say; a clean approval is just the note, the opening sentences, and the footer.
+Keep an approval brief: one or two sentences, plus at most one short bullet each for `Still open (non-blocking)`, `Not checked`, or `After merge` when applicable. Omit any bullet that has nothing to say; a clean approval is just the opening sentences and the footer.
 
 ```md
-> [!NOTE]
-> 🤖 **<model> reviewing on behalf of <login>**
-
 **Good to merge.** <One or two sentences to the author: on round 1, what you tried that they would otherwise check by hand; on a re-review, that their fixes for the earlier blockers hold. Mention any non-blocking inline comments in a short phrase, so they know they can skip them.>
 
 - **Still open (non-blocking):** <only if an earlier thread remains open, linked>
 - **Not checked:** <only if a material risk or browser pass was skipped, one line; if browser verification was skipped, say so explicitly with the blocker and command tried>
 - **After merge:** <only if there is a deploy order, migration, or sensitive path to watch, one line>
 
-<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub>
+<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub><br>
+<sub>*Via <model> on behalf of <login>*</sub>
 ```
 
 ### Requesting changes or commenting
 
 ```md
-> [!NOTE]
-> 🤖 **<model> reviewing on behalf of <login>**
-
 **Needs changes before merge.** <The one reason, in a sentence.> (On a comment review: **One question before this can merge.** <The question, in a sentence.>)
 
 <What your change does, in one or two sentences of your own, so the author sees it was understood. Omit on a re-review unless the scope changed.>
@@ -114,7 +109,8 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 **After merge**
 - <a deploy order, a migration to run, sensitive paths touched (auth, billing, CI/release), or a number to watch>
 
-<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub>
+<sub>Read independently by Claude Fable 5.2 and Gemini 4 Neon, confirmed against <short sha>.</sub><br>
+<sub>*Via <model> on behalf of <login>*</sub>
 ```
 
 ### Summary rules (all verdicts)
@@ -124,6 +120,6 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 - On round 1 of a request-changes or comment review, the second paragraph shows the author that the change was understood, in plain words (when it differs from the PR's description, that difference is the first finding); under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue.
 - On a re-review, **Still open** replaces **Blocking** for unresolved earlier threads (with links), paired with any new blockers; omit resolved threads, omit **The ask** unless a requirement is still `partial` or `missing`, and note a rebase or force push in one short phrase rather than walking through each commit.
 - Leave out any section with nothing in it. Keep **Checked** concise (one to three short bullets, or folded into the opening sentence on an approval).
-- The footer names the reviewers that ran and the reviewed `<short sha>`. Name a missing reviewer as missing.
+- The footer names the reviewers that ran, the reviewed `<short sha>`, and `Via <model> on behalf of <login>`. Name a missing reviewer as missing.
 
 Before saving, read every comment and the summary, quotes included, for secrets and private details.

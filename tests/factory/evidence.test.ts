@@ -249,9 +249,11 @@ describe('on GitHub', () => {
 		const names = ((await evidence({ action: 'plan' })).body.files as { name: string }[]).map((f) => f.name)
 		await evidence({ action: 'published', commit: 'c0ffee1234', files: names })
 		const plan = (await evidence({ action: 'comment', to, login: 'anna' })).body
-		expect(plan.body).toContain('responding on behalf of anna')
+		expect(plan.body).not.toContain('[!NOTE]')
 		expect(plan.body).toContain('Shipped in [#7](https://github.com/acme/api/pull/7):')
 		expect(plan.body).toContain(`![Orders page](https://github.com/acme/api/raw/c0ffee1234/${names[0]})`)
+		expect(plan.body).toMatch(/<sub>\*Via .+ on behalf of anna\*<\/sub>\n\n<!-- factory:/)
+		expect(plan.body.indexOf('<sub>*Via ')).toBeGreaterThan(plan.body.indexOf('![Orders page]'))
 	})
 
 	test('markdown: a video shows its GIF linked to the mp4, and a capture that was not pushed says where it is', () => {

@@ -244,9 +244,10 @@ test('reply --fixed posts the commit with the note and the marker, resolves, and
 	const res = await cli(['pr', 'reply', ask.id, '--fixed', 'abc1234', '-'], 'Closed the stream in finally.')
 	expect(res.code).toBe(0)
 	const body = ghCalls('addPullRequestReviewThreadReply')[0]!.args.find((a) => a.startsWith('body='))!
+	expect(body).not.toContain('[!NOTE]')
 	expect(body).toContain('Fixed in [`abc1234`](https://github.com/acme/api/commit/abc1234). Closed the stream in finally.')
-	expect(body).toContain('responding on behalf of factory-user')
-	expect(body).toContain('<!-- factory:t1 -->')
+	expect(body).toMatch(/<sub>\*Via .+ on behalf of factory-user\*<\/sub>\n\n<!-- factory:t1 -->/)
+	expect(body.indexOf('<sub>*Via ')).toBeGreaterThan(body.indexOf('Closed the stream in finally.'))
 	expect(ghCalls('resolveReviewThread')).toHaveLength(1)
 	const item = (await issue()).items[0]
 	expect(item).toMatchObject({ handled: 'fixed', handledCommit: 'abc1234', state: 'resolved', needsAction: false })
@@ -281,7 +282,8 @@ test('round posts one summary, asks again who requested changes, and leaves noth
 	await cli(['pr', 'reply', reviewItem, '--answered', '-'], 'Done in the thread')
 	const res = await cli(['pr', 'round', '-'], 'Round 1: closed the stream.')
 	expect(res.code).toBe(0)
-	expect(ghCalls('pr comment').filter((c) => c.stdin?.includes('Round 1'))).toHaveLength(1)
+	const roundComment = ghCalls('pr comment').find((c) => c.stdin?.includes('Round 1'))
+	expect(roundComment?.stdin).toMatch(/^Round 1: closed the stream\.\n\n<sub>\*Via .+ on behalf of factory-user\*<\/sub>\n\n<!-- factory:t1 -->$/)
 	expect(ghCalls('requested_reviewers')[0]!.args).toContain('reviewers[]=anna')
 	const after = (await await cli(['pr', 'sync'])).json
 	expect(after.needsAction).toEqual([])
