@@ -2441,7 +2441,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				{ id: 'started', label: 'Started work', column: 1, value: flow.count('started'), tone: 'work', timeMs: workStep.ms, timeLabel: 'active', timeIncludesOngoing: workStep.ongoing },
 				{ id: 'review', label: 'In review', column: 2, value: flow.count('review'), tone: 'review', timeMs: revStep.ms, timeLabel: 'in review', timeIncludesOngoing: revStep.ongoing },
 				{ id: 'open', label: 'Open', column: 3, value: flow.count('open'), tone: 'open' },
-				{ id: 'merged', label: 'Merged', column: 3, value: flow.count('merged'), tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
+				{ id: 'merged', label: 'Completed', column: 3, value: flow.count('merged'), tone: 'merged', timeMs: cycleMs, timeLabel: 'cycle' },
 				{ id: 'closed', label: 'Closed', column: 3, value: flow.count('closed'), tone: 'closed' }
 			],
 			flow.links

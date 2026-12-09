@@ -668,6 +668,8 @@ describe('dashboard-stats pure engine', () => {
 		expect(entryIds).toEqual(['assigned', 'ideas'])
 		const outcomeIds = stats.issuesFunnel.sankey.nodes.filter((n) => n.column === 3).map((n) => n.id)
 		expect(outcomeIds).toEqual(['open', 'merged', 'closed'])
+		expect(stats.issuesFunnel.sankey.nodes.find((n) => n.id === 'merged')?.label).toBe('Completed')
+		expect(stats.prFunnel.sankey.nodes.find((n) => n.id === 'merged')?.label).toBe('Merged')
 		// Cohort tabs isolate Assigned vs Ideas strictly and sum back to All.
 		expect(stats.issuesFunnel.cohorts.assigned.sankey.nodes.filter((n) => n.column === 0).map((n) => n.id)).toEqual(['assigned'])
 		expect(stats.issuesFunnel.cohorts.ideas.sankey.nodes.filter((n) => n.column === 0).map((n) => n.id)).toEqual(['ideas'])
@@ -2089,6 +2091,53 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(mounted().querySelector('.sc-table')).not.toBeNull()
 		mounted().querySelectorAll('.sc-sort-btn').find((b: any) => b.textContent.startsWith('Lines')).click()
 		expect(page.run('dashState').teamTableSort).toBe('mergedLines')
+
+		// Flow summary & work-flow cards distinguish completed work items from individual PR merges
+		const flowData = {
+			days: 7,
+			developerBreakdown: [],
+			prFunnel: { avgPrsPerIssue: 4.1 },
+			prSizes: { total: 0, medianLines: null, smallPct: null },
+			issueTypes: { workedOn: { total: 0, slices: [] }, assigned: { total: 0, slices: [] } },
+			issuesFunnel: {
+				source: 'linear',
+				cohorts: {
+					all: {
+						total: 49,
+						assignedCount: 13,
+						ideasCount: 36,
+						endToEndMedianMs: 280_578_000,
+						sankey: {
+							total: 49,
+							nodes: [
+								{ id: 'assigned', label: 'Assigned', column: 0, value: 13, pct: 27, tone: 'assigned' },
+								{ id: 'ideas', label: 'Ideas', column: 0, value: 36, pct: 73, tone: 'ideas' },
+								{ id: 'started', label: 'Started work', column: 1, value: 27, pct: 55, tone: 'work' },
+								{ id: 'review', label: 'In review', column: 2, value: 18, pct: 37, tone: 'review' },
+								{ id: 'open', label: 'Open', column: 3, value: 30, pct: 61, tone: 'open' },
+								{ id: 'merged', label: 'Completed', column: 3, value: 7, pct: 14, tone: 'merged' }
+							],
+							links: []
+						},
+						stepTimes: [
+							{ key: 'entry', label: 'Wait to start', tone: 'assigned', timeMs: 97, timeSharePct: 0, timeIncludesOngoing: false },
+							{ key: 'started', label: 'Started work', tone: 'work', timeMs: 22_217_980, timeSharePct: 12, timeIncludesOngoing: false },
+							{ key: 'review', label: 'In review', tone: 'review', timeMs: 158_420_000, timeSharePct: 88, timeIncludesOngoing: false }
+						]
+					},
+					assigned: { total: 13, assignedCount: 13, ideasCount: 0, endToEndMedianMs: null, sankey: { total: 0, nodes: [], links: [] }, stepTimes: [] },
+					ideas: { total: 36, assignedCount: 0, ideasCount: 36, endToEndMedianMs: null, sankey: { total: 0, nodes: [], links: [] }, stepTimes: [] }
+				}
+			}
+		}
+		const flowSummary = fn.buildFlowSummaryCard(flowData)
+		expect(flowSummary.textContent).toContain('49 work items (13 assigned · 36 ideas) · 30 open · 4.1 PRs/issue')
+		const stepLabels = [...flowSummary.querySelectorAll('.flow-step-lbl')].map((el: any) => el.textContent)
+		expect(stepLabels[3]).toContain('Completed')
+		expect(stepLabels[3]).not.toContain('Merged')
+		expect(flowSummary.querySelectorAll('.flow-step')[3].getAttribute('title')).toContain('One item can span multiple PRs')
+		const workFlowCard = fn.buildIssuesFunnelCard(flowData)
+		expect(workFlowCard.textContent).toContain('49 work items (13 assigned · 36 ideas) over the last 7 days · 4.1 PRs/issue')
 	})
 
 	test('Dashboard pure UI helpers format durations, deltas, donut arcs, and source notices', () => {

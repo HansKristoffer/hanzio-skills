@@ -5440,6 +5440,8 @@ function buildFlowSummaryCard(data) {
 		: null
 	const timeByKey = new Map(timedSteps.map((s) => [s.key, s]))
 
+	const prRatio = data.prFunnel?.avgPrsPerIssue
+	const ratioNote = prRatio && prRatio > 1 ? ` · ${prRatio} PRs/issue` : ''
 	const stages = [
 		{
 			key: 'entry',
@@ -5447,7 +5449,8 @@ function buildFlowSummaryCard(data) {
 			dot: 'var(--sk-assigned)',
 			val: enteredTotal,
 			pct: enteredTotal > 0 ? 100 : 0,
-			time: timeByKey.get('entry') ? `${formatDashDuration(timeByKey.get('entry').timeMs)} wait` : `${active.assignedCount} asgn · ${active.ideasCount} ideas`
+			time: timeByKey.get('entry') ? `${formatDashDuration(timeByKey.get('entry').timeMs)} wait` : `${active.assignedCount} asgn · ${active.ideasCount} ideas`,
+			tip: 'Assigned issues and self-started ideas active in this window (work items, not individual PRs).'
 		},
 		{
 			key: 'started',
@@ -5455,7 +5458,8 @@ function buildFlowSummaryCard(data) {
 			dot: 'var(--sk-work)',
 			val: startedNode?.value || 0,
 			pct: startedNode?.pct || 0,
-			time: timeByKey.get('started') ? `${formatDashDuration(timeByKey.get('started').timeMs)} active` : '-'
+			time: timeByKey.get('started') ? `${formatDashDuration(timeByKey.get('started').timeMs)} active` : '-',
+			tip: 'Work items where implementation or a PR has started.'
 		},
 		{
 			key: 'review',
@@ -5463,15 +5467,17 @@ function buildFlowSummaryCard(data) {
 			dot: 'var(--sk-review)',
 			val: reviewNode?.value || 0,
 			pct: reviewNode?.pct || 0,
-			time: timeByKey.get('review') ? `${formatDashDuration(timeByKey.get('review').timeMs)} review` : '-'
+			time: timeByKey.get('review') ? `${formatDashDuration(timeByKey.get('review').timeMs)} review` : '-',
+			tip: 'Work items with a PR in review, including multi-PR items that still have open PRs.'
 		},
 		{
 			key: 'merged',
-			label: 'Merged',
+			label: 'Completed',
 			dot: 'var(--sk-merged)',
 			val: mergedNode?.value || 0,
 			pct: mergedNode?.pct || 0,
-			time: active.endToEndMedianMs !== null ? `${formatDashDuration(active.endToEndMedianMs)} cycle` : `${openCount} open${closedCount ? ` · ${closedCount} closed` : ''}`
+			time: active.endToEndMedianMs !== null ? `${formatDashDuration(active.endToEndMedianMs)} cycle` : `${openCount} open${closedCount ? ` · ${closedCount} closed` : ''}`,
+			tip: 'Work items fully completed (all linked PRs merged or ticket marked Done). One item can span multiple PRs.'
 		}
 	]
 
@@ -5483,8 +5489,8 @@ function buildFlowSummaryCard(data) {
 	return chartCard({
 		title: 'Cycle time & work flow',
 		sub: active.total > 0
-			? `${count(active.total, 'item')} tracked (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) · ${openCount} open`
-			: `Work progression and bottlenecks over the last ${data.days} days`,
+			? `${count(active.total, 'work item')} (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) · ${openCount} open${ratioNote}`
+			: `Work-item progression and bottlenecks over the last ${data.days} days`,
 		badge: h('div', { class: 'chart-head-meta' },
 			active.endToEndMedianMs !== null ? h('span', { class: 'chart-badge ok' }, `Cycle ${formatDashDuration(active.endToEndMedianMs)}`) : null,
 			h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('flow') }, 'All flows', icon('arrowR', 'sm'))
@@ -5492,7 +5498,8 @@ function buildFlowSummaryCard(data) {
 	},
 		active.total > 0 ? h('div', { class: 'flow-strip' }, ...stages.map((st) => {
 			const isSlow = slowest && slowest.key === st.key && slowest.timeSharePct >= 40
-			return h('div', { class: `flow-step${isSlow ? ' bottleneck' : ''}`, title: isSlow ? `Largest share of cycle time (${slowest.timeSharePct}%)` : undefined },
+			const stepTitle = isSlow ? `Largest share of cycle time (${slowest.timeSharePct}%). ${st.tip}` : st.tip
+			return h('div', { class: `flow-step${isSlow ? ' bottleneck' : ''}`, title: stepTitle },
 				h('div', { class: 'flow-step-lbl' },
 					h('span', { style: 'display:inline-flex;align-items:center;gap:5px' }, h('i', { style: `background:${st.dot}` }), st.label),
 					isSlow ? h('span', { style: 'color:var(--warn);font-weight:600' }, `${slowest.timeSharePct}%`) : null
@@ -6232,17 +6239,19 @@ function buildIssuesFunnelCard(data) {
 		: 'GitHub PR groups'
 
 	const timedSteps = (active.stepTimes || []).filter((s) => s.timeMs !== null && s.timeMs > 0)
+	const prRatio = data.prFunnel?.avgPrsPerIssue
+	const ratioNote = prRatio && prRatio > 1 ? ` · ${prRatio} PRs/issue` : ''
 	const subCopy = mode === 'assigned'
 		? (active.total
-			? `${count(active.total, 'assigned issue')} tracked over the last ${data.days} days (${sourceLabel})`
-			: `Assigned issues from start through review to outcome (${sourceLabel})`)
+			? `${count(active.total, 'assigned issue')} tracked over the last ${data.days} days${ratioNote} (${sourceLabel})`
+			: `Assigned issues from start through review to completion (${sourceLabel})`)
 		: mode === 'ideas'
 			? (active.total
-				? `${count(active.total, 'self-started idea')} tracked over the last ${data.days} days (${sourceLabel})`
-				: `Self-started ideas from start through review to outcome (${sourceLabel})`)
+				? `${count(active.total, 'self-started idea')} tracked over the last ${data.days} days${ratioNote} (${sourceLabel})`
+				: `Self-started ideas from start through review to completion (${sourceLabel})`)
 			: (active.total
-				? `${count(active.total, 'item')} tracked (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) over the last ${data.days} days (${sourceLabel})`
-				: `Assigned issues and self-started ideas to review and outcome (${sourceLabel})`)
+				? `${count(active.total, 'work item')} (${active.assignedCount} assigned${active.ideasCount ? ` · ${active.ideasCount} ideas` : ''}) over the last ${data.days} days${ratioNote} (${sourceLabel})`
+				: `Assigned issues and self-started ideas to review and completion (${sourceLabel})`)
 
 	const tabs = [
 		{ key: 'all', label: 'All', count: cohorts.all.total },
@@ -6288,7 +6297,7 @@ function buildIssuesFunnelCard(data) {
 			rightGutter: 152,
 			nodeGap: 18,
 			minLabelStep: 42,
-			ariaLabel: `Work flow (${mode}) through Started work and In review to Open, Merged, or Closed`,
+			ariaLabel: `Work flow (${mode}) through Started work and In review to Open, Completed, or Closed`,
 			emptyText
 		}),
 		timedSteps.length > 0 ? h('div', { class: 'dwell-wrap' },
