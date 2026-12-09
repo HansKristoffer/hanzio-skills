@@ -5851,7 +5851,7 @@ function buildPaceCard(data) {
 
 /** Overview hero right: both sides of code review at a glance (authored PRs received + peer reviews given). */
 const DASH_METRIC_TIPS = {
-	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (35%), Review leverage (25%), Quality (20%), and Speed & flow (20%). Small samples are smoothed toward a neutral baseline. Hover any score pill to see that developer\'s exact breakdown.',
+	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (40%, distinct work units + per-PR capped code scope so stacked PRs cannot inflate volume), Review leverage (30%), Quality (15%), and Flow & hygiene (15%). Small samples are smoothed and scaled by shipped evidence. Hover any score pill to see that developer\'s exact breakdown.',
 	inFlight: 'Currently open PRs (draft + in review), total lines changed, and latest push/update. Click a cell to inspect the open PRs. Drafts idle >7d or reviews waiting >4d are flagged stale.',
 	firstPass: 'Authored, peer-reviewed PRs approved on the first pass without CHANGES_REQUESTED, blocking comments, or a prior comment round. Unreviewed merges are excluded. Sub-line shows average review comments per reviewed PR.',
 	actedOn: "Inline review threads this developer started on other people's PRs: resolved or addressed (code changed or author replied) out of settled threads (resolved, addressed, or ignored on merge). Excludes open and closed-unmerged PRs.",
