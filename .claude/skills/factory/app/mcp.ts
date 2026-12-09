@@ -227,7 +227,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			inputSchema: {
 				type: 'object',
 				properties: {
-					scope: str("ws:<id> for one workspace (workspaces lists them) or owner/name for one repository. All of the user's work by default."),
+					scope: str("ws:<id> for one workspace (workspaces lists them), owner/name for one repository, or comma-separated owner/name slugs for multiple repositories. All of the user's work by default."),
 					sync: { type: 'boolean', description: 'true syncs every source now; false answers from the last sync without syncing. Default: sync when the data is older than the poll interval.' },
 					standup: { type: 'boolean', description: 'Add the Standup lens (prefer cockpit_standup when you only need the standup).' },
 					window: { type: 'string', enum: ['auto', '24h', '72h'], description: 'Standup lookback window when standup is true: auto (24h Tue-Sun, 72h Mon), 24h, or 72h.' }
@@ -244,7 +244,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			inputSchema: {
 				type: 'object',
 				properties: {
-					scope: str("ws:<id> for one workspace (cockpit_overview lists them) or owner/name for one repository. All of the user's work by default."),
+					scope: str("ws:<id> for one workspace (cockpit_overview lists them), owner/name for one repository, or comma-separated owner/name slugs for multiple repositories. All of the user's work by default."),
 					window: { type: 'string', enum: ['auto', '24h', '72h'], description: 'Lookback window: auto (default: 24h Tue-Sun, 72h Mon), 24h, or 72h.' },
 					sync: { type: 'boolean', description: 'true syncs every source now; false answers from the last sync without syncing. Default: sync when the data is older than the poll interval.' }
 				}
@@ -260,7 +260,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			inputSchema: {
 				type: 'object',
 				properties: {
-					scope: str('ws:<id> for one workspace (workspaces lists them) or owner/name for one repository. All repositories by default.'),
+					scope: str('ws:<id> for one workspace (workspaces lists them), owner/name for one repository, or comma-separated owner/name slugs for multiple repositories. All repositories by default.'),
 					days: { type: 'integer', enum: [7, 14, 30, 90], description: 'Lookback window in days: 7, 14 (default), 30, or 90.' },
 					devs: str('Developer filter: "me" (default, current user only), "all" (global across all human developers on the project), "group:<name or id>" (a saved developer list from developerGroups), or comma-separated GitHub logins (e.g. "alice" or "alice,bob").'),
 					sync: { type: 'boolean', description: 'true refreshes the historical snapshot now; false answers from cache without syncing. Default: sync when cold or older than 5 minutes.' }

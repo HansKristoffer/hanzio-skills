@@ -436,12 +436,20 @@
 	.dark :is(dialog.modal, .ck-inbox-pop, .ck-more-pop, .ck-snooze-pop) { border-color: rgb(255 255 255 / 0.08); }
 	.scope-menu {
 		position: absolute; left: 0; top: calc(100% + 5px); z-index: 60;
-		min-width: 228px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain;
-		padding: 4px; border: 1px solid var(--border-strong); border-radius: 10px;
+		display: flex; flex-direction: column;
+		min-width: 280px; max-width: min(340px, calc(100vw - 24px));
+		max-height: min(460px, calc(100vh - 96px)); overflow: hidden;
+		padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px;
 		box-shadow: var(--shadow-md);
 	}
+	.scope-search {
+		width: 100%; height: 28px; padding: 0 8px; margin-bottom: 4px; flex: none;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+		color: var(--fg); font: 400 var(--text-xs)/1 var(--sans);
+	}
+	.scope-search:focus { outline: none; border-color: var(--accent); }
 	.scope-opt {
-		display: flex; align-items: center; gap: 8px; width: 100%;
+		display: flex; align-items: center; gap: 8px; width: 100%; flex: none;
 		padding: 6px 8px; border: 0; border-radius: 6px; background: transparent;
 		color: var(--fg-muted); font: 13px/1.35 var(--sans); text-align: left;
 		transition: background-color .12s var(--ease), color .12s var(--ease);
@@ -450,8 +458,63 @@
 		.scope-opt:hover { background: var(--hover); color: var(--fg); }
 	}
 	.scope-opt.on { background: var(--hover); color: var(--fg); font-weight: 500; }
-	.scope-opt .scope-cnt { margin-left: auto; font: 11px/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
-	.scope-opt .scope-cnt.warn { padding: 2px 6px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+	.scope-opt .scope-cnt,
+	.scope-pick .scope-cnt { margin-left: auto; font: 11px/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; flex: none; }
+	.scope-opt .scope-cnt.warn,
+	.scope-pick .scope-cnt.warn { padding: 2px 6px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+	.scope-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+	.scope-right .scope-cnt { margin-left: 0; }
+	.scope-grp-list { flex: none; max-height: 150px; overflow-y: auto; overscroll-behavior: contain; }
+	.scope-grp-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; transition: background-color .12s var(--ease); }
+	@media (hover: hover) { .scope-grp-row:hover { background: var(--hover); } }
+	.scope-grp-row.on { background: color-mix(in srgb, var(--hover) 72%, transparent); }
+	.scope-grp-row .scope-opt { flex: 1; min-width: 0; background: transparent; }
+	.scope-grp-del {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 24px; height: 24px; margin-right: 4px; padding: 0; border: 0; border-radius: 5px;
+		background: transparent; color: var(--fg-subtle); opacity: 0.65; flex: none;
+		transition: background-color .12s var(--ease), color .12s var(--ease), opacity .12s var(--ease);
+	}
+	@media (hover: hover) { .scope-grp-del:hover { opacity: 1; background: var(--bad-soft); color: var(--bad); } }
+	.scope-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+	.scope-repo-row {
+		display: flex; align-items: center; gap: 2px; border-radius: 6px;
+		transition: background-color .12s var(--ease);
+	}
+	@media (hover: hover) { .scope-repo-row:hover { background: var(--hover); } }
+	.scope-repo-row.on { background: color-mix(in srgb, var(--hover) 72%, transparent); }
+	.scope-chk {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 28px; height: 30px; padding: 0; border: 0; background: transparent; flex: none;
+		color: var(--fg-subtle); border-radius: 6px;
+	}
+	.scope-chk-box {
+		width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--border-strong);
+		display: inline-flex; align-items: center; justify-content: center;
+		background: var(--surface); color: #fff;
+		transition: background-color .12s var(--ease), border-color .12s var(--ease);
+	}
+	.scope-chk[aria-checked="true"] .scope-chk-box { background: var(--accent); border-color: var(--accent); }
+	.scope-pick {
+		display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+		padding: 6px 8px 6px 2px; border: 0; background: transparent;
+		color: var(--fg-muted); font: 13px/1.35 var(--sans); text-align: left;
+		transition: color .12s var(--ease);
+	}
+	@media (hover: hover) { .scope-repo-row:hover .scope-pick { color: var(--fg); } }
+	.scope-repo-row.on .scope-pick { color: var(--fg); font-weight: 500; }
+	.scope-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.scope-save {
+		display: flex; align-items: center; gap: 6px; flex: none;
+		margin-top: 6px; padding: 7px 4px 2px; border-top: 1px solid var(--border);
+	}
+	.scope-save-inp {
+		flex: 1; min-width: 0; height: 28px; padding: 0 8px;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+		color: var(--fg); font: 400 var(--text-xs)/1 var(--sans);
+	}
+	.scope-save-inp:focus { outline: none; border-color: var(--accent); }
+	.scope-hint { padding: 5px 8px 2px; font-size: 11px; color: var(--fg-subtle); flex: none; }
 
 	.sb-nav { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; scrollbar-width: none; }
 	.sb-nav::-webkit-scrollbar { display: none; }
@@ -2122,7 +2185,11 @@
 	@media (hover: hover) {
 		.embed-back:hover { color: var(--fg); }
 	}
-	.scope-sep { padding: 6px 8px 3px; font-size: var(--text-3xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-subtle); }
+	.scope-sep {
+		padding: 6px 8px 4px; margin-top: 3px; border-top: 1px solid var(--border); flex: none;
+		font: 500 var(--text-2xs)/1 var(--sans); letter-spacing: 0.04em; text-transform: uppercase;
+		color: var(--fg-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+	}
 	.embed-ws-bar { display: none; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 1200px; width: 100%; margin: 10px auto 0; padding: 0 24px; }
 	html[data-embed="1"] .embed-ws-bar:not([hidden]) { display: flex; }
 	.embed-ws-pill {
@@ -3107,6 +3174,8 @@ let startPagePref = readStore('factory-start-page', 'cockpit') // 'cockpit' | 'b
 let repoScope = readStore('factory-repo-scope', '') // '' = All repos
 let sidebarCollapsed = readStore('factory-sidebar-collapsed', 'false') === 'true'
 let scopeMenuOpen = false
+let scopeSearch = ''
+let scopeSaveName = ''
 let dashDays = (() => {
 	const saved = Number(readStore('factory-dash-days', '14'))
 	return saved === 7 || saved === 14 || saved === 30 || saved === 90 ? saved : 14
@@ -3633,7 +3702,27 @@ function parseScope(raw) {
 		const id = value.slice(3).trim()
 		return id ? { kind: 'workspace', id } : { kind: 'all' }
 	}
+	if (value.includes(',')) {
+		const seen = new Set()
+		for (const part of value.split(',')) {
+			const slug = part.trim().toLowerCase()
+			if (!slug) continue
+			if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(slug)) return { kind: 'all' }
+			seen.add(slug)
+		}
+		const repos = [...seen].sort()
+		if (!repos.length) return { kind: 'all' }
+		if (repos.length === 1) return { kind: 'repo', repo: repos[0] }
+		return { kind: 'repos', repos }
+	}
 	return { kind: 'repo', repo: value.toLowerCase() }
+}
+
+function formatRepoScopeList(repos) {
+	const list = [...new Set((repos || []).map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))].sort()
+	if (!list.length) return ''
+	if (list.length === 1) return list[0]
+	return list.join(',')
 }
 
 function knownWorkspaces() {
@@ -3646,10 +3735,29 @@ function workspaceById(id, list = knownWorkspaces()) {
 	return list.find((w) => w.id === id) || null
 }
 
+function selectedScopeRepos(scope = repoScope, workspaces = knownWorkspaces()) {
+	const spec = parseScope(scope)
+	if (spec.kind === 'repo') return [spec.repo]
+	if (spec.kind === 'repos') return [...spec.repos]
+	if (spec.kind === 'workspace') {
+		const ws = workspaceById(spec.id, workspaces)
+		return ws ? [...new Set((ws.repos || []).map((r) => String(r).toLowerCase()).filter(Boolean))].sort() : []
+	}
+	return []
+}
+
+function matchedWorkspaceForRepos(repos, workspaces = knownWorkspaces()) {
+	const list = [...new Set((repos || []).map((r) => String(r).toLowerCase()).filter(Boolean))].sort()
+	if (list.length < 2) return null
+	const sig = list.join(',')
+	return workspaces.find((w) => [...new Set((w.repos || []).map((r) => String(r).toLowerCase()).filter(Boolean))].sort().join(',') === sig) || null
+}
+
 function isValidScope(scope, repos, workspaces) {
 	const spec = parseScope(scope)
 	if (spec.kind === 'all') return true
 	if (spec.kind === 'workspace') return !!workspaceById(spec.id, workspaces)
+	if (spec.kind === 'repos') return !repos.length || spec.repos.every((sr) => repos.some((r) => String(r).toLowerCase() === sr))
 	return !repos.length || repos.some((r) => String(r).toLowerCase() === spec.repo)
 }
 
@@ -3657,16 +3765,96 @@ function scopeLabel(scope, workspaces = knownWorkspaces()) {
 	const spec = parseScope(scope)
 	if (spec.kind === 'all') return 'All repos'
 	if (spec.kind === 'workspace') return workspaceById(spec.id, workspaces)?.name || 'Workspace'
+	if (spec.kind === 'repos') {
+		const matched = matchedWorkspaceForRepos(spec.repos, workspaces)
+		if (matched) return matched.name
+		if (spec.repos.length === 2) {
+			const pair = `${repoShort(spec.repos[0])}, ${repoShort(spec.repos[1])}`
+			return pair.length <= 24 ? pair : '2 repos'
+		}
+		return `${spec.repos.length} repos`
+	}
 	return repoShort(spec.repo)
 }
 
-function setRepoScope(next) {
+function setRepoScope(next, { keepOpen = false } = {}) {
+	const prev = repoScope
 	repoScope = next
 	writeStore('factory-repo-scope', next)
-	scopeMenuOpen = false
-	renderedIssueShellId = null
+	if (!keepOpen) {
+		scopeMenuOpen = false
+		scopeSearch = ''
+		scopeSaveName = ''
+	}
+	if (prev !== next) renderedIssueShellId = null
 	drawSidebar()
 	draw()
+	notifyHostState()
+}
+
+function toggleScopeRepo(repo) {
+	const rl = String(repo || '').trim().toLowerCase()
+	if (!rl) return
+	const nextSet = new Set(selectedScopeRepos(repoScope, knownWorkspaces()))
+	if (nextSet.has(rl)) nextSet.delete(rl)
+	else nextSet.add(rl)
+	setRepoScope(formatRepoScopeList([...nextSet]), { keepOpen: true })
+}
+
+function syncSavedWorkspaces(nextList) {
+	const list = Array.isArray(nextList) ? nextList : []
+	board.workspaces = list
+	workspacesMeta = { ...workspacesMeta, workspaces: list }
+	const bSlot = reads.get('board')
+	if (bSlot?.data) {
+		setLocal('board', { ...bSlot.data, workspaces: list })
+		scheduleSessionWrite('board', readSlot('board'))
+	}
+	const wsSlot = reads.get('workspaces')
+	if (wsSlot?.data) {
+		setLocal('workspaces', { ...wsSlot.data, workspaces: list })
+		scheduleSessionWrite('workspaces', readSlot('workspaces'))
+	}
+}
+
+async function saveScopeList(name, repos) {
+	const cleanName = String(name || '').trim()
+	if (!cleanName) { toast('Enter a name for the list'); return false }
+	const cleanRepos = [...new Set((repos || []).map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))].sort()
+	if (!cleanRepos.length) { toast('Select at least one repository'); return false }
+	try {
+		const created = await api('POST', '/api/workspaces', { name: cleanName, repos: cleanRepos })
+		syncSavedWorkspaces([...knownWorkspaces(), created])
+		scopeSaveName = ''
+		invalidateCockpitAndDash()
+		toast(`Saved list "${created.name}"`)
+		setRepoScope(`ws:${created.id}`, { keepOpen: true })
+		return true
+	} catch (e) {
+		toast(`Could not save list: ${e.message}`)
+		return false
+	}
+}
+
+async function deleteScopeList(ws) {
+	const hasExtraConfig = (ws.linearTeams && ws.linearTeams.length > 0) || !!ws.linearOrg || !!ws.requireLinearOnPr
+	if (hasExtraConfig && !(await ask(`Delete workspace "${ws.name}"? This also removes its Linear team and workspace settings.`, { action: 'Delete', danger: true }))) {
+		return
+	}
+	try {
+		await api('DELETE', `/api/workspaces/${encodeURIComponent(ws.id)}`)
+		syncSavedWorkspaces(knownWorkspaces().filter((w) => w.id !== ws.id))
+		invalidateCockpitAndDash()
+		toast(`Removed list "${ws.name}"`)
+		if (repoScope === `ws:${ws.id}`) {
+			setRepoScope(formatRepoScopeList(ws.repos || []), { keepOpen: true })
+		} else {
+			drawSidebar()
+			if (route().page === 'settings') renderSettingsView()
+		}
+	} catch (e) {
+		toast(`Could not delete list: ${e.message}`)
+	}
 }
 
 function knownRepoList() {
@@ -3681,6 +3869,7 @@ function inScope(item, scope, workspaces) {
 	if (spec.kind === 'all') return true
 	const repo = String(item?.repo || '').toLowerCase()
 	if (spec.kind === 'repo') return repo === spec.repo
+	if (spec.kind === 'repos') return spec.repos.includes(repo)
 	const ws = workspaceById(spec.id, resolvedWorkspaces)
 	if (!ws) return true
 	return ws.repos.some((r) => r.toLowerCase() === repo)
@@ -4151,11 +4340,18 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 	const { page } = route()
 	const repos = knownRepoList()
 	const workspaces = knownWorkspaces()
-	if (repoScope && (repos.length || workspaces.length) && !isValidScope(repoScope, repos, workspaces)) {
+	if (repoScope && !readSlot('board').dirty && (repos.length || workspaces.length) && !isValidScope(repoScope, repos, workspaces)) {
 		repoScope = ''
 		writeStore('factory-repo-scope', '')
 	}
 	const activeSpec = parseScope(repoScope)
+	const selectedRepos = selectedScopeRepos(repoScope, workspaces)
+	const selectedRepoSet = new Set(selectedRepos)
+	const activeWs = activeSpec.kind === 'workspace'
+		? workspaceById(activeSpec.id, workspaces)
+		: activeSpec.kind === 'repos'
+			? matchedWorkspaceForRepos(activeSpec.repos, workspaces)
+			: null
 	const scopedOpen = board.issues.filter((i) => inScope(i))
 	const scopedNeeds = scopedOpen.filter((i) => i.needsYou).length
 	const scopedWorking = scopedOpen.filter((i) => !!i.run || !!i.review?.running).length
@@ -4173,58 +4369,155 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 		'data-nav': key,
 		'aria-current': isOn(key) ? 'page' : undefined,
 		title: sidebarCollapsed && !isMobile ? `${label}${badge ? ` (${badge})` : ''}` : undefined,
-		onclick: () => { scopeMenuOpen = false; onNavigate && onNavigate() }
+		onclick: () => { scopeMenuOpen = false; scopeSearch = ''; scopeSaveName = ''; onNavigate && onNavigate() }
 	},
 		icon(ic),
 		h('span', { class: 'nav-text' }, label),
 		badge ? h('span', { class: `nav-badge${badgeCls ? ` ${badgeCls}` : ''}` }, badge) : null
 	)
 
-	const scopeDropdown = scopeMenuOpen ? h('div', { class: 'scope-menu', role: 'menu' },
-		h('button', {
-			type: 'button',
-			class: `scope-opt${!repoScope ? ' on' : ''}`,
-			onclick: () => { setRepoScope(''); onNavigate && onNavigate() }
-		},
-			icon('globe', 'sm'),
-			h('span', {}, 'All repos'),
-			board.needsYou ? h('span', { class: 'scope-cnt warn' }, board.needsYou) : h('span', { class: 'scope-cnt' }, board.open)
-		),
-		...(workspaces.length ? [
-			h('div', { class: 'scope-sep' }, 'Workspaces'),
-			...workspaces.map((ws) => {
-				const wsScope = `ws:${ws.id}`
-				const cnt = board.issues.filter((i) => inScope(i, wsScope, workspaces)).length
-				const need = board.issues.filter((i) => inScope(i, wsScope, workspaces) && i.needsYou).length
-				return h('button', {
-					type: 'button',
-					class: `scope-opt${repoScope === wsScope ? ' on' : ''}`,
-					onclick: () => { setRepoScope(wsScope); onNavigate && onNavigate() }
-				},
-					icon('folder', 'sm'),
-					h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, ws.name),
-					need ? h('span', { class: 'scope-cnt warn' }, need) : cnt ? h('span', { class: 'scope-cnt' }, cnt) : null
-				)
-			})
-		] : []),
-		...(repos.length ? [
-			workspaces.length ? h('div', { class: 'scope-sep' }, 'Repositories') : null,
-			...repos.map((r) => {
+	let scopeDropdown = null
+	if (scopeMenuOpen) {
+		const renderRepoRows = (query) => {
+			const q = String(query || '').trim().toLowerCase()
+			const filtered = q ? repos.filter((r) => r.toLowerCase().includes(q)) : repos
+			if (!filtered.length) return [h('div', { class: 'scope-hint' }, 'No matching repositories')]
+			return filtered.map((r) => {
 				const rl = r.toLowerCase()
+				const checked = selectedRepoSet.has(rl)
 				const cnt = board.issues.filter((i) => String(i.repo || '').toLowerCase() === rl).length
 				const need = board.issues.filter((i) => String(i.repo || '').toLowerCase() === rl && i.needsYou).length
-				return h('button', {
-					type: 'button',
-					class: `scope-opt${activeSpec.kind === 'repo' && activeSpec.repo === rl ? ' on' : ''}`,
-					onclick: () => { setRepoScope(r); onNavigate && onNavigate() }
-				},
-					icon('repo', 'sm'),
-					h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, r),
-					need ? h('span', { class: 'scope-cnt warn' }, need) : cnt ? h('span', { class: 'scope-cnt' }, cnt) : null
+				return h('div', { class: `scope-repo-row${checked ? ' on' : ''}` },
+					h('button', {
+						type: 'button',
+						class: 'scope-chk',
+						role: 'menuitemcheckbox',
+						'aria-checked': checked ? 'true' : 'false',
+						'aria-label': `Toggle ${r} in selection`,
+						title: checked ? `Remove ${r} from selection` : `Add ${r} to selection`,
+						onclick: (e) => { e.stopPropagation(); toggleScopeRepo(r) }
+					}, h('span', { class: 'scope-chk-box' }, checked ? icon('check', 'sm') : null)),
+					h('button', {
+						type: 'button',
+						class: 'scope-pick',
+						role: 'menuitem',
+						title: r,
+						onclick: (e) => { e.stopPropagation(); setRepoScope(r); onNavigate && onNavigate() }
+					},
+						h('span', { class: 'scope-pick-name' }, r),
+						need ? h('span', { class: 'scope-cnt warn' }, need) : cnt ? h('span', { class: 'scope-cnt' }, cnt) : null
+					)
 				)
 			})
-		] : [])
-	) : null
+		}
+
+		const listEl = repos.length ? h('div', { class: 'scope-list' }, ...renderRepoRows(scopeSearch)) : null
+		const searchInput = repos.length > 6 ? h('input', {
+			type: 'search',
+			class: 'scope-search',
+			placeholder: 'Filter repositories...',
+			value: scopeSearch,
+			'aria-label': 'Filter repositories',
+			onclick: (e) => e.stopPropagation(),
+			oninput: (e) => {
+				scopeSearch = e.target.value
+				if (listEl) listEl.replaceChildren(...renderRepoRows(scopeSearch))
+			}
+		}) : null
+
+		let saveForm = null
+		if (selectedRepos.length > 1 && !activeWs) {
+			const nameInp = h('input', {
+				type: 'text',
+				class: 'scope-save-inp',
+				placeholder: `Save ${selectedRepos.length} repos as list...`,
+				value: scopeSaveName,
+				maxlength: '60',
+				'aria-label': 'Saved repository list name',
+				onclick: (e) => e.stopPropagation(),
+				oninput: (e) => { scopeSaveName = e.target.value }
+			})
+			const saveBtn = h('button', { type: 'submit', class: 'btn sm primary' }, 'Save')
+			saveForm = h('form', {
+				class: 'scope-save',
+				onclick: (e) => e.stopPropagation(),
+				onsubmit: async (e) => {
+					e.preventDefault()
+					e.stopPropagation()
+					saveBtn.disabled = true
+					const ok = await saveScopeList(nameInp.value, selectedRepos)
+					saveBtn.disabled = false
+					if (ok) nameInp.value = ''
+				}
+			}, nameInp, saveBtn)
+		}
+
+		scopeDropdown = h('div', { class: 'scope-menu', role: 'menu', 'aria-label': 'Repository scope', onclick: (e) => e.stopPropagation() },
+			searchInput,
+			h('button', {
+				type: 'button',
+				class: `scope-opt${!repoScope ? ' on' : ''}`,
+				role: 'menuitemradio',
+				'aria-checked': !repoScope ? 'true' : 'false',
+				onclick: () => { setRepoScope(''); onNavigate && onNavigate() }
+			},
+				icon('globe', 'sm'),
+				h('span', {}, 'All repos'),
+				board.needsYou ? h('span', { class: 'scope-cnt warn' }, board.needsYou) : h('span', { class: 'scope-cnt' }, board.open)
+			),
+			...(workspaces.length ? [
+				h('div', { class: 'scope-sep' }, h('span', {}, 'Saved lists'), h('span', {}, workspaces.length)),
+				h('div', { class: 'scope-grp-list' },
+					...workspaces.map((ws) => {
+						const wsScope = `ws:${ws.id}`
+						const isOnWs = activeWs?.id === ws.id
+						const need = board.issues.filter((i) => inScope(i, wsScope, workspaces) && i.needsYou).length
+						return h('div', { class: `scope-grp-row${isOnWs ? ' on' : ''}` },
+							h('button', {
+								type: 'button',
+								class: `scope-opt${isOnWs ? ' on' : ''}`,
+								role: 'menuitemradio',
+								'aria-checked': isOnWs ? 'true' : 'false',
+								title: `${ws.name}: ${(ws.repos || []).join(', ') || 'No repositories'}`,
+								onclick: () => { setRepoScope(wsScope); onNavigate && onNavigate() }
+							},
+								icon('folder', 'sm'),
+								h('span', { class: 'scope-pick-name' }, ws.name),
+								h('span', { class: 'scope-right' },
+									need ? h('span', { class: 'scope-cnt warn', title: `${need} needing you` }, need) : null,
+									h('span', { class: 'scope-cnt', title: `${(ws.repos || []).length} ${(ws.repos || []).length === 1 ? 'repo' : 'repos'}` }, (ws.repos || []).length)
+								)
+							),
+							h('button', {
+								type: 'button',
+								class: 'scope-grp-del',
+								title: `Delete list "${ws.name}"`,
+								'aria-label': `Delete list ${ws.name}`,
+								onclick: (e) => { e.stopPropagation(); deleteScopeList(ws) }
+							}, icon('trash', 'sm'))
+						)
+					})
+				)
+			] : []),
+			...(repos.length ? [
+				h('div', { class: 'scope-sep' },
+					h('span', {}, selectedRepos.length > 1 ? `Repositories (${selectedRepos.length} selected)` : 'Repositories')
+				),
+				listEl
+			] : []),
+			saveForm,
+			!saveForm && repos.length > 1
+				? h('div', { class: 'scope-hint' }, activeWs ? `Using saved list "${activeWs.name}".` : 'Click a repo to switch, or check boxes to combine and save a list.')
+				: null
+		)
+	}
+
+	const scopeBtnTitle = activeSpec.kind === 'workspace'
+		? `${scopeLabel(repoScope, workspaces)}${activeWs?.repos?.length ? `: ${activeWs.repos.join(', ')}` : ''}`
+		: activeSpec.kind === 'repos'
+			? activeSpec.repos.join(', ')
+			: (repoScope || 'All repos')
+	const scopeBtnIcon = activeSpec.kind === 'workspace' || activeSpec.kind === 'repos' ? 'folder' : repoScope ? 'repo' : 'globe'
 
 	const themeOrder = ['system', 'light', 'dark']
 	const nextTheme = themeOrder[(themeOrder.indexOf(themePref) + 1) % themeOrder.length]
@@ -4254,11 +4547,18 @@ function buildSidebarContent(onNavigate, isMobile = false) {
 				h('button', {
 					type: 'button',
 					class: 'scope-btn',
+					'aria-haspopup': 'menu',
 					'aria-expanded': scopeMenuOpen ? 'true' : 'false',
-					title: activeSpec.kind === 'workspace' ? scopeLabel(repoScope, workspaces) : (repoScope || 'All repos'),
-					onclick: (e) => { e.stopPropagation(); closeCockpitPopovers(); scopeMenuOpen = !scopeMenuOpen; drawSidebar() }
+					title: scopeBtnTitle,
+					onclick: (e) => {
+						e.stopPropagation()
+						closeCockpitPopovers()
+						scopeMenuOpen = !scopeMenuOpen
+						if (!scopeMenuOpen) { scopeSearch = ''; scopeSaveName = '' }
+						drawSidebar()
+					}
 				},
-					icon(activeSpec.kind === 'workspace' ? 'folder' : repoScope ? 'repo' : 'globe', 'sm'),
+					icon(scopeBtnIcon, 'sm'),
 					h('span', { class: 'scope-name' }, scopeLabel(repoScope, workspaces)),
 					otherNeeds ? h('span', { class: 'scope-dot', title: 'Another repo needs you' }) : null,
 					h('span', { class: 'scope-chev' }, icon('chevUD', 'sm'))
@@ -4387,7 +4687,27 @@ function drawSidebar() {
 		return
 	}
 	lastSidebarKey = key
+	const prevScopeMenu = scopeMenuOpen && typeof sidebarEl.querySelector === 'function' ? sidebarEl.querySelector('.scope-menu') : null
+	const prevListScroll = prevScopeMenu?.querySelector?.('.scope-list')?.scrollTop || 0
+	const prevGrpScroll = prevScopeMenu?.querySelector?.('.scope-grp-list')?.scrollTop || 0
+	const activeEl = document.activeElement
+	const activeInput = prevScopeMenu && activeEl && prevScopeMenu.contains?.(activeEl) && activeEl.tagName === 'INPUT'
+		? { cls: String(activeEl.className || '').split(/\s+/)[0], start: activeEl.selectionStart, end: activeEl.selectionEnd }
+		: null
 	fill(sidebarEl, ...buildSidebarContent(null, false))
+	if (scopeMenuOpen && typeof sidebarEl.querySelector === 'function') {
+		const nextList = sidebarEl.querySelector('.scope-list')
+		if (nextList && prevListScroll) nextList.scrollTop = prevListScroll
+		const nextGrp = sidebarEl.querySelector('.scope-grp-list')
+		if (nextGrp && prevGrpScroll) nextGrp.scrollTop = prevGrpScroll
+		if (activeInput?.cls) {
+			const inp = sidebarEl.querySelector(`.scope-menu input.${activeInput.cls}`)
+			if (inp) {
+				inp.focus?.()
+				try { if (activeInput.start != null) inp.setSelectionRange?.(activeInput.start, activeInput.end) } catch {}
+			}
+		}
+	}
 	if (mobileNav.el?.open) fill(mobileNav.el, ...buildSidebarContent(() => mobileNav.el.close(), true))
 }
 
@@ -8551,6 +8871,10 @@ function resolveCockpitRepo(target) {
 			const spec = parseScope(repoScope)
 			if (spec.kind === 'repo' && matchedRepos.some((r) => r.toLowerCase() === spec.repo)) {
 				return matchedRepos.find((r) => r.toLowerCase() === spec.repo)
+			}
+			if (spec.kind === 'repos') {
+				const repoMatch = matchedRepos.filter((r) => spec.repos.includes(r.toLowerCase()))
+				if (repoMatch.length === 1) return repoMatch[0]
 			}
 			if (spec.kind === 'workspace') {
 				const ws = workspaceById(spec.id, workspaces)
@@ -13137,7 +13461,7 @@ function drawBoard() {
 		return groupSections.length ? groupSections : h('section', { class: 'card' },
 			!scoped.length
 				? h('div', { class: 'empty' },
-					h('h3', {}, repoScope ? `No open issues in ${repoScope}` : 'No issues in work'),
+					h('h3', {}, repoScope ? `No open issues in ${scopeLabel(repoScope)}` : 'No issues in work'),
 					h('p', {}, 'Start a new issue here, pick one from Intake, or tell a T3 Code thread to work an issue with the factory skill.'),
 					h('div', { class: 'row', style: 'justify-content:center;margin-top:14px' },
 						h('button', { type: 'button', class: 'btn primary', onclick: () => openNewSheet() }, icon('plus', 'sm'), 'New issue'),
@@ -16527,7 +16851,7 @@ function renderWorkspacesSettings() {
 			wsDraft = null
 			const fresh = await api('GET', '/api/workspaces')
 			workspacesMeta = fresh
-			board.workspaces = fresh.workspaces || []
+			syncSavedWorkspaces(fresh.workspaces || [])
 			invalidateCockpitAndDash()
 			toast('Workspace saved')
 			drawSidebar()
@@ -16545,7 +16869,7 @@ function renderWorkspacesSettings() {
 			if (repoScope === `ws:${ws.id}`) setRepoScope('')
 			const fresh = await api('GET', '/api/workspaces')
 			workspacesMeta = fresh
-			board.workspaces = fresh.workspaces || []
+			syncSavedWorkspaces(fresh.workspaces || [])
 			invalidateCockpitAndDash()
 			toast('Workspace deleted')
 			drawSidebar()
@@ -17665,7 +17989,12 @@ setInterval(() => { if (document.visibilityState === 'visible') refreshTimeNodes
 
 // Close repo scope, developer picker, inbox, agentgate, and row menus when clicking outside
 window.addEventListener('click', (e) => {
-	if (scopeMenuOpen && !e.target.closest('.scope-wrap')) { scopeMenuOpen = false; drawSidebar() }
+	if (scopeMenuOpen && !e.target.closest('.scope-wrap')) {
+		scopeMenuOpen = false
+		scopeSearch = ''
+		scopeSaveName = ''
+		drawSidebar()
+	}
 	if (dashState.devMenuOpen && !e.target.closest('.dash-dev-wrap')) {
 		dashState.devMenuOpen = false
 		dashState.devSearch = ''
@@ -17681,6 +18010,13 @@ window.addEventListener('click', (e) => {
 let chord = null
 let chordTimer = null
 window.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && scopeMenuOpen) {
+		scopeMenuOpen = false
+		scopeSearch = ''
+		scopeSaveName = ''
+		drawSidebar()
+		return
+	}
 	if (e.key === 'Escape' && dashState.devMenuOpen) {
 		dashState.devMenuOpen = false
 		dashState.devSearch = ''

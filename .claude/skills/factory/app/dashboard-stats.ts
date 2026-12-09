@@ -1182,13 +1182,18 @@ export function inferScopeLinearTeams(input: {
 			for (const k of input.intakeRepoTeams?.get(repo.toLowerCase()) ?? []) teams.add(k.toUpperCase())
 		}
 	} else {
-		const target = input.scope.repo.toLowerCase()
-		for (const ws of input.workspaces) {
-			if (ws.repos.some((r) => r.toLowerCase() === target)) {
-				for (const k of ws.linearTeams) teams.add(k.toUpperCase())
+		const targets =
+			input.scope.kind === 'repos'
+				? input.scope.repos.map((r) => r.toLowerCase())
+				: [input.scope.repo.toLowerCase()]
+		for (const target of targets) {
+			for (const ws of input.workspaces) {
+				if (ws.repos.some((r) => r.toLowerCase() === target)) {
+					for (const k of ws.linearTeams) teams.add(k.toUpperCase())
+				}
 			}
+			for (const k of input.intakeRepoTeams?.get(target) ?? []) teams.add(k.toUpperCase())
 		}
-		for (const k of input.intakeRepoTeams?.get(target) ?? []) teams.add(k.toUpperCase())
 	}
 	for (const pr of input.scopedPrs) {
 		const ids = pr.linearIds.length ? pr.linearIds : extractLinearIds(`${pr.title} ${pr.headRef}`, input.allTeamKeys)
