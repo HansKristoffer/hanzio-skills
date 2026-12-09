@@ -2045,6 +2045,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 					],
 					score: {
 						total: 80,
+						prevTotal: 71,
+						delta: 9,
 						provisional: false,
 						pillars: [
 							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.4, score: 78, points: 31.2, smoothed: false, detail: '2 merged · 160 lines · 2 in flight (+400) · 7/10d active' },
@@ -2064,6 +2066,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 					openPrs: [],
 					score: {
 						total: 50,
+						prevTotal: 55,
+						delta: -5,
 						provisional: true,
 						pillars: [
 							{ key: 'delivery', label: 'Delivery & WIP', weight: 0.4, score: 40, points: 16.0, smoothed: false, detail: '1 merged · 100 lines · 3/10d active' },
@@ -2117,7 +2121,13 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(scorecard.textContent).toContain('1 rev')
 		expect(scorecard.textContent).toContain('1 dr')
 
-		// Hovering / opening the per-user Score breakdown popover shows exact pillar points & sum
+		// Hovering / opening the per-user Score breakdown popover shows exact pillar points, sum, and vs-prev delta
+		const deltaEls = scorecard.querySelectorAll('.sc-score-delta')
+		expect(deltaEls).toHaveLength(2)
+		expect(deltaEls[0].textContent).toBe('+9')
+		expect(deltaEls[0].classList.contains('up')).toBe(true)
+		expect(deltaEls[1].textContent).toBe('-5')
+		expect(deltaEls[1].classList.contains('down')).toBe(true)
 		const firstScoreBadge = scorecard.querySelector('.sc-score-badge')
 		expect(firstScoreBadge).not.toBeNull()
 		fn.showScorePop(firstScoreBadge)
@@ -2127,6 +2137,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(scorePop.textContent).toContain('Delivery & WIP')
 		expect(scorePop.textContent).toContain('31.2 + 22.8 + 13.2 + 12.9')
 		expect(scorePop.textContent).toContain('= 80')
+		expect(scorePop.textContent).toContain('vs prev 14d (71)')
+		expect(scorePop.textContent).toContain('+9 pts')
 
 		// Its view tabs swap the mounted card in place, including In flight & inline open-PR drilldown
 		fn.document.body.appendChild(scorecard)
@@ -2554,6 +2566,76 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		expect(stackerRow.score.pillars[0]!.score).toBe(monolithRow.score.pillars[0]!.score)
 		expect(lockfileRow.score.pillars[0]!.detail).toContain('1.0k scoped lines')
 		expect(lockfileRow.score.pillars[0]!.score).toBeLessThan(50)
+	})
+
+	test('computeDashboardStats computes previous-period score deltas and suppresses them without 2x coverage or on truncation', () => {
+		const snap = makeSnapshot({
+			prs: [
+				// Rising dev: 1 PR in prev 7d -> 4 PRs in current 7d
+				makePr({ number: 1, author: 'rising', title: 'feat: prev rising', state: 'merged', createdAt: NOW - 11 * DAY, mergedAt: NOW - 10 * DAY, additions: 150, deletions: 20 }),
+				makePr({ number: 2, author: 'rising', title: 'feat: cur rising 1', state: 'merged', createdAt: NOW - 5 * DAY, mergedAt: NOW - 4 * DAY, additions: 300, deletions: 50 }),
+				makePr({ number: 3, author: 'rising', title: 'feat: cur rising 2', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 300, deletions: 50 }),
+				makePr({ number: 4, author: 'rising', title: 'feat: cur rising 3', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 300, deletions: 50 }),
+				makePr({ number: 5, author: 'rising', title: 'feat: cur rising 4', state: 'merged', createdAt: NOW - 2 * DAY, mergedAt: NOW - DAY, additions: 300, deletions: 50 }),
+				// Falling dev: 4 PRs in prev 7d -> 1 PR in current 7d
+				makePr({ number: 6, author: 'falling', title: 'feat: prev falling 1', state: 'merged', createdAt: NOW - 12 * DAY, mergedAt: NOW - 11 * DAY, additions: 350, deletions: 50 }),
+				makePr({ number: 7, author: 'falling', title: 'feat: prev falling 2', state: 'merged', createdAt: NOW - 11 * DAY, mergedAt: NOW - 10 * DAY, additions: 350, deletions: 50 }),
+				makePr({ number: 8, author: 'falling', title: 'feat: prev falling 3', state: 'merged', createdAt: NOW - 10 * DAY, mergedAt: NOW - 9 * DAY, additions: 350, deletions: 50 }),
+				makePr({ number: 9, author: 'falling', title: 'feat: prev falling 4', state: 'merged', createdAt: NOW - 9 * DAY, mergedAt: NOW - 8 * DAY, additions: 350, deletions: 50 }),
+				makePr({ number: 10, author: 'falling', title: 'feat: cur falling', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 120, deletions: 20 })
+			]
+		})
+		const stats7 = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const by7 = new Map(stats7.developerBreakdown.map((d) => [d.login, d]))
+		const rising = by7.get('rising')!
+		const falling = by7.get('falling')!
+		expect(rising.score.prevTotal).not.toBeNull()
+		expect(rising.score.delta).toBe(rising.score.total - rising.score.prevTotal!)
+		expect(rising.score.delta!).toBeGreaterThan(15)
+		expect(falling.score.prevTotal).not.toBeNull()
+		expect(falling.score.delta).toBe(falling.score.total - falling.score.prevTotal!)
+		expect(falling.score.delta!).toBeLessThan(-15)
+
+		// 90d window has lookbackDays=90 (< 180) so previous-period score delta is suppressed
+		const stats90 = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 90,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(stats90.developerBreakdown.every((d) => d.score.prevTotal === null && d.score.delta === null)).toBe(true)
+
+		// Truncated snapshot suppresses previous-period score delta
+		const truncStats = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/app' },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [WS_ACME],
+			snapshot: { ...snap, github: { ...snap.github, authoredTruncated: true } },
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(truncStats.developerBreakdown.every((d) => d.score.prevTotal === null && d.score.delta === null)).toBe(true)
 	})
 
 	test('computeDashboardStats surfaces developers with active draft & in-review PRs even with 0 merged PRs', () => {
