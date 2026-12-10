@@ -2776,6 +2776,36 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}, 600)
 	}
 
+	function knownDashboardContributors(): { login: string; name: string | null }[] {
+		const byLogin = new Map<string, { login: string; name: string | null }>()
+		const add = (rawLogin: string | null | undefined, name?: string | null) => {
+			const login = rawLogin?.trim()
+			if (!login || login.endsWith('[bot]')) return
+			const key = login.toLowerCase()
+			const cur = byLogin.get(key)
+			if (!cur) byLogin.set(key, { login, name: name?.trim() || null })
+			else if (!cur.name && name?.trim()) cur.name = name.trim()
+		}
+		if (cache.github?.viewerLogin) add(cache.github.viewerLogin)
+		for (const pr of [...(cache.github?.authored ?? []), ...(cache.github?.reviewRequested ?? []), ...(cache.github?.openPrs ?? [])]) {
+			add(pr.author)
+		}
+		for (const store of [dashboardTeamSnapshots, dashboardSnapshots]) {
+			for (const snap of store.values()) {
+				for (const c of snap.github.contributors ?? []) add(c.login, c.name)
+				for (const pr of snap.github.authoredPrs ?? []) {
+					add(pr.author, pr.authorName)
+					for (const rev of pr.humanReviews ?? []) add(rev.author)
+				}
+				for (const r of snap.github.reviewsGiven ?? []) {
+					add(r.reviewer, r.reviewerName)
+					add(r.author)
+				}
+			}
+		}
+		return [...byLogin.values()].sort((a, b) => a.login.localeCompare(b.login))
+	}
+
 	function stop() {
 		stopped = true
 		clearTimeout(settleTimer)
@@ -2789,6 +2819,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		standupViewCached,
 		dashboardStats,
 		dashboardStatsCached,
+		knownDashboardContributors,
 		refreshDashboard,
 		search,
 		refresh,

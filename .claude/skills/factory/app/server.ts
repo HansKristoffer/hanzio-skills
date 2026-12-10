@@ -6164,6 +6164,10 @@ export function startServer(options: ServerOptions) {
 		'POST /api/dashboard/groups': async ({ raw }) => createDeveloperGroup(await raw()),
 		'PUT /api/dashboard/groups/:id': async ({ id, raw }) => updateDeveloperGroup(id, await raw()),
 		'DELETE /api/dashboard/groups/:id': ({ id }) => deleteDeveloperGroup(id),
+		'GET /api/teams': () => ({ teams: loadDeveloperGroups(), contributors: cockpit.knownDashboardContributors() }),
+		'POST /api/teams': async ({ raw }) => createDeveloperGroup(await raw()),
+		'PUT /api/teams/:id': async ({ id, raw }) => updateDeveloperGroup(id, await raw()),
+		'DELETE /api/teams/:id': ({ id }) => deleteDeveloperGroup(id),
 		'POST /api/dashboard/refresh': async ({ body }) => {
 			const b = await body()
 			return cockpit.refreshDashboard({
