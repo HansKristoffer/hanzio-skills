@@ -3,14 +3,16 @@
 
 Usage:
     python3 -I post-review.py <review.json> [--submit comment|approve|request-changes]
-                              [--repo OWNER/REPO] [--model NAME] [--dry-run] [--json]
+                              [--repo OWNER/REPO] [--footer TEXT] [--model NAME]
+                              [--dry-run] [--json]
 
 review.json:
     {
       "pr": 123,
       "head": "<the head sha the review was written against>",
-      "model": "<optional model name for the attribution footer>",
+      "model": "<optional model name for the fallback attribution footer>",
       "body": "<the summary>",
+      "footer": "<optional single-line attribution footer placed at the very bottom>",
       "comments": [
         {"path": "src/a.ts", "line": 42, "startLine": 40, "side": "RIGHT", "body": "..."}
       ]
@@ -27,9 +29,10 @@ so each comment is checked against the diff first. One that cannot be anchored i
 moved into the summary under its path and line. A span that leaves its hunk is cut
 down to its last line.
 
-A small `<sub>*Via <model> on behalf of <login>*</sub>` footer is appended at the bottom
-of the summary when missing (--model overrides review.json's "model"; falls back to "AI"
-and the signed-in `gh` login).
+A footer from --footer or review.json's "footer" is placed at the very bottom after
+any moved comments. When omitted and the summary has no attribution footer, a small
+`<sub>*Via <model> on behalf of <login>*</sub>` line is appended (--model overrides
+review.json's "model"; falls back to "AI" and the signed-in `gh` login).
 
 --dry-run prints the request body and writes nothing.
 
@@ -60,8 +63,8 @@ import tempfile
 
 EVENTS = {"comment": "COMMENT", "approve": "APPROVE", "request-changes": "REQUEST_CHANGES"}
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-VIA_FOOTER = re.compile(
-    r"<sub>\s*\*?Via\s+.+?\s+on\s+behalf\s+of\s+.+?\*?\s*</sub>",
+ATTRIBUTION_FOOTER = re.compile(
+    r"<sub>[^\r\n]*\bon behalf of\b[^\r\n]*</sub>",
     re.IGNORECASE,
 )
 TRAILING_SUB_BLOCK = re.compile(
@@ -150,8 +153,10 @@ def read_review(path: str) -> dict:
     need(model is None or isinstance(model, str), '"model" must be a string')
     review["model"] = " ".join(model.split()) if isinstance(model, str) and model.strip() else None
     review.setdefault("body", "")
+    review.setdefault("footer", "")
     review.setdefault("comments", [])
     need(isinstance(review["body"], str), '"body" must be a string')
+    need(isinstance(review["footer"], str), '"footer" must be a string')
     need(isinstance(review["comments"], list), '"comments" must be a list')
     for index, comment in enumerate(review["comments"]):
         where = f"comments[{index}]"
@@ -206,19 +211,30 @@ def current_login() -> str:
     return who
 
 
-def format_body(body: str, loose: list[dict], model: str | None) -> str:
-    main, footer = split_trailing_footer(body)
+def format_body(body: str, loose: list[dict], footer: str = "", model: str | None = None) -> str:
+    explicit_footer = footer.strip()
+    if explicit_footer:
+        clean_body = body.rstrip()
+        if clean_body.endswith(explicit_footer):
+            clean_body = clean_body[: -len(explicit_footer)].rstrip()
+        parts = [clean_body] if clean_body.strip() else []
+        for comment in loose:
+            parts.append(f"---\n\n**`{comment['path']}:{comment['line']}`** (outside the changed lines)\n\n{comment['body'].strip()}")
+        parts.append(explicit_footer)
+        return "\n\n".join(parts)
+
+    main, trailing = split_trailing_footer(body)
     parts = [main] if main else []
     for comment in loose:
         parts.append(f"---\n\n**`{comment['path']}:{comment['line']}`** (outside the changed lines)\n\n{comment['body'].strip()}")
-    if not VIA_FOOTER.search(body):
+    if not ATTRIBUTION_FOOTER.search(body):
         via = f"<sub>*Via {model or 'AI'} on behalf of {current_login()}*</sub>"
-        if footer:
-            footer = f"{re.sub(r'(?:<br\s*/?>[ \t]*)+$', '', footer, flags=re.IGNORECASE).rstrip()}<br>\n{via}"
+        if trailing:
+            trailing = f"{re.sub(r'(?:<br\s*/?>[ \t]*)+$', '', trailing, flags=re.IGNORECASE).rstrip()}<br>\n{via}"
         else:
-            footer = via
-    if footer:
-        parts.append(footer)
+            trailing = via
+    if trailing:
+        parts.append(trailing)
     return "\n\n".join(parts)
 
 
@@ -227,6 +243,7 @@ def run(argv: list[str]) -> int:
     parser.add_argument("review")
     parser.add_argument("--submit", choices=sorted(EVENTS))
     parser.add_argument("--repo")
+    parser.add_argument("--footer")
     parser.add_argument("--model")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -252,9 +269,10 @@ def run(argv: list[str]) -> int:
 
     patches = {item["filename"]: item["patch"] for item in pages(f"{pull}/files") if item.get("patch")}
     inline, loose, notes = place(review["comments"], patches)
+    footer = args.footer if args.footer is not None else review["footer"]
     cli_model = " ".join(args.model.split()) if args.model and args.model.strip() else None
     model = cli_model or review["model"]
-    payload: dict = {"commit_id": head, "body": format_body(review["body"], loose, model), "comments": inline}
+    payload: dict = {"commit_id": head, "body": format_body(review["body"], loose, footer, model), "comments": inline}
     if args.submit:
         payload["event"] = EVENTS[args.submit]
 

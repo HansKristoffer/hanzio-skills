@@ -3940,3 +3940,606 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 		}
 	})
 })
+
+describe('Teams management, developer team badges, and multi-team dashboard comparison', () => {
+	test('parseDashboardDevs and formatDashboardDevs resolve multiple teams and keep cache keys distinct', () => {
+		const groups = [
+			{ id: 'dg_11111111', name: 'Platform', logins: ['alice', 'bob'] },
+			{ id: 'dg_22222222', name: 'Product', logins: ['carol', 'dave'] },
+			{ id: 'dg_33333333', name: 'Solo', logins: ['hans'] }
+		]
+
+		const single = parseDashboardDevs('team:dg_11111111', 'hans', groups)
+		expect(single).toEqual({ mode: 'selected', selected: ['alice', 'bob'], selectedTeams: ['dg_11111111'] })
+
+		const multi = parseDashboardDevs('team:Platform,team:dg_22222222', 'hans', groups)
+		expect(multi).toEqual({
+			mode: 'selected',
+			selected: ['alice', 'bob', 'carol', 'dave'],
+			selectedTeams: ['dg_11111111', 'dg_22222222']
+		})
+
+		const mixed = parseDashboardDevs('team:Platform,eve', 'hans', groups)
+		expect(mixed).toEqual({
+			mode: 'selected',
+			selected: ['alice', 'bob', 'eve'],
+			selectedTeams: ['dg_11111111']
+		})
+
+		// Explicit single-member team matching viewer stays in team-selected mode
+		const soloViewer = parseDashboardDevs('team:Solo', 'hans', groups)
+		expect(soloViewer).toEqual({ mode: 'selected', selected: ['hans'], selectedTeams: ['dg_33333333'] })
+
+		// Unknown team ID falls back cleanly to me
+		expect(parseDashboardDevs('team:dg_deadbeef', 'hans', groups)).toEqual({ mode: 'me', selected: [] })
+
+		// Cache key distinguishes multi-team selection from plain login list
+		expect(formatDashboardDevs(multi)).not.toBe(formatDashboardDevs({ mode: 'selected', selected: ['alice', 'bob', 'carol', 'dave'] }))
+		expect(formatDashboardDevs(multi)).toBe('teams:dg_11111111,dg_22222222|alice,bob,carol,dave')
+	})
+
+	test('computeDashboardStats tags developers with teams and computes teamBreakdown + teamVelocity for multi-team and Global views', () => {
+		const teams = [
+			{ id: 'dg_aaaaaaaa', name: 'Platform', logins: ['alice', 'bob'] },
+			{ id: 'dg_bbbbbbbb', name: 'Product', logins: ['carol', 'dave'] },
+			{ id: 'dg_cccccccc', name: 'Quiet', logins: ['zara'] },
+			{ id: 'dg_dddddddd', name: 'Overlap', logins: ['bob', 'carol'] }
+		]
+
+		const snap = makeSnapshot({
+			prs: [
+				makePr({
+					repo: 'acme/app',
+					number: 1,
+					title: 'PR 1',
+					state: 'merged',
+					author: 'alice',
+					authorName: 'Alice',
+					createdAt: NOW - 3 * DAY,
+					readyForReviewAt: NOW - 3 * DAY,
+					mergedAt: NOW - 3 * DAY + 4 * HOUR,
+					additions: 200,
+					deletions: 40,
+					humanReviews: [{ author: 'bob', state: 'APPROVED', at: NOW - 3 * DAY + 2 * HOUR }]
+				}),
+				makePr({
+					repo: 'acme/app',
+					number: 2,
+					title: 'PR 2',
+					state: 'merged',
+					author: 'bob',
+					authorName: 'Bob',
+					createdAt: NOW - 2 * DAY,
+					readyForReviewAt: NOW - 2 * DAY,
+					mergedAt: NOW - 2 * DAY + 8 * HOUR,
+					additions: 120,
+					deletions: 30,
+					humanReviews: [{ author: 'alice', state: 'APPROVED', at: NOW - 2 * DAY + 3 * HOUR }]
+				}),
+				makePr({
+					repo: 'acme/api',
+					number: 3,
+					title: 'PR 3',
+					state: 'merged',
+					author: 'carol',
+					authorName: 'Carol',
+					createdAt: NOW - 4 * DAY,
+					readyForReviewAt: NOW - 4 * DAY,
+					mergedAt: NOW - 4 * DAY + 12 * HOUR,
+					additions: 400,
+					deletions: 100,
+					humanReviews: [{ author: 'dave', state: 'CHANGES_REQUESTED', at: NOW - 4 * DAY + 6 * HOUR }]
+				})
+			],
+			reviews: [
+				{
+					repo: 'acme/app',
+					number: 1,
+					url: 'https://github.com/acme/app/pull/1',
+					title: 'PR 1',
+					author: 'alice',
+					reviewer: 'bob',
+					reviewerName: 'Bob',
+					prState: 'merged',
+					prCreatedAt: NOW - 3 * DAY,
+					prReadyAt: NOW - 3 * DAY,
+					prMergedAt: NOW - 3 * DAY + 4 * HOUR,
+					myReviews: [{ at: NOW - 3 * DAY + 2 * HOUR, state: 'APPROVED' }],
+					threads: []
+				},
+				{
+					repo: 'acme/api',
+					number: 3,
+					url: 'https://github.com/acme/api/pull/3',
+					title: 'PR 3',
+					author: 'carol',
+					reviewer: 'dave',
+					reviewerName: 'Dave',
+					prState: 'merged',
+					prCreatedAt: NOW - 4 * DAY,
+					prReadyAt: NOW - 4 * DAY,
+					prMergedAt: NOW - 4 * DAY + 12 * HOUR,
+					myReviews: [{ at: NOW - 4 * DAY + 6 * HOUR, state: 'CHANGES_REQUESTED' }],
+					threads: []
+				}
+			]
+		})
+		snap.github.teamMode = true
+
+		// 1. Explicitly selecting 2 teams (Platform + Quiet) compares BOTH even when Quiet has 0 activity
+		const multiSel = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			now: NOW,
+			devFilter: parseDashboardDevs('team:Platform,team:Quiet', 'alice', [teams[0]!, teams[2]!]),
+			snapshot: snap,
+			developerGroups: [teams[0]!, teams[1]!, teams[2]!],
+			issues: [],
+			runs: [],
+			workspaces: [],
+			intakeRepoTeams: new Map(),
+			warm: true,
+			refreshing: false
+		})
+		expect(multiSel.teamBreakdown.map((t) => t.name)).toEqual(['Platform', 'Quiet'])
+		expect(multiSel.teamVelocity.map((t) => t.name)).toEqual(['Platform', 'Quiet'])
+		const plat = multiSel.teamBreakdown[0]!
+		expect(plat.memberCount).toBe(2)
+		expect(plat.activeMembers).toBe(2)
+		expect(plat.prsMerged).toBe(2)
+		expect(plat.prsMergedPerMember).toBe(1)
+		expect(plat.medianLeadTimeMs).toBe(6 * HOUR) // true pooled median of [4h, 8h]
+		expect(plat.firstPassApprovedPct).toBe(100)
+		expect(multiSel.teamBreakdown[1]!.prsMerged).toBe(0)
+		expect(multiSel.teamBreakdown[1]!.activeMembers).toBe(0)
+		expect(multiSel.teamVelocity[0]!.prsMerged.reduce((a, b) => a + b, 0)).toBe(2)
+
+		// 2. Single team selection does not produce redundant multi-team comparison, but still tags developers with teams
+		const singleSel = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			now: NOW,
+			devFilter: parseDashboardDevs('team:Platform', 'alice', teams),
+			snapshot: snap,
+			developerGroups: teams,
+			issues: [],
+			runs: [],
+			workspaces: [],
+			intakeRepoTeams: new Map(),
+			warm: true,
+			refreshing: false
+		})
+		expect(singleSel.teamBreakdown).toEqual([])
+		expect(singleSel.teamVelocity).toEqual([])
+		const bobRow = singleSel.developerBreakdown.find((d) => d.login === 'bob')!
+		expect(bobRow.teams.map((t) => t.name)).toEqual(['Platform', 'Overlap'])
+
+		// 3. Global mode compares only teams with members in the scoped repos (excludes unrelated Quiet team!)
+		const globalRes = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			now: NOW,
+			devFilter: { mode: 'all', selected: [] },
+			snapshot: snap,
+			developerGroups: [teams[0]!, teams[1]!, teams[2]!],
+			issues: [],
+			runs: [],
+			workspaces: [],
+			intakeRepoTeams: new Map(),
+			warm: true,
+			refreshing: false
+		})
+		expect(globalRes.teamBreakdown.map((t) => t.name)).toEqual(['Platform', 'Product'])
+		expect(globalRes.developers.find((d) => d.login === 'carol')?.teams.map((t) => t.name)).toEqual(['Product'])
+	})
+
+	test('/api/workspaces/:id/teams scopes multi-team dashboard stats by company/workspace without cross-company leaks', async () => {
+		const ghServer = startFakeGitHubSearchServer([
+			makeGhPrNode({ repo: 'acme/app', number: 21, author: 'alice', createdAt: NOW - 2 * DAY }),
+			makeGhPrNode({ repo: 'acme/api', number: 22, author: 'carol', createdAt: NOW - 3 * DAY }),
+			makeGhPrNode({ repo: 'beta/app', number: 23, author: 'sam', createdAt: NOW - 2 * DAY })
+		])
+		const prevApiUrl = process.env.FACTORY_GH_API_URL
+		const prevToken = process.env.GH_TOKEN
+		const prevGh = process.env.FACTORY_GH
+		process.env.FACTORY_GH_API_URL = ghServer.url
+		process.env.GH_TOKEN = 'test-token'
+		delete process.env.FACTORY_GH
+		const h: Harness = setup({ t3Events: false, selfUpdate: false })
+		try {
+			const wsAcme = await h.call('POST', '/api/workspaces', { name: 'Acme', repos: ['acme/app', 'acme/api'] })
+			const wsBeta = await h.call('POST', '/api/workspaces', { name: 'Beta', repos: ['beta/app'] })
+			await h.call('POST', '/api/dashboard/refresh', { scope: '', devs: 'all', force: true })
+
+			const t1 = await h.call('POST', `/api/workspaces/${wsAcme.body.id}/teams`, { name: 'Platform', logins: ['@Alice', 'bob'] })
+			expect(t1.status).toBe(201)
+			const t2 = await h.call('POST', `/api/workspaces/${wsAcme.body.id}/teams`, { name: 'Product', logins: ['carol'] })
+			expect(t2.status).toBe(201)
+			const tBeta = await h.call('POST', `/api/workspaces/${wsBeta.body.id}/teams`, { name: 'Platform', logins: ['sam'] })
+			expect(tBeta.status).toBe(201)
+
+			const updated = await h.call('PUT', `/api/teams/${t2.body.id}`, { name: 'Product Core', logins: ['carol', 'dave'] })
+			expect(updated.status).toBe(200)
+			expect(updated.body.name).toBe('Product Core')
+			expect(updated.body.logins).toEqual(['carol', 'dave'])
+
+			h.restart()
+			const listed = await h.call('GET', '/api/workspaces')
+			expect(listed.status).toBe(200)
+			expect(listed.body.contributors.map((c: any) => c.login)).toContain('alice')
+			expect(listed.body.contributors.map((c: any) => c.login)).toContain('carol')
+
+			// Scoping to Acme workspace returns ONLY Acme's teams (Beta's Platform never leaks!)
+			const acmeStats = await h.call('GET', `/api/dashboard/stats?scope=ws:${wsAcme.body.id}&days=14&devs=team:${t1.body.id},team:${t2.body.id}`)
+			expect(acmeStats.status).toBe(200)
+			expect(acmeStats.body.developerGroups.map((g: any) => `${g.workspaceName}/${g.name}`)).toEqual(['Acme/Platform', 'Acme/Product Core'])
+			expect(acmeStats.body.developerFilter.selectedTeams).toEqual([t1.body.id, t2.body.id])
+			expect(acmeStats.body.teamBreakdown.map((t: any) => t.name).sort()).toEqual(['Platform', 'Product Core'])
+			expect(acmeStats.body.developerBreakdown.find((d: any) => d.login === 'alice')?.teams[0]).toMatchObject({ name: 'Platform', workspaceName: 'Acme' })
+			expect(acmeStats.body.developerBreakdown.find((d: any) => d.login === 'carol')?.teams[0]).toMatchObject({ name: 'Product Core', workspaceName: 'Acme' })
+
+			// Scoping to a single repo inside Acme (acme/app) still attaches Acme's teams!
+			const repoStats = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=all')
+			expect(repoStats.status).toBe(200)
+			expect(repoStats.body.developerGroups.map((g: any) => g.workspaceName)).toEqual(['Acme', 'Acme'])
+			expect(repoStats.body.developerBreakdown.find((d: any) => d.login === 'alice')?.teams[0]?.name).toBe('Platform')
+
+			// Scoping to Beta sees ONLY Beta's Platform team
+			const betaStats = await h.call('GET', `/api/dashboard/stats?scope=ws:${wsBeta.body.id}&days=14&devs=all`)
+			expect(betaStats.status).toBe(200)
+			expect(betaStats.body.developerGroups.map((g: any) => `${g.workspaceName}/${g.name}`)).toEqual(['Beta/Platform'])
+
+			const del = await h.call('DELETE', `/api/teams/${t1.body.id}`)
+			expect(del.status).toBe(200)
+			const afterDel = await h.call('GET', '/api/teams')
+			expect(afterDel.body.teams.map((t: any) => `${t.workspaceName}/${t.name}`)).toEqual(['Acme/Product Core', 'Beta/Platform'])
+		} finally {
+			h.close()
+			ghServer.stop()
+			if (prevApiUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = prevApiUrl
+			if (prevToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = prevToken
+			if (prevGh === undefined) delete process.env.FACTORY_GH
+			else process.env.FACTORY_GH = prevGh
+		}
+	})
+
+	test('page.html renders multi-team picker, developer team badges on scorecard/pulse/popover, comparison graphs, and Settings Teams', () => {
+		const page = loadPage()
+		const fn = page.window
+		page.run('drawDashboard = () => {}; renderSettingsView = () => {}')
+
+		const groups = [
+			{ id: 'dg_11111111', name: 'Platform', logins: ['alice', 'bob'] },
+			{ id: 'dg_22222222', name: 'Product', logins: ['carol', 'dave'] },
+			{ id: 'dg_33333333', name: 'Mobile', logins: ['eve'] }
+		]
+		const sample = {
+			days: 14,
+			developerFilter: { mode: 'selected', selected: ['alice', 'bob', 'carol', 'dave'], selectedTeams: ['dg_11111111', 'dg_22222222'], viewer: 'alice' },
+			developerGroups: groups,
+			developers: [
+				{ login: 'alice', name: 'Alice', isMe: true, teams: [{ id: 'dg_11111111', name: 'Platform' }], prsCreated: 6, prsMerged: 6, mergedAdditions: 600, mergedDeletions: 120, mergedLines: 720, reviewsDone: 8 },
+				{ login: 'carol', name: 'Carol', isMe: false, teams: [{ id: 'dg_22222222', name: 'Product' }], prsCreated: 4, prsMerged: 4, mergedAdditions: 500, mergedDeletions: 80, mergedLines: 580, reviewsDone: 5 },
+				{ login: 'zoe', name: 'Zoe', isMe: false, teams: [], prsCreated: 1, prsMerged: 1, mergedAdditions: 50, mergedDeletions: 10, mergedLines: 60, reviewsDone: 1 }
+			],
+			developerBreakdown: [
+				{
+					login: 'alice',
+					name: 'Alice',
+					isMe: true,
+					teams: [{ id: 'dg_11111111', name: 'Platform' }],
+					prsCreated: 6,
+					prsMerged: 6,
+					mergedLines: 720,
+					additions: 600,
+					deletions: 120,
+					reviewsDone: 8,
+					issuesCompleted: 2,
+					medianLeadTimeMs: 4 * HOUR,
+					medianReviewTimeMs: 2 * HOUR,
+					medianDraftTimeMs: 1 * HOUR,
+					medianPrLines: 120,
+					firstPassApprovedPct: 83,
+					avgCommentsPerPr: 1.0,
+					medianReviewResponseMs: 1 * HOUR,
+					reviewCommentsTotal: 4,
+					reviewCommentsActedOnPct: 100,
+					reviewCommentsIgnored: 0,
+					openDraftPrs: 0,
+					openReviewPrs: 1,
+					openLines: 90,
+					openAdditions: 70,
+					openDeletions: 20,
+					openCommitCount: 2,
+					staleOpenPrs: 0,
+					oldestOpenPrAgeMs: 2 * HOUR,
+					openPrs: [],
+					score: { total: 84, prevTotal: 78, delta: 6, provisional: false, pillars: [{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 86, points: 30.1, smoothed: false, detail: '6 merged' }] }
+				},
+				{
+					login: 'carol',
+					name: 'Carol',
+					isMe: false,
+					teams: [{ id: 'dg_22222222', name: 'Product' }],
+					prsCreated: 4,
+					prsMerged: 4,
+					mergedLines: 580,
+					additions: 500,
+					deletions: 80,
+					reviewsDone: 5,
+					issuesCompleted: 1,
+					medianLeadTimeMs: 9 * HOUR,
+					medianReviewTimeMs: 5 * HOUR,
+					medianDraftTimeMs: 2 * HOUR,
+					medianPrLines: 145,
+					firstPassApprovedPct: 50,
+					avgCommentsPerPr: 2.5,
+					medianReviewResponseMs: 3 * HOUR,
+					reviewCommentsTotal: 2,
+					reviewCommentsActedOnPct: 50,
+					reviewCommentsIgnored: 1,
+					openDraftPrs: 1,
+					openReviewPrs: 0,
+					openLines: 40,
+					openAdditions: 30,
+					openDeletions: 10,
+					openCommitCount: 1,
+					staleOpenPrs: 0,
+					oldestOpenPrAgeMs: 3 * HOUR,
+					openPrs: [],
+					score: { total: 68, prevTotal: 70, delta: -2, provisional: false, pillars: [{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 68, points: 23.8, smoothed: false, detail: '4 merged' }] }
+				},
+				{
+					login: 'zoe',
+					name: 'Zoe',
+					isMe: false,
+					teams: [],
+					prsCreated: 1,
+					prsMerged: 1,
+					mergedLines: 60,
+					additions: 50,
+					deletions: 10,
+					reviewsDone: 1,
+					issuesCompleted: 0,
+					medianLeadTimeMs: 3 * HOUR,
+					medianReviewTimeMs: 1 * HOUR,
+					medianDraftTimeMs: null,
+					medianPrLines: 60,
+					firstPassApprovedPct: 100,
+					avgCommentsPerPr: 0,
+					medianReviewResponseMs: null,
+					reviewCommentsTotal: 0,
+					reviewCommentsActedOnPct: null,
+					reviewCommentsIgnored: 0,
+					openDraftPrs: 0,
+					openReviewPrs: 0,
+					openLines: 0,
+					openAdditions: 0,
+					openDeletions: 0,
+					openCommitCount: 0,
+					staleOpenPrs: 0,
+					oldestOpenPrAgeMs: null,
+					openPrs: [],
+					score: { total: 52, prevTotal: null, delta: null, provisional: true, pillars: [] }
+				}
+			],
+			developerVelocity: [
+				{ login: 'alice', name: 'Alice', isMe: true, prsCreated: [2, 2, 2], prsMerged: [2, 2, 2], mergedLines: [240, 240, 240], reviewsDone: [3, 3, 2], issuesCompleted: [1, 0, 1] },
+				{ login: 'carol', name: 'Carol', isMe: false, prsCreated: [1, 2, 1], prsMerged: [1, 2, 1], mergedLines: [180, 220, 180], reviewsDone: [2, 1, 2], issuesCompleted: [0, 1, 0] }
+			],
+			teamBreakdown: [
+				{
+					id: 'dg_11111111',
+					name: 'Platform',
+					logins: ['alice', 'bob'],
+					memberCount: 2,
+					activeMembers: 1,
+					avgScore: 84,
+					avgScoreDelta: 6,
+					prsCreated: 6,
+					prsMerged: 6,
+					prsMergedPerMember: 3.0,
+					mergedAdditions: 600,
+					mergedDeletions: 120,
+					mergedLines: 720,
+					mergedLinesPerMember: 360,
+					mergeRatePct: 100,
+					reviewsDone: 8,
+					reviewsPerMember: 4.0,
+					reviewRounds: 9,
+					issuesCompleted: 2,
+					medianLeadTimeMs: 4 * HOUR,
+					medianReviewTimeMs: 2 * HOUR,
+					medianDraftTimeMs: 1 * HOUR,
+					medianPrLines: 120,
+					firstPassApprovedPct: 83,
+					avgCommentsPerPr: 1.0,
+					medianReviewResponseMs: 1 * HOUR,
+					reviewCommentsTotal: 4,
+					reviewCommentsActedOnPct: 100,
+					reviewCommentsIgnored: 0,
+					openDraftPrs: 0,
+					openReviewPrs: 1,
+					staleOpenPrs: 0
+				},
+				{
+					id: 'dg_22222222',
+					name: 'Product',
+					logins: ['carol', 'dave'],
+					memberCount: 2,
+					activeMembers: 1,
+					avgScore: 68,
+					avgScoreDelta: -2,
+					prsCreated: 4,
+					prsMerged: 4,
+					prsMergedPerMember: 2.0,
+					mergedAdditions: 500,
+					mergedDeletions: 80,
+					mergedLines: 580,
+					mergedLinesPerMember: 290,
+					mergeRatePct: 100,
+					reviewsDone: 5,
+					reviewsPerMember: 2.5,
+					reviewRounds: 6,
+					issuesCompleted: 1,
+					medianLeadTimeMs: 9 * HOUR,
+					medianReviewTimeMs: 5 * HOUR,
+					medianDraftTimeMs: 2 * HOUR,
+					medianPrLines: 145,
+					firstPassApprovedPct: 50,
+					avgCommentsPerPr: 2.5,
+					medianReviewResponseMs: 3 * HOUR,
+					reviewCommentsTotal: 2,
+					reviewCommentsActedOnPct: 50,
+					reviewCommentsIgnored: 1,
+					openDraftPrs: 1,
+					openReviewPrs: 0,
+					staleOpenPrs: 0
+				}
+			],
+			teamVelocity: [
+				{ id: 'dg_11111111', name: 'Platform', memberCount: 2, prsCreated: [2, 2, 2], prsMerged: [2, 2, 2], mergedLines: [240, 240, 240], reviewsDone: [3, 3, 2], issuesCompleted: [1, 0, 1] },
+				{ id: 'dg_22222222', name: 'Product', memberCount: 2, prsCreated: [1, 2, 1], prsMerged: [1, 2, 1], mergedLines: [180, 220, 180], reviewsDone: [2, 1, 2], issuesCompleted: [0, 1, 0] }
+			],
+			velocity: {
+				granularity: 'day',
+				points: [
+					{ startAt: NOW - 2 * DAY, endAt: NOW - DAY, label: 'Day 1', prsCreated: 3, prsMerged: 3, reviewsDone: 5, issuesCompleted: 1, additions: 420, deletions: 80 },
+					{ startAt: NOW - DAY, endAt: NOW, label: 'Day 2', prsCreated: 4, prsMerged: 4, reviewsDone: 4, issuesCompleted: 1, additions: 460, deletions: 60 },
+					{ startAt: NOW, endAt: NOW + DAY, label: 'Day 3', prsCreated: 3, prsMerged: 3, reviewsDone: 4, issuesCompleted: 1, additions: 420, deletions: 60 }
+				],
+				totals: { prsCreated: 10, prsMerged: 10, reviewsDone: 13, issuesCompleted: 3, additions: 1100, deletions: 200 }
+			},
+			repoBreakdown: [{ repo: 'acme/app', prsCreated: 6, prsMerged: 6, reviewsDone: 8 }]
+		}
+
+		// Multi-team spec labels and checkbox toggling in buildDashDevPicker
+		expect(fn.dashDevLabel('team:dg_11111111', sample)).toBe('Platform')
+		expect(fn.dashDevLabel('team:dg_11111111,team:dg_22222222', sample)).toBe('Platform, Product')
+		expect(fn.dashDevLabel('team:dg_11111111,team:dg_22222222,team:dg_33333333', sample)).toBe('3 teams')
+		page.run(`dashState.data = ${JSON.stringify(sample)}; dashState.devMenuOpen = true; dashDevs = 'me'`)
+		fn.toggleDashTeam('dg_11111111')
+		expect(page.run('dashDevs')).toBe('team:dg_11111111')
+		expect(page.run('dashState.devMenuOpen')).toBe(true)
+		fn.toggleDashTeam('dg_22222222')
+		expect(page.run('dashDevs')).toBe('team:dg_11111111,team:dg_22222222')
+		const picker = fn.buildDashDevPicker(sample)
+		expect(picker.textContent).toContain('Teams (2 selected)')
+		expect(picker.textContent).toContain('Platform')
+		expect(picker.textContent).toContain('Product')
+		expect(picker.textContent).toContain('New')
+		const teamChecks = picker.querySelectorAll('.dash-dev-grp-row .dash-dev-chk')
+		expect(teamChecks).toHaveLength(3)
+		expect(teamChecks[0].getAttribute('aria-checked')).toBe('true')
+		expect(teamChecks[1].getAttribute('aria-checked')).toBe('true')
+		expect(teamChecks[2].getAttribute('aria-checked')).toBe('false')
+
+		// Tabs label switches to Teams when 2+ teams are compared
+		const tabs = fn.buildDashTabs(sample, 'team')
+		expect(tabs.textContent).toContain('Teams')
+
+		// Team badges appear on Developer Scorecard (all views), Team Pulse, and Score Popover with zero nested buttons
+		const scorecard = fn.buildTeamScorecardCard(sample)
+		expect(scorecard.querySelectorAll('.dash-team-pill').map((el: any) => el.textContent)).toEqual(['Platform', 'Product'])
+		expect(scorecard.querySelectorAll('button button')).toHaveLength(0)
+		// Team filter chips filter rows in place
+		fn.document.body.appendChild(scorecard)
+		const mountedSc = () => fn.document.body.querySelector('.dash-section')
+		const platChip = mountedSc().querySelectorAll('.sc-team-chip').find((b: any) => b.textContent.includes('Platform'))
+		expect(platChip).toBeTruthy()
+		platChip.click()
+		expect(mountedSc().querySelectorAll('tbody tr')).toHaveLength(1)
+		expect(mountedSc().textContent).toContain('Alice')
+		expect(mountedSc().textContent).not.toContain('Carol')
+		// Reset filter to All
+		mountedSc().querySelectorAll('.sc-team-chip')[0].click()
+		expect(mountedSc().querySelectorAll('tbody tr')).toHaveLength(3)
+
+		// Score popover shows developer's team badge
+		fn.showScorePop(mountedSc().querySelector('.sc-score-badge'))
+		expect(fn.document.querySelector('.score-pop').textContent).toContain('Platform')
+
+		// Team Pulse shows team badges without nested buttons
+		const pulse = fn.buildTeamPulseCard(sample)
+		expect(pulse.textContent).toContain('Platform')
+		expect(pulse.textContent).toContain('Product')
+		expect(pulse.querySelectorAll('button button')).toHaveLength(0)
+
+		// Multi-team comparison graphs on Overview and Team lens
+		const ovCard = fn.buildTeamsOverviewCard(sample)
+		expect(ovCard.textContent).toContain('Teams comparison')
+		expect(ovCard.textContent).toContain('Platform')
+		expect(ovCard.textContent).toContain('Product')
+		expect(ovCard.textContent).toContain('6 PRs')
+		expect(ovCard.textContent).toContain('4 PRs')
+
+		const lensCards = fn.buildTeamLens(sample)
+		expect(lensCards).toHaveLength(4)
+		expect(lensCards[0].textContent).toContain('Teams over time')
+		expect(lensCards[0].querySelectorAll('svg path')).toHaveLength(2)
+		expect(lensCards[1].textContent).toContain('Team comparison')
+		expect(lensCards[1].textContent).toContain('3/dev')
+		expect(lensCards[1].textContent).toContain('83%')
+		expect(lensCards[2].textContent).toContain('Developer trends over time')
+		expect(lensCards[3].textContent).toContain('Developer scorecard')
+
+		// Settings -> Workspaces view renders teams nested under each workspace with + Add team
+		const wsFixture = [
+			{
+				id: 'ws_11223344',
+				name: 'Acme Corp',
+				repos: ['acme/app', 'acme/api'],
+				linearTeams: ['ENG'],
+				requireLinearOnPr: false,
+				requireReviewToMerge: true,
+				standupTime: '09:30',
+				standupTimezone: 'UTC',
+				teams: groups
+			},
+			{
+				id: 'ws_55667788',
+				name: 'Beta Inc',
+				repos: ['beta/app'],
+				linearTeams: [],
+				requireLinearOnPr: false,
+				requireReviewToMerge: true,
+				standupTime: '09:30',
+				standupTimezone: 'UTC',
+				teams: [{ id: 'tm_99999999', name: 'Platform', logins: ['sam'] }]
+			}
+		]
+		page.run(`workspacesMeta = ${JSON.stringify({ workspaces: wsFixture, repos: ['acme/app', 'acme/api', 'beta/app'], linearTeams: [], contributors: [{ login: 'alice', name: 'Alice' }, { login: 'carol', name: 'Carol' }] })}; board.workspaces = workspacesMeta.workspaces`)
+		const settingsNodes = fn.renderWorkspacesSettings()
+		const wrap = fn.document.createElement('div')
+		for (const n of settingsNodes) if (n) wrap.appendChild(n)
+		expect(wrap.textContent).toContain('Workspaces & teams')
+		expect(wrap.textContent).toContain('Acme Corp')
+		expect(wrap.textContent).toContain('Teams (3)')
+		expect(wrap.textContent).toContain('Platform')
+		expect(wrap.textContent).toContain('@alice')
+		expect(wrap.textContent).toContain('Product')
+		expect(wrap.textContent).toContain('+ Add team')
+
+		// Multi-workspace picker groups teams under company headers and disambiguates duplicate names
+		const multiWsSample = {
+			...sample,
+			developerGroups: [
+				{ id: 'dg_11111111', name: 'Platform', logins: ['alice', 'bob'], workspaceId: 'ws_11223344', workspaceName: 'Acme Corp' },
+				{ id: 'tm_99999999', name: 'Platform', logins: ['sam'], workspaceId: 'ws_55667788', workspaceName: 'Beta Inc' }
+			]
+		}
+		page.run(`dashState.data = ${JSON.stringify(multiWsSample)}; dashState.devMenuOpen = true; repoScope = ''`)
+		const multiPicker = fn.buildDashDevPicker(multiWsSample)
+		const wsHeaders = [...multiPicker.querySelectorAll('.dash-team-ws-hdr')].map((el: any) => el.textContent)
+		expect(wsHeaders).toEqual(['Acme Corp', 'Beta Inc'])
+		expect(fn.teamDisplayName(multiWsSample.developerGroups[0], multiWsSample.developerGroups)).toBe('Acme Corp · Platform')
+		expect(fn.teamDisplayName(multiWsSample.developerGroups[1], multiWsSample.developerGroups)).toBe('Beta Inc · Platform')
+
+		// Switching workspace prunes stale team IDs belonging to the previous workspace
+		page.run(`repoScope = 'ws:ws_11223344'; dashDevs = 'team:dg_11111111'; drawSidebar = () => {}; draw = () => {}; notifyHostState = () => {}`)
+		fn.setRepoScope('ws:ws_55667788')
+		expect(page.run('dashDevs')).toBe('me')
+	})
+})

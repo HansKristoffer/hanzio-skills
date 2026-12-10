@@ -26,6 +26,7 @@ export type ReviewItem = IntakeItem & {
 	head: string
 	baseRef?: string
 	headRef?: string
+	reviewDecision?: ReviewRequestHit['reviewDecision']
 	stack?: ReviewStack
 	number: number
 	requested: Reviewer[]
@@ -77,6 +78,7 @@ export async function readReviewRequests(repo: string, login: string, teams: str
 			head: hit.head,
 			...(hit.baseRef && { baseRef: hit.baseRef }),
 			...(hit.headRef && { headRef: hit.headRef }),
+			...(hit.reviewDecision && { reviewDecision: hit.reviewDecision }),
 			number: hit.number,
 			requested: hit.requested
 		})
@@ -202,9 +204,10 @@ export type StartOrderInput = {
 
 /**
  * The items auto-start may start, in the order to start them: `direct` takes only direct requests, `all` direct then
- * team ones; oldest first within each; a stack always bottom-up, and under `all` a directly requested child promotes
- * its eligible ancestors so the base layer starts first. A skip holds unless a request came after it. How many fit
- * (the intake's cap, a stack taking one slot) is the caller's to decide.
+ * team ones (skipping team-requested PRs whose GitHub `reviewDecision` is already `APPROVED` on repos with a
+ * required-review rule); oldest first within each; a stack always bottom-up, and under `all` a directly requested
+ * child promotes its eligible ancestors so the base layer starts first. A skip holds unless a request came after it.
+ * How many fit (the intake's cap, a stack taking one slot) is the caller's to decide.
  */
 export function startOrder({ items, auto, open, skips, snoozed }: StartOrderInput): ReviewItem[] {
 	// A new review request after a Skip asks for the review again, so the skip lapses.
@@ -212,6 +215,7 @@ export function startOrder({ items, auto, open, skips, snoozed }: StartOrderInpu
 	const openLow = new Set([...open].map((u) => u.toLowerCase()))
 	const eligible = items.filter((item) => {
 		if (openLow.has(item.url.toLowerCase()) || skipped.has(item.number) || snoozed.has(item.number)) return false
+		if (item.via !== 'direct' && item.reviewDecision === 'APPROVED') return false
 		return auto === 'all' || item.via === 'direct'
 	})
 

@@ -22,6 +22,7 @@ The suite takes the erased view of an implementation (`apply(operation, unknown,
 - **Harness maps are total.** `harnesses satisfies { [K in keyof typeof adapters]: Harness<K> }`, so a new adapter without a harness doesn't compile.
 - **Fault injection belongs in the suite:** crash before and after send, timeout, zombie worker, partial batch failure. A harness declares its recovery class so it can't run an easier class's cases.
 - **Round-trip property tests** for every codec: `decode(encode(x)) === x`.
+- **State-machine graph checks** for every engine lifecycle: walk the transition table from `initial` to assert every declared state is reachable, every edge target is declared, terminal states have zero outgoing edges, and every disallowed `(state, event)` pair is rejected cleanly.
 
 ## Type tests
 
@@ -48,14 +49,23 @@ Add one for each rule the types can't express. What types can't prove runs when 
 
 For an engine that talks to an external system.
 
-- **Probes** (`scripts/probes/*`) test each assumption about the external API against a real sandbox account and record expected, observed and verdict in a doc. Re-run them when you bump the pinned API version. With no sandbox yet, run them against the client or fake you have and mark each verdict as not yet confirmed on the real system.
+- **Probes** (`scripts/probes/*`) test each assumption about the external API against a real sandbox account and record expected, observed and verdict in a doc (for REST APIs in repos using `hanzio`, `hanzio/api-wrapper/dev`'s `createApiProbe` keeps probes read-only by default). Re-run them when you bump the pinned API version. With no sandbox yet, run them against the client or fake you have and mark each verdict as not yet confirmed on the real system.
 - **The conformance suite has an opt-in real leg** (`ENGINE_REAL_SUITE=1`). Without credentials it is **skipped with a reason**, never failed and never silently passed.
 - Keep DB tests in their own pattern (`*.db.test.ts`) so the unit run stays fast.
 - DB and queue tests wait on an observable state, never on a sleep. A flake is a bug.
 
 ## Docs tied to code
 
-A coverage matrix in a doc (which external types are supported, which operations) gets a test that parses the doc and compares it with the code in both directions. A doc that can drift will.
+A coverage matrix in a doc (which external types, vendors or operations are supported) gets a test that parses the doc and compares it with the registry in both directions. A doc that can drift will. Delimit each list with HTML comments and check it against `Object.keys(registry)`:
+
+```ts
+const parseBlock = (doc: string, tag: string) => {
+  const match = new RegExp(`<!-- COVERAGE:${tag}:START -->([\\s\\S]*?)<!-- COVERAGE:${tag}:END -->`).exec(doc)
+  if (!match?.[1]) throw new Error(`Missing COVERAGE:${tag} block`)
+  return [...match[1].matchAll(/^- `([^`]+)`$/gm)].flatMap((m) => (m[1] ? [m[1]] : [])).sort()
+}
+expect(parseBlock(designDoc, 'KINDS')).toEqual(Object.keys(kinds).sort())
+```
 
 ## Repo checks with fixtures
 

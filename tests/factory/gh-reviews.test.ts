@@ -63,6 +63,51 @@ test('the searches parse PRs asking a user or a team, each sending its own quali
 	])
 })
 
+test('searchReviewRequests preserves reviewDecision when present and omits it when absent', async () => {
+	replies({
+		'search-reviews': {
+			out: {
+				data: {
+					search: {
+						nodes: [
+							{
+								number: 1,
+								title: 'Approved PR',
+								url: 'https://github.com/acme/api/pull/1',
+								createdAt: '2026-12-01T12:00:00Z',
+								updatedAt: '2026-12-01T12:00:00Z',
+								isDraft: false,
+								headRefOid: 'a'.repeat(40),
+								reviewDecision: 'APPROVED',
+								author: { login: 'alice' },
+								reviewRequests: { nodes: [] }
+							},
+							{
+								number: 2,
+								title: 'Unprotected PR',
+								url: 'https://github.com/acme/api/pull/2',
+								createdAt: '2026-12-01T12:00:00Z',
+								updatedAt: '2026-12-01T12:00:00Z',
+								isDraft: false,
+								headRefOid: 'b'.repeat(40),
+								reviewDecision: null,
+								author: { login: 'bob' },
+								reviewRequests: { nodes: [] }
+							}
+						]
+					}
+				}
+			}
+		}
+	})
+	const found = await searchReviewRequests('acme/api', 'person-2')
+	expect(found.map((f) => [f.number, f.reviewDecision])).toEqual([
+		[1, 'APPROVED'],
+		[2, undefined]
+	])
+	expect('reviewDecision' in found[1]!).toBe(false)
+})
+
 test('reviewById reads a review, calls a 404 missing and throws on any other failure', async () => {
 	replies({ 'review-by-id': { out: { state: 'COMMENTED', submitted_at: '2026-12-01T12:00:00Z', user: { login: 'person-2' } } } })
 	expect(await reviewById(PR, 77)).toEqual({ missing: false, state: 'COMMENTED', submittedAt: '2026-12-01T12:00:00Z', login: 'person-2' })

@@ -226,8 +226,20 @@ run
 expect_exit 4
 [ ! -e "$STUB/posted.json" ] || fail "posted over a pending review"
 
+start "a footer sits at the bottom after moved comments and never duplicates"
+printf '{"pr": 7, "head": "%s", "body": "Looks good.", "footer": "<sub>*Reviewed with A & B*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].startswith("Looks good.") and p["body"].endswith("<sub>*Reviewed with A & B*</sub>") and p["body"].index("moved") < p["body"].index("Reviewed with A & B")' True
+
+start "--footer overrides, moves after loose comments, and does not duplicate an existing trailing footer"
+printf '{"pr": 7, "head": "%s", "body": "Looks good.\\n\\n<sub>*Via CLI*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
+run --footer "<sub>*Via CLI*</sub>"
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].count("<sub>*Via CLI*</sub>") == 1 and p["body"].endswith("<sub>*Via CLI*</sub>") and p["body"].index("moved") < p["body"].index("<sub>*Via CLI*</sub>")' True
+
 start "a review with nothing in it is refused"
-printf '{"pr": 7, "head": "%s", "body": " ", "comments": []}\n' "$head" > "$review"
+printf '{"pr": 7, "head": "%s", "body": " ", "footer": "<sub>*Only footer*</sub>", "comments": []}\n' "$head" > "$review"
 run
 expect_exit 2
 
@@ -258,12 +270,12 @@ run
 expect_exit 0
 expect_json "$STUB/posted.json" 'p["body"]' $'Good to merge.\n\n<sub>Read independently by Claude Fable 5.2, confirmed against abc1234.</sub><br>\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
 
-start "an existing Via footer is not duplicated"
-printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>Read independently.</sub><br>\\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
+start "an existing attribution footer in body is not duplicated"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>*Reviewed with Claude Fable 5.2 at abc1234 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
 run
 expect_exit 0
 expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
-expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Reviewed with Claude Fable 5.2 at abc1234 on behalf of alice*</sub>")' True
 
 start "loose comments sit above the trailing footer block"
 printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.\\n\\n<sub>Read independently.</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "far"}]}\n' "$head" > "$review"
