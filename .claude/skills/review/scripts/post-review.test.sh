@@ -88,12 +88,15 @@ while i < len(fields) and fields[i]:
 print(json.dumps(out))
 PY
 
-# A stub gh: answers the three reads and records the one write.
+# A stub gh: answers the reads and records the one write.
 bin="$root/bin"
 mkdir -p "$bin"
 cat > "$bin/gh" << 'GH'
 #!/usr/bin/env bash
 case "$*" in
+  "api user --jq .login")
+    printf '%s\n' "${STUB_LOGIN:-alice}"
+    ;;
   "api repos/o/r/pulls/7") printf '{"head":{"sha":"%s"}}\n' "$(cat "$STUB/head")" ;;
   "api --paginate repos/o/r/pulls/7/reviews") cat "$STUB/reviews" ;;
   "api --paginate repos/o/r/pulls/7/files") cat "$STUB/files.json" ;;
@@ -223,11 +226,11 @@ run
 expect_exit 4
 [ ! -e "$STUB/posted.json" ] || fail "posted over a pending review"
 
-start "a footer sits at the bottom after moved comments, strips legacy banners, and never duplicates"
-printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> **Model reviewing on behalf of user**\\n\\nLooks good.", "footer": "<sub>*Reviewed with A & B*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
+start "a footer sits at the bottom after moved comments and never duplicates"
+printf '{"pr": 7, "head": "%s", "body": "Looks good.", "footer": "<sub>*Reviewed with A & B*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
 run
 expect_exit 0
-expect_json "$STUB/posted.json" '"[!NOTE]" not in p["body"] and p["body"].startswith("Looks good.") and p["body"].endswith("<sub>*Reviewed with A & B*</sub>") and p["body"].index("moved") < p["body"].index("Reviewed with A & B")' True
+expect_json "$STUB/posted.json" 'p["body"].startswith("Looks good.") and p["body"].endswith("<sub>*Reviewed with A & B*</sub>") and p["body"].index("moved") < p["body"].index("Reviewed with A & B")' True
 
 start "--footer overrides, moves after loose comments, and does not duplicate an existing trailing footer"
 printf '{"pr": 7, "head": "%s", "body": "Looks good.\\n\\n<sub>*Via CLI*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
@@ -245,6 +248,41 @@ write_review '[{"path": "src/keep.ts", "body": "no line"}]'
 run
 expect_exit 2
 expect_has "comments[0].line"
+
+start "missing footer appends Via AI footer by default and uses model from JSON or --model"
+write_review '[]'
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via AI on behalf of alice*</sub>'
+
+start "model in review.json fills the footer, and --model overrides it"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
+run --model "Gemini 4 Neon"
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via Gemini 4 Neon on behalf of alice*</sub>'
+
+start "a body ending with a sub footer joins the Via line with <br>"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>Read independently by Claude Fable 5.2, confirmed against abc1234.</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Good to merge.\n\n<sub>Read independently by Claude Fable 5.2, confirmed against abc1234.</sub><br>\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
+
+start "an existing attribution footer in body is not duplicated"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>*Reviewed with Claude Fable 5.2 at abc1234 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Reviewed with Claude Fable 5.2 at abc1234 on behalf of alice*</sub>")' True
+
+start "loose comments sit above the trailing footer block"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.\\n\\n<sub>Read independently.</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "far"}]}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].index("src/keep.ts:20") < p["body"].index("<sub>Read independently.</sub>")' True
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
 
 if [ "$failures" -gt 0 ]; then
   echo "post-review.test: $failures failure(s) in $cases cases" >&2
