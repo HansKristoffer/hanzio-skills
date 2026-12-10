@@ -133,9 +133,15 @@ const defaults: Record<string, unknown> = {
 	reply: { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${Date.now()}`, url: 'https://github.com/acme/api/pull/1#r' } } } }
 }
 
-// `<key> <path>`, `<key> <qParam>`, or `<key> <jsonFields>` answers one specific target before `<key>` answers them all.
+// `<key> <path>`, `<key> <qParam>`, `<key> #<pr>`, or `<key> <jsonFields>` answers one specific target before `<key>` answers them all.
+const prParam = args.find((a) => a.startsWith('pr='))?.slice(3) ?? ''
 const jsonFields = args.includes('--json') ? (args[args.indexOf('--json') + 1] ?? '') : ''
-const reply = replies[`${key} ${path}`] ?? replies[`${key} ${qParam}`] ?? (jsonFields ? replies[`${key} ${jsonFields}`] : undefined) ?? replies[key]
+const reply =
+	replies[`${key} ${path}`] ??
+	replies[`${key} ${qParam}`] ??
+	(prParam ? replies[`${key} #${prParam}`] : undefined) ??
+	(jsonFields ? replies[`${key} ${jsonFields}`] : undefined) ??
+	replies[key]
 
 const nodeId = (node: Record<string, any>) => String(node.id ?? `PR_${Buffer.from(String(node.url ?? '')).toString('base64url')}`)
 const openNodes = (): Record<string, any>[] => {

@@ -223,8 +223,20 @@ run
 expect_exit 4
 [ ! -e "$STUB/posted.json" ] || fail "posted over a pending review"
 
+start "a footer sits at the bottom after moved comments, strips legacy banners, and never duplicates"
+printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> **Model reviewing on behalf of user**\\n\\nLooks good.", "footer": "<sub>*Reviewed with A & B*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" '"[!NOTE]" not in p["body"] and p["body"].startswith("Looks good.") and p["body"].endswith("<sub>*Reviewed with A & B*</sub>") and p["body"].index("moved") < p["body"].index("Reviewed with A & B")' True
+
+start "--footer overrides, moves after loose comments, and does not duplicate an existing trailing footer"
+printf '{"pr": 7, "head": "%s", "body": "Looks good.\\n\\n<sub>*Via CLI*</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "moved"}]}\n' "$head" > "$review"
+run --footer "<sub>*Via CLI*</sub>"
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].count("<sub>*Via CLI*</sub>") == 1 and p["body"].endswith("<sub>*Via CLI*</sub>") and p["body"].index("moved") < p["body"].index("<sub>*Via CLI*</sub>")' True
+
 start "a review with nothing in it is refused"
-printf '{"pr": 7, "head": "%s", "body": " ", "comments": []}\n' "$head" > "$review"
+printf '{"pr": 7, "head": "%s", "body": " ", "footer": "<sub>*Only footer*</sub>", "comments": []}\n' "$head" > "$review"
 run
 expect_exit 2
 

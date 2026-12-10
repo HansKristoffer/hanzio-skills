@@ -87,6 +87,16 @@ test('auto-start passes over PRs that have an issue or are snoozed', () => {
 	expect(pick({ snoozed: new Set([3]) })).toEqual([2, 1])
 })
 
+test('auto-start skips team-requested PRs that are already approved, but keeps direct requests', () => {
+	const items: ReviewItem[] = [
+		{ ...item(1, 'team:platform-team', 100), reviewDecision: 'APPROVED' },
+		{ ...item(2, 'team:platform-team', 200), reviewDecision: 'REVIEW_REQUIRED' },
+		{ ...item(3, 'direct', 300), reviewDecision: 'APPROVED' },
+		{ ...item(4, 'team:platform-team', 400), reviewDecision: 'CHANGES_REQUESTED' }
+	]
+	expect(pick({ items, auto: 'all' })).toEqual([3, 2, 4])
+})
+
 test('a skip holds a PR back until a review request comes after it', () => {
 	expect(pick({ skips: [{ pr: 2, at: 1000, lastRequestAt: null }] })).toEqual([3, 1])
 	expect(pick({ skips: [{ pr: 2, at: 1000, lastRequestAt: 900 }] })).toEqual([3, 1])

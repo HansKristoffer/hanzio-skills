@@ -673,6 +673,81 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	expect(sends().at(-1)?.stdin).toContain('every PR in the stack is done')
 })
 
+test('a stacked PR merged with unsubmitted blocking findings warns instead of closing silently', async () => {
+	const PR1 = 'https://github.com/acme/api/pull/7'
+	const PR2 = 'https://github.com/acme/api/pull/8'
+	h.gh.replies({
+		view: { out: { number: 7, title: 'Layer 1', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, baseRefName: 'main', headRefName: 'b1' } },
+		list: {
+			out: [
+				{ number: 7, title: 'Layer 1', url: PR1, isDraft: false, baseRefName: 'main', headRefName: 'b1', createdAt: '2026-11-01T10:00:00Z', headRefOid: HEAD },
+				{ number: 8, title: 'Layer 2', url: PR2, isDraft: false, baseRefName: 'b1', headRefName: 'b2', createdAt: '2026-11-02T10:00:00Z', headRefOid: NEXT }
+			]
+		}
+	})
+	await h.call('POST', '/api/threads', { cwd: work, pr: PR1, review: true, stack: true })
+	const taken = { url: PR1, number: 7, title: 'Layer 1', author: 'someone-else', headRef: 'b1', head: HEAD, crossRepository: false, canPush: true, mine: false }
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken, review: true })
+	await cli(['review', 'saved', '--pr', '#7', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '2', '--comments', '2', '--review-id', '11', '--review-url', `${PR1}#pullrequestreview-11`])
+	await cli(['review', 'saved', '--pr', '#8', '--head', NEXT, '--recommend', 'approve', '--blocking', '0', '--comments', '0', '--review-id', '12', '--review-url', `${PR2}#pullrequestreview-12`])
+
+	h.replies({ showByThread: { [THREAD]: ended } })
+	h.gh.replies({
+		'review-by-id': reviewOut('PENDING', null),
+		'review-state': { out: { data: { repository: { pullRequest: { state: 'MERGED', headRefOid: HEAD, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } }
+	})
+	const before = sends().length
+	await h.server.reconcile(Date.now())
+	// When every PR in the stack finishes in one poll, only the stack-done close wake goes out (no duplicate per-PR warning).
+	expect(sends()).toHaveLength(before + 1)
+	expect(sends().at(-1)?.stdin).toContain('unsubmitted blocking findings remained on #7 (2 blocking)')
+	expect(sends().at(-1)?.stdin).toContain('do not settle')
+})
+
+test('a partial stack merge with unsubmitted blocking findings warns without offering close, retries on failed send, and keeps the stack open', async () => {
+	const PR1 = 'https://github.com/acme/api/pull/7'
+	const PR2 = 'https://github.com/acme/api/pull/8'
+	h.gh.replies({
+		view: { out: { number: 7, title: 'Layer 1', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, baseRefName: 'main', headRefName: 'b1' } },
+		list: {
+			out: [
+				{ number: 7, title: 'Layer 1', url: PR1, isDraft: false, baseRefName: 'main', headRefName: 'b1', createdAt: '2026-11-01T10:00:00Z', headRefOid: HEAD },
+				{ number: 8, title: 'Layer 2', url: PR2, isDraft: false, baseRefName: 'b1', headRefName: 'b2', createdAt: '2026-11-02T10:00:00Z', headRefOid: NEXT }
+			]
+		}
+	})
+	await h.call('POST', '/api/threads', { cwd: work, pr: PR1, review: true, stack: true })
+	const taken = { url: PR1, number: 7, title: 'Layer 1', author: 'someone-else', headRef: 'b1', head: HEAD, crossRepository: false, canPush: true, mine: false }
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken, review: true })
+	await cli(['review', 'saved', '--pr', '#7', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '2', '--comments', '2', '--review-id', '11', '--review-url', `${PR1}#pullrequestreview-11`])
+	await cli(['review', 'saved', '--pr', '#8', '--head', NEXT, '--recommend', 'approve', '--blocking', '0', '--comments', '0', '--review-id', '12', '--review-url', `${PR2}#pullrequestreview-12`])
+
+	h.gh.replies({
+		'review-by-id': reviewOut('PENDING', null),
+		'review-state #7': { out: { data: { repository: { pullRequest: { state: 'MERGED', headRefOid: HEAD, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } },
+		'review-state #8': { out: { data: { repository: { pullRequest: { state: 'OPEN', headRefOid: NEXT, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } }
+	})
+
+	// First poll fails to deliver to T3 Code: the warning stays unmarked so the next poll retries even though #7 is already stored as merged.
+	h.replies({ showByThread: { [THREAD]: ended }, send: { code: 1, out: 'T3 Code is not running' } })
+	const before = sends().length
+	await h.server.reconcile(Date.now())
+	expect(sends()).toHaveLength(before + 1)
+
+	h.replies({ showByThread: { [THREAD]: ended } })
+	await h.server.reconcile(Date.now())
+	expect(sends()).toHaveLength(before + 2)
+	const warning = sends().at(-1)?.stdin ?? ''
+	expect(warning).toContain(`${PR1} (in this stack) was merged while round 1 still had 2 unsubmitted blocking findings`)
+	expect(warning).toContain('Keep this stack issue open for the remaining PRs')
+	expect(warning).not.toContain('close the issue')
+
+	// A third poll does not repeat the delivered warning, and the stack issue stays open for #8.
+	await h.server.reconcile(Date.now())
+	expect(sends()).toHaveLength(before + 2)
+	expect((await boardItem()).state).toBe('open')
+})
+
 test('Check GitHub wakes a re-requested round without waiting for the background timer', async () => {
 	await startReview()
 	await cli(['review', 'saved', '--head', HEAD, '--recommend', 'request-changes', '--blocking', '1', '--comments', '1', '--review-id', '11', '--review-url', `${PR}#pullrequestreview-11`])

@@ -1241,7 +1241,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** Human/lifecycle sends that never count against the rolling automated send cap. */
-	const UNTHROTTLED_SENDS = new Set(['answer', 'note', 'start', 'close'])
+	const UNTHROTTLED_SENDS = new Set(['answer', 'note', 'start', 'close', 'close-warn'])
 	const maxAutoSends24h = () => {
 		const raw = Number(process.env.FACTORY_MAX_SENDS_24H ?? 30)
 		return Number.isInteger(raw) && raw > 0 ? raw : 30
@@ -1257,7 +1257,7 @@ export function startServer(options: ServerOptions) {
 			const since = now - 24 * 60 * 60 * 1000
 			const row = db
 				.query(
-					`select count(*) as n from sends where issue_id = $issueId and at > $since and kind not in ('answer', 'note', 'start', 'close')`
+					`select count(*) as n from sends where issue_id = $issueId and at > $since and kind not in ('answer', 'note', 'start', 'close', 'close-warn')`
 				)
 				.get({ issueId, since }) as { n: number }
 			if (row.n >= limit) {
@@ -4771,8 +4771,16 @@ export function startServer(options: ServerOptions) {
 		db.query('update issues set round_started_at = $now, waiting_on = null, waiting_note = null, waiting_since = null where id = $id').run({ now, id: issueId })
 	}
 
-	const closeMessage = (url: string, as: 'merged' | 'closed') =>
-		`Factory: ${url} was ${as}. Run factory review status, then close the issue as references/review-pipeline.md says.`
+	const unsubmittedBlockers = (round: PrReviewRow | null | undefined, as: 'merged' | 'closed') =>
+		as === 'merged' && round && (round.state === 'pending' || round.state === 'chat') && round.blocking > 0 ? round.blocking : 0
+
+	const closeMessage = (url: string, as: 'merged' | 'closed', blockers = 0, roundNum?: number) =>
+		blockers > 0
+			? `Factory: ${url} was merged while round ${roundNum ?? 1} still had ${blockers} unsubmitted blocking finding${blockers === 1 ? '' : 's'}. Tell the user what blocking issue landed unposted, ask whether to post a follow-up comment on the merged PR or close the issue, and leave this thread active (do not settle) until they decide.`
+			: `Factory: ${url} was ${as}. Run factory review status, then close the issue as references/review-pipeline.md says.`
+
+	const partialStackCloseWarnMessage = (url: string, blockers: number, roundNum: number) =>
+		`Factory: ${url} (in this stack) was merged while round ${roundNum} still had ${blockers} unsubmitted blocking finding${blockers === 1 ? '' : 's'}. Tell the user what blocking issue landed unposted and ask whether to post a follow-up comment on the merged PR or skip it. Keep this stack issue open for the remaining PRs and leave this thread active (do not settle) until they decide.`
 
 	/** Round 1 has saved nothing yet, so the round rules have no round to read: only a merged or closed PR matters.
 	 * Without this the issue would stay open, and hold an intake slot, for good. */
@@ -4828,10 +4836,12 @@ export function startServer(options: ServerOptions) {
 
 				if (pr.state !== 'OPEN') {
 					const as = pr.state === 'MERGED' ? 'merged' : 'closed'
+					const blockers = unsubmittedBlockers(last, as)
 					if (stack.length) {
 						entry.state = as
 						stackChanged = true
-						serviceEvent(issue.id, 'review', `PR #${entry.number} ${as} on GitHub`, now)
+						const suffix = blockers > 0 ? ` (${blockers} unsubmitted blocking finding${blockers === 1 ? '' : 's'})` : ''
+						serviceEvent(issue.id, 'review', `PR #${entry.number} ${as} on GitHub${suffix}`, now)
 						continue
 					}
 					if (!last) {
@@ -4841,10 +4851,14 @@ export function startServer(options: ServerOptions) {
 					const show = gone(issue) ? null : await threadShow(issue.id)
 					if (getIssue(issue.id)?.state !== 'open') break
 					if (!show) {
-						closeFromOutside(issue, 'reviewed', `The PR was ${as} on GitHub while T3 Code no longer had the thread`)
+						const detail =
+							blockers > 0
+								? `The PR was merged with ${blockers} unsubmitted blocking finding${blockers === 1 ? '' : 's'} while T3 Code no longer had the thread`
+								: `The PR was ${as} on GitHub while T3 Code no longer had the thread`
+						closeFromOutside(issue, 'reviewed', detail)
 					} else if (last.woke_for !== `close:${as}`) {
 						try {
-							await sendTo(issue.id, 'close', closeMessage(url, as))
+							await sendTo(issue.id, 'close', closeMessage(url, as, blockers, last.round))
 							patchRound(last.id, { woke_for: `close:${as}` }, issue.id)
 						} catch {}
 					}
@@ -4914,11 +4928,38 @@ export function startServer(options: ServerOptions) {
 					closeFromOutside(issue, 'reviewed', 'Every PR in the stack was merged or closed on GitHub while T3 Code no longer had the thread')
 				} else if (!db.query(`select 1 from sends where issue_id = $id and kind = 'close'`).get({ id: issue.id })) {
 					const summary = stack.map((s) => `#${s.number} (${s.state})`).join(', ')
-					await sendTo(
-						issue.id,
-						'close',
-						`Factory: every PR in the stack is done (${summary}). Run factory review status, then close the issue as references/review-pipeline.md says.`
-					).catch(() => {})
+					const missed = stack
+						.map((s) => {
+							const round = byPr.get(s.url.toLowerCase())
+							const n = unsubmittedBlockers(round, s.state === 'merged' ? 'merged' : 'closed')
+							return n > 0 ? `#${s.number} (${n} blocking)` : null
+						})
+						.filter(Boolean)
+					const text = missed.length
+						? `Factory: every PR in the stack is done (${summary}), but unsubmitted blocking findings remained on ${missed.join(', ')}. Tell the user what landed unposted, ask whether to post follow-up comments or close the issue, and leave this thread active (do not settle) until they decide.`
+						: `Factory: every PR in the stack is done (${summary}). Run factory review status, then close the issue as references/review-pipeline.md says.`
+					await sendTo(issue.id, 'close', text).catch(() => {})
+				}
+			} else if (stack.length) {
+				const toWarn = stack
+					.map((s) => {
+						if (s.state !== 'merged') return null
+						const round = byPr.get(s.url.toLowerCase())
+						const blockers = unsubmittedBlockers(round, 'merged')
+						if (!round || blockers <= 0 || round.woke_for === 'close-warn:merged') return null
+						return { url: s.url, round, blockers }
+					})
+					.filter((item): item is { url: string; round: PrReviewRow; blockers: number } => item !== null)
+				if (toWarn.length) {
+					const show = gone(issue) ? null : await threadShow(issue.id)
+					if (show && getIssue(issue.id)?.state === 'open') {
+						for (const item of toWarn) {
+							try {
+								await sendTo(issue.id, 'close-warn', partialStackCloseWarnMessage(item.url, item.blockers, item.round.round))
+								patchRound(item.round.id, { woke_for: 'close-warn:merged' }, issue.id)
+							} catch {}
+						}
+					}
 				}
 			}
 		}

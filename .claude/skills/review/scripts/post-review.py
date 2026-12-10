@@ -3,13 +3,14 @@
 
 Usage:
     python3 -I post-review.py <review.json> [--submit comment|approve|request-changes]
-                              [--repo OWNER/REPO] [--dry-run] [--json]
+                              [--repo OWNER/REPO] [--footer TEXT] [--dry-run] [--json]
 
 review.json:
     {
       "pr": 123,
       "head": "<the head sha the review was written against>",
       "body": "<the summary>",
+      "footer": "<optional single-line attribution footer placed at the very bottom>",
       "comments": [
         {"path": "src/a.ts", "line": 42, "startLine": 40, "side": "RIGHT", "body": "..."}
       ]
@@ -132,8 +133,10 @@ def read_review(path: str) -> dict:
     need(isinstance(review.get("pr"), int), '"pr" must be the PR number')
     need(isinstance(review.get("head"), str) and len(review["head"]) >= 7, '"head" must be the reviewed commit sha')
     review.setdefault("body", "")
+    review.setdefault("footer", "")
     review.setdefault("comments", [])
     need(isinstance(review["body"], str), '"body" must be a string')
+    need(isinstance(review["footer"], str), '"footer" must be a string')
     need(isinstance(review["comments"], list), '"comments" must be a list')
     for index, comment in enumerate(review["comments"]):
         where = f"comments[{index}]"
@@ -172,11 +175,24 @@ def place(comments: list[dict], patches: dict[str, str]) -> tuple[list[dict], li
     return inline, loose, notes
 
 
-def with_loose(body: str, loose: list[dict]) -> str:
-    parts = [body.rstrip()] if body.strip() else []
+LEGACY_BANNER = re.compile(
+    r"^\s*>\s*\[!NOTE\]\s*\n>\s*[^\n]*\bon behalf of\b[^\n]*(?:\n\s*)*",
+    re.IGNORECASE,
+)
+
+
+def with_loose(body: str, loose: list[dict], footer: str = "") -> str:
+    clean_footer = footer.strip()
+    clean_body = LEGACY_BANNER.sub("", body) if clean_footer else body
+    if clean_footer and clean_body.rstrip().endswith(clean_footer):
+        clean_body = clean_body.rstrip()[: -len(clean_footer)].rstrip()
+    parts = [clean_body.rstrip()] if clean_body.strip() else []
     for comment in loose:
         parts.append(f"---\n\n**`{comment['path']}:{comment['line']}`** (outside the changed lines)\n\n{comment['body'].strip()}")
-    return "\n\n".join(parts)
+    combined = "\n\n".join(parts)
+    if clean_footer:
+        combined = f"{combined}\n\n{clean_footer}" if combined else clean_footer
+    return combined
 
 
 def run(argv: list[str]) -> int:
@@ -184,6 +200,7 @@ def run(argv: list[str]) -> int:
     parser.add_argument("review")
     parser.add_argument("--submit", choices=sorted(EVENTS))
     parser.add_argument("--repo")
+    parser.add_argument("--footer")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("-h", "--help", action="store_true")
@@ -208,7 +225,8 @@ def run(argv: list[str]) -> int:
 
     patches = {item["filename"]: item["patch"] for item in pages(f"{pull}/files") if item.get("patch")}
     inline, loose, notes = place(review["comments"], patches)
-    payload: dict = {"commit_id": head, "body": with_loose(review["body"], loose), "comments": inline}
+    footer = args.footer if args.footer is not None else review["footer"]
+    payload: dict = {"commit_id": head, "body": with_loose(review["body"], loose, footer), "comments": inline}
     if args.submit:
         payload["event"] = EVENTS[args.submit]
 

@@ -17,7 +17,7 @@ Otherwise:
    - with a `dev.config.ts` (buncargo): `bunx buncargo dev --detach --wait-seed` (with `--profile=<name>` or the apps the change needs), then `bunx buncargo url --local` for the address;
    - otherwise, each long-running command (the local environment, then the app's dev script, or `docker compose up -d`), with only the parts the change needs (skip a functions or worker build for a screen change), in the background with its output in a file under `/tmp`. Run the seed step the repository names, read the address from the output (a dev server can move to the next free port), and wait until that address answers. A dev server's first page can take minutes to compile;
    Check credentials with a status command that prints no secret (`vercel whoami`, or the start command failing fast). An interactive login, a missing token or a missing tool is a hard blocker, since only the user can provide it.
-   A dev server the user already runs on this code serves the same app (`bunx buncargo runs`, a running local environment's state file, or the port it uses): use its address instead of starting a second one, and leave it running at the end. A local environment that allows one per machine (fixed ports) and is already running from other code belongs to someone else: record a hard blocker rather than stopping it.
+   A dev server the user already runs on this code serves the same app (`bunx buncargo runs`, a running local environment's state file, or the port it uses): use its address instead of starting a second one, and leave it running at the end. When a fixed-port local stack (such as shared database or auth emulators without dynamic port slots) is busy because another automated review or test session on this machine is running, do not kill it and do not give up on the first collision: finish your code reading and reviewer confirmation while checking again every 60 to 90 seconds (up to about 5 minutes, or until the sibling run frees the ports). Record a hard blocker only if the ports are still held after waiting or belong to the user's own long-running dev stack.
    When the diff touches shared UI primitives, CSS/theme bundling, compiler-sensitive components (such as React Compiler), or SSR hydration/caching, prefer a local production build (`build` + `start`) when it is fast to run; otherwise record under Not checked that verification ran on the dev server only.
 5. **Sign in as each kind of user the change is for** (a scoped admin, a guest, a member of two teams). Use the seeded accounts the repository names. When the seed gives only a superuser, make the other kinds with the repository's e2e factories or seed scripts against the local database, or through the app's own admin screens or impersonation. When the app supports impersonation or "view as" and the change touches auth, scoping, or user context, test entering and leaving impersonation to confirm both UI state and server writes match the active user. Tools that copy production data into the local environment stay unused unless the user asks: real people's data stays out of the review.
 
@@ -46,7 +46,7 @@ Each bug joins the reviewers' findings at the start of step 3 of the skill, with
 
 If the app is not running yet (the diff looked like backend work until a UI-shaped finding arrived), start it with step 1 (or record a hard blocker if step 1 hits one). Then click through each finding still standing after the code check whose claim is about what a user sees or saves (its `example`), and the reviewers' `tryInBrowser` paths you have not already covered. Each ends in one of three results:
 
-- **Reproduced:** confirmed. Its comment states what happens as fact, with what was clicked as its `Example:`.
+- **Reproduced:** the behaviour happens. Still check the PR description, linked docs, and stack rules for whether it is an intended choice before keeping it as a blocking bug; if it stands as a finding, state what happens as fact with the clicks as its `Example:`. When handing a browser check to another agent, ask whether the behaviour is a bug or a choice and why, rather than asking them to confirm a defect.
 - **Disproved:** the browser shows the right result. Drop the finding, or downgrade it to a `question` when the code still reads wrong on a path you could not reach. Note the drop in one line.
 - **Not reached:** keep it at its code-read confidence and name the scenario under Not checked.
 
@@ -55,7 +55,7 @@ If the app is not running yet (the diff looked like backend work until a UI-shap
 Keep the screenshots of the changed screens you inspected plus a screenshot per bug or reproduced finding, and for a flow of several steps a short video (`record start /tmp/<name>.mp4 --contact-sheet`, so you can check its frames). Write them under `/tmp`, show only seeded or made-up data, and open and visually inspect every capture before citing it.
 
 - **Local mode, a chat-only reply, or a pending review** (the default): post nothing extra to GitHub. List the capture paths in your reply; for a pending review, tell the user they can drag them in before submitting. The GitHub summary describes what was tested and carries no local paths.
-- **A posted review with captures:** run `post-review.py --dry-run` first, so a moved head (exit 3) or a pending review (exit 4) stops you before anything goes public. Then upload once with `gh pr comment "$PR" --repo "$REPO" --body-file <file> --attach <file> --attach <file>` (a comment titled "Browser check for <short sha>"), and link the comment URL it prints from the summary's **Checked**.
+- **A posted review with captures:** run `post-review.py --dry-run` first, so a moved head (exit 3) or a pending review (exit 4) stops you before anything goes public. Then upload once with `gh pr comment "$PR" --repo "$REPO" --body-file <file> --attach <file> --attach <file>` (a comment titled "Browser check for <short sha>"), and link the comment URL it prints from the summary's browser note.
 
 ## 5. Stop it
 
@@ -67,7 +67,7 @@ Skip `agent-browser` only when a concrete **hard blocker** stops it:
 
 - the repository has no documented local start, or startup or sign-in fails repeatedly after genuine troubleshooting;
 - it needs credentials, a tenant, or data only the user has;
-- the scenario can only be tested with writes against production or shared staging (or a fixed-port local stack from another checkout is already running and must not be stopped).
+- the scenario can only be tested with writes against production or shared staging (or a fixed-port local stack belongs to the user's own session or stays busy after waiting for a sibling automated run).
 
 Never skip because a change looks small, unit tests or typechecks pass, Storybook already ran on an isolated primitive when a real consuming screen exists, starting the dev server takes a few minutes, or reading the code felt sufficient.
 

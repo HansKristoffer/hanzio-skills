@@ -530,6 +530,8 @@ export type ReviewRequestHit = {
 	baseRef?: string
 	/** Head branch name of this PR. */
 	headRef?: string
+	/** GitHub's branch-protection review decision when present (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`). */
+	reviewDecision?: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED'
 	author: string
 	/** Who is asked right now */
 	requested: Reviewer[]
@@ -541,7 +543,7 @@ const REQUESTS = `reviewRequests(first: 20) { nodes { ${REVIEWER} } }`
 /** The review-request search and `reviewState`'s read. The fixture recorder saves their answers as they come. */
 export const REVIEW_QUERIES = {
 	search: `query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on PullRequest {
-  number title url createdAt updatedAt isDraft headRefOid baseRefName headRefName author { login } ${REQUESTS}
+  number title url createdAt updatedAt isDraft headRefOid baseRefName headRefName reviewDecision author { login } ${REQUESTS}
 } } } }`,
 	state: `query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
   state headRefOid baseRefName ${REQUESTS}
@@ -560,21 +562,28 @@ async function searchPrs(repo: string, qualifier: string): Promise<ReviewRequest
 	const nodes = (Array.isArray(data.search?.nodes) ? (data.search.nodes as Record<string, any>[]) : []).filter(
 		(n) => n && typeof n === 'object' && typeof n.number === 'number'
 	)
-	return nodes.map((node) => ({
-		repo: repo.toLowerCase(),
-		number: node.number,
-		title: node.title,
-		url: node.url,
-		createdAt: node.createdAt,
-		updatedAt: node.updatedAt,
-		isDraft: node.isDraft,
-		head: node.headRefOid,
-		...(node.baseRefName && { baseRef: String(node.baseRefName) }),
-		...(node.headRefName && { headRef: String(node.headRefName) }),
-		// A deleted author comes back as null; GitHub shows it as ghost.
-		author: node.author?.login ?? 'ghost',
-		requested: reviewers(Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : [])
-	}))
+	return nodes.map((node) => {
+		const decision =
+			node.reviewDecision === 'APPROVED' || node.reviewDecision === 'CHANGES_REQUESTED' || node.reviewDecision === 'REVIEW_REQUIRED'
+				? node.reviewDecision
+				: undefined
+		return {
+			repo: repo.toLowerCase(),
+			number: node.number,
+			title: node.title,
+			url: node.url,
+			createdAt: node.createdAt,
+			updatedAt: node.updatedAt,
+			isDraft: node.isDraft,
+			head: node.headRefOid,
+			...(node.baseRefName && { baseRef: String(node.baseRefName) }),
+			...(node.headRefName && { headRef: String(node.headRefName) }),
+			...(decision && { reviewDecision: decision }),
+			// A deleted author comes back as null; GitHub shows it as ghost.
+			author: node.author?.login ?? 'ghost',
+			requested: reviewers(Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : [])
+		}
+	})
 }
 
 /** PRs in `repo` that ask `login` itself to review. A team request does not match. */
