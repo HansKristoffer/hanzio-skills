@@ -36,8 +36,13 @@ export const integer = defineKind({
 
 // engine: pure
 type ErrorCode = 'operation.unknown' | 'value.invalid' | 'params.invalid' | 'result.invalid'
-export type Result<T> = { ok: true; value: T } | { ok: false; error: { code: ErrorCode } }
-const fail = (code: ErrorCode) => ({ ok: false, error: { code } }) as const
+
+// Matches `hanzio`'s Result/ok/err/hasKey; import them from 'hanzio' when installed.
+export type Result<T, E = { code: ErrorCode }> =
+  | { ok: true; data: T; error: null }
+  | { ok: false; data: null; error: E }
+const ok = <T>(data: T): Result<T, never> => ({ ok: true, data, error: null })
+const fail = (code: ErrorCode): Result<never> => ({ ok: false, data: null, error: { code } })
 
 export const hasKey = <T extends object>(object: T, key: PropertyKey): key is keyof T => Object.hasOwn(object, key)
 
@@ -51,7 +56,7 @@ export function implement<K extends string, V extends z.ZodType, O extends Schem
       if (!params.success) return fail('params.invalid')
       // The callback's type says "a number". The value schema says whether it is a valid count.
       const next = contract.value.safeParse(operations[operation](current, params.data))
-      return next.success ? { ok: true, value: { kind: contract.key, value: next.data } } : fail('result.invalid')
+      return next.success ? ok({ kind: contract.key, value: next.data }) : fail('result.invalid')
     }
 
     return {
@@ -116,7 +121,43 @@ Three things in it that look arbitrary and aren't:
 
 ## Strict program
 
-Give every engine path a stricter tsconfig than the rest of the repo, runtime and adapters included (flags in one package don't follow its types into the backend): `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noImplicitReturns`, `noImplicitOverride`, `noPropertyAccessFromIndexSignature`. Lint `noExplicitAny`, `noNonNullAssertion` and `useExhaustiveSwitchCases` as errors on engine paths. Measure typecheck time once a real registry exists, and simplify the slowest type when it grows.
+Give every engine path a stricter tsconfig than the rest of the repo, runtime and adapters included (flags in one package don't follow its types into the backend): `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noImplicitReturns`, `noImplicitOverride`, `noPropertyAccessFromIndexSignature`. Measure typecheck time once a real registry exists, and simplify the slowest type when it grows.
+
+Enforce `noExplicitAny`, `noNonNullAssertion`, `useExhaustiveSwitchCases`, and per-layer value-import restrictions directly in `biome.json` (a TypeScript import-graph test still covers `import type` across layers; see [proof.md](proof.md)):
+
+```json
+{
+  "overrides": [
+    {
+      "includes": ["src/contracts/**", "src/engine/**", "src/adapters/**", "src/runtime/**", "!**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "error" },
+          "style": { "noNonNullAssertion": "error" },
+          "nursery": { "useExhaustiveSwitchCases": "error" }
+        }
+      }
+    },
+    {
+      "includes": ["src/contracts/**", "src/engine/**", "!**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [{ "group": ["node:*", "../adapters/**", "../runtime/**"] }]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+When `hanzio` is installed, reuse its utilities rather than re-writing them locally: `hasKey`, `typedSwitch`, `typedKeysNonEmpty` (so `z.enum(typedKeysNonEmpty(registry))` needs no second list), `typedEntries`, `stableStringify` (for sealed plan and attempt digests), `Result`/`ok`/`err`, and from `hanzio/zod`: `Id`, `createIdHelpers`, `zJsonValue`, `zJsonObject`, and `parseJson`.
 
 ## One case per kind, then the union
 
@@ -162,7 +203,7 @@ A persisted parser has no `.default()` and no `.catch()`: a fallback silently tu
 ## Errors
 
 - One closed error vocabulary: `errorDetailSchemas` maps each code to its details schema, and messages are a total map over the codes.
-- `Result<T> = { ok: true; value: T } | { ok: false; error: EngineError }` for anything that can fail validation. `kind` discriminates shapes, `status` discriminates lifecycle outcomes.
+- `Result<T, E> = { ok: true; data: T; error: null } | { ok: false; data: null; error: E }` (matching `hanzio`'s `Result`, `ok`, `err`) for anything that can fail validation. `kind` discriminates shapes, `status` discriminates lifecycle outcomes.
 - One conversion from Zod issues to engine errors. Users see the engine's messages, never Zod's, and `reportInput` stays off.
 - Labels are data (`{ kind: 'catalog'; key } | { kind: 'user'; text }`), so the UI translates them and derived keys are checked against the catalog.
 
@@ -208,7 +249,7 @@ export type ValueOf<K extends ValueKind> = ValueOfIn<typeof kinds, K>
 
 Read this when the engine has more than one tenant, or a state only one module may grant (an acquired lease, an approved plan).
 
-- **Distinct ID types.** `Id<'Invoice'>` for persisted models, per-resource external IDs from a schema (template-literal types plus a refine), so an invoice ID can't be passed where a tenant ID belongs.
+- **Distinct ID types.** `Id<'Invoice'>` for persisted models (`Id` and `createIdHelpers` from `hanzio/zod` when installed), per-resource external IDs from a schema (template-literal types plus a refine), so an invoice ID can't be passed where a tenant ID belongs.
 - **Capabilities are minted by their owner only.** A `unique symbol` brand that only one module can name, frozen at creation, tagged with its owner:
 
 ```ts
