@@ -290,35 +290,6 @@ test('round posts one summary, asks again who requested changes, and leaves noth
 	expect(after.round).toBeNull()
 })
 
-test('reply and round strip any legacy [!NOTE] banner or duplicate Via footer supplied by the caller', async () => {
-	const ask = thread([comment(member('anna'), 'Close the stream', 1)])
-	h.gh.pr(rawPr({ threads: [ask], reviews: [review(member('anna'), 'CHANGES_REQUESTED', 2, 'See the thread')] }))
-	const synced = (await cli(['pr', 'sync'])).json
-	const legacyReply = [
-		'> [!NOTE]',
-		'> 🤖 **Claude Opus 5.5 responding on behalf of factory-user**',
-		'',
-		'Closed the stream in finally.',
-		'',
-		'<sub>*Via Claude Opus 5.5 on behalf of factory-user*</sub>'
-	].join('\n')
-	const replyRes = await cli(['pr', 'reply', ask.id, '--fixed', 'abc1234', '-'], legacyReply)
-	expect(replyRes.code).toBe(0)
-	const replyBody = ghCalls('addPullRequestReviewThreadReply')[0]!.args.find((a) => a.startsWith('body='))!
-	expect(replyBody).not.toContain('[!NOTE]')
-	expect(replyBody).toContain('Fixed in [`abc1234`](https://github.com/acme/api/commit/abc1234). Closed the stream in finally.')
-	expect(replyBody.match(/on behalf of/g)).toHaveLength(1)
-
-	const reviewItem = synced.needsAction.find((i: { kind: string }) => i.kind === 'review').id
-	await cli(['pr', 'reply', reviewItem, '--answered', '-'], 'Done in the thread')
-	const legacyRound = '> [!NOTE]\n> 🤖 **Claude Opus 5.5 responding on behalf of factory-user**\n\nRound 1: closed the stream.'
-	const roundRes = await cli(['pr', 'round', '-'], legacyRound)
-	expect(roundRes.code).toBe(0)
-	const roundComment = ghCalls('pr comment').find((c) => c.stdin?.includes('Round 1'))
-	expect(roundComment?.stdin).not.toContain('[!NOTE]')
-	expect(roundComment?.stdin).toMatch(/^Round 1: closed the stream\.\n\n<sub>\*Via .+ on behalf of factory-user\*<\/sub>\n\n<!-- factory:t1 -->$/)
-})
-
 test('round asks again a reviewer who only commented, once each of their conversations has our reply', async () => {
 	const fixed = thread([comment(member('anna'), 'Close the stream', 1)])
 	const declined = thread([comment(member('anna'), 'Rename it', 2)])

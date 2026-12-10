@@ -265,41 +265,12 @@ expect_exit 0
 expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
 expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
 
-start "a legacy [!NOTE] attribution banner is stripped and its model feeds the footer"
-printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of bob**\\n\\n**Needs changes.** Fix the race.\\n\\n<sub>Read independently.</sub>", "comments": []}\n' "$head" > "$review"
-run
-expect_exit 0
-expect_has "stripped legacy [!NOTE] attribution banner"
-expect_json "$STUB/posted.json" '"[!NOTE]" in p["body"]' False
-expect_json "$STUB/posted.json" 'p["body"]' $'**Needs changes.** Fix the race.\n\n<sub>Read independently.</sub><br>\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
-
-start "a legacy [!NOTE] banner paired with an existing Via footer strips only the banner"
-printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of alice**\\n\\n**Good to merge.**\\n\\n<sub>Read independently.</sub><br>\\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
-run
-expect_exit 0
-expect_json "$STUB/posted.json" '"[!NOTE]" in p["body"]' False
-expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
-expect_json "$STUB/posted.json" 'p["body"].startswith("**Good to merge.**")' True
-
-start "a non-attribution [!NOTE] callout is preserved"
-printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "> [!NOTE]\\n> Run the migration before deploy.\\n\\n**Good to merge.**", "comments": []}\n' "$head" > "$review"
-run
-expect_exit 0
-expect_json "$STUB/posted.json" 'p["body"].startswith("> [!NOTE]\n> Run the migration before deploy.")' True
-expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
-
 start "loose comments sit above the trailing footer block"
 printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.\\n\\n<sub>Read independently.</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "far"}]}\n' "$head" > "$review"
 run
 expect_exit 0
 expect_json "$STUB/posted.json" 'p["body"].index("src/keep.ts:20") < p["body"].index("<sub>Read independently.</sub>")' True
 expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
-
-start "a body with only a legacy [!NOTE] banner and no comments is refused"
-printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of alice**\\n", "comments": []}\n' "$head" > "$review"
-run
-expect_exit 2
-expect_has "has neither a body nor comments"
 
 if [ "$failures" -gt 0 ]; then
   echo "post-review.test: $failures failure(s) in $cases cases" >&2

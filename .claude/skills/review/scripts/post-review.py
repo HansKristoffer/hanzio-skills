@@ -27,10 +27,9 @@ so each comment is checked against the diff first. One that cannot be anchored i
 moved into the summary under its path and line. A span that leaves its hunk is cut
 down to its last line.
 
-Any leading legacy `[!NOTE]` attribution banner is stripped from the summary, and a
-small `<sub>*Via <model> on behalf of <login>*</sub>` footer is appended at the bottom
-when missing (--model overrides review.json's "model"; falls back to the stripped
-banner's model or "AI", and the signed-in `gh` login).
+A small `<sub>*Via <model> on behalf of <login>*</sub>` footer is appended at the bottom
+of the summary when missing (--model overrides review.json's "model"; falls back to "AI"
+and the signed-in `gh` login).
 
 --dry-run prints the request body and writes nothing.
 
@@ -61,14 +60,6 @@ import tempfile
 
 EVENTS = {"comment": "COMMENT", "approve": "APPROVE", "request-changes": "REQUEST_CHANGES"}
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-LEGACY_BANNER = re.compile(
-    r"\A[ \t]*(?:\r?\n)*"
-    r">[ \t]*\[!NOTE\][ \t]*\r?\n"
-    r"(?:>[ \t]*\r?\n)*"
-    r">[ \t]*(?:🤖[ \t]*)?(.+?)\s+(?:reviewing|responding)\s+on\s+behalf\s+of\s+(.+?)[ \t]*(?:\r?\n|$)"
-    r"(?:[ \t]*\r?\n)*",
-    re.IGNORECASE,
-)
 VIA_FOOTER = re.compile(
     r"<sub>\s*\*?Via\s+.+?\s+on\s+behalf\s+of\s+.+?\*?\s*</sub>",
     re.IGNORECASE,
@@ -141,24 +132,7 @@ def commentable(patch: str) -> dict[tuple[str, int], int]:
     return lines
 
 
-def strip_legacy_banner(body: str) -> tuple[str, str | None, bool]:
-    """Strip leading legacy `[!NOTE]` attribution banner(s); return (body, extracted_model, stripped)."""
-    model: str | None = None
-    stripped = False
-    while True:
-        match = LEGACY_BANNER.match(body)
-        if not match:
-            break
-        stripped = True
-        if not model:
-            candidate = " ".join(match.group(1).strip(" *_").split())
-            if candidate:
-                model = candidate
-        body = body[match.end() :]
-    return body, model, stripped
-
-
-def read_review(path: str) -> tuple[dict, str | None, bool]:
+def read_review(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as handle:
             review = json.load(handle)
@@ -188,10 +162,8 @@ def read_review(path: str) -> tuple[dict, str | None, bool]:
         need(comment.setdefault("side", "RIGHT") in ("RIGHT", "LEFT"), f"{where}.side must be RIGHT or LEFT")
         start = comment.get("startLine")
         need(start is None or (isinstance(start, int) and 1 <= start <= comment["line"]), f"{where}.startLine must be a line number at or before line")
-    body, banner_model, stripped_banner = strip_legacy_banner(review["body"])
-    review["body"] = body
     need(review["body"].strip() or review["comments"], "has neither a body nor comments")
-    return review, banner_model, stripped_banner
+    return review
 
 
 def place(comments: list[dict], patches: dict[str, str]) -> tuple[list[dict], list[dict], list[str]]:
@@ -267,7 +239,7 @@ def run(argv: list[str]) -> int:
         print(__doc__.strip(), file=sys.stderr)
         return 2
 
-    review, banner_model, stripped_banner = read_review(args.review)
+    review = read_review(args.review)
     repo = args.repo or gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     pull = f"repos/{repo}/pulls/{review['pr']}"
 
@@ -280,10 +252,8 @@ def run(argv: list[str]) -> int:
 
     patches = {item["filename"]: item["patch"] for item in pages(f"{pull}/files") if item.get("patch")}
     inline, loose, notes = place(review["comments"], patches)
-    if stripped_banner:
-        notes.insert(0, "stripped legacy [!NOTE] attribution banner")
     cli_model = " ".join(args.model.split()) if args.model and args.model.strip() else None
-    model = cli_model or review["model"] or banner_model
+    model = cli_model or review["model"]
     payload: dict = {"commit_id": head, "body": format_body(review["body"], loose, model), "comments": inline}
     if args.submit:
         payload["event"] = EVENTS[args.submit]
