@@ -170,6 +170,25 @@ test('a merged PR tells the thread once, and with the thread gone the issue clos
 	expect(sends()).toHaveLength(1)
 })
 
+test('a PR merged while a pending round holds blocking findings warns the user instead of silently closing', async () => {
+	await roundOne('PENDING')
+	h.replies({ showByThread: { [THREAD]: ended } })
+	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: ME } }, 'review-state': prState({ state: 'MERGED' }) })
+	await h.server.reconcile()
+	expect(sent()).toEqual([
+		`Factory: ${PR} was merged while round 1 still had 1 unsubmitted blocking finding. Tell the user what blocking issue landed unposted, ask whether to post a follow-up comment on the merged PR or close the issue, and leave this thread active (do not settle) until they decide.`
+	])
+	expect(issueRow().state).toBe('open')
+})
+
+test('a PR closed without merge while pending with blocking findings sends the normal close wake', async () => {
+	await roundOne('PENDING')
+	h.replies({ showByThread: { [THREAD]: ended } })
+	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: ME } }, 'review-state': prState({ state: 'CLOSED' }) })
+	await h.server.reconcile()
+	expect(sent()).toEqual([`Factory: ${PR} was closed. Run factory review status, then close the issue as references/review-pipeline.md says.`])
+})
+
 test('a message that fails to send records no wake, so the next poll sends it again', async () => {
 	await roundOne('CHANGES_REQUESTED')
 	h.replies({ send: { code: 1, out: 'T3 Code is not running' } })

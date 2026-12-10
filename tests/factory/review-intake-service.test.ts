@@ -23,7 +23,12 @@ beforeEach(() => {
 afterEach(() => h.close())
 
 /** A search hit as GitHub's GraphQL search returns it, asking the login (`@`) or a team. Lower numbers are older. */
-const hit = (number: number, asks: string, branches?: { baseRefName: string; headRefName: string }) => ({
+const hit = (
+	number: number,
+	asks: string,
+	branches?: { baseRefName: string; headRefName: string },
+	reviewDecision?: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED'
+) => ({
 	number,
 	title: `PR ${number}`,
 	url: prUrl(number),
@@ -32,6 +37,7 @@ const hit = (number: number, asks: string, branches?: { baseRefName: string; hea
 	isDraft: false,
 	headRefOid: 'd'.repeat(40),
 	...branches,
+	...(reviewDecision && { reviewDecision }),
 	author: { login: 'someone-else' },
 	reviewRequests: { nodes: [{ requestedReviewer: asks === '@' ? { login: ME } : { slug: asks } }] }
 })
@@ -118,6 +124,18 @@ test('auto all starts team requests after the direct ones', async () => {
 	await setIntake({ auto: 'all' })
 	await poll()
 	expect(started()).toEqual([11, 12, 13])
+})
+
+test('auto all skips team-requested PRs already approved on GitHub, while keeping them listed and starting approved direct requests', async () => {
+	github([hit(11, TEAM, undefined, 'APPROVED'), hit(12, TEAM, undefined, 'REVIEW_REQUIRED'), hit(13, '@', undefined, 'APPROVED')])
+	await setIntake({ auto: 'all', cap: 3 })
+	const view = await poll()
+	expect(started()).toEqual([13, 12])
+	expect(view.body.projects[0].items.map((i: { number: number; reviewDecision?: string }) => [i.number, i.reviewDecision])).toEqual([
+		[11, 'APPROVED'],
+		[12, 'REVIEW_REQUIRED'],
+		[13, 'APPROVED']
+	])
 })
 
 // The team request is the oldest, so a cap that ignored direct-first would start it.
