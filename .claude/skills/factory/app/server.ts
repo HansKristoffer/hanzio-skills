@@ -11,9 +11,12 @@ import {
 	normalizeCockpitConfig,
 	normalizeWorkspaces,
 	REPO_SLUG_RE,
+	teamsForScope,
 	validateCockpitConfigPatch,
 	validateNewWorkspace,
+	validateNewWorkspaceTeam,
 	validateWorkspacePatch,
+	validateWorkspaceTeamPatch,
 	WorkspaceValidationError,
 	type CockpitConfig,
 	type Workspace
@@ -2459,7 +2462,7 @@ export function startServer(options: ServerOptions) {
 				teams = []
 			}
 		}
-		return { workspaces, config, repos, linearTeams: teams }
+		return { workspaces, config, repos, linearTeams: teams, contributors: cockpit.knownDashboardContributors() }
 	}
 
 	function createWorkspace(raw: unknown) {
@@ -2489,6 +2492,104 @@ export function startServer(options: ServerOptions) {
 		saveWorkspaces(next)
 		emitCockpit()
 		return { ok: true }
+	}
+
+	function createWorkspaceTeam(workspaceId: string, raw: unknown) {
+		try {
+			const list = loadWorkspaces()
+			const idx = list.findIndex((w) => w.id === workspaceId)
+			if (idx < 0) fail(404, `workspace ${workspaceId} not found`)
+			const ws = list[idx]!
+			const allIds = new Set(list.flatMap((w) => (w.teams ?? []).map((t) => t.id)))
+			const created = validateNewWorkspaceTeam(raw, ws.teams ?? [], allIds)
+			const next = [...list]
+			next[idx] = { ...ws, teams: [...(ws.teams ?? []), created] }
+			saveWorkspaces(next)
+			emitCockpit()
+			return Response.json({ ...created, workspaceId: ws.id, workspaceName: ws.name }, { status: 201 })
+		} catch (e) {
+			if (e instanceof WorkspaceValidationError) fail(400, e.message)
+			throw e
+		}
+	}
+
+	function listTeams() {
+		const workspaces = loadWorkspaces()
+		const wsTeams = teamsForScope({ kind: 'all' }, workspaces)
+		const seen = new Set(wsTeams.map((t) => t.id))
+		const legacy = loadDeveloperGroups().filter((g) => !seen.has(g.id))
+		return {
+			teams: [...wsTeams, ...legacy],
+			contributors: cockpit.knownDashboardContributors(),
+			workspaces: workspaces.map((w) => ({ id: w.id, name: w.name, repos: w.repos, teams: w.teams ?? [] }))
+		}
+	}
+
+	function createTeam(raw: unknown) {
+		if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+			const rec = raw as Record<string, unknown>
+			if (typeof rec.workspaceId === 'string' && rec.workspaceId.trim()) {
+				const { workspaceId, ...rest } = rec
+				return createWorkspaceTeam(String(workspaceId).trim(), rest)
+			}
+		}
+		return createDeveloperGroup(raw)
+	}
+
+	function updateTeam(teamId: string, raw: unknown) {
+		const list = loadWorkspaces()
+		const wsIdx = list.findIndex((w) => (w.teams ?? []).some((t) => t.id === teamId))
+		if (wsIdx >= 0) {
+			try {
+				if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'team patch must be a JSON object')
+				const rec = raw as Record<string, unknown>
+				const srcWs = list[wsIdx]!
+				const srcTeams = srcWs.teams ?? []
+				const tIdx = srcTeams.findIndex((t) => t.id === teamId)
+				const current = srcTeams[tIdx]!
+				const targetWsId = typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? rec.workspaceId.trim() : srcWs.id
+				const { workspaceId: _wsId, ...patchBody } = rec
+				if (targetWsId !== srcWs.id) {
+					const dstIdx = list.findIndex((w) => w.id === targetWsId)
+					if (dstIdx < 0) fail(404, `workspace ${targetWsId} not found`)
+					const dstWs = list[dstIdx]!
+					const dstTeams = dstWs.teams ?? []
+					const moved = validateWorkspaceTeamPatch(patchBody, current, dstTeams)
+					const next = [...list]
+					next[wsIdx] = { ...srcWs, teams: srcTeams.filter((t) => t.id !== teamId) }
+					next[dstIdx] = { ...dstWs, teams: [...dstTeams, moved] }
+					saveWorkspaces(next)
+					emitCockpit()
+					return { ...moved, workspaceId: dstWs.id, workspaceName: dstWs.name }
+				}
+				const updated = validateWorkspaceTeamPatch(patchBody, current, srcTeams)
+				const nextTeams = [...srcTeams]
+				nextTeams[tIdx] = updated
+				const next = [...list]
+				next[wsIdx] = { ...srcWs, teams: nextTeams }
+				saveWorkspaces(next)
+				emitCockpit()
+				return { ...updated, workspaceId: srcWs.id, workspaceName: srcWs.name }
+			} catch (e) {
+				if (e instanceof WorkspaceValidationError) fail(400, e.message)
+				throw e
+			}
+		}
+		return updateDeveloperGroup(teamId, raw)
+	}
+
+	function deleteTeam(teamId: string) {
+		const list = loadWorkspaces()
+		const wsIdx = list.findIndex((w) => (w.teams ?? []).some((t) => t.id === teamId))
+		if (wsIdx >= 0) {
+			const ws = list[wsIdx]!
+			const next = [...list]
+			next[wsIdx] = { ...ws, teams: (ws.teams ?? []).filter((t) => t.id !== teamId) }
+			saveWorkspaces(next)
+			emitCockpit()
+			return { ok: true }
+		}
+		return deleteDeveloperGroup(teamId)
 	}
 
 	function createDeveloperGroup(raw: unknown) {
@@ -5934,7 +6035,7 @@ export function startServer(options: ServerOptions) {
 		const data = cockpit.dashboardStats(raw, days, devs)
 		return {
 			...data,
-			workspaces: loadWorkspaces().map((w) => ({ id: w.id, name: w.name, repos: w.repos, linearTeams: w.linearTeams })),
+			workspaces: loadWorkspaces().map((w) => ({ id: w.id, name: w.name, repos: w.repos, linearTeams: w.linearTeams, teams: w.teams ?? [] })),
 			...(syncError && { syncError }),
 			...dashboardSyncNote(dashboardDataAt(data.sources, isTeam), data.refreshing, synced)
 		}
@@ -6154,6 +6255,7 @@ export function startServer(options: ServerOptions) {
 		'POST /api/workspaces': async ({ raw }) => createWorkspace(await raw()),
 		'PUT /api/workspaces/:id': async ({ id, raw }) => updateWorkspace(id, await raw()),
 		'DELETE /api/workspaces/:id': ({ id }) => deleteWorkspace(id),
+		'POST /api/workspaces/:id/teams': async ({ id, raw }) => createWorkspaceTeam(id, await raw()),
 
 		'PUT /api/cockpit/config': async ({ raw }) => updateCockpitConfig(await raw()),
 		'GET /api/cockpit': ({ req, query }) => cached(req, cockpit.viewCached(query('scope'))),
@@ -6164,6 +6266,10 @@ export function startServer(options: ServerOptions) {
 		'POST /api/dashboard/groups': async ({ raw }) => createDeveloperGroup(await raw()),
 		'PUT /api/dashboard/groups/:id': async ({ id, raw }) => updateDeveloperGroup(id, await raw()),
 		'DELETE /api/dashboard/groups/:id': ({ id }) => deleteDeveloperGroup(id),
+		'GET /api/teams': () => listTeams(),
+		'POST /api/teams': async ({ raw }) => createTeam(await raw()),
+		'PUT /api/teams/:id': async ({ id, raw }) => updateTeam(id, await raw()),
+		'DELETE /api/teams/:id': ({ id }) => deleteTeam(id),
 		'POST /api/dashboard/refresh': async ({ body }) => {
 			const b = await body()
 			return cockpit.refreshDashboard({

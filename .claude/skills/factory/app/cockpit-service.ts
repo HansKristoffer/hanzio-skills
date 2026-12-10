@@ -81,6 +81,7 @@ import {
 	formatDashboardDevs,
 	normalizeDashboardDays,
 	parseDashboardDevs,
+	resolveScopedTeams,
 	type DashboardDeveloperGroup,
 	type DashboardFactoryIssue,
 	type DashboardSnapshot,
@@ -2378,11 +2379,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const scopeKey = formatScope(scope)
 		const days = normalizeDashboardDays(rawDays)
 		const viewerLogin = dashboardViewerLogin(scopeKey)
-		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const workspaces = loadWorkspaces()
+		const legacyGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const developerGroups = resolveScopedTeams(scope, workspaces, legacyGroups)
 		const devFilter = parseDashboardDevs(rawDevs, viewerLogin, developerGroups)
 		const devsKey = formatDashboardDevs(devFilter)
 		const isTeamView = devFilter.mode !== 'me'
-		const workspaces = loadWorkspaces()
 		const personalSnap = dashboardSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardSnapshots, scope, workspaces, false)
 		const teamSnap = dashboardTeamSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardTeamSnapshots, scope, workspaces, true)
 		const stored = isTeamView ? teamSnap : personalSnap
@@ -2429,7 +2431,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const scopeKey = formatScope(scope)
 		if (stopped) return { ok: true, refreshing: false, scope: scopeKey }
 		const viewerLogin = dashboardViewerLogin(scopeKey)
-		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const workspaces = loadWorkspaces()
+		const legacyGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const developerGroups = resolveScopedTeams(scope, workspaces, legacyGroups)
 		const isTeam = opts.team === true || (typeof opts.devs === 'string' && parseDashboardDevs(opts.devs, viewerLogin, developerGroups).mode !== 'me')
 		const store = isTeam ? dashboardTeamSnapshots : dashboardSnapshots
 		const lastMap = isTeam ? lastDashboardTeamRefreshAt : lastDashboardRefreshAt
@@ -2446,7 +2450,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, team: isTeam, fetchedAt: existing?.fetchedAt ?? null }
 		}
 
-		const workspaces = loadWorkspaces()
 		const config = loadCockpitConfig()
 		const run = singleFlight(
 			key,
@@ -2776,6 +2779,36 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}, 600)
 	}
 
+	function knownDashboardContributors(): { login: string; name: string | null }[] {
+		const byLogin = new Map<string, { login: string; name: string | null }>()
+		const add = (rawLogin: string | null | undefined, name?: string | null) => {
+			const login = rawLogin?.trim()
+			if (!login || login.endsWith('[bot]')) return
+			const key = login.toLowerCase()
+			const cur = byLogin.get(key)
+			if (!cur) byLogin.set(key, { login, name: name?.trim() || null })
+			else if (!cur.name && name?.trim()) cur.name = name.trim()
+		}
+		if (cache.github?.viewerLogin) add(cache.github.viewerLogin)
+		for (const pr of [...(cache.github?.authored ?? []), ...(cache.github?.reviewRequested ?? []), ...(cache.github?.openPrs ?? [])]) {
+			add(pr.author)
+		}
+		for (const store of [dashboardTeamSnapshots, dashboardSnapshots]) {
+			for (const snap of store.values()) {
+				for (const c of snap.github.contributors ?? []) add(c.login, c.name)
+				for (const pr of snap.github.authoredPrs ?? []) {
+					add(pr.author, pr.authorName)
+					for (const rev of pr.humanReviews ?? []) add(rev.author)
+				}
+				for (const r of snap.github.reviewsGiven ?? []) {
+					add(r.reviewer, r.reviewerName)
+					add(r.author)
+				}
+			}
+		}
+		return [...byLogin.values()].sort((a, b) => a.login.localeCompare(b.login))
+	}
+
 	function stop() {
 		stopped = true
 		clearTimeout(settleTimer)
@@ -2789,6 +2822,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		standupViewCached,
 		dashboardStats,
 		dashboardStatsCached,
+		knownDashboardContributors,
 		refreshDashboard,
 		search,
 		refresh,

@@ -921,6 +921,21 @@
 		transition: background-color .12s var(--ease), color .12s var(--ease), opacity .12s var(--ease);
 	}
 	@media (hover: hover) { .dash-dev-grp-del:hover { opacity: 1; background: var(--bad-soft); color: var(--bad); } }
+	.dash-dev-grp-edit {
+		display: inline-flex; align-items: center; justify-content: center;
+		width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+		background: transparent; color: var(--fg-subtle); opacity: 0.65; flex: none;
+		transition: background-color .12s var(--ease), color .12s var(--ease), opacity .12s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-grp-edit:hover { opacity: 1; background: var(--hover); color: var(--fg); } }
+	.dash-dev-sep-acts { display: inline-flex; align-items: center; gap: 6px; }
+	.dash-dev-sep-btn {
+		display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px;
+		border: 1px solid var(--border); border-radius: 5px; background: var(--surface);
+		color: var(--fg-muted); font: 500 10.5px/1 var(--sans); text-transform: none; letter-spacing: 0;
+		transition: background-color .12s var(--ease), color .12s var(--ease), border-color .12s var(--ease);
+	}
+	@media (hover: hover) { .dash-dev-sep-btn:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); } }
 	.dash-dev-save {
 		display: flex; align-items: center; gap: 6px;
 		margin-top: 6px; padding: 7px 4px 2px; border-top: 1px solid var(--border);
@@ -931,6 +946,75 @@
 		color: var(--fg); font: 400 var(--text-xs)/1 var(--sans);
 	}
 	.dash-dev-save-inp:focus { outline: none; border-color: var(--accent); }
+
+	/* Team pills on developers, scorecard filters, and multi-team comparison cards */
+	.dash-team-pill {
+		display: inline-flex; align-items: center; gap: 4px; max-width: 120px;
+		height: 17px; padding: 0 6px; border-radius: 99px;
+		border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg-muted); font: 500 10px/1 var(--sans); white-space: nowrap; flex: none;
+	}
+	.dash-team-pill.compact { height: 15px; padding: 0 5px; font-size: 9.5px; max-width: 96px; }
+	.dash-team-pill .dot { width: 5px; height: 5px; border-radius: 50%; flex: none; }
+	.dash-team-pill .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.sc-dev-sub { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 1px; }
+	.sc-team-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+	.sc-team-chip {
+		display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+		border-radius: 99px; border: 1px solid var(--border); background: var(--surface);
+		color: var(--fg-muted); font: 500 var(--text-2xs)/1 var(--sans); cursor: pointer;
+		transition: background-color .12s var(--ease-out), border-color .12s var(--ease-out), color .12s var(--ease-out);
+	}
+	@media (hover: hover) { .sc-team-chip:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); } }
+	.sc-team-chip.on { border-color: color-mix(in oklab, var(--accent) 44%, var(--border)); background: var(--accent-soft); color: var(--accent-text); }
+	.sc-team-chip .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+	.sc-team-chip .cnt { font-family: var(--mono); opacity: 0.72; font-variant-numeric: tabular-nums; }
+	.team-ov-list { display: flex; flex-direction: column; gap: 9px; }
+	.team-ov-row { display: grid; grid-template-columns: minmax(110px, 160px) minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+	@container (max-width: 560px) {
+		.team-ov-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+		.team-ov-track { grid-column: 1 / -1; }
+	}
+	.team-ov-track { height: 9px; border-radius: 99px; background: var(--chart-empty); overflow: hidden; }
+	.team-ov-fill { height: 100%; border-radius: 99px; transition: width .22s var(--ease-out); }
+	.team-ov-val {
+		display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; min-width: 112px;
+		font: 500 var(--text-xs)/1 var(--mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+	}
+	.team-ov-val strong { color: var(--fg); font-weight: 600; }
+	.team-ov-val .sub { font-size: 10.5px; color: var(--fg-subtle); }
+	.team-modal-list {
+		display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 6px;
+		max-height: 200px; overflow-y: auto; padding: 8px;
+		border: 1px solid var(--border); border-radius: var(--radius-ctrl); background: var(--surface);
+	}
+	.team-modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+	.dash-team-ws-hdr {
+		padding: 5px 8px 2px; font: 600 10.5px/1.2 var(--sans); color: var(--fg-subtle);
+		letter-spacing: 0.02em; display: flex; align-items: center; justify-content: space-between;
+	}
+	.ws-block { padding: 14px 0; border-bottom: 1px solid var(--border); }
+	.ws-block:first-child { padding-top: 4px; }
+	.ws-block:last-child { border-bottom: 0; padding-bottom: 2px; }
+	.ws-block-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+	.ws-teams-box {
+		margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border); background: var(--surface);
+	}
+	.ws-teams-head {
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		font-size: var(--text-xs); font-weight: 600; color: var(--fg-muted);
+	}
+	.ws-team-row {
+		display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+		padding: 8px 0; border-top: 1px solid var(--border);
+	}
+	.ws-team-row:first-of-type { margin-top: 8px; }
+	.ws-team-row:last-child { padding-bottom: 2px; }
+	.ws-team-form {
+		margin-top: 10px; padding: 12px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border-strong); background: var(--panel);
+	}
 
 	/* Dashboard lenses, section labels & return chip */
 	.dash-head { margin-bottom: 12px; }
@@ -2252,10 +2336,11 @@
 
 	/* Settings (T3 Code SettingsGroup / SettingsRow rhythm) */
 	.sgrid { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 28px; align-items: start; }
-	.snav { position: sticky; top: 24px; display: grid; gap: 2px; }
+	.snav { position: sticky; top: 24px; display: grid; gap: 2px; min-width: 0; }
 	.snav-h { margin-top: 14px; padding: 0 10px 4px; font-size: var(--text-2xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-subtle); }
 	.snav button {
 		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		width: 100%; min-width: 0; overflow: hidden;
 		height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-ctrl);
 		background: transparent; color: var(--fg-muted); font: 500 13px/1 var(--sans); text-align: left;
 		transition: background-color .12s var(--ease), color .12s var(--ease);
@@ -2264,7 +2349,7 @@
 		.snav button:hover { background: var(--hover); color: var(--fg); }
 	}
 	.snav button.on { background: var(--hover); color: var(--fg); }
-	.snav .where { font-size: var(--text-2xs); font-weight: 400; color: var(--fg-subtle); }
+	.snav .where { flex: none; font-size: var(--text-2xs); font-weight: 400; color: var(--fg-subtle); }
 	.shead h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
 	.shead p { margin-top: 3px; font-size: 13px; color: var(--fg-muted); max-width: 72ch; }
 	.sgrid .card, .sgrid .notice { margin-top: 16px; }
@@ -3225,9 +3310,11 @@ const topConnEl = document.getElementById('top-conn')
 const toastEl = document.getElementById('toast')
 
 let board = { issues: [], done: [], repos: [], workspaces: [], open: 0, needsYou: 0, needsByRepo: {}, limited: [], failing: { issues: 0, runs: 0, reasons: [] } }
-let workspacesMeta = { workspaces: [], config: null, repos: [], linearTeams: [] }
+let workspacesMeta = { workspaces: [], config: null, repos: [], linearTeams: [], contributors: [] }
 let wsEditorId = null
 let wsDraft = null
+let wsTeamEditor = null // { workspaceId, teamId: '__new__' | string, name, logins: string[], extraLogins, filter }
+const teamModal = { el: null }
 const settingsCache = { data: null, mcpInfo: null, webhookInfo: null, dirty: true }
 
 // ---- Reads ----
@@ -3373,6 +3460,17 @@ const dashState = {
 	teamView: 'table', // 'table' | 'wip' | 'output' | 'speed' | 'quality' | 'reviews' | 'code'
 	teamTableSort: 'score', // column key
 	teamTableDir: 'desc', // 'desc' | 'asc'
+	teamCmpView: 'table', // 'table' | 'delivery' | 'speed' | 'quality' | 'reviews'
+	teamCmpNorm: 'total', // 'total' | 'perDev'
+	teamCmpSort: 'prsMerged',
+	teamCmpDir: 'desc',
+	teamTrendSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
+	teamTrendScale: 'cumulative', // 'daily' | 'cumulative'
+	teamTrendNorm: 'total', // 'total' | 'perDev'
+	teamTrendSelected: null, // null = all up to 8; Set<string> of team IDs
+	teamOvMetric: 'prs', // 'prs' | 'score' | 'speed' | 'quality' | 'reviews'
+	teamOvNorm: 'total', // 'total' | 'perDev'
+	scTeamFilter: '', // '' = all, team id, or '__none__'
 	expandedDevs: new Set(), // lowercase logins with expanded open PR drawers in Scorecard
 	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
 	lbScale: 'cumulative', // 'daily' | 'cumulative'
@@ -3982,7 +4080,32 @@ function setRepoScope(next, { keepOpen = false } = {}) {
 		scopeSearch = ''
 		scopeSaveName = ''
 	}
-	if (prev !== next) renderedIssueShellId = null
+	if (prev !== next) {
+		renderedIssueShellId = null
+		const viewer = dashState.data?.developerFilter?.viewer || null
+		const parsed = parseDashDevsSpec(dashDevs, viewer)
+		if (parsed.teams?.length) {
+			const workspaces = knownWorkspaces()
+			const nextWsList = workspacesForDashScope(next, workspaces)
+			const validTeamIds = new Set(nextWsList.flatMap((w) => (w.teams || []).map((t) => String(t.id).toLowerCase())))
+			if (validTeamIds.size > 0 || nextWsList.length > 0) {
+				const kept = parsed.teams.filter((id) => validTeamIds.has(String(id).toLowerCase()))
+				if (kept.length !== parsed.teams.length) {
+					const hasMultiInNext = nextWsList.reduce((n, w) => n + (w.teams?.length || 0), 0) >= 2
+					const nextDevs = kept.length || parsed.selected.length
+						? formatDashDevsSpec('selected', parsed.selected, viewer, kept)
+						: (hasMultiInNext ? 'all' : 'me')
+					dashDevs = nextDevs
+					dashState.returnDevs = null
+					dashState.scTeamFilter = ''
+					try {
+						if (nextDevs === 'me') sessionStorage.removeItem('factory-dash-devs')
+						else sessionStorage.setItem('factory-dash-devs', nextDevs)
+					} catch {}
+				}
+			}
+		}
+	}
 	drawSidebar()
 	draw()
 	notifyHostState()
@@ -5206,19 +5329,35 @@ function parseDashDevsSpec(raw, viewer) {
 	const v = String(raw || '').trim()
 	if (!v || v.toLowerCase() === 'me') return { mode: 'me', selected: [] }
 	if (v.toLowerCase() === 'all' || v.toLowerCase() === 'global') return { mode: 'all', selected: [] }
-	const list = [...new Set(v.split(',').map((s) => s.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))].sort()
-	if (!list.length) return { mode: 'me', selected: [] }
-	if (list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return { mode: 'me', selected: [] }
-	return { mode: 'selected', selected: list }
+	const logins = new Set()
+	const teams = new Set()
+	for (const part of v.split(',')) {
+		const trimmed = part.trim()
+		if (!trimmed) continue
+		const low = trimmed.toLowerCase()
+		if (low.startsWith('team:') || low.startsWith('group:')) {
+			const id = trimmed.slice(low.startsWith('team:') ? 5 : 6).trim()
+			if (id) teams.add(id)
+			continue
+		}
+		const clean = trimmed.replace(/^@+/, '').toLowerCase()
+		if (clean) logins.add(clean)
+	}
+	const list = [...logins].sort()
+	const teamList = [...teams].sort()
+	if (!list.length && !teamList.length) return { mode: 'me', selected: [] }
+	if (!teamList.length && list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return { mode: 'me', selected: [] }
+	return teamList.length ? { mode: 'selected', selected: list, teams: teamList } : { mode: 'selected', selected: list }
 }
 
-function formatDashDevsSpec(mode, selected, viewer) {
+function formatDashDevsSpec(mode, selected, viewer, teams = []) {
 	if (mode === 'all') return 'all'
 	if (mode !== 'selected') return 'me'
+	const teamList = [...new Set((teams || []).map((t) => String(t || '').trim()).filter(Boolean))].sort()
 	const list = [...new Set((selected || []).map((s) => String(s || '').trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))].sort()
-	if (!list.length) return 'me'
-	if (list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return 'me'
-	return list.join(',')
+	if (!teamList.length && !list.length) return 'me'
+	if (!teamList.length && list.length === 1 && viewer && list[0] === String(viewer).toLowerCase()) return 'me'
+	return [...teamList.map((id) => `team:${id}`), ...list].join(',')
 }
 
 function dashDevDisplayName(login, developers) {
@@ -5233,8 +5372,29 @@ function matchedDashDevGroup(spec, data) {
 	const viewer = data?.developerFilter?.viewer || null
 	const parsed = parseDashDevsSpec(spec, viewer)
 	if (parsed.mode !== 'selected') return null
+	if (parsed.teams?.length) {
+		if (parsed.teams.length === 1 && !parsed.selected.length) {
+			const target = parsed.teams[0].toLowerCase()
+			return groups.find((g) => g.id.toLowerCase() === target || g.name.toLowerCase() === target) || null
+		}
+		return null
+	}
 	const sig = parsed.selected.join(',')
 	return groups.find((g) => [...new Set((g.logins || []).map((l) => String(l).toLowerCase()))].sort().join(',') === sig) || null
+}
+
+function selectedDashTeams(spec, data) {
+	const groups = Array.isArray(data?.developerGroups) ? data.developerGroups : []
+	if (!groups.length) return []
+	const viewer = data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(spec, viewer)
+	if (parsed.mode !== 'selected') return []
+	if (parsed.teams?.length) {
+		const targets = new Set(parsed.teams.map((t) => t.toLowerCase()))
+		return groups.filter((g) => targets.has(g.id.toLowerCase()) || targets.has(g.name.toLowerCase()))
+	}
+	const grp = matchedDashDevGroup(spec, data)
+	return grp ? [grp] : []
 }
 
 function dashDevLabel(spec, data) {
@@ -5243,6 +5403,19 @@ function dashDevLabel(spec, data) {
 	const devs = data?.developers || []
 	if (parsed.mode === 'me') return 'Me'
 	if (parsed.mode === 'all') return 'Global'
+	if (parsed.teams?.length) {
+		const matched = selectedDashTeams(spec, data)
+		const names = matched.length ? matched.map((g) => g.name) : parsed.teams
+		const extra = parsed.selected.length
+		if (names.length === 1 && !extra) return names[0]
+		if (names.length === 2 && !extra) {
+			const pair = `${names[0]}, ${names[1]}`
+			return pair.length <= 26 ? pair : '2 teams'
+		}
+		if (names.length >= 2 && !extra) return `${names.length} teams`
+		const base = names.length === 1 ? names[0] : `${names.length} teams`
+		return `${base} + ${extra}`
+	}
 	const grp = matchedDashDevGroup(spec, data)
 	if (grp) return grp.name
 	if (parsed.selected.length === 1) return dashDevDisplayName(parsed.selected[0], devs)
@@ -5255,49 +5428,293 @@ function dashDevLabel(spec, data) {
 	return `${parsed.selected.length} developers`
 }
 
+function workspacesForDashScope(scope, workspaces = knownWorkspaces()) {
+	const list = Array.isArray(workspaces) ? workspaces : []
+	const spec = parseScope(scope)
+	if (spec.kind === 'all') return list
+	if (spec.kind === 'workspace') {
+		const hit = workspaceById(spec.id, list)
+		return hit ? [hit] : []
+	}
+	if (spec.kind === 'repo') {
+		return list.filter((w) => (w.repos || []).some((r) => String(r).toLowerCase() === spec.repo))
+	}
+	const exact = matchedWorkspaceForRepos(spec.repos, list)
+	if (exact) return [exact]
+	const want = new Set(spec.repos.map((r) => String(r).toLowerCase()))
+	return list.filter((w) => (w.repos || []).some((r) => want.has(String(r).toLowerCase())))
+}
+
+function activeWorkspaceForDash(scope = repoScope, workspaces = knownWorkspaces()) {
+	const matched = workspacesForDashScope(scope, workspaces)
+	return matched.length === 1 ? matched[0] : null
+}
+
+function teamDisplayName(team, allGroups = []) {
+	if (!team) return ''
+	const name = String(team.name || '')
+	if (!team.workspaceName) return name
+	const low = name.toLowerCase()
+	const dup = (allGroups || []).some((g) => g.id !== team.id && String(g.name || '').toLowerCase() === low)
+	return dup ? `${team.workspaceName} · ${name}` : name
+}
+
+function parseTeamLoginsInput(raw) {
+	return [...new Set(String(raw || '').split(/[\s,;\n]+/).map((s) => s.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))]
+}
+
+function knownTeamContributors(teams = []) {
+	const map = new Map()
+	const add = (login, name = null) => {
+		const clean = String(login || '').trim().replace(/^@+/, '')
+		if (!clean) return
+		const k = clean.toLowerCase()
+		const cur = map.get(k)
+		if (!cur) map.set(k, { login: clean, name: name ? String(name).trim() : null })
+		else if (!cur.name && name) cur.name = String(name).trim()
+	}
+	for (const d of dashState.data?.developers || []) add(d.login, d.name)
+	for (const c of workspacesMeta.contributors || []) add(c.login, c.name)
+	for (const tm of teams || []) for (const l of tm.logins || []) add(l, null)
+	return [...map.values()].sort((a, b) => a.login.localeCompare(b.login))
+}
+
+function pruneDeletedDashTeam(removedId) {
+	if (!removedId) return
+	if (dashState.scTeamFilter === removedId) dashState.scTeamFilter = ''
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(dashDevs, viewer)
+	if (parsed.teams?.some((t) => t.toLowerCase() === String(removedId).toLowerCase())) {
+		const remainingTeams = parsed.teams.filter((t) => t.toLowerCase() !== String(removedId).toLowerCase())
+		dashDevs = formatDashDevsSpec('selected', parsed.selected, viewer, remainingTeams)
+		try {
+			if (dashDevs === 'me') sessionStorage.removeItem('factory-dash-devs')
+			else sessionStorage.setItem('factory-dash-devs', dashDevs)
+		} catch {}
+	}
+}
+
+function syncTeamsState(nextTeams, { removedId = null } = {}) {
+	const list = Array.isArray(nextTeams) ? nextTeams : []
+	if (removedId) pruneDeletedDashTeam(removedId)
+	if (dashState.data) {
+		dashState.data = { ...dashState.data, developerGroups: list }
+		for (const [k, slot] of reads) {
+			if (k.startsWith('dash:') && slot.data) slot.data = { ...slot.data, developerGroups: list }
+		}
+	}
+	markReadsDirty('dash:')
+	markReadsDirty('workspaces')
+	dashState.rev++
+}
+
+async function refreshWorkspacesAfterTeamChange({ removedId = null } = {}) {
+	if (removedId) pruneDeletedDashTeam(removedId)
+	try {
+		const fresh = await api('GET', '/api/workspaces')
+		workspacesMeta = fresh
+		syncSavedWorkspaces(fresh.workspaces || [])
+		const scoped = workspacesForDashScope(repoScope, fresh.workspaces || []).flatMap((w) =>
+			(w.teams || []).map((t) => ({ ...t, workspaceId: w.id, workspaceName: w.name }))
+		)
+		syncTeamsState(scoped, { removedId })
+	} catch {
+		markReadsDirty('dash:')
+		markReadsDirty('workspaces')
+		dashState.rev++
+	}
+	drawSidebar()
+}
+
 async function saveDashDevGroup(name, logins) {
 	const cleanName = String(name || '').trim()
-	if (!cleanName) { toast('Enter a name for the list'); return false }
+	if (!cleanName) { toast('Enter a name for the team'); return false }
+	const activeWs = activeWorkspaceForDash()
+	if (!activeWs) {
+		openTeamModal(null, {
+			initialName: cleanName,
+			initialLogins: logins,
+			onSaved: (saved) => setDashDevs('selected', [], { teams: [saved.id] })
+		})
+		return true
+	}
 	try {
-		const created = await api('POST', '/api/dashboard/groups', { name: cleanName, logins })
-		if (dashState.data) {
-			const next = [...(dashState.data.developerGroups || []), created]
-			dashState.data = { ...dashState.data, developerGroups: next }
-			for (const [k, slot] of reads) {
-				if (k.startsWith('dash:') && slot.data) slot.data = { ...slot.data, developerGroups: next }
-			}
-		}
-		dashState.rev++
-		toast(`Saved list "${created.name}"`)
-		drawDashboard()
+		const created = await api('POST', `/api/workspaces/${encodeURIComponent(activeWs.id)}/teams`, { name: cleanName, logins })
+		await refreshWorkspacesAfterTeamChange()
+		setDashDevs('selected', [], { teams: [created.id], keepOpen: true })
+		toast(`Created team "${created.name}" in ${activeWs.name}`)
 		return true
 	} catch (e) {
-		toast(`Could not save list: ${e.message}`)
+		toast(`Could not create team: ${e.message}`)
 		return false
 	}
 }
 
 async function deleteDashDevGroup(group) {
 	try {
-		await api('DELETE', `/api/dashboard/groups/${encodeURIComponent(group.id)}`)
-		if (dashState.data) {
-			const next = (dashState.data.developerGroups || []).filter((g) => g.id !== group.id)
-			dashState.data = { ...dashState.data, developerGroups: next }
-			for (const [k, slot] of reads) {
-				if (k.startsWith('dash:') && slot.data) slot.data = { ...slot.data, developerGroups: next }
-			}
-		}
-		dashState.rev++
-		toast(`Removed list "${group.name}"`)
+		await api('DELETE', `/api/teams/${encodeURIComponent(group.id)}`)
+		await refreshWorkspacesAfterTeamChange({ removedId: group.id })
+		toast(`Removed team "${group.name}"`)
 		drawDashboard()
 	} catch (e) {
-		toast(`Could not delete list: ${e.message}`)
+		toast(`Could not delete team: ${e.message}`)
 	}
 }
 
-function setDashDevs(mode, selected = [], { keepOpen = false, clearReturn = true } = {}) {
+function openTeamModal(team = null, { workspaceId = null, initialName = '', initialLogins = [], onSaved = null } = {}) {
+	dashState.devMenuOpen = false
+	const isEdit = !!team
+	const workspaces = knownWorkspaces()
+	const activeWs = activeWorkspaceForDash(repoScope, workspaces)
+	const defaultWsId = workspaceId || team?.workspaceId || activeWs?.id || workspaces[0]?.id || '__new_ws__'
+	const curSelectedRepos = selectedScopeRepos(repoScope, workspaces)
+	const draft = {
+		workspaceId: defaultWsId,
+		newWsName: '',
+		newWsRepos: curSelectedRepos.join(', '),
+		name: team ? team.name : String(initialName || ''),
+		logins: team ? [...(team.logins || [])].map((l) => l.toLowerCase()) : [...new Set(initialLogins.map((l) => String(l).toLowerCase()))],
+		extraLogins: '',
+		filter: ''
+	}
+	const dlg = lazyDialog(teamModal, { class: 'modal', 'aria-label': isEdit ? `Edit team ${team.name}` : 'Create team' })
+	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
+	const allTeams = [...workspaces.flatMap((w) => w.teams || []), ...(dashState.data?.developerGroups || [])]
+	let contributors = knownTeamContributors(allTeams)
+	const checkGrid = h('div', { class: 'team-modal-list' })
+	const renderChecks = () => {
+		const q = String(draft.filter || '').trim().toLowerCase()
+		const shown = q
+			? contributors.filter((c) => c.login.toLowerCase().includes(q) || String(c.name || '').toLowerCase().includes(q))
+			: contributors
+		fill(checkGrid, ...(shown.length ? shown.map((c) => {
+			const lk = c.login.toLowerCase()
+			return h('label', { class: 'ws-check' },
+				h('input', {
+					type: 'checkbox',
+					checked: draft.logins.includes(lk),
+					onchange: (e) => {
+						if (e.target.checked) { if (!draft.logins.includes(lk)) draft.logins.push(lk) }
+						else draft.logins = draft.logins.filter((x) => x !== lk)
+					}
+				}),
+				h('span', { class: 'mono', title: c.name ? `${c.name} (@${c.login})` : `@${c.login}` }, c.name ? `${c.name} (@${c.login})` : `@${c.login}`)
+			)
+		}) : [h('span', { class: 'muted', style: 'font-size:12px' }, 'No matching GitHub users')]))
+	}
+	if (contributors.length) renderChecks()
+
+	const newWsFields = h('div', { class: 'stack', style: `gap:8px;${draft.workspaceId === '__new_ws__' ? '' : 'display:none'}` },
+		field('New workspace / company name', h('input', {
+			value: draft.newWsName,
+			placeholder: 'Acme Corp',
+			maxlength: '60',
+			oninput: (e) => { draft.newWsName = e.target.value }
+		})),
+		field('Repositories', h('input', {
+			value: draft.newWsRepos,
+			placeholder: 'owner/web, owner/api',
+			oninput: (e) => { draft.newWsRepos = e.target.value }
+		}), 'Comma-separated owner/name slugs belonging to this workspace.')
+	)
+
+	const wsSelect = h('select', {
+		'aria-label': 'Workspace',
+		onchange: (e) => {
+			draft.workspaceId = e.target.value
+			newWsFields.style.display = draft.workspaceId === '__new_ws__' ? '' : 'none'
+		}
+	},
+		...workspaces.map((w) => h('option', { value: w.id, selected: draft.workspaceId === w.id }, `${w.name} (${(w.repos || []).length} ${(w.repos || []).length === 1 ? 'repo' : 'repos'})`)),
+		h('option', { value: '__new_ws__', selected: draft.workspaceId === '__new_ws__' }, '+ Create new workspace...')
+	)
+
+	const nameInp = h('input', {
+		value: draft.name,
+		placeholder: 'Platform',
+		maxlength: '48',
+		oninput: (e) => { draft.name = e.target.value }
+	})
+	const saveBtn = h('button', { type: 'submit', class: 'btn primary' }, isEdit ? 'Save changes' : 'Create team')
+	const form = h('form', {
+		style: 'display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden',
+		onsubmit: async (e) => {
+			e.preventDefault()
+			saveBtn.disabled = true
+			errEl.textContent = ''
+			const extra = parseTeamLoginsInput(draft.extraLogins)
+			const logins = [...new Set([...draft.logins, ...extra])]
+			try {
+				let targetWsId = draft.workspaceId
+				let createdNewWs = null
+				if (targetWsId === '__new_ws__') {
+					const wsName = draft.newWsName.trim()
+					if (!wsName) throw new Error('Enter a name for the new workspace')
+					const wsRepos = draft.newWsRepos.split(/[,\s\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+					createdNewWs = await api('POST', '/api/workspaces', { name: wsName, repos: wsRepos })
+					targetWsId = createdNewWs.id
+				}
+				const saved = isEdit
+					? await api('PUT', `/api/teams/${encodeURIComponent(team.id)}`, {
+						name: draft.name.trim(),
+						logins,
+						...(targetWsId && targetWsId !== '__new_ws__' ? { workspaceId: targetWsId } : {})
+					})
+					: await api('POST', `/api/workspaces/${encodeURIComponent(targetWsId)}/teams`, { name: draft.name.trim(), logins })
+				await refreshWorkspacesAfterTeamChange()
+				if (createdNewWs) setRepoScope(`ws:${createdNewWs.id}`)
+				dlg.close()
+				toast(isEdit ? `Updated team "${saved.name}"` : `Created team "${saved.name}"`)
+				if (onSaved) onSaved(saved)
+				if (route().page === 'dashboard') drawDashboard()
+				else if (route().page === 'settings') renderSettingsView()
+			} catch (err) {
+				errEl.textContent = err.message
+				saveBtn.disabled = false
+			}
+		}
+	},
+		h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 24px;border-bottom:1px solid var(--border);flex:none' },
+			h('h3', { style: 'margin:0;font-size:15px;font-weight:600' }, isEdit ? `Edit team "${team.name}"` : 'New team'),
+			h('button', { type: 'button', class: 'btn ghost icon-only', 'aria-label': 'Close', onclick: () => dlg.close() }, icon('close', 'sm'))
+		),
+		h('div', { class: 'sheet-body', style: 'gap:12px;padding:18px 24px' },
+			field('Company / workspace', wsSelect, 'Teams belong to a workspace (group of repositories).'),
+			newWsFields,
+			field('Team name', nameInp),
+			field('GitHub users', h('div', { class: 'stack', style: 'gap:8px' },
+				contributors.length > 6 ? h('input', { type: 'search', placeholder: 'Filter discovered GitHub users...', oninput: (e) => { draft.filter = e.target.value; renderChecks() } }) : null,
+				contributors.length ? checkGrid : null,
+				h('input', { value: draft.extraLogins, placeholder: 'Add GitHub usernames (comma or space separated, e.g. alice, @bob)', oninput: (e) => { draft.extraLogins = e.target.value } })
+			), 'Select discovered contributors or enter any GitHub usernames.'),
+			errEl
+		),
+		h('div', { class: 'sheet-foot', style: 'justify-content:flex-end;gap:8px;flex:none' },
+			h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+			saveBtn
+		)
+	)
+	fill(dlg, form)
+	if (!dlg.open) dlg.showModal()
+	nameInp.focus()
+	if (!workspacesMeta.contributors?.length) {
+		api('GET', '/api/workspaces').then((fresh) => {
+			if (!fresh) return
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
+			if (!dlg.open) return
+			const nextContribs = knownTeamContributors((fresh.workspaces || []).flatMap((w) => w.teams || []))
+			if (nextContribs.length > contributors.length) {
+				contributors = nextContribs
+				renderChecks()
+			}
+		}).catch(() => {})
+	}
+}
+
+function setDashDevs(mode, selected = [], { teams = [], keepOpen = false, clearReturn = true } = {}) {
 	const viewer = dashState.data?.developerFilter?.viewer || null
-	const next = formatDashDevsSpec(mode, selected, viewer)
+	const next = formatDashDevsSpec(mode, selected, viewer, teams)
 	dashDevs = next
 	if (clearReturn) dashState.returnDevs = null
 	try {
@@ -5315,10 +5732,18 @@ function setDashDevs(mode, selected = [], { keepOpen = false, clearReturn = true
 function focusDashDev(login) {
 	const viewer = dashState.data?.developerFilter?.viewer || null
 	const cur = parseDashDevsSpec(dashDevs, viewer)
-	const isMulti = cur.mode === 'all' || (cur.mode === 'selected' && cur.selected.length > 1)
+	const isMulti = cur.mode === 'all' || (cur.mode === 'selected' && (cur.selected.length > 1 || (cur.teams?.length || 0) >= 1))
 	if (isMulti) dashState.returnDevs = dashDevs
 	setDashDevs('selected', [login], { clearReturn: false })
 	if (route().page === 'dashboard' && route().tab !== 'overview') navigateHash('#/dashboard')
+}
+
+function focusDashTeam(teamId) {
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const cur = parseDashDevsSpec(dashDevs, viewer)
+	const isMulti = cur.mode === 'all' || (cur.teams?.length || 0) >= 2 || (cur.mode === 'selected' && cur.selected.length > 1)
+	if (isMulti) dashState.returnDevs = dashDevs
+	setDashDevs('selected', [], { teams: [teamId], clearReturn: false })
 }
 
 function returnFromDevFocus() {
@@ -5329,7 +5754,7 @@ function returnFromDevFocus() {
 		navigateHash('#/dashboard/team')
 	} else {
 		const parsed = parseDashDevsSpec(prev, dashState.data?.developerFilter?.viewer || null)
-		setDashDevs(parsed.mode, parsed.selected)
+		setDashDevs(parsed.mode, parsed.selected, { teams: parsed.teams || [] })
 		navigateHash('#/dashboard/team')
 	}
 }
@@ -5339,7 +5764,8 @@ function setDashTab(tab) {
 	if (target === 'team') {
 		const viewer = dashState.data?.developerFilter?.viewer || null
 		const cur = parseDashDevsSpec(dashDevs, viewer)
-		const isMulti = cur.mode === 'all' || (cur.mode === 'selected' && cur.selected.length > 1)
+		const hasTeamSelection = (cur.teams?.length || 0) >= 1
+		const isMulti = cur.mode === 'all' || hasTeamSelection || (cur.mode === 'selected' && cur.selected.length > 1)
 		if (!isMulti) setDashDevs('all')
 	}
 	const hash = target === 'overview' ? '#/dashboard' : `#/dashboard/${target}`
@@ -5351,8 +5777,27 @@ function setDashTab(tab) {
 	}
 }
 
+function toggleDashTeam(teamId) {
+	const id = String(teamId || '').trim()
+	if (!id) return
+	const data = dashState.data
+	const viewer = data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(dashDevs, viewer)
+	const curTeams = selectedDashTeams(dashDevs, data).map((g) => g.id)
+	const nextTeams = new Set(curTeams)
+	if (nextTeams.has(id)) nextTeams.delete(id)
+	else nextTeams.add(id)
+	const extraLogins = parsed.teams?.length ? parsed.selected : []
+	if (!nextTeams.size && !extraLogins.length) {
+		setDashDevs('me', [], { keepOpen: true })
+	} else {
+		setDashDevs('selected', extraLogins, { teams: [...nextTeams], keepOpen: true })
+	}
+}
+
 function toggleDashDev(login) {
-	const viewer = dashState.data?.developerFilter?.viewer || null
+	const data = dashState.data
+	const viewer = data?.developerFilter?.viewer || null
 	const lk = String(login || '').trim().toLowerCase()
 	if (!lk) return
 	const parsed = parseDashDevsSpec(dashDevs, viewer)
@@ -5364,7 +5809,13 @@ function toggleDashDev(login) {
 		if (nextSet.has(lk)) nextSet.delete(lk)
 		else nextSet.add(lk)
 	} else {
-		nextSet = new Set(parsed.selected)
+		const expanded = new Set(parsed.selected)
+		if (parsed.teams?.length) {
+			for (const g of selectedDashTeams(dashDevs, data)) {
+				for (const l of g.logins || []) expanded.add(String(l).toLowerCase())
+			}
+		}
+		nextSet = expanded
 		if (nextSet.has(lk)) nextSet.delete(lk)
 		else nextSet.add(lk)
 	}
@@ -5441,7 +5892,7 @@ async function triggerDashboardRefresh() {
 
 function dashboardViewSig(scope = repoScope || '') {
 	const tab = route().page === 'dashboard' ? route().tab : 'overview'
-	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.teamCmpView}|${dashState.teamCmpNorm}|${dashState.teamCmpSort}|${dashState.teamCmpDir}|${dashState.teamTrendSort}|${dashState.teamTrendScale}|${dashState.teamTrendNorm}|${dashState.teamTrendSelected ? [...dashState.teamTrendSelected].sort().join(',') : 'all'}|${dashState.teamOvMetric}|${dashState.teamOvNorm}|${dashState.scTeamFilter}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -5485,6 +5936,48 @@ function devColorMap(rows) {
 	const map = new Map()
 	;(rows || []).forEach((d, idx) => map.set(String(d.login || '').toLowerCase(), DEV_COLORS[idx % DEV_COLORS.length]))
 	return map
+}
+
+function teamColorMap(teams) {
+	const map = new Map()
+	;(teams || []).forEach((t, idx) => {
+		const color = DEV_COLORS[idx % DEV_COLORS.length]
+		if (t?.id) map.set(t.id, color)
+		if (t?.name) map.set(String(t.name).toLowerCase(), color)
+	})
+	return map
+}
+
+function devTeamsOf(dev, groups) {
+	if (Array.isArray(dev?.teams) && dev.teams.length) return dev.teams
+	const lk = String(dev?.login || '').toLowerCase()
+	if (!lk || !Array.isArray(groups) || !groups.length) return []
+	return groups
+		.filter((g) => (g.logins || []).some((l) => String(l).toLowerCase() === lk))
+		.map((g) => ({ id: g.id, name: g.name, ...(g.workspaceId ? { workspaceId: g.workspaceId } : {}), ...(g.workspaceName ? { workspaceName: g.workspaceName } : {}) }))
+}
+
+function renderTeamBadges(teams, colorMap, { max = 2, compact = false, groups = null } = {}) {
+	if (!Array.isArray(teams) || !teams.length) return []
+	const allGroups = groups || dashState.data?.developerGroups || []
+	const shown = teams.slice(0, max)
+	const extra = teams.length - shown.length
+	const pills = shown.map((t) => {
+		const c = colorMap?.get(t.id) || colorMap?.get(String(t.name || '').toLowerCase()) || 'var(--series-1)'
+		const lbl = teamDisplayName(t, allGroups)
+		const tip = t.workspaceName ? `${t.workspaceName} / ${t.name}` : `Team: ${t.name}`
+		return h('span', { class: `dash-team-pill${compact ? ' compact' : ''}`, title: tip },
+			h('span', { class: 'dot', style: `background:${c}` }),
+			h('span', { class: 'lbl' }, lbl)
+		)
+	})
+	if (extra > 0) {
+		pills.push(h('span', {
+			class: `dash-team-pill${compact ? ' compact' : ''}`,
+			title: `Teams: ${teams.map((t) => (t.workspaceName ? `${t.workspaceName} / ${t.name}` : t.name)).join(', ')}`
+		}, `+${extra}`))
+	}
+	return pills
 }
 
 function formatShortLines(n) {
@@ -6110,7 +6603,7 @@ function formatScoreDelta(delta, prevTotal, days) {
 	return { text: '0', cls: 'flat', title: `Same as ${period}${prevNote}` }
 }
 
-function renderScoreBadge(dev, { showBars = true, days = null, reserveDelta = false } = {}) {
+function renderScoreBadge(dev, { showBars = true, days = null, reserveDelta = false, teams = null, teamColors = null } = {}) {
 	const sc = dev?.score
 	if (!sc || typeof sc.total !== 'number') return h('span', { class: 'sc-cell-sub' }, '-')
 	const tone = sc.total >= 75 ? 'high' : sc.total >= 50 ? 'mid' : 'low'
@@ -6124,7 +6617,8 @@ function renderScoreBadge(dev, { showBars = true, days = null, reserveDelta = fa
 		'aria-label': label,
 		onclick: (e) => { e.preventDefault(); e.stopPropagation(); showScorePop(e.currentTarget) }
 	}, sc.provisional ? `~${sc.total}` : String(sc.total))
-	scoreBreakdownMap.set(badge, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc, days })
+	const devTeams = Array.isArray(teams) ? teams : (Array.isArray(dev?.teams) ? dev.teams : [])
+	scoreBreakdownMap.set(badge, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc, days, teams: devTeams, teamColors })
 	const core = showBars && Array.isArray(sc.pillars) && sc.pillars.length
 		? h('span', { class: 'sc-score-wrap' },
 			badge,
@@ -6173,7 +6667,9 @@ function renderOpenPrItem(pr) {
 /** Overview row 3 right (multi-developer mode): compact top contributors + clickable top repos. */
 function buildTeamPulseCard(data) {
 	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const groups = Array.isArray(data.developerGroups) ? data.developerGroups : []
 	const colors = devColorMap(rows)
+	const tColors = teamColorMap(groups)
 	const top = [...rows]
 		.sort((a, b) => (b.score?.total ?? -1) - (a.score?.total ?? -1) || (b.prsMerged || 0) - (a.prsMerged || 0) || (b.reviewsDone || 0) - (a.reviewsDone || 0))
 		.slice(0, 6)
@@ -6196,6 +6692,7 @@ function buildTeamPulseCard(data) {
 			),
 			...top.map((d, idx) => {
 				const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+				const dTeams = devTeamsOf(d, groups)
 				const acted = d.reviewCommentsActedOnPct
 				const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
 				const openTotal = (d.openDraftPrs || 0) + (d.openReviewPrs || 0)
@@ -6204,14 +6701,15 @@ function buildTeamPulseCard(data) {
 					h('button', {
 						type: 'button',
 						class: 'tpulse-who tpulse-who-btn',
-						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}${dTeams.length ? ` · ${dTeams.map((t) => t.name).join(', ')}` : ''}`,
 						onclick: () => focusDashDev(d.login)
 					},
 						h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 						h('span', { class: 'name' }, d.name || `@${d.login}`),
-						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
+						...renderTeamBadges(dTeams, tColors, { max: 1, compact: true })
 					),
-					h('span', { class: 'tpulse-num' }, renderScoreBadge(d, { showBars: false, days: data.days, reserveDelta: hasScoreDelta })),
+					h('span', { class: 'tpulse-num' }, renderScoreBadge(d, { showBars: false, days: data.days, reserveDelta: hasScoreDelta, teams: dTeams, teamColors: tColors })),
 					h('span', { class: 'tpulse-num hi', title: openTotal > 0 ? `${d.prsMerged || 0} merged · ${openTotal} in flight` : `${d.prsMerged || 0} merged` },
 						openTotal > 0 ? `${d.prsMerged || 0}+${openTotal}` : String(d.prsMerged || 0)
 					),
@@ -7355,8 +7853,9 @@ function buildTeamTrendsCard(data) {
 		}, h('i', { style: `background:${c}` }), d.name || `@${d.login}`, h('b', {}, fmtVal(metricOf(d))))
 	}))
 
+	const hasMultiTeams = Array.isArray(data.teamBreakdown) && data.teamBreakdown.length >= 2
 	const card = chartCard({
-		title: 'Team trends over time',
+		title: hasMultiTeams ? 'Developer trends over time' : 'Team trends over time',
 		sub: `${sortLabel} across ${count(sorted.length, 'developer')} over the last ${data.days} days`,
 		badge: h('div', { class: 'chart-head-meta' },
 			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
@@ -7375,11 +7874,41 @@ function buildTeamTrendsCard(data) {
 
 /** Unified Developer Scorecard: one sortable table with every everyday dimension + optional focused bar comparisons. */
 function buildTeamScorecardCard(data) {
-	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
-	const colors = devColorMap(rows)
+	const allRows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const groups = Array.isArray(data.developerGroups) ? data.developerGroups : []
+	const tColors = teamColorMap(groups)
+	const colors = devColorMap(allRows)
 	const view = dashState.teamView || 'table'
-	const hasIssues = rows.some((d) => (d.issuesCompleted || 0) > 0)
 	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
+
+	// Team filter pills when developers in the scorecard belong to teams
+	const teamBuckets = new Map()
+	let unassignedCount = 0
+	for (const d of allRows) {
+		const dt = devTeamsOf(d, groups)
+		if (!dt.length) { unassignedCount++; continue }
+		for (const t of dt) {
+			const cur = teamBuckets.get(t.id)
+			if (cur) cur.count++
+			else teamBuckets.set(t.id, { id: t.id, name: t.name, count: 1 })
+		}
+	}
+	const presentTeams = groups.filter((g) => teamBuckets.has(g.id)).map((g) => teamBuckets.get(g.id))
+	for (const [id, entry] of teamBuckets) {
+		if (!presentTeams.some((t) => t.id === id)) presentTeams.push(entry)
+	}
+	const validTeamFilter = dashState.scTeamFilter && (
+		(dashState.scTeamFilter === '__none__' && unassignedCount > 0) ||
+		teamBuckets.has(dashState.scTeamFilter)
+	)
+		? dashState.scTeamFilter
+		: ''
+	const rows = !validTeamFilter
+		? allRows
+		: validTeamFilter === '__none__'
+			? allRows.filter((d) => devTeamsOf(d, groups).length === 0)
+			: allRows.filter((d) => devTeamsOf(d, groups).some((t) => t.id === validTeamFilter))
+	const hasIssues = rows.some((d) => (d.issuesCompleted || 0) > 0)
 
 	// Every control below rebuilds through this one binding, whichever view assigns it.
 	let card
@@ -7387,6 +7916,39 @@ function buildTeamScorecardCard(data) {
 		if (dashState.teamView === next) return
 		dashState.teamView = next
 		rebuildCard(card, () => buildTeamScorecardCard(data))
+	}
+	const switchTeamFilter = (next) => {
+		if (dashState.scTeamFilter === next) return
+		dashState.scTeamFilter = next
+		rebuildCard(card, () => buildTeamScorecardCard(data))
+	}
+
+	const buildTeamFilterBar = () => {
+		if (presentTeams.length === 0 || (presentTeams.length === 1 && unassignedCount === 0)) return null
+		return h('div', { class: 'sc-team-filter', role: 'group', 'aria-label': 'Filter scorecard by team' },
+			h('button', {
+				type: 'button',
+				class: `sc-team-chip${!validTeamFilter ? ' on' : ''}`,
+				'aria-pressed': !validTeamFilter ? 'true' : 'false',
+				onclick: () => switchTeamFilter('')
+			}, 'All', h('span', { class: 'cnt' }, allRows.length)),
+			...presentTeams.map((t) => {
+				const on = validTeamFilter === t.id
+				const c = tColors.get(t.id) || 'var(--series-1)'
+				return h('button', {
+					type: 'button',
+					class: `sc-team-chip${on ? ' on' : ''}`,
+					'aria-pressed': on ? 'true' : 'false',
+					onclick: () => switchTeamFilter(on ? '' : t.id)
+				}, h('span', { class: 'dot', style: `background:${c}` }), t.name, h('span', { class: 'cnt' }, t.count))
+			}),
+			unassignedCount > 0 ? h('button', {
+				type: 'button',
+				class: `sc-team-chip${validTeamFilter === '__none__' ? ' on' : ''}`,
+				'aria-pressed': validTeamFilter === '__none__' ? 'true' : 'false',
+				onclick: () => switchTeamFilter(validTeamFilter === '__none__' ? '' : '__none__')
+			}, 'No team', h('span', { class: 'cnt' }, unassignedCount)) : null
+		)
 	}
 
 	const viewSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Scorecard view' },
@@ -7493,6 +8055,7 @@ function buildTeamScorecardCard(data) {
 			cls: 'dash-section',
 			badge: viewSeg
 		},
+			buildTeamFilterBar(),
 			buildSignalsStrip(),
 			h('div', { class: 'sc-table-wrap' },
 				h('table', { class: 'sc-table' },
@@ -7558,23 +8121,27 @@ function buildTeamScorecardCard(data) {
 							)
 							: h('span', { class: 'sc-cell-sub' }, '-')
 
+						const dTeams = devTeamsOf(d, groups)
 						const mainRow = h('tr', {},
 							h('td', {}, h('span', { class: 'sc-idx' }, rank)),
 							h('td', {},
 								h('button', {
 									type: 'button',
 									class: 'sc-dev-btn',
-									title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+									title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}${dTeams.length ? ` · ${dTeams.map((t) => t.name).join(', ')}` : ''}`,
 									onclick: () => focusDashDev(d.login)
 								},
 									h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 									h('span', { class: 'sc-dev-meta' },
 										h('span', { class: 'sc-dev-name' }, d.name || `@${d.login}`, d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null),
-										d.name ? h('span', { class: 'sc-dev-handle' }, `@${d.login}`) : null
+										(d.name || dTeams.length) ? h('span', { class: 'sc-dev-sub' },
+											d.name ? h('span', { class: 'sc-dev-handle' }, `@${d.login}`) : null,
+											...renderTeamBadges(dTeams, tColors, { max: 2, compact: true })
+										) : null
 									)
 								)
 							),
-							h('td', {}, renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta })),
+							h('td', {}, renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta, teams: dTeams, teamColors: tColors })),
 							h('td', {},
 								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
 								d.activeDays > 0 && d.activeWindowDays > 0
@@ -7647,17 +8214,19 @@ function buildTeamScorecardCard(data) {
 				{ count: d.openApprovedPrs || 0, color: 'var(--ok)', label: 'Approved' },
 				{ count: draftCnt, color: 'var(--fg-subtle)', label: 'Draft' }
 			].filter((p) => p.count > 0)
+			const dTeams = devTeamsOf(d, groups)
 			return h('div', { class: 'wip-dev-card' },
 				h('div', { class: 'wip-dev-head' },
 					h('button', {
 						type: 'button',
 						class: 'dev-comp-who',
-						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+						title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}${dTeams.length ? ` · ${dTeams.map((t) => t.name).join(', ')}` : ''}`,
 						onclick: () => focusDashDev(d.login)
 					},
 						h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 						h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+						d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
+						...renderTeamBadges(dTeams, tColors, { max: 2, compact: true })
 					),
 					h('div', { class: 'wip-dev-stats' },
 						h('span', {}, h('strong', {}, revCnt + draftCnt), ` open (${revCnt} rev · ${draftCnt} draft)`),
@@ -7680,6 +8249,7 @@ function buildTeamScorecardCard(data) {
 			cls: 'dash-section',
 			badge: viewSeg
 		},
+			buildTeamFilterBar(),
 			buildSignalsStrip(),
 			h('div', { class: 'legend' },
 				h('span', {}, h('i', { style: 'background:var(--accent)' }), 'In review'),
@@ -7703,15 +8273,17 @@ function buildTeamScorecardCard(data) {
 	let rowEls = []
 	const whoBtn = (d) => {
 		const c = colors.get(String(d.login).toLowerCase()) || 'var(--series-1)'
+		const dTeams = devTeamsOf(d, groups)
 		return h('button', {
 			type: 'button',
 			class: 'dev-comp-who',
-			title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}`,
+			title: `Focus dashboard on ${d.name ? `${d.name} (@${d.login})` : `@${d.login}`}${dTeams.length ? ` · ${dTeams.map((t) => t.name).join(', ')}` : ''}`,
 			onclick: () => focusDashDev(d.login)
 		},
 			h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 			h('span', { class: 'dev-comp-name' }, d.name || `@${d.login}`),
-			d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null
+			d.isMe ? h('span', { class: 'dash-dev-you' }, 'You') : null,
+			...renderTeamBadges(dTeams, tColors, { max: 1, compact: true })
 		)
 	}
 
@@ -7859,7 +8431,7 @@ function buildTeamScorecardCard(data) {
 		sub: subCopy,
 		cls: 'dash-section',
 		badge: viewSeg
-	}, subBar, h('div', { class: 'dev-comp-list' }, ...rowEls))
+	}, buildTeamFilterBar(), subBar, h('div', { class: 'dev-comp-list' }, ...rowEls))
 	return card
 }
 
@@ -7947,12 +8519,18 @@ function buildDashDevPicker(data) {
 	const viewer = data?.developerFilter?.viewer || null
 	const devs = Array.isArray(data?.developers) ? data.developers : []
 	const groups = Array.isArray(data?.developerGroups) ? data.developerGroups : []
+	const tColors = teamColorMap(groups)
 	const parsed = parseDashDevsSpec(dashDevs, viewer)
 	const activeGroup = matchedDashDevGroup(dashDevs, data)
+	const activeTeams = selectedDashTeams(dashDevs, data)
+	const activeTeamIds = new Set(activeTeams.map((g) => g.id))
 	const label = dashDevLabel(dashDevs, data)
 	const isNonDefault = parsed.mode !== 'me'
 	const selectedSet = new Set(parsed.selected)
-	const btnIcon = parsed.mode === 'all' ? 'globe' : activeGroup || (parsed.mode === 'selected' && parsed.selected.length > 1) ? 'users' : 'user'
+	for (const g of activeTeams) {
+		for (const l of g.logins || []) selectedSet.add(String(l).toLowerCase())
+	}
+	const btnIcon = parsed.mode === 'all' ? 'globe' : activeTeams.length > 0 || (parsed.mode === 'selected' && parsed.selected.length > 1) ? 'users' : 'user'
 
 	const isDevChecked = (d) => {
 		const lk = String(d.login || '').toLowerCase()
@@ -7961,10 +8539,83 @@ function buildDashDevPicker(data) {
 		return false
 	}
 
+	const renderTeamRows = (query) => {
+		const q = String(query || '').trim().toLowerCase()
+		const filtered = q
+			? groups.filter((g) =>
+				g.name.toLowerCase().includes(q) ||
+				String(g.workspaceName || '').toLowerCase().includes(q) ||
+				(g.logins || []).some((l) => String(l).toLowerCase().includes(q))
+			)
+			: groups
+		const activeWs = activeWorkspaceForDash()
+		if (!filtered.length) {
+			return groups.length
+				? [h('div', { class: 'dash-dev-hint' }, 'No matching teams')]
+				: [h('div', { class: 'dash-dev-hint' }, activeWs ? `No teams in "${activeWs.name}" yet. Add teams to compare them and label developers.` : 'Create a workspace and add teams to compare them and label developers.')]
+		}
+		const distinctWs = new Set(filtered.map((g) => g.workspaceId || ''))
+		const showWsHeaders = distinctWs.size > 1
+		const nodes = []
+		let lastWsKey = null
+		for (const g of filtered) {
+			const wsKey = g.workspaceId || ''
+			if (showWsHeaders && wsKey !== lastWsKey) {
+				lastWsKey = wsKey
+				nodes.push(h('div', { class: 'dash-team-ws-hdr' }, g.workspaceName || 'Unassigned'))
+			}
+			const checked = activeTeamIds.has(g.id)
+			const c = tColors.get(g.id) || 'var(--series-1)'
+			nodes.push(h('div', { class: `dash-dev-grp-row${checked ? ' on' : ''}` },
+				h('button', {
+					type: 'button',
+					class: 'dash-dev-chk',
+					role: 'menuitemcheckbox',
+					'aria-checked': checked ? 'true' : 'false',
+					'aria-label': `Toggle team ${g.name} in selection`,
+					title: checked ? `Remove team "${g.name}" from selection` : `Add team "${g.name}" to compare`,
+					onclick: (e) => { e.stopPropagation(); toggleDashTeam(g.id) }
+				}, h('span', { class: 'dash-dev-chk-box' }, checked ? icon('check', 'sm') : null)),
+				h('button', {
+					type: 'button',
+					class: `scope-opt${checked ? ' on' : ''}`,
+					role: 'menuitem',
+					title: `${g.workspaceName ? `${g.workspaceName} / ` : ''}${g.name}: ${g.logins.map((l) => `@${l}`).join(', ')}`,
+					onclick: () => setDashDevs('selected', [], { teams: [g.id] })
+				},
+					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+					h('span', { class: 'dash-dev-name' }, g.name),
+					h('span', { class: 'scope-cnt' }, g.logins.length)
+				),
+				h('button', {
+					type: 'button',
+					class: 'dash-dev-grp-edit',
+					title: `Edit team "${g.name}"`,
+					'aria-label': `Edit team ${g.name}`,
+					onclick: (e) => { e.stopPropagation(); openTeamModal(g) }
+				}, icon('edit', 'sm')),
+				h('button', {
+					type: 'button',
+					class: 'dash-dev-grp-del',
+					title: `Delete team "${g.name}"`,
+					'aria-label': `Delete team ${g.name}`,
+					onclick: (e) => { e.stopPropagation(); deleteDashDevGroup(g) }
+				}, icon('trash', 'sm'))
+			))
+		}
+		return nodes
+	}
+
 	const renderDevRows = (query, sortKey = dashState.devSort) => {
 		const q = String(query || '').trim().toLowerCase()
 		const filtered = sortDashDevelopers(
-			q ? devs.filter((d) => String(d.login || '').toLowerCase().includes(q) || String(d.name || '').toLowerCase().includes(q)) : devs,
+			q
+				? devs.filter((d) =>
+					String(d.login || '').toLowerCase().includes(q) ||
+					String(d.name || '').toLowerCase().includes(q) ||
+					devTeamsOf(d, groups).some((t) => t.name.toLowerCase().includes(q))
+				)
+				: devs,
 			sortKey
 		)
 		if (!filtered.length) {
@@ -7972,6 +8623,7 @@ function buildDashDevPicker(data) {
 		}
 		return filtered.map((d) => {
 			const checked = isDevChecked(d)
+			const dTeams = devTeamsOf(d, groups)
 			const mergedPrs = d.prsMerged || 0
 			const mergedAdd = d.mergedAdditions || 0
 			const mergedDel = d.mergedDeletions || 0
@@ -7983,6 +8635,7 @@ function buildDashDevPicker(data) {
 			if (revCount > 0) subStatParts.push(`${revCount} rev`)
 			const exactTip = [
 				d.name ? `${d.name} (@${d.login})` : `@${d.login}`,
+				dTeams.length ? `Team: ${dTeams.map((t) => t.name).join(', ')}` : null,
 				`${count(mergedPrs, 'merged PR')}`,
 				mergedLines > 0 ? `+${mergedAdd.toLocaleString('en')} / -${mergedDel.toLocaleString('en')} lines (${mergedLines.toLocaleString('en')} total)` : null,
 				revCount > 0 ? `${count(revCount, 'review')}` : null
@@ -8013,8 +8666,9 @@ function buildDashDevPicker(data) {
 							mergedDel > 0 ? h('span', { class: 'del' }, `-${formatShortLines(mergedDel)}`) : null
 						) : null
 					),
-					(d.name || subStatParts.length) ? h('div', { class: 'dash-dev-line' },
+					(d.name || dTeams.length || subStatParts.length) ? h('div', { class: 'dash-dev-line' },
 						d.name ? h('span', { class: 'dash-dev-handle' }, `@${d.login}`) : null,
+						...renderTeamBadges(dTeams, tColors, { max: 1, compact: true }),
 						subStatParts.length ? h('span', { class: 'dash-dev-stat sub' }, subStatParts.join(' · ')) : null
 					) : null
 				)
@@ -8024,6 +8678,7 @@ function buildDashDevPicker(data) {
 
 	let menu = null
 	if (dashState.devMenuOpen) {
+		const teamsListEl = h('div', { class: 'dash-team-list' }, ...renderTeamRows(dashState.devSearch))
 		const listEl = h('div', { class: 'dash-dev-list' }, ...renderDevRows(dashState.devSearch, dashState.devSort))
 		const sortOpts = [
 			['prs', 'PRs', 'Sort by merged PR count'],
@@ -8053,28 +8708,29 @@ function buildDashDevPicker(data) {
 			btn.dataset.sort = k
 			return btn
 		})
-		const searchInput = devs.length > 6 ? h('input', {
+		const searchInput = (devs.length + groups.length) > 6 ? h('input', {
 			type: 'search',
 			class: 'dash-dev-search',
-			placeholder: 'Filter developers...',
+			placeholder: 'Filter teams or developers...',
 			value: dashState.devSearch,
-			'aria-label': 'Filter developers',
+			'aria-label': 'Filter teams or developers',
 			onclick: (e) => e.stopPropagation(),
 			oninput: (e) => {
 				dashState.devSearch = e.target.value
+				teamsListEl.replaceChildren(...renderTeamRows(dashState.devSearch))
 				listEl.replaceChildren(...renderDevRows(dashState.devSearch, dashState.devSort))
 			}
 		}) : null
 
-		const saveLogins = parsed.mode === 'selected' ? parsed.selected : []
+		const saveLogins = parsed.mode === 'selected' && !(parsed.teams?.length) ? parsed.selected : []
 		let saveForm = null
 		if (saveLogins.length > 0 && !activeGroup) {
 			const nameInp = h('input', {
 				type: 'text',
 				class: 'dash-dev-save-inp',
-				placeholder: `Save ${saveLogins.length === 1 ? 'selection' : `${saveLogins.length} devs`} as list...`,
+				placeholder: `Save ${saveLogins.length === 1 ? 'selection' : `${saveLogins.length} devs`} as team...`,
 				maxlength: '48',
-				'aria-label': 'Saved developer list name',
+				'aria-label': 'New team name',
 				onclick: (e) => e.stopPropagation()
 			})
 			const saveBtn = h('button', { type: 'submit', class: 'btn sm primary' }, 'Save')
@@ -8092,7 +8748,7 @@ function buildDashDevPicker(data) {
 			}, nameInp, saveBtn)
 		}
 
-		menu = h('div', { class: 'dash-dev-menu', role: 'menu', 'aria-label': 'Developer filter', onclick: (e) => e.stopPropagation() },
+		menu = h('div', { class: 'dash-dev-menu', role: 'menu', 'aria-label': 'Team and developer filter', onclick: (e) => e.stopPropagation() },
 			searchInput,
 			h('button', {
 				type: 'button',
@@ -8116,44 +8772,52 @@ function buildDashDevPicker(data) {
 				h('span', {}, 'Global (All developers)'),
 				devs.length > 1 ? h('span', { class: 'scope-cnt' }, devs.length) : null
 			),
-			...(groups.length ? [
-				h('div', { class: 'dash-dev-sep' }, h('span', {}, 'Saved lists'), h('span', {}, groups.length)),
-				...groups.map((g) => {
-					const isOn = activeGroup?.id === g.id
-					return h('div', { class: `dash-dev-grp-row${isOn ? ' on' : ''}` },
-						h('button', {
-							type: 'button',
-							class: `scope-opt${isOn ? ' on' : ''}`,
-							role: 'menuitemradio',
-							'aria-checked': isOn ? 'true' : 'false',
-							title: `${g.name}: ${g.logins.map((l) => `@${l}`).join(', ')}`,
-							onclick: () => setDashDevs('selected', g.logins)
-						},
-							icon('users', 'sm'),
-							h('span', { class: 'dash-dev-name' }, g.name),
-							h('span', { class: 'scope-cnt' }, g.logins.length)
-						),
-						h('button', {
-							type: 'button',
-							class: 'dash-dev-grp-del',
-							title: `Delete list "${g.name}"`,
-							'aria-label': `Delete list ${g.name}`,
-							onclick: (e) => { e.stopPropagation(); deleteDashDevGroup(g) }
-						}, icon('trash', 'sm'))
-					)
-				})
-			] : []),
+			h('div', { class: 'dash-dev-sep' },
+				h('span', {}, (() => {
+					const activeWs = activeWorkspaceForDash()
+					if (activeTeams.length > 1) return `Teams (${activeTeams.length} selected)`
+					return activeWs ? `Teams · ${activeWs.name}` : 'Teams'
+				})()),
+				h('span', { class: 'dash-dev-sep-acts' },
+					groups.length ? h('span', {}, groups.length) : null,
+					h('button', {
+						type: 'button',
+						class: 'dash-dev-sep-btn',
+						title: 'Create a new team',
+						onclick: (e) => { e.stopPropagation(); openTeamModal(null, { initialLogins: saveLogins }) }
+					}, icon('plus', 'sm'), 'New')
+				)
+			),
+			teamsListEl,
 			devs.length ? h('div', { class: 'dash-dev-sep' },
-				h('span', {}, parsed.mode === 'selected' && parsed.selected.length > 1 ? `Developers (${parsed.selected.length} selected)` : 'Developers'),
+				h('span', {}, parsed.mode === 'selected' && !parsed.teams?.length && parsed.selected.length > 1 ? `Developers (${parsed.selected.length} selected)` : 'Developers'),
 				devs.length > 1 ? h('div', { class: 'dash-dev-sort', role: 'group', 'aria-label': 'Sort developers' }, ...sortBtns) : null
 			) : null,
 			devs.length ? listEl : null,
 			saveForm,
-			!saveForm && devs.length > 1
-				? h('div', { class: 'dash-dev-hint' }, activeGroup ? `Using saved list "${activeGroup.name}".` : 'Click a name to switch, or check boxes to combine and save a list.')
+			!saveForm && (groups.length > 1 || devs.length > 1)
+				? h('div', { class: 'dash-dev-hint' },
+					activeTeams.length >= 2
+						? `Comparing ${activeTeams.length} teams.`
+						: activeTeams.length === 1
+							? `Viewing team "${activeTeams[0].name}". Check another team to compare.`
+							: groups.length >= 2
+								? 'Check multiple teams to compare them, or click a name to switch.'
+								: 'Click a name to switch, or check boxes to combine and save a team.'
+				)
 				: null
 		)
 	}
+
+	const btnTitle = parsed.mode === 'me'
+		? `Showing your stats${viewer ? ` (@${viewer})` : ''} · click to switch teams or developers`
+		: parsed.mode === 'all'
+			? 'Showing global stats across all developers'
+			: activeTeams.length >= 2
+				? `Comparing teams: ${activeTeams.map((t) => t.name).join(', ')}`
+				: activeTeams.length === 1
+					? `Showing team ${activeTeams[0].name}: ${activeTeams[0].logins.map((s) => `@${s}`).join(', ')}`
+					: `Showing stats for ${parsed.selected.map((s) => `@${s}`).join(', ')}`
 
 	return h('div', { class: 'dash-dev-wrap' },
 		h('button', {
@@ -8161,11 +8825,7 @@ function buildDashDevPicker(data) {
 			class: `dash-dev-btn${isNonDefault ? ' active' : ''}`,
 			'aria-haspopup': 'menu',
 			'aria-expanded': dashState.devMenuOpen ? 'true' : 'false',
-			title: parsed.mode === 'me'
-				? `Showing your stats${viewer ? ` (@${viewer})` : ''} · click to switch developers or view global`
-				: parsed.mode === 'all'
-					? 'Showing global stats across all developers'
-					: `Showing stats for ${parsed.selected.map((s) => `@${s}`).join(', ')}`,
+			title: btnTitle,
 			onclick: (e) => {
 				e.stopPropagation()
 				dashState.devMenuOpen = !dashState.devMenuOpen
@@ -8182,15 +8842,663 @@ function buildDashDevPicker(data) {
 	)
 }
 
+function teamInitials(name) {
+	const src = String(name || '?').trim()
+	const parts = src.split(/[\s._-]+/).filter(Boolean)
+	return (parts.length >= 2 ? parts[0][0] + parts[1][0] : src.slice(0, 2)).toUpperCase()
+}
+
+function formatTeamVal(v, kind, perDev = false) {
+	if (kind === 'lines') return formatShortLines(Math.round(v))
+	if (perDev) return Number.isInteger(v) ? String(v) : v.toFixed(1)
+	return String(Math.round(v))
+}
+
+/** Overview card shown whenever 2+ teams are compared: compact side-by-side team metric bars + quick metric tabs. */
+function buildTeamsOverviewCard(data) {
+	const teams = Array.isArray(data.teamBreakdown) ? data.teamBreakdown : []
+	const tColors = teamColorMap(data.developerGroups?.length ? data.developerGroups : teams)
+	const metric = dashState.teamOvMetric || 'prs'
+	const norm = dashState.teamOvNorm || 'total'
+	const perDev = norm === 'perDev' && (metric === 'prs' || metric === 'reviews')
+	let card
+	const rebuild = () => rebuildCard(card, () => buildTeamsOverviewCard(data))
+	const switchMetric = (next) => { if (dashState.teamOvMetric !== next) { dashState.teamOvMetric = next; rebuild() } }
+	const switchNorm = (next) => { if (dashState.teamOvNorm !== next) { dashState.teamOvNorm = next; rebuild() } }
+
+	const valOf = (t) => {
+		if (metric === 'score') return t.avgScore
+		if (metric === 'speed') return t.medianLeadTimeMs
+		if (metric === 'quality') return t.firstPassApprovedPct
+		if (metric === 'reviews') return perDev ? (t.reviewsPerMember || 0) : (t.reviewsDone || 0)
+		return perDev ? (t.prsMergedPerMember || 0) : (t.prsMerged || 0)
+	}
+	const ordered = [...teams].sort((a, b) => {
+		const av = valOf(a), bv = valOf(b)
+		if (metric === 'speed') {
+			if (av === null && bv === null) return a.name.localeCompare(b.name)
+			if (av === null) return 1
+			if (bv === null) return -1
+			return av - bv || a.name.localeCompare(b.name)
+		}
+		if (av === null && bv === null) return a.name.localeCompare(b.name)
+		if (av === null) return 1
+		if (bv === null) return -1
+		return bv - av || a.name.localeCompare(b.name)
+	})
+	const maxVal = metric === 'score' || metric === 'quality'
+		? 100
+		: Math.max(0.1, ...ordered.map((t) => valOf(t) ?? 0))
+
+	const rows = ordered.map((t) => {
+		const c = tColors.get(t.id) || 'var(--series-1)'
+		const v = valOf(t)
+		const pctW = v === null || v <= 0 ? 0 : Math.max(4, Math.min(100, Math.round((v / maxVal) * 100)))
+		let mainTxt = '-'
+		let subTxt = ''
+		if (metric === 'score') {
+			mainTxt = v !== null ? `${v}/100` : '-'
+			subTxt = typeof t.avgScoreDelta === 'number' ? `${t.avgScoreDelta > 0 ? `+${t.avgScoreDelta}` : t.avgScoreDelta} pts` : `${t.activeMembers}/${t.memberCount} act`
+		} else if (metric === 'speed') {
+			mainTxt = formatDashDuration(v)
+			subTxt = t.medianReviewTimeMs !== null ? `${formatDashDuration(t.medianReviewTimeMs)} rev` : ''
+		} else if (metric === 'quality') {
+			mainTxt = v !== null ? `${v}%` : '-'
+			subTxt = t.avgCommentsPerPr !== null ? `${t.avgCommentsPerPr} cmt/PR` : ''
+		} else if (metric === 'reviews') {
+			mainTxt = perDev ? `${formatTeamVal(v || 0, 'reviews', true)}/dev` : `${t.reviewsDone || 0} rev`
+			subTxt = perDev ? `${t.reviewsDone || 0} total` : (t.reviewCommentsActedOnPct !== null ? `${t.reviewCommentsActedOnPct}% acted` : `${t.reviewsPerMember}/dev`)
+		} else {
+			mainTxt = perDev ? `${formatTeamVal(v || 0, 'prs', true)}/dev` : `${t.prsMerged || 0} PRs`
+			subTxt = perDev ? `${t.prsMerged || 0} total` : `${t.prsMergedPerMember}/dev`
+		}
+		const dispName = teamDisplayName(t, teams)
+		return h('div', { class: 'team-ov-row' },
+			h('button', {
+				type: 'button',
+				class: 'dev-comp-who',
+				title: `Focus dashboard on team ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name} (${t.logins.map((l) => `@${l}`).join(', ')})`,
+				onclick: () => focusDashTeam(t.id)
+			},
+				h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+				h('span', { class: 'dev-comp-name' }, dispName),
+				h('span', { class: 'scope-cnt' }, t.memberCount)
+			),
+			h('div', { class: 'team-ov-track', title: `${dispName}: ${mainTxt}${subTxt ? ` (${subTxt})` : ''}` },
+				h('div', { class: 'team-ov-fill', style: `width:${pctW}%;background:${c}` })
+			),
+			h('div', { class: 'team-ov-val' },
+				h('strong', {}, mainTxt),
+				subTxt ? h('span', { class: 'sub' }, subTxt) : null
+			)
+		)
+	})
+
+	card = chartCard({
+		title: 'Teams comparison',
+		sub: `Comparing ${count(teams.length, 'team')} over the last ${data.days} days · click a team to focus`,
+		cls: 'dash-section',
+		badge: h('div', { class: 'chart-head-meta' },
+			(metric === 'prs' || metric === 'reviews') ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Team normalization' },
+				h('button', { type: 'button', class: norm === 'total' ? 'on' : '', onclick: () => switchNorm('total') }, 'Total'),
+				h('button', { type: 'button', class: norm === 'perDev' ? 'on' : '', onclick: () => switchNorm('perDev') }, 'Per dev')
+			) : null,
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team comparison metric' },
+				...[['prs', 'PRs'], ['score', 'Score'], ['speed', 'Speed'], ['quality', 'Quality'], ['reviews', 'Reviews']].map(([k, lbl]) =>
+					h('button', { type: 'button', class: metric === k ? 'on' : '', onclick: () => switchMetric(k) }, lbl)
+				)
+			),
+			h('button', { type: 'button', class: 'card-action-link', onclick: () => setDashTab('team') }, 'Compare teams', icon('arrowR', 'sm'))
+		)
+	}, h('div', { class: 'team-ov-list' }, ...rows))
+	return card
+}
+
+/** Multi-team trends SVG chart: compares teams over time across PRs, Lines, Reviews, or Issues (Total or Per dev). */
+function buildTeamComparisonTrendsCard(data) {
+	const teams = Array.isArray(data.teamBreakdown) ? data.teamBreakdown : []
+	const velAll = Array.isArray(data.teamVelocity) ? data.teamVelocity : []
+	const pts = Array.isArray(data.velocity && data.velocity.points) ? data.velocity.points : []
+	const sortKey = dashState.teamTrendSort || 'prs'
+	const scaleMode = dashState.teamTrendScale || 'cumulative'
+	const normMode = dashState.teamTrendNorm || 'total'
+	const perDev = normMode === 'perDev'
+	const MAX_LINES = 8
+	const colors = teamColorMap(data.developerGroups?.length ? data.developerGroups : teams)
+
+	const metricTotalOf = (t) => {
+		const raw = sortKey === 'lines' ? (t.mergedLines || 0) : sortKey === 'reviews' ? (t.reviewsDone || 0) : sortKey === 'issues' ? (t.issuesCompleted || 0) : (t.prsMerged || 0)
+		return perDev ? raw / Math.max(1, t.memberCount || 1) : raw
+	}
+	const sortLabel = sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
+
+	const sorted = [...teams].sort((a, b) => metricTotalOf(b) - metricTotalOf(a) || (b.prsMerged || 0) - (a.prsMerged || 0) || a.name.localeCompare(b.name))
+	const velById = new Map(velAll.map((s) => [s.id, s]))
+	const activeSet = dashState.teamTrendSelected === null
+		? new Set(sorted.slice(0, MAX_LINES).map((t) => t.id))
+		: new Set([...dashState.teamTrendSelected].filter((id) => sorted.some((t) => t.id === id)).slice(0, MAX_LINES))
+	if (!activeSet.size && sorted.length) activeSet.add(sorted[0].id)
+
+	let card
+	const rebuild = () => rebuildCard(card, () => buildTeamComparisonTrendsCard(data))
+	const switchSort = (next) => { if (dashState.teamTrendSort !== next) { dashState.teamTrendSort = next; rebuild() } }
+	const switchScale = (next) => { if (dashState.teamTrendScale !== next) { dashState.teamTrendScale = next; rebuild() } }
+	const switchNorm = (next) => { if (dashState.teamTrendNorm !== next) { dashState.teamTrendNorm = next; rebuild() } }
+	const toggleTeamLine = (teamId) => {
+		const next = new Set(activeSet)
+		if (next.has(teamId)) {
+			if (next.size <= 1) return
+			next.delete(teamId)
+		} else if (next.size < MAX_LINES) {
+			next.add(teamId)
+		} else {
+			return
+		}
+		dashState.teamTrendSelected = next
+		rebuild()
+	}
+
+	const bucketValuesFor = (t) => {
+		const v = velById.get(t.id)
+		const raw = v
+			? (sortKey === 'lines' ? v.mergedLines : sortKey === 'reviews' ? v.reviewsDone : sortKey === 'issues' ? v.issuesCompleted : v.prsMerged) || []
+			: []
+		const denom = perDev ? Math.max(1, t.memberCount || 1) : 1
+		const arr = Array.from({ length: pts.length }, (_, i) => Number(raw[i] || 0) / denom)
+		if (scaleMode === 'daily') return arr
+		let run = 0
+		return arr.map((x) => { run += x; return run })
+	}
+
+	const activeTeams = sorted.filter((t) => activeSet.has(t.id)).map((t) => ({
+		team: t,
+		key: t.id,
+		color: colors.get(t.id) || 'var(--series-1)',
+		values: bucketValuesFor(t)
+	}))
+
+	const W = 760, H = 228, padL = 44, padR = 54, padT = 14, padB = 26
+	const plotW = W - padL - padR, plotH = H - padT - padB
+	const n = Math.max(1, pts.length)
+	const rawMax = Math.max(perDev && sortKey !== 'lines' ? 1 : 1, ...activeTeams.flatMap((s) => s.values))
+	const yMax = rawMax <= 4 ? (perDev && sortKey !== 'lines' ? Math.ceil(rawMax * 2) / 2 : 4) : Math.ceil(rawMax / 4) * 4
+	const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
+	const yAt = (v) => padT + plotH - (v / yMax) * plotH
+
+	const svg = svgNode('svg', {
+		class: 'lb-chart-svg',
+		viewBox: `0 0 ${W} ${H}`,
+		role: 'img',
+		'aria-label': `Teams ${sortLabel.toLowerCase()} ${scaleMode === 'cumulative' ? 'running total' : 'per period'} over time`
+	})
+	for (let t = 0; t <= 4; t++) {
+		const val = (yMax * t) / 4
+		const y = yAt(val)
+		svg.appendChild(svgNode('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-width': 1, ...(t > 0 ? { 'stroke-dasharray': '3 3' } : {}) }))
+		const lbl = svgNode('text', { x: padL - 8, y: y + 3.5, 'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+		lbl.textContent = formatTeamVal(val, sortKey, perDev)
+		svg.appendChild(lbl)
+	}
+	if (pts.length) {
+		const tickCount = Math.min(5, pts.length)
+		const shownIdx = new Set()
+		for (let t = 0; t < tickCount; t++) {
+			const idx = tickCount === 1 ? 0 : Math.round((t * (pts.length - 1)) / (tickCount - 1))
+			if (shownIdx.has(idx)) continue
+			shownIdx.add(idx)
+			const lbl = svgNode('text', { x: xAt(idx), y: H - 6, 'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle', fill: 'var(--fg-subtle)', 'font-size': 10, 'font-family': 'var(--mono)' })
+			lbl.textContent = idx === pts.length - 1 ? 'Today' : pts[idx].label
+			svg.appendChild(lbl)
+		}
+	}
+
+	for (const s of activeTeams) {
+		if (!pts.length) continue
+		const coords = s.values.map((v, i) => [xAt(i), yAt(v)])
+		const dAttr = scaleMode === 'daily'
+			? smoothSvgPath(coords, padT, padT + plotH)
+			: coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+		svg.appendChild(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.4, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
+	}
+
+	const badgeX = W - 20
+	const lastX = xAt(Math.max(0, pts.length - 1))
+	const badges = activeTeams.map((s) => ({
+		...s,
+		endY: yAt(s.values[s.values.length - 1] || 0),
+		y: yAt(s.values[s.values.length - 1] || 0)
+	})).sort((a, b) => a.endY - b.endY)
+	const minGap = 22
+	const minY = padT + 9, maxY = padT + plotH - 9
+	for (let i = 1; i < badges.length; i++) {
+		if (badges[i].y - badges[i - 1].y < minGap) badges[i].y = badges[i - 1].y + minGap
+	}
+	if (badges.length && badges[badges.length - 1].y > maxY) {
+		badges[badges.length - 1].y = maxY
+		for (let i = badges.length - 2; i >= 0; i--) {
+			if (badges[i + 1].y - badges[i].y < minGap) badges[i].y = badges[i + 1].y - minGap
+		}
+	}
+	for (const b of badges) {
+		const cy = Math.max(minY, Math.min(maxY, b.y))
+		svg.appendChild(svgNode('line', {
+			x1: lastX + 2, y1: b.endY, x2: badgeX - 10, y2: cy,
+			stroke: b.color, 'stroke-width': 1.1, 'stroke-dasharray': '2 2', opacity: 0.7
+		}))
+		const g = svgNode('g', {})
+		g.appendChild(svgNode('circle', { cx: badgeX, cy, r: 9.5, fill: 'var(--panel)', stroke: b.color, 'stroke-width': 1.8 }))
+		const tx = svgNode('text', { x: badgeX, y: cy + 3.2, 'text-anchor': 'middle', fill: 'var(--fg)', 'font-size': 8.5, 'font-weight': 600, 'font-family': 'var(--sans)' })
+		tx.textContent = teamInitials(b.team.name)
+		g.appendChild(tx)
+		svg.appendChild(g)
+	}
+
+	const hoverLine = svgNode('line', { x1: padL, x2: padL, y1: padT, y2: padT + plotH, stroke: 'var(--border-strong)', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0 })
+	svg.appendChild(hoverLine)
+	const dotMap = new Map()
+	for (const s of activeTeams) {
+		const dot = svgNode('circle', { cx: 0, cy: 0, r: 4, fill: 'var(--panel)', stroke: s.color, 'stroke-width': 2, opacity: 0 })
+		svg.appendChild(dot)
+		dotMap.set(s.key, dot)
+	}
+	const tip = h('div', { class: 'vel-tip' })
+	const chartWrap = h('div', { class: 'lb-chart-wrap' }, svg, tip)
+
+	if (pts.length && activeTeams.length) {
+		const hit = svgNode('rect', { x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair' })
+		let lastIdx = -1
+		hit.addEventListener('mousemove', (e) => {
+			const rect = svg.getBoundingClientRect()
+			if (!rect.width) return
+			const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null
+			const relX = ctm && ctm.a ? (e.clientX - ctm.e) / ctm.a : ((e.clientX - rect.left) / rect.width) * W
+			const idx = pts.length <= 1 ? 0 : Math.max(0, Math.min(pts.length - 1, Math.round(((relX - padL) / Math.max(1, plotW)) * (pts.length - 1))))
+			if (idx === lastIdx) return
+			lastIdx = idx
+			const cx = xAt(idx)
+			hoverLine.setAttribute('x1', cx.toFixed(1))
+			hoverLine.setAttribute('x2', cx.toFixed(1))
+			hoverLine.setAttribute('opacity', '1')
+			for (const s of activeTeams) {
+				const dot = dotMap.get(s.key)
+				dot.setAttribute('cx', cx.toFixed(1))
+				dot.setAttribute('cy', yAt(s.values[idx] || 0).toFixed(1))
+				dot.setAttribute('opacity', '1')
+			}
+			const rankedAt = [...activeTeams].sort((a, b) => (b.values[idx] || 0) - (a.values[idx] || 0))
+			fill(tip,
+				h('div', { class: 'vel-tip-head' }, `${data.velocity?.granularity === 'week' ? `Week of ${pts[idx].label}` : pts[idx].label} · ${sortLabel}${perDev ? ' / dev' : ''}`),
+				...rankedAt.map((s) => h('div', { class: 'vel-tip-row' },
+					h('span', { class: 'vel-tip-dot' }, h('i', { style: `background:${s.color}` }), `${s.team.name} (${s.team.memberCount})`),
+					h('b', {}, formatTeamVal(s.values[idx] || 0, sortKey, perDev))
+				))
+			)
+			const pctX = ctm && rect.width
+				? Math.max(0, Math.min(100, (((cx * ctm.a + ctm.e) - rect.left) / rect.width) * 100))
+				: (cx / W) * 100
+			tip.style.left = pctX > 62 ? 'auto' : `calc(${pctX.toFixed(1)}% + 10px)`
+			tip.style.right = pctX > 62 ? `calc(${(100 - pctX).toFixed(1)}% + 10px)` : 'auto'
+			tip.classList.add('show')
+		})
+		hit.addEventListener('mouseleave', () => {
+			lastIdx = -1
+			hoverLine.setAttribute('opacity', '0')
+			for (const d of dotMap.values()) d.setAttribute('opacity', '0')
+			tip.classList.remove('show')
+		})
+		svg.appendChild(hit)
+	}
+
+	const periodLbl = data.velocity?.granularity === 'week' ? 'Per week' : 'Per day'
+	const teamPills = h('div', { class: 'dev-vel-pills' }, ...sorted.map((t) => {
+		const on = activeSet.has(t.id)
+		const c = colors.get(t.id) || 'var(--series-1)'
+		const dispName = teamDisplayName(t, sorted)
+		return h('button', {
+			type: 'button',
+			class: `dev-vel-pill${on ? '' : ' off'}`,
+			title: on ? `Hide ${dispName} from chart` : `Show ${dispName} on chart`,
+			onclick: () => toggleTeamLine(t.id)
+		}, h('i', { style: `background:${c}` }), dispName, h('b', {}, `${formatTeamVal(metricTotalOf(t), sortKey, perDev)}${perDev ? '/d' : ''}`))
+	}))
+
+	card = chartCard({
+		title: 'Teams over time',
+		sub: `${sortLabel}${perDev ? ' per developer' : ''} across ${count(sorted.length, 'team')} over the last ${data.days} days`,
+		badge: h('div', { class: 'chart-head-meta' },
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team chart scale' },
+				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total'),
+				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, periodLbl)
+			),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team normalization' },
+				h('button', { type: 'button', class: normMode === 'total' ? 'on' : '', onclick: () => switchNorm('total') }, 'Total'),
+				h('button', { type: 'button', class: normMode === 'perDev' ? 'on' : '', onclick: () => switchNorm('perDev') }, 'Per dev')
+			),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team trend metric' },
+				...[['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
+					h('button', { type: 'button', class: sortKey === k ? 'on' : '', onclick: () => switchSort(k) }, lbl)
+				)
+			)
+		)
+	}, teamPills, chartWrap)
+	return card
+}
+
+/** Multi-team comparison card: sortable side-by-side team scorecard + grouped comparison bar views. */
+function buildTeamComparisonCard(data) {
+	const teams = Array.isArray(data.teamBreakdown) ? data.teamBreakdown : []
+	const colors = teamColorMap(data.developerGroups?.length ? data.developerGroups : teams)
+	const view = dashState.teamCmpView || 'table'
+	const norm = dashState.teamCmpNorm || 'total'
+	const perDev = norm === 'perDev'
+	const hasIssues = teams.some((t) => (t.issuesCompleted || 0) > 0)
+
+	let card
+	const switchView = (next) => {
+		if (dashState.teamCmpView === next) return
+		dashState.teamCmpView = next
+		rebuildCard(card, () => buildTeamComparisonCard(data))
+	}
+	const switchNorm = (next) => {
+		if (dashState.teamCmpNorm === next) return
+		dashState.teamCmpNorm = next
+		rebuildCard(card, () => buildTeamComparisonCard(data))
+	}
+
+	const viewSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Team comparison view' },
+		...[
+			['table', 'Scorecard'],
+			['delivery', 'Delivery'],
+			['speed', 'Speed'],
+			['quality', 'Quality'],
+			['reviews', 'Reviews']
+		].map(([k, lbl]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => switchView(k) }, lbl))
+	)
+
+	if (view === 'table') {
+		const sortCol = dashState.teamCmpSort || 'prsMerged'
+		const dir = dashState.teamCmpDir === 'asc' ? 'asc' : 'desc'
+		const valOf = (t, col) => {
+			if (col === 'avgScore') return t.avgScore
+			if (col === 'inFlight') return (t.openDraftPrs || 0) + (t.openReviewPrs || 0)
+			if (col === 'mergedLines') return t.mergedLines || 0
+			if (col === 'medianLeadTimeMs') return t.medianLeadTimeMs
+			if (col === 'firstPassApprovedPct') return t.firstPassApprovedPct
+			if (col === 'reviewsDone') return t.reviewsDone || 0
+			if (col === 'reviewCommentsActedOnPct') return t.reviewCommentsActedOnPct
+			if (col === 'issuesCompleted') return t.issuesCompleted || 0
+			return t.prsMerged || 0
+		}
+		const ordered = [...teams].sort((a, b) => {
+			const av = valOf(a, sortCol), bv = valOf(b, sortCol)
+			if (av === null && bv === null) return (b.prsMerged || 0) - (a.prsMerged || 0) || a.name.localeCompare(b.name)
+			if (av === null) return 1
+			if (bv === null) return -1
+			const diff = dir === 'asc' ? av - bv : bv - av
+			return diff || (b.prsMerged || 0) - (a.prsMerged || 0) || a.name.localeCompare(b.name)
+		})
+		const maxPrs = Math.max(1, ...ordered.map((t) => t.prsMerged || 0))
+		const sortTh = (col, label, defaultDir = 'desc') => {
+			const on = sortCol === col
+			return h('th', {}, h('button', {
+				type: 'button',
+				class: `sc-sort-btn${on ? ' on' : ''}`,
+				onclick: () => {
+					if (dashState.teamCmpSort === col) dashState.teamCmpDir = dashState.teamCmpDir === 'desc' ? 'asc' : 'desc'
+					else { dashState.teamCmpSort = col; dashState.teamCmpDir = defaultDir }
+					rebuildCard(card, () => buildTeamComparisonCard(data))
+				}
+			}, label, on ? (dir === 'asc' ? ' ↑' : ' ↓') : null))
+		}
+
+		card = chartCard({
+			title: 'Team comparison',
+			sub: 'Side-by-side delivery, speed, quality, and review metrics · click a team to focus',
+			cls: 'dash-section',
+			badge: viewSeg
+		},
+			h('div', { class: 'sc-table-wrap' },
+				h('table', { class: 'sc-table' },
+					h('thead', {},
+						h('tr', {},
+							h('th', {}, '#'),
+							h('th', {}, 'Team'),
+							sortTh('avgScore', 'Avg score'),
+							sortTh('prsMerged', 'PRs merged'),
+							sortTh('inFlight', 'In flight'),
+							sortTh('mergedLines', 'Lines'),
+							sortTh('medianLeadTimeMs', 'Lead time', 'asc'),
+							sortTh('firstPassApprovedPct', 'First-pass'),
+							sortTh('reviewsDone', 'Reviews'),
+							sortTh('reviewCommentsActedOnPct', 'Acted on'),
+							hasIssues ? sortTh('issuesCompleted', 'Issues') : null
+						)
+					),
+					h('tbody', {}, ...ordered.map((t, idx) => {
+						const c = colors.get(t.id) || 'var(--series-1)'
+						const prBarPct = t.prsMerged > 0 ? Math.max(8, Math.round((t.prsMerged / maxPrs) * 100)) : 0
+						const fp = t.firstPassApprovedPct
+						const fpCls = fp === null ? '' : fp >= 75 ? ' ok' : fp < 50 ? ' bad' : ' warn'
+						const acted = t.reviewCommentsActedOnPct
+						const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
+						const openTotal = (t.openDraftPrs || 0) + (t.openReviewPrs || 0)
+						const scoreTone = t.avgScore === null ? 'low' : t.avgScore >= 75 ? 'high' : t.avgScore >= 50 ? 'mid' : 'low'
+						const deltaInfo = typeof t.avgScoreDelta === 'number' ? formatScoreDelta(t.avgScoreDelta, null, data.days) : null
+						const dispName = teamDisplayName(t, ordered)
+						return h('tr', {},
+							h('td', {}, h('span', { class: 'sc-idx' }, idx + 1)),
+							h('td', {},
+								h('button', {
+									type: 'button',
+									class: 'sc-dev-btn',
+									title: `Focus dashboard on ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
+									onclick: () => focusDashTeam(t.id)
+								},
+									h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+									h('span', { class: 'sc-dev-meta' },
+										h('span', { class: 'sc-dev-name' }, dispName),
+										h('span', { class: 'sc-dev-handle' }, `${t.activeMembers}/${t.memberCount} active`)
+									)
+								)
+							),
+							h('td', {},
+								t.avgScore !== null
+									? h('span', { class: 'sc-score-cell compact' },
+										h('span', { class: `sc-score-badge ${scoreTone}` }, String(t.avgScore)),
+										deltaInfo ? h('span', { class: `sc-score-delta ${deltaInfo.cls}`, title: deltaInfo.title }, deltaInfo.text) : null
+									)
+									: h('span', { class: 'sc-cell-sub' }, '-')
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, t.prsMerged || 0),
+								h('span', { class: 'sc-cell-sub' }, `${t.prsMergedPerMember}/dev`),
+								h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
+							),
+							h('td', {},
+								openTotal > 0
+									? [
+										h('span', { class: 'sc-cell-main' }, `${t.openReviewPrs || 0} rev · ${t.openDraftPrs || 0} dr`),
+										t.staleOpenPrs > 0 ? h('span', { class: 'sc-cell-sub sc-wip-stale' }, `${t.staleOpenPrs} stale`) : null
+									]
+									: h('span', { class: 'sc-cell-sub' }, '-')
+							),
+							h('td', {},
+								h('span', { class: 'sc-lines' },
+									h('span', { class: 'add' }, `+${formatShortLines(t.mergedAdditions || 0)}`),
+									h('span', { class: 'del' }, `-${formatShortLines(t.mergedDeletions || 0)}`)
+								),
+								h('span', { class: 'sc-cell-sub' }, `${formatShortLines(t.mergedLinesPerMember || 0)}/dev`)
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, formatDashDuration(t.medianLeadTimeMs)),
+								t.medianReviewTimeMs !== null ? h('span', { class: 'sc-cell-sub' }, `${formatDashDuration(t.medianReviewTimeMs)} rev`) : null
+							),
+							h('td', {},
+								h('span', { class: `sc-cell-main${fpCls}` }, fp !== null ? `${fp}%` : '-'),
+								t.avgCommentsPerPr !== null ? h('span', { class: 'sc-cell-sub' }, `${t.avgCommentsPerPr} cmt/PR`) : null
+							),
+							h('td', {},
+								h('span', { class: 'sc-cell-main' }, t.reviewsDone || 0),
+								h('span', { class: 'sc-cell-sub' }, `${t.reviewsPerMember}/dev${t.medianReviewResponseMs !== null ? ` · ${formatDashDuration(t.medianReviewResponseMs)}` : ''}`)
+							),
+							h('td', {},
+								h('span', { class: `sc-cell-main${actedCls}` }, acted !== null ? `${acted}%` : '-'),
+								t.reviewCommentsTotal > 0 ? h('span', { class: 'sc-cell-sub' }, `${t.reviewCommentsIgnored || 0} ign / ${t.reviewCommentsTotal}`) : null
+							),
+							hasIssues ? h('td', {}, h('span', { class: 'sc-cell-main' }, t.issuesCompleted || 0)) : null
+						)
+					}))
+				)
+			)
+		)
+		return card
+	}
+
+	const teamBtn = (t) => {
+		const c = colors.get(t.id) || 'var(--series-1)'
+		const dispName = teamDisplayName(t, teams)
+		return h('button', {
+			type: 'button',
+			class: 'dev-comp-who',
+			title: `Focus dashboard on ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
+			onclick: () => focusDashTeam(t.id)
+		},
+			h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+			h('span', { class: 'dev-comp-name' }, dispName),
+			h('span', { class: 'scope-cnt' }, t.memberCount)
+		)
+	}
+
+	let ordered = [...teams]
+	let legendItems = []
+	let rowEls = []
+	if (view === 'delivery') {
+		const prsOf = (t) => (perDev ? t.prsMergedPerMember : t.prsMerged) || 0
+		const revOf = (t) => (perDev ? t.reviewsPerMember : t.reviewsDone) || 0
+		const issOf = (t) => (perDev ? Math.round(((t.issuesCompleted || 0) / Math.max(1, t.memberCount || 1)) * 10) / 10 : (t.issuesCompleted || 0))
+		ordered.sort((a, b) => prsOf(b) - prsOf(a) || revOf(b) - revOf(a) || a.name.localeCompare(b.name))
+		const maxVal = Math.max(0.1, ...ordered.flatMap((t) => [prsOf(t), revOf(t), issOf(t)]))
+		const pctW = (n) => (n > 0 ? Math.max(4, Math.round((n / maxVal) * 100)) : 0)
+		legendItems = [
+			{ label: perDev ? 'PRs merged / dev' : 'PRs merged', color: 'var(--series-3)' },
+			{ label: perDev ? 'Reviews / dev' : 'Reviews done', color: 'var(--series-5)' },
+			...(hasIssues ? [{ label: perDev ? 'Issues / dev' : 'Issues completed', color: 'var(--series-1)' }] : [])
+		]
+		rowEls = ordered.map((t) => h('div', { class: 'dev-comp-row' },
+			teamBtn(t),
+			h('div', { class: 'dev-comp-bars' },
+				h('div', { class: 'dev-bar-track', title: `${prsOf(t)} PRs merged${perDev ? '/dev' : ''}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(prsOf(t))}%;background:var(--series-3)` })),
+				h('div', { class: 'dev-bar-track', title: `${revOf(t)} reviews${perDev ? '/dev' : ''}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(revOf(t))}%;background:var(--series-5)` })),
+				hasIssues ? h('div', { class: 'dev-bar-track', title: `${issOf(t)} issues${perDev ? '/dev' : ''}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(issOf(t))}%;background:var(--series-1)` })) : null
+			),
+			h('div', { class: 'dev-comp-nums' },
+				h('span', {}, h('strong', {}, prsOf(t)), perDev ? ' PR/d' : ' PRs'),
+				h('span', {}, h('strong', {}, revOf(t)), perDev ? ' rev/d' : ' rev'),
+				hasIssues ? h('span', {}, h('strong', {}, issOf(t)), perDev ? ' iss/d' : ' iss') : null
+			)
+		))
+	} else if (view === 'speed') {
+		ordered.sort((a, b) => (a.medianLeadTimeMs ?? Infinity) - (b.medianLeadTimeMs ?? Infinity) || a.name.localeCompare(b.name))
+		const maxMs = Math.max(1, ...ordered.flatMap((t) => [t.medianLeadTimeMs || 0, t.medianReviewTimeMs || 0]))
+		const pctW = (ms) => (ms && ms > 0 ? Math.max(4, Math.round((ms / maxMs) * 100)) : 0)
+		legendItems = [
+			{ label: 'Median PR lead time', color: 'var(--series-1)' },
+			{ label: 'Median time in review', color: 'var(--series-4)' }
+		]
+		rowEls = ordered.map((t) => h('div', { class: 'dev-comp-row' },
+			teamBtn(t),
+			h('div', { class: 'dev-comp-bars' },
+				h('div', { class: 'dev-bar-track', title: `Lead time: ${formatDashDuration(t.medianLeadTimeMs)}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(t.medianLeadTimeMs)}%;background:var(--series-1)` })),
+				h('div', { class: 'dev-bar-track', title: `In review: ${formatDashDuration(t.medianReviewTimeMs)}` }, h('div', { class: 'dev-bar-fill', style: `width:${pctW(t.medianReviewTimeMs)}%;background:var(--series-4)` }))
+			),
+			h('div', { class: 'dev-comp-nums' },
+				h('span', {}, h('strong', {}, formatDashDuration(t.medianLeadTimeMs))),
+				h('span', {}, `${formatDashDuration(t.medianReviewTimeMs)} rev`)
+			)
+		))
+	} else if (view === 'quality') {
+		ordered.sort((a, b) => (b.firstPassApprovedPct ?? -1) - (a.firstPassApprovedPct ?? -1) || (a.medianPrLines ?? Infinity) - (b.medianPrLines ?? Infinity))
+		legendItems = [{ label: 'First-pass approved %', color: 'var(--ok)' }]
+		rowEls = ordered.map((t) => {
+			const fp = t.firstPassApprovedPct
+			const barColor = fp === null ? 'var(--chart-empty)' : fp >= 75 ? 'var(--ok)' : fp >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
+			return h('div', { class: 'dev-comp-row' },
+				teamBtn(t),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: fp !== null ? `${fp}% first-pass approved` : 'No reviewed PRs yet' },
+						h('div', { class: 'dev-bar-fill', style: `width:${fp !== null ? Math.max(fp > 0 ? 4 : 0, fp) : 0}%;background:${barColor}` })
+					)
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', {}, h('strong', {}, fp !== null ? `${fp}%` : '-')),
+					h('span', {}, t.avgCommentsPerPr !== null ? `${t.avgCommentsPerPr} cmt` : '- cmt'),
+					h('span', {}, t.medianPrLines !== null ? `${t.medianPrLines} loc` : '- loc')
+				)
+			)
+		})
+	} else {
+		ordered.sort((a, b) => (b.reviewsDone || 0) - (a.reviewsDone || 0) || (b.reviewCommentsActedOnPct ?? -1) - (a.reviewCommentsActedOnPct ?? -1))
+		const maxRev = Math.max(1, ...ordered.map((t) => t.reviewsDone || 0))
+		legendItems = [
+			{ label: 'Peer reviews given', color: 'var(--series-5)' },
+			{ label: 'Inline comments acted on %', color: 'var(--ok)' }
+		]
+		rowEls = ordered.map((t) => {
+			const revW = t.reviewsDone > 0 ? Math.max(4, Math.round((t.reviewsDone / maxRev) * 100)) : 0
+			const acted = t.reviewCommentsActedOnPct
+			const actedColor = acted === null ? 'var(--chart-empty)' : acted >= 75 ? 'var(--ok)' : acted >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
+			return h('div', { class: 'dev-comp-row' },
+				teamBtn(t),
+				h('div', { class: 'dev-comp-bars' },
+					h('div', { class: 'dev-bar-track', title: `${t.reviewsDone || 0} peer reviews` }, h('div', { class: 'dev-bar-fill', style: `width:${revW}%;background:var(--series-5)` })),
+					h('div', { class: 'dev-bar-track', title: acted !== null ? `${acted}% inline comments acted on` : 'No settled comments' }, h('div', { class: 'dev-bar-fill', style: `width:${acted !== null ? Math.max(acted > 0 ? 4 : 0, acted) : 0}%;background:${actedColor}` }))
+				),
+				h('div', { class: 'dev-comp-nums' },
+					h('span', {}, h('strong', {}, t.reviewsDone || 0), ' rev'),
+					h('span', {}, acted !== null ? [h('strong', {}, `${acted}%`), ' acted'] : '- acted'),
+					h('span', {}, formatDashDuration(t.medianReviewResponseMs))
+				)
+			)
+		})
+	}
+
+	const subBar = view === 'delivery'
+		? h('div', { class: 'dev-code-sub' },
+			h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label))),
+			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team delivery normalization' },
+				h('button', { type: 'button', class: !perDev ? 'on' : '', onclick: () => switchNorm('total') }, 'Total'),
+				h('button', { type: 'button', class: perDev ? 'on' : '', onclick: () => switchNorm('perDev') }, 'Per dev')
+			)
+		)
+		: h('div', { class: 'legend' }, ...legendItems.map((l) => h('span', {}, h('i', { style: `background:${l.color}` }), l.label)))
+
+	const subCopy = view === 'delivery'
+		? (perDev ? 'Per-developer PRs merged, reviews, and issues completed' : 'Total PRs merged, peer reviews, and issues completed')
+		: view === 'speed'
+			? 'Median PR lead time and review dwell per team (faster first)'
+			: view === 'quality'
+				? 'First-pass approval rate, comment load, and median PR size per team'
+				: 'Peer reviews given, inline comments acted-on rate, and response time per team'
+
+	card = chartCard({
+		title: 'Team comparison',
+		sub: subCopy,
+		cls: 'dash-section',
+		badge: viewSeg
+	}, subBar, h('div', { class: 'dev-comp-list' }, ...rowEls))
+	return card
+}
+
 function buildDashTabs(data, activeTab) {
 	const isMultiDev = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
-	const hasTeam = isMultiDev || (Array.isArray(data.developers) && data.developers.length > 1)
+	const hasTeamCmp = Array.isArray(data.teamBreakdown) && data.teamBreakdown.length >= 2
+	const hasTeam = hasTeamCmp || isMultiDev || (Array.isArray(data.developers) && data.developers.length > 1)
 	const revCnt = data.reviews?.comments?.ignored || 0
 	const tabs = [
 		{ id: 'overview', label: 'Overview', cnt: null, hot: false },
 		{ id: 'reviews', label: 'Reviews', cnt: revCnt > 0 ? `${revCnt} ign` : null, hot: revCnt > 0 },
 		{ id: 'flow', label: 'Flow', cnt: null, hot: false },
-		...(hasTeam ? [{ id: 'team', label: 'Team', cnt: isMultiDev ? String(data.developerBreakdown.length) : String(data.developers.length), hot: false }] : [])
+		...(hasTeam ? [{ id: 'team', label: hasTeamCmp ? 'Teams' : 'Team', cnt: hasTeamCmp ? String(data.teamBreakdown.length) : isMultiDev ? String(data.developerBreakdown.length) : String(data.developers.length), hot: false }] : [])
 	]
 	return h('div', { class: 'tabs dash-tabs', role: 'tablist', 'aria-label': 'Dashboard sections' },
 		...tabs.map((t) => h('button', {
@@ -8210,6 +9518,7 @@ function buildOverviewLens(data) {
 	const rev = data.reviews
 	const c = rev.comments
 	const isMultiDev = Array.isArray(data.developerBreakdown) && data.developerBreakdown.length > 1
+	const hasTeamCmp = Array.isArray(data.teamBreakdown) && data.teamBreakdown.length >= 2
 
 	const prMergedSub = [
 		k.prsMerged.mergeRatePct !== null ? `${k.prsMerged.mergeRatePct}% merge rate` : null,
@@ -8293,6 +9602,7 @@ function buildOverviewLens(data) {
 			buildPaceCard(data),
 			buildReviewPulseCard(data)
 		),
+		...(hasTeamCmp ? [buildTeamsOverviewCard(data)] : []),
 		h('div', { class: 'dash-split dash-section' },
 			buildFlowSummaryCard(data),
 			isMultiDev ? buildTeamPulseCard(data) : buildReposAndFactoryCard(data)
@@ -8436,11 +9746,19 @@ function buildFlowLens(data) {
 
 function buildTeamLens(data) {
 	const rows = Array.isArray(data.developerBreakdown) ? data.developerBreakdown : []
+	const teams = Array.isArray(data.teamBreakdown) ? data.teamBreakdown : []
+	if (teams.length >= 2) {
+		return [
+			buildTeamComparisonTrendsCard(data),
+			buildTeamComparisonCard(data),
+			...(rows.length > 1 ? [buildTeamTrendsCard(data), buildTeamScorecardCard(data)] : rows.length === 1 ? [buildTeamScorecardCard(data)] : [])
+		]
+	}
 	if (rows.length <= 1) {
 		return [
 			chartCard({
 				title: 'Team comparison',
-				sub: 'Select Global or two or more developers to compare trends and scorecards'
+				sub: 'Select Global, multiple teams, or two or more developers to compare trends and scorecards'
 			},
 				h('div', { class: 'sankey-empty', style: 'display:flex;flex-direction:column;align-items:center;gap:10px' },
 					h('span', {}, rows.length === 1
@@ -8514,8 +9832,18 @@ async function drawDashboard() {
 		: data.developerFilter?.mode === 'selected'
 			? dashDevLabel(devs, data)
 			: (data.developerFilter?.viewer ? `@${data.developerFilter.viewer}` : 'Your activity')
+	const singleLogin = data.developerFilter?.mode === 'me'
+		? data.developerFilter?.viewer
+		: (data.developerFilter?.mode === 'selected' && !(data.developerFilter?.selectedTeams?.length) && data.developerFilter?.selected?.length === 1
+			? data.developerFilter.selected[0]
+			: null)
+	const singleDevObj = singleLogin
+		? (data.developers || []).find((d) => String(d.login || '').toLowerCase() === String(singleLogin).toLowerCase()) || { login: singleLogin }
+		: null
+	const singleTeams = singleDevObj ? devTeamsOf(singleDevObj, data.developerGroups) : []
+	const teamSub = singleTeams.length ? singleTeams.map((t) => t.name).join(', ') : null
 	const scopeSub = repoScope ? scopeLabel(repoScope) : 'All repositories'
-	const subText = `${whoSub} · ${scopeSub}`
+	const subText = [whoSub, teamSub, scopeSub].filter(Boolean).join(' · ')
 
 	const returnLabel = dashState.returnDevs ? dashDevLabel(dashState.returnDevs, data) : null
 	const lensBody = activeTab === 'reviews'
@@ -17278,7 +18606,7 @@ async function fetchSettingsData({ force = false } = {}) {
 	])
 	Object.assign(settingsCache, { data, mcpInfo, webhookInfo, dirty: false })
 	if (wsData) {
-		workspacesMeta = wsData
+		workspacesMeta = { ...wsData, contributors: wsData.contributors || workspacesMeta.contributors || [] }
 		board.workspaces = wsData.workspaces || []
 	}
 	drawSidebar()
@@ -17459,33 +18787,178 @@ function renderWorkspacesSettings() {
 		}
 	}
 
+	const openTeamEditor = (ws, team = null) => {
+		wsTeamEditor = {
+			workspaceId: ws.id,
+			teamId: team ? team.id : '__new__',
+			name: team ? team.name : '',
+			logins: team ? [...(team.logins || [])].map((l) => l.toLowerCase()) : [],
+			extraLogins: '',
+			filter: ''
+		}
+		renderSettingsView()
+	}
+
+	const saveWsTeam = async (btn, teamErrEl) => {
+		if (!wsTeamEditor) return
+		btn.disabled = true
+		teamErrEl.textContent = ''
+		const extra = parseTeamLoginsInput(wsTeamEditor.extraLogins)
+		const logins = [...new Set([...wsTeamEditor.logins, ...extra])]
+		const payload = { name: wsTeamEditor.name.trim(), logins }
+		try {
+			if (wsTeamEditor.teamId === '__new__') {
+				await api('POST', `/api/workspaces/${encodeURIComponent(wsTeamEditor.workspaceId)}/teams`, payload)
+			} else {
+				await api('PUT', `/api/teams/${encodeURIComponent(wsTeamEditor.teamId)}`, payload)
+			}
+			wsTeamEditor = null
+			const fresh = await api('GET', '/api/workspaces')
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
+			invalidateCockpitAndDash()
+			toast('Team saved')
+			drawSidebar()
+			renderSettingsView()
+		} catch (e) {
+			teamErrEl.textContent = e.message
+			btn.disabled = false
+		}
+	}
+
+	const removeWsTeam = async (ws, team) => {
+		if (!(await ask(`Delete team "${team.name}" from "${ws.name}"?`, { action: 'Delete', danger: true }))) return
+		try {
+			await api('DELETE', `/api/teams/${encodeURIComponent(team.id)}`)
+			if (wsTeamEditor?.teamId === team.id) wsTeamEditor = null
+			const fresh = await api('GET', '/api/workspaces')
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
+			pruneDeletedDashTeam(team.id)
+			invalidateCockpitAndDash()
+			toast(`Deleted team "${team.name}"`)
+			drawSidebar()
+			renderSettingsView()
+		} catch (e) {
+			toast(e.message)
+		}
+	}
+
+	const contributors = knownTeamContributors(list.flatMap((w) => w.teams || []))
+
+	const renderWsTeamsBox = (ws) => {
+		const wsTeams = Array.isArray(ws.teams) ? ws.teams : []
+		const colors = teamColorMap(wsTeams)
+		const isEditingHere = wsTeamEditor && wsTeamEditor.workspaceId === ws.id
+		let inlineForm = null
+		if (isEditingHere) {
+			const teamErrEl = h('p', { class: 'error', style: 'margin-top:6px' })
+			const checkGrid = h('div', { class: 'team-modal-list' })
+			const renderChecks = () => {
+				const q = String(wsTeamEditor.filter || '').trim().toLowerCase()
+				const shown = q
+					? contributors.filter((c) => c.login.toLowerCase().includes(q) || String(c.name || '').toLowerCase().includes(q))
+					: contributors
+				fill(checkGrid, ...(shown.length ? shown.map((c) => {
+					const lk = c.login.toLowerCase()
+					return h('label', { class: 'ws-check' },
+						h('input', {
+							type: 'checkbox',
+							checked: wsTeamEditor.logins.includes(lk),
+							onchange: (e) => {
+								if (e.target.checked) { if (!wsTeamEditor.logins.includes(lk)) wsTeamEditor.logins.push(lk) }
+								else wsTeamEditor.logins = wsTeamEditor.logins.filter((x) => x !== lk)
+							}
+						}),
+						h('span', { class: 'mono', title: c.name ? `${c.name} (@${c.login})` : `@${c.login}` }, c.name ? `${c.name} (@${c.login})` : `@${c.login}`)
+					)
+				}) : [h('span', { class: 'muted', style: 'font-size:12px' }, 'No matching GitHub users')]))
+			}
+			if (contributors.length) renderChecks()
+			inlineForm = h('div', { class: 'ws-team-form stack', style: 'gap:10px' },
+				h('strong', { style: 'font-size:13px' }, wsTeamEditor.teamId === '__new__' ? `New team in ${ws.name}` : `Edit ${wsTeamEditor.name}`),
+				field('Team name', h('input', { value: wsTeamEditor.name, placeholder: 'Platform', maxlength: '48', oninput: (e) => { wsTeamEditor.name = e.target.value } })),
+				field('GitHub users', h('div', { class: 'stack', style: 'gap:8px' },
+					contributors.length > 6 ? h('input', { type: 'search', value: wsTeamEditor.filter, placeholder: 'Filter discovered GitHub users...', oninput: (e) => { wsTeamEditor.filter = e.target.value; renderChecks() } }) : null,
+					contributors.length ? checkGrid : null,
+					h('input', { value: wsTeamEditor.extraLogins, placeholder: 'Add GitHub usernames (comma or space separated, e.g. alice, @bob)', oninput: (e) => { wsTeamEditor.extraLogins = e.target.value } })
+				)),
+				teamErrEl,
+				h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' },
+					h('button', { type: 'button', class: 'btn sm', onclick: () => { wsTeamEditor = null; renderSettingsView() } }, 'Cancel'),
+					h('button', { type: 'button', class: 'btn primary sm', onclick: (e) => saveWsTeam(e.currentTarget, teamErrEl) }, 'Save team')
+				)
+			)
+		}
+
+		return h('div', { class: 'ws-teams-box' },
+			h('div', { class: 'ws-teams-head' },
+				h('span', {}, wsTeams.length ? `Teams (${wsTeams.length})` : 'Teams'),
+				!isEditingHere ? h('button', { type: 'button', class: 'btn sm', onclick: () => openTeamEditor(ws, null) }, '+ Add team') : null
+			),
+			inlineForm,
+			!wsTeams.length && !isEditingHere
+				? h('p', { class: 'muted', style: 'margin-top:6px;font-size:12px' }, 'No teams in this workspace yet. Add teams to compare them on the Dashboard and label developers on scorecards.')
+				: null,
+			...wsTeams.map((tm) => {
+				const c = colors.get(tm.id) || 'var(--series-1)'
+				return h('div', { class: 'ws-team-row' },
+					h('div', { style: 'min-width:0;flex:1' },
+						h('div', { style: 'display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600' },
+							h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+							tm.name,
+							h('span', { class: 'muted', style: 'font-weight:400;font-size:11.5px' }, count(tm.logins.length, 'member'))
+						),
+						h('div', { class: 'ws-chips' }, ...tm.logins.map((login) => chip(`@${login}`)))
+					),
+					h('div', { style: 'display:flex;gap:6px;flex:none' },
+						h('button', {
+							type: 'button',
+							class: 'btn sm',
+							onclick: () => {
+								setRepoScope(`ws:${ws.id}`)
+								setDashDevs('selected', [], { teams: [tm.id] })
+								navigateHash('#/dashboard/team')
+							}
+						}, 'Dashboard'),
+						h('button', { type: 'button', class: 'btn sm', onclick: () => openTeamEditor(ws, tm) }, 'Edit'),
+						h('button', { type: 'button', class: 'btn sm', onclick: () => removeWsTeam(ws, tm) }, 'Delete')
+					)
+				)
+			})
+		)
+	}
+
 	return [
 		h('div', { class: 'shead', style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px' },
-			h('div', {}, h('h2', {}, 'Workspaces & Cockpit'), h('p', {}, 'Group repositories, Linear teams, and standup schedules on this machine. Nothing is committed to repositories.')),
+			h('div', {}, h('h2', {}, 'Workspaces & teams'), h('p', {}, 'Group repositories into a workspace (for example, one per company), define teams under each workspace, and configure standup schedules. Nothing is committed to repositories.')),
 			!wsDraft ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openEditor(null) }, '+ New workspace') : null
 		),
 		editorCard,
 		h('section', { class: 'card', style: 'margin-top:14px' },
 			h('div', { class: 'part' },
-				h('h3', {}, 'Named workspaces'),
+				h('h3', {}, 'Workspaces'),
 				!list.length
-					? h('p', { class: 'muted', style: 'margin-top:8px' }, 'No workspaces yet. Create one to scope Cockpit, Board, Dashboard, and Standup across multiple repositories.')
-					: h('div', { style: 'margin-top:8px' }, ...list.map((ws) => h('div', { class: 'ws-card-row' },
-						h('div', { style: 'min-width:0;flex:1' },
-							h('div', { style: 'font-weight:600' }, ws.name),
-							h('div', { class: 'ws-chips' },
-								...ws.repos.map((r) => chip(r)),
-								...ws.linearTeams.map((t) => chip(`Linear: ${t}`, 'accent')),
-								ws.requireLinearOnPr ? chip('Require Linear', 'warn') : null,
-								!ws.requireReviewToMerge ? chip('Solo merge') : null,
-								chip(`${ws.standupTime} ${ws.standupTimezone}`)
+					? h('p', { class: 'muted', style: 'margin-top:8px' }, 'No workspaces yet. Create one to group a company\'s repositories, define its teams, and scope Cockpit, Dashboard, and Standup.')
+					: h('div', { style: 'margin-top:8px' }, ...list.map((ws) => h('div', { class: 'ws-block' },
+						h('div', { class: 'ws-block-top' },
+							h('div', { style: 'min-width:0;flex:1' },
+								h('div', { style: 'font-weight:600;font-size:14px' }, ws.name),
+								h('div', { class: 'ws-chips' },
+									...ws.repos.map((r) => chip(r)),
+									...ws.linearTeams.map((t) => chip(`Linear: ${t}`, 'accent')),
+									ws.requireLinearOnPr ? chip('Require Linear', 'warn') : null,
+									!ws.requireReviewToMerge ? chip('Solo merge') : null,
+									chip(`${ws.standupTime} ${ws.standupTimezone}`)
+								)
+							),
+							h('div', { style: 'display:flex;gap:6px;flex:none' },
+								h('button', { type: 'button', class: 'btn sm', onclick: () => setRepoScope(`ws:${ws.id}`) }, repoScope === `ws:${ws.id}` ? 'Active' : 'Use'),
+								h('button', { type: 'button', class: 'btn sm', onclick: () => openEditor(ws) }, 'Edit'),
+								h('button', { type: 'button', class: 'btn sm', onclick: () => removeWorkspace(ws) }, 'Delete')
 							)
 						),
-						h('div', { style: 'display:flex;gap:6px;flex:none' },
-							h('button', { type: 'button', class: 'btn sm', onclick: () => setRepoScope(`ws:${ws.id}`) }, repoScope === `ws:${ws.id}` ? 'Active' : 'Use'),
-							h('button', { type: 'button', class: 'btn sm', onclick: () => openEditor(ws) }, 'Edit'),
-							h('button', { type: 'button', class: 'btn sm', onclick: () => removeWorkspace(ws) }, 'Delete')
-						)
+						renderWsTeamsBox(ws)
 					)))
 			)
 		),
@@ -18787,6 +20260,7 @@ function showScorePop(target) {
 		h('div', { class: 'score-pop-head' },
 			h('div', { class: 'score-pop-who' },
 				h('span', {}, info.name),
+				...renderTeamBadges(info.teams, info.teamColors, { max: 2, compact: true }),
 				sc.provisional ? h('span', { class: 'score-pop-prov', title: 'Fewer than 3 PRs/reviews in window' }, 'Provisional') : null
 			),
 			h('div', { class: 'score-pop-total' }, String(sc.total), h('span', {}, ' / 100'))

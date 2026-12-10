@@ -7,7 +7,7 @@ import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapsho
 import { sameLogin } from './settings.ts'
 import type { T3CockpitSnapshot } from './t3mcp.ts'
 import { isLongLivedBranch, type LinearStateType, type ReviewState } from './source-helpers.ts'
-import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
+import { scopeRepos, teamsForScope, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
@@ -18,12 +18,22 @@ export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 export type DashboardDeveloperFilter = {
 	mode: DashboardDeveloperMode
 	selected: string[]
+	selectedTeams?: string[]
+}
+
+export type DashboardTeamRef = {
+	id: string
+	name: string
+	workspaceId?: string
+	workspaceName?: string
 }
 
 export type DashboardDeveloperGroup = {
 	id: string
 	name: string
 	logins: string[]
+	workspaceId?: string
+	workspaceName?: string
 }
 
 export type DashboardContributor = {
@@ -43,6 +53,7 @@ export type DashboardDeveloper = {
 	login: string
 	name: string | null
 	isMe: boolean
+	teams: DashboardTeamRef[]
 	prsCreated: number
 	prsMerged: number
 	mergedAdditions: number
@@ -134,6 +145,56 @@ export type DashboardDeveloperVelocity = {
 	login: string
 	name: string | null
 	isMe: boolean
+	prsCreated: number[]
+	prsMerged: number[]
+	mergedLines: number[]
+	reviewsDone: number[]
+	issuesCompleted: number[]
+}
+
+export type DashboardTeamComparison = {
+	id: string
+	name: string
+	workspaceId?: string
+	workspaceName?: string
+	logins: string[]
+	memberCount: number
+	activeMembers: number
+	avgScore: number | null
+	avgScoreDelta: number | null
+	prsCreated: number
+	prsMerged: number
+	prsMergedPerMember: number
+	mergedAdditions: number
+	mergedDeletions: number
+	mergedLines: number
+	mergedLinesPerMember: number
+	mergeRatePct: number | null
+	reviewsDone: number
+	reviewsPerMember: number
+	reviewRounds: number
+	issuesCompleted: number
+	medianLeadTimeMs: number | null
+	medianReviewTimeMs: number | null
+	medianDraftTimeMs: number | null
+	medianPrLines: number | null
+	firstPassApprovedPct: number | null
+	avgCommentsPerPr: number | null
+	medianReviewResponseMs: number | null
+	reviewCommentsTotal: number
+	reviewCommentsActedOnPct: number | null
+	reviewCommentsIgnored: number
+	openDraftPrs: number
+	openReviewPrs: number
+	staleOpenPrs: number
+}
+
+export type DashboardTeamVelocity = {
+	id: string
+	name: string
+	workspaceId?: string
+	workspaceName?: string
+	memberCount: number
 	prsCreated: number[]
 	prsMerged: number[]
 	mergedLines: number[]
@@ -497,12 +558,15 @@ export type DashboardStatsResponse = {
 	developerFilter: {
 		mode: DashboardDeveloperMode
 		selected: string[]
+		selectedTeams?: string[]
 		viewer: string | null
 	}
 	developers: DashboardDeveloper[]
 	developerGroups: DashboardDeveloperGroup[]
 	developerBreakdown: DashboardDeveloperComparison[]
 	developerVelocity: DashboardDeveloperVelocity[]
+	teamBreakdown: DashboardTeamComparison[]
+	teamVelocity: DashboardTeamVelocity[]
 	sources: {
 		github: { ok: boolean; fetchedAt: number | null; error: string | null }
 		linear: { ok: boolean; connected: boolean; fetchedAt: number | null; error: string | null }
@@ -770,7 +834,28 @@ export function validateDeveloperGroupPatch(
 	return { id: current.id, name, logins }
 }
 
-/** Parses `""` / `"me"` -> current user, `"all"` / `"global"` -> all developers, `"group:<id|name>"` -> saved list, `"alice,bob"` -> selected developers. */
+/** Resolves teams owned by workspaces covering `scope`, merged with any standalone legacy groups (deduped by id). */
+export function resolveScopedTeams(
+	scope: ScopeSpec,
+	workspaces: Workspace[],
+	extraGroups?: DashboardDeveloperGroup[]
+): DashboardDeveloperGroup[] {
+	const out: DashboardDeveloperGroup[] = []
+	const seen = new Set<string>()
+	for (const tm of teamsForScope(scope, workspaces)) {
+		if (seen.has(tm.id)) continue
+		seen.add(tm.id)
+		out.push(tm)
+	}
+	for (const grp of extraGroups ?? []) {
+		if (seen.has(grp.id)) continue
+		seen.add(grp.id)
+		out.push(grp)
+	}
+	return out
+}
+
+/** Parses `""` / `"me"` -> current user, `"all"` / `"global"` -> all developers, `"team:<id|name>"` / `"group:<id|name>"` (one or more, comma-separated) -> teams, `"alice,bob"` -> selected developers. */
 export function parseDashboardDevs(
 	raw: string | null | undefined,
 	viewerLogin?: string | null,
@@ -781,18 +866,31 @@ export function parseDashboardDevs(
 	const lower = value.toLowerCase()
 	if (lower === 'me' || lower === '@me') return { mode: 'me', selected: [] }
 	if (lower === 'all' || lower === 'global' || lower === '*') return { mode: 'all', selected: [] }
-	if (lower.startsWith('group:') && groups?.length) {
-		const target = value.slice(6).trim().toLowerCase()
-		const hit = groups.find((g) => g.id.toLowerCase() === target || g.name.toLowerCase() === target)
-		if (hit && hit.logins.length > 0) {
-			const selected = [...new Set(hit.logins.map((l) => l.toLowerCase()))].sort()
-			if (selected.length === 1 && viewerLogin && sameLogin(selected[0], viewerLogin)) return { mode: 'me', selected: [] }
-			return { mode: 'selected', selected }
-		}
-	}
 	const seen = new Set<string>()
+	const seenTeams = new Set<string>()
+	const orderedTeams: string[] = []
 	for (const part of value.split(',')) {
-		let tok = part.trim().replace(/^@+/, '')
+		const trimmed = part.trim()
+		if (!trimmed) continue
+		const partLower = trimmed.toLowerCase()
+		if ((partLower.startsWith('team:') || partLower.startsWith('group:')) && groups?.length) {
+			const prefixLen = partLower.startsWith('team:') ? 5 : 6
+			const target = trimmed.slice(prefixLen).trim().toLowerCase()
+			if (!target) continue
+			const hit = groups.find((g) => g.id.toLowerCase() === target || g.name.toLowerCase() === target)
+			if (hit && hit.logins.length > 0) {
+				if (!seenTeams.has(hit.id)) {
+					seenTeams.add(hit.id)
+					orderedTeams.push(hit.id)
+				}
+				for (const login of hit.logins) {
+					const clean = login.trim().toLowerCase()
+					if (clean) seen.add(clean)
+				}
+			}
+			continue
+		}
+		let tok = trimmed.replace(/^@+/, '')
 		if (!tok) continue
 		if (tok.toLowerCase() === 'me') {
 			if (!viewerLogin) continue
@@ -803,16 +901,21 @@ export function parseDashboardDevs(
 	}
 	const selected = [...seen].sort()
 	if (selected.length === 0) return { mode: 'me', selected: [] }
-	if (selected.length === 1 && viewerLogin && sameLogin(selected[0], viewerLogin)) {
+	if (orderedTeams.length === 0 && selected.length === 1 && viewerLogin && sameLogin(selected[0], viewerLogin)) {
 		return { mode: 'me', selected: [] }
 	}
-	return { mode: 'selected', selected }
+	return orderedTeams.length > 0 ? { mode: 'selected', selected, selectedTeams: orderedTeams } : { mode: 'selected', selected }
 }
 
 export function formatDashboardDevs(filter: DashboardDeveloperFilter): string {
 	if (filter.mode === 'me') return 'me'
 	if (filter.mode === 'all') return 'all'
-	return [...filter.selected].map((s) => s.toLowerCase()).sort().join(',') || 'me'
+	const logins = [...filter.selected].map((s) => s.toLowerCase()).sort().join(',')
+	if (filter.selectedTeams && filter.selectedTeams.length > 0) {
+		const teams = [...new Set(filter.selectedTeams)].sort().join(',')
+		return `teams:${teams}|${logins}`
+	}
+	return logins || 'me'
 }
 
 function normalizeIdentity(raw: string | null | undefined): string {
@@ -1917,6 +2020,24 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const rosterPrAuthorOf = (p: DashboardPr): string | null => (p.author?.trim() ? p.author.trim() : rosterIsTeam ? null : viewerLogin)
 	const rosterReviewerOf = (r: DashboardReviewGiven): string | null => (r.reviewer?.trim() ? r.reviewer.trim() : rosterIsTeam ? null : viewerLogin)
 
+	const developerGroups = resolveScopedTeams(input.scope, input.workspaces, input.developerGroups)
+	const teamsByLogin = new Map<string, DashboardTeamRef[]>()
+	for (const group of developerGroups) {
+		const ref: DashboardTeamRef = {
+			id: group.id,
+			name: group.name,
+			...(group.workspaceId ? { workspaceId: group.workspaceId } : {}),
+			...(group.workspaceName ? { workspaceName: group.workspaceName } : {})
+		}
+		for (const rawLogin of group.logins) {
+			const key = rawLogin.trim().toLowerCase()
+			if (!key) continue
+			const list = teamsByLogin.get(key)
+			if (list) list.push(ref)
+			else teamsByLogin.set(key, [ref])
+		}
+	}
+
 	const rosterMap = new Map<string, DashboardDeveloper>()
 	const ensureRoster = (rawLogin: string | null | undefined, name?: string | null) => {
 		const login = rawLogin?.trim()
@@ -1928,6 +2049,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				login,
 				name: name?.trim() || null,
 				isMe: !!viewerLogin && sameLogin(login, viewerLogin),
+				teams: teamsByLogin.get(key) ?? [],
 				prsCreated: 0,
 				prsMerged: 0,
 				mergedAdditions: 0,
@@ -3774,6 +3896,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				login: acc.login,
 				name: acc.name,
 				isMe: acc.isMe,
+				teams: teamsByLogin.get(acc.login.toLowerCase()) ?? [],
 				prsCreated: acc.prsCreated,
 				prsMerged: acc.prsMerged,
 				mergedAdditions: acc.additions,
@@ -3842,6 +3965,173 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				}))
 			: []
 
+	// ---- 9d. Multi-Team Comparison & Velocity Series ----
+	// Compare teams when 2+ teams are explicitly selected, or in Global mode when 2+ configured teams have members in scope.
+	const selectedTeamIdSet = new Set(devFilter.selectedTeams ?? [])
+	const comparedTeams: DashboardDeveloperGroup[] =
+		selectedTeamIdSet.size >= 2
+			? developerGroups.filter((g) => selectedTeamIdSet.has(g.id))
+			: devFilter.mode === 'all' && developerGroups.length >= 2
+				? (() => {
+						const present = developerGroups.filter((g) =>
+							g.logins.some((login) => {
+								const key = login.toLowerCase()
+								return byDev.has(key) || rosterMap.has(key)
+							})
+						)
+						return present.length >= 2 ? present : []
+					})()
+				: []
+
+	const builtByLogin = new Map(builtDevelopers.map((x) => [x.row.login.toLowerCase(), x]))
+	const bucketCount = velocityPoints.length
+	const builtTeams: { row: DashboardTeamComparison; vel: DashboardTeamVelocity }[] = comparedTeams.map((team) => {
+		const memberKeys = [...new Set(team.logins.map((l) => l.toLowerCase()))]
+		const memberCount = memberKeys.length
+		const denom = Math.max(1, memberCount)
+		let activeMembers = 0
+		let scoreSum = 0
+		let scoreCount = 0
+		let deltaSum = 0
+		let deltaCount = 0
+		let prsCreated = 0
+		let createdMerged = 0
+		let prsMerged = 0
+		let mergedAdditions = 0
+		let mergedDeletions = 0
+		let reviewsDone = 0
+		let reviewRounds = 0
+		let issuesCompleted = 0
+		let openDraftPrs = 0
+		let openReviewPrs = 0
+		let staleOpenPrs = 0
+		const leadTimes: number[] = []
+		const reviewTimes: number[] = []
+		const draftTimes: number[] = []
+		const prLines: number[] = []
+		const feedbackPrs: DashboardPr[] = []
+		const reviewResponseTimes: number[] = []
+		const givenThreads: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[] = []
+		const velCreated = new Array<number>(bucketCount).fill(0)
+		const velMerged = new Array<number>(bucketCount).fill(0)
+		const velMergedLines = new Array<number>(bucketCount).fill(0)
+		const velReviews = new Array<number>(bucketCount).fill(0)
+		const velIssues = new Array<number>(bucketCount).fill(0)
+
+		for (const key of memberKeys) {
+			const hit = builtByLogin.get(key)
+			if (!hit) continue
+			const { acc, row } = hit
+			const hasActivity =
+				acc.prsCreated > 0 ||
+				acc.prsMerged > 0 ||
+				acc.reviewsDone > 0 ||
+				acc.issuesCompleted > 0 ||
+				row.openDraftPrs > 0 ||
+				row.openReviewPrs > 0 ||
+				acc.activeDayKeys.size > 0
+			if (hasActivity) {
+				activeMembers++
+				scoreSum += row.score.total
+				scoreCount++
+				if (typeof row.score.delta === 'number') {
+					deltaSum += row.score.delta
+					deltaCount++
+				}
+			}
+			prsCreated += acc.prsCreated
+			createdMerged += acc.createdMerged
+			prsMerged += acc.prsMerged
+			mergedAdditions += acc.additions
+			mergedDeletions += acc.deletions
+			reviewsDone += acc.reviewsDone
+			reviewRounds += acc.reviewRounds
+			issuesCompleted += acc.issuesCompleted
+			openDraftPrs += row.openDraftPrs
+			openReviewPrs += row.openReviewPrs
+			staleOpenPrs += row.staleOpenPrs
+			for (const t of acc.leadTimes) leadTimes.push(t)
+			for (const t of acc.reviewTimes) reviewTimes.push(t)
+			for (const t of acc.draftTimes) draftTimes.push(t)
+			for (const l of acc.prLines) prLines.push(l)
+			for (const p of acc.feedbackPrs) feedbackPrs.push(p)
+			for (const t of acc.reviewResponseTimes) reviewResponseTimes.push(t)
+			for (const th of acc.givenThreads) givenThreads.push(th)
+			for (let i = 0; i < bucketCount; i++) {
+				velCreated[i] = (velCreated[i] ?? 0) + (acc.velCreated[i] ?? 0)
+				velMerged[i] = (velMerged[i] ?? 0) + (acc.velMerged[i] ?? 0)
+				velMergedLines[i] = (velMergedLines[i] ?? 0) + (acc.velMergedLines[i] ?? 0)
+				velReviews[i] = (velReviews[i] ?? 0) + (acc.velReviews[i] ?? 0)
+				velIssues[i] = (velIssues[i] ?? 0) + (acc.velIssues[i] ?? 0)
+			}
+		}
+
+		const mergedLines = mergedAdditions + mergedDeletions
+		const fb = feedbackPrs.length > 0 ? evaluatePrFeedbackWindow(feedbackPrs) : null
+		const given = givenCommentOutcomes(givenThreads)
+
+		return {
+			row: {
+				id: team.id,
+				name: team.name,
+				...(team.workspaceId ? { workspaceId: team.workspaceId } : {}),
+				...(team.workspaceName ? { workspaceName: team.workspaceName } : {}),
+				logins: team.logins,
+				memberCount,
+				activeMembers,
+				avgScore: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : null,
+				avgScoreDelta: deltaCount > 0 ? Math.round(deltaSum / deltaCount) : null,
+				prsCreated,
+				prsMerged,
+				prsMergedPerMember: Math.round((prsMerged / denom) * 10) / 10,
+				mergedAdditions,
+				mergedDeletions,
+				mergedLines,
+				mergedLinesPerMember: Math.round(mergedLines / denom),
+				mergeRatePct: pct(createdMerged, prsCreated),
+				reviewsDone,
+				reviewsPerMember: Math.round((reviewsDone / denom) * 10) / 10,
+				reviewRounds,
+				issuesCompleted,
+				medianLeadTimeMs: median(leadTimes),
+				medianReviewTimeMs: median(reviewTimes),
+				medianDraftTimeMs: median(draftTimes),
+				medianPrLines: median(prLines),
+				firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
+				avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
+				medianReviewResponseMs: median(reviewResponseTimes),
+				reviewCommentsTotal: given.total,
+				reviewCommentsActedOnPct: given.actedOnPct,
+				reviewCommentsIgnored: given.ignored,
+				openDraftPrs,
+				openReviewPrs,
+				staleOpenPrs
+			},
+			vel: {
+				id: team.id,
+				name: team.name,
+				...(team.workspaceId ? { workspaceId: team.workspaceId } : {}),
+				...(team.workspaceName ? { workspaceName: team.workspaceName } : {}),
+				memberCount,
+				prsCreated: velCreated,
+				prsMerged: velMerged,
+				mergedLines: velMergedLines,
+				reviewsDone: velReviews,
+				issuesCompleted: velIssues
+			}
+		}
+	})
+
+	builtTeams.sort(
+		(a, b) =>
+			b.row.prsMerged - a.row.prsMerged ||
+			(b.row.avgScore ?? -1) - (a.row.avgScore ?? -1) ||
+			b.row.reviewsDone - a.row.reviewsDone ||
+			a.row.name.localeCompare(b.row.name)
+	)
+	const teamBreakdown: DashboardTeamComparison[] = builtTeams.map((x) => x.row)
+	const teamVelocity: DashboardTeamVelocity[] = builtTeams.map((x) => x.vel)
+
 	// ---- 10. Assemble KPIs with previous-period deltas ----
 	const prevPrsMerged = hasPrevCoverage && !input.snapshot.github.authoredTruncated ? prsMergedPrev.length : null
 	const prevIssuesCompleted = hasPrevCoverage && !input.snapshot.linear.truncated ? issuesCompletedPrev : null
@@ -3903,12 +4193,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		developerFilter: {
 			mode: devFilter.mode,
 			selected: devFilter.selected,
+			...(devFilter.selectedTeams?.length ? { selectedTeams: devFilter.selectedTeams } : {}),
 			viewer: viewerLogin
 		},
 		developers,
-		developerGroups: input.developerGroups ?? [],
+		developerGroups,
 		developerBreakdown,
 		developerVelocity,
+		teamBreakdown,
+		teamVelocity,
 		sources: {
 			github: {
 				ok: input.snapshot.github.ok,
