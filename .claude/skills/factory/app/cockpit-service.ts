@@ -81,6 +81,7 @@ import {
 	formatDashboardDevs,
 	normalizeDashboardDays,
 	parseDashboardDevs,
+	resolveScopedTeams,
 	type DashboardDeveloperGroup,
 	type DashboardFactoryIssue,
 	type DashboardSnapshot,
@@ -2378,11 +2379,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const scopeKey = formatScope(scope)
 		const days = normalizeDashboardDays(rawDays)
 		const viewerLogin = dashboardViewerLogin(scopeKey)
-		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const workspaces = loadWorkspaces()
+		const legacyGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const developerGroups = resolveScopedTeams(scope, workspaces, legacyGroups)
 		const devFilter = parseDashboardDevs(rawDevs, viewerLogin, developerGroups)
 		const devsKey = formatDashboardDevs(devFilter)
 		const isTeamView = devFilter.mode !== 'me'
-		const workspaces = loadWorkspaces()
 		const personalSnap = dashboardSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardSnapshots, scope, workspaces, false)
 		const teamSnap = dashboardTeamSnapshots.get(scopeKey) ?? findSupersetSnapshot(dashboardTeamSnapshots, scope, workspaces, true)
 		const stored = isTeamView ? teamSnap : personalSnap
@@ -2429,7 +2431,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const scopeKey = formatScope(scope)
 		if (stopped) return { ok: true, refreshing: false, scope: scopeKey }
 		const viewerLogin = dashboardViewerLogin(scopeKey)
-		const developerGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const workspaces = loadWorkspaces()
+		const legacyGroups = deps.loadDeveloperGroups ? deps.loadDeveloperGroups() : []
+		const developerGroups = resolveScopedTeams(scope, workspaces, legacyGroups)
 		const isTeam = opts.team === true || (typeof opts.devs === 'string' && parseDashboardDevs(opts.devs, viewerLogin, developerGroups).mode !== 'me')
 		const store = isTeam ? dashboardTeamSnapshots : dashboardSnapshots
 		const lastMap = isTeam ? lastDashboardTeamRefreshAt : lastDashboardRefreshAt
@@ -2446,7 +2450,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			return { ok: true, refreshing: false, throttled: true, scope: scopeKey, team: isTeam, fetchedAt: existing?.fetchedAt ?? null }
 		}
 
-		const workspaces = loadWorkspaces()
 		const config = loadCockpitConfig()
 		const run = singleFlight(
 			key,

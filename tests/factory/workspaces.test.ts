@@ -8,9 +8,13 @@ import {
 	normalizeWorkspaces,
 	parseScope,
 	scopeRepos,
+	teamsForScope,
 	validateCockpitConfigPatch,
 	validateNewWorkspace,
+	validateNewWorkspaceTeam,
 	validateWorkspacePatch,
+	validateWorkspaceTeamPatch,
+	workspacesForScope,
 	WorkspaceValidationError
 } from '../../.claude/skills/factory/app/workspaces.ts'
 
@@ -185,7 +189,65 @@ describe('workspaces and cockpit config HTTP routes', () => {
 		expect(quickList.status).toBe(201)
 		expect(quickList.body.name).toBe('Globex Core')
 		expect(quickList.body.repos).toEqual(['globex/backend', 'globex/web'])
+		expect(quickList.body.teams).toEqual([])
 		expect(quickList.body.linearTeams).toEqual([])
 		expect(quickList.body.requireReviewToMerge).toBe(true)
+	})
+
+	test('teams live under workspaces: per-workspace uniqueness, scope resolution, move between workspaces, and cascade delete', async () => {
+		const tm1 = validateNewWorkspaceTeam({ name: 'Platform', logins: ['@Alice', 'bob'] }, [])
+		expect(tm1.id).toMatch(/^tm_[0-9a-f]{8}$/)
+		expect(tm1.logins).toEqual(['alice', 'bob'])
+		expect(() => validateNewWorkspaceTeam({ name: 'platform', logins: ['carol'] }, [tm1])).toThrow(WorkspaceValidationError)
+		const tm1Patched = validateWorkspaceTeamPatch({ name: 'Core Platform', logins: ['alice'] }, tm1, [tm1])
+		expect(tm1Patched.name).toBe('Core Platform')
+		expect(tm1Patched.logins).toEqual(['alice'])
+
+		const wsA = validateNewWorkspace({ name: 'Acme', repos: ['acme/web', 'acme/api'], teams: [{ name: 'Platform', logins: ['alice', 'bob'] }] }, [])
+		const wsB = validateNewWorkspace({ name: 'Beta', repos: ['beta/app'], teams: [{ name: 'Platform', logins: ['sam'] }] }, [wsA])
+		expect(workspacesForScope(parseScope(`ws:${wsA.id}`), [wsA, wsB]).map((w) => w.name)).toEqual(['Acme'])
+		expect(workspacesForScope(parseScope('acme/api'), [wsA, wsB]).map((w) => w.name)).toEqual(['Acme'])
+		expect(teamsForScope(parseScope('acme/api'), [wsA, wsB]).map((t) => `${t.workspaceName}/${t.name}`)).toEqual(['Acme/Platform'])
+		expect(teamsForScope(parseScope(''), [wsA, wsB]).map((t) => `${t.workspaceName}/${t.name}`)).toEqual(['Acme/Platform', 'Beta/Platform'])
+
+		h = setup()
+		const a = await h.call('POST', '/api/workspaces', { name: 'Acme', repos: ['acme/web', 'acme/api'] })
+		const b = await h.call('POST', '/api/workspaces', { name: 'Beta', repos: ['beta/app'] })
+		expect(a.status).toBe(201)
+		expect(b.status).toBe(201)
+
+		// Same team name is allowed in two different workspaces, rejected in the same workspace
+		const aPlat = await h.call('POST', `/api/workspaces/${a.body.id}/teams`, { name: 'Platform', logins: ['@Alice', 'bob'] })
+		expect(aPlat.status).toBe(201)
+		expect(aPlat.body.workspaceId).toBe(a.body.id)
+		expect(aPlat.body.workspaceName).toBe('Acme')
+		expect((await h.call('POST', `/api/workspaces/${a.body.id}/teams`, { name: 'platform', logins: ['carol'] })).status).toBe(400)
+
+		const bPlat = await h.call('POST', `/api/workspaces/${b.body.id}/teams`, { name: 'Platform', logins: ['sam'] })
+		expect(bPlat.status).toBe(201)
+		expect(bPlat.body.workspaceName).toBe('Beta')
+
+		const aProd = await h.call('POST', '/api/teams', { workspaceId: a.body.id, name: 'Product', logins: ['carol'] })
+		expect(aProd.status).toBe(201)
+		expect(aProd.body.workspaceId).toBe(a.body.id)
+
+		// Move Product from Acme -> Beta via PUT /api/teams/:id
+		const moved = await h.call('PUT', `/api/teams/${aProd.body.id}`, { workspaceId: b.body.id, name: 'Product Core', logins: ['carol', 'dave'] })
+		expect(moved.status).toBe(200)
+		expect(moved.body.workspaceId).toBe(b.body.id)
+		expect(moved.body.workspaceName).toBe('Beta')
+
+		h.restart()
+		const wsList = await h.call('GET', '/api/workspaces')
+		expect(wsList.status).toBe(200)
+		const acmeAfter = wsList.body.workspaces.find((w: any) => w.id === a.body.id)
+		const betaAfter = wsList.body.workspaces.find((w: any) => w.id === b.body.id)
+		expect(acmeAfter.teams.map((t: any) => t.name)).toEqual(['Platform'])
+		expect(betaAfter.teams.map((t: any) => t.name)).toEqual(['Platform', 'Product Core'])
+
+		// Deleting Beta cascades its teams
+		expect((await h.call('DELETE', `/api/workspaces/${b.body.id}`)).status).toBe(200)
+		const remaining = await h.call('GET', '/api/teams')
+		expect(remaining.body.teams.map((t: any) => `${t.workspaceName}/${t.name}`)).toEqual(['Acme/Platform'])
 	})
 })

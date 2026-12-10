@@ -989,6 +989,32 @@
 		border: 1px solid var(--border); border-radius: var(--radius-ctrl); background: var(--surface);
 	}
 	.team-modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+	.dash-team-ws-hdr {
+		padding: 5px 8px 2px; font: 600 10.5px/1.2 var(--sans); color: var(--fg-subtle);
+		letter-spacing: 0.02em; display: flex; align-items: center; justify-content: space-between;
+	}
+	.ws-block { padding: 14px 0; border-bottom: 1px solid var(--border); }
+	.ws-block:first-child { padding-top: 4px; }
+	.ws-block:last-child { border-bottom: 0; padding-bottom: 2px; }
+	.ws-block-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+	.ws-teams-box {
+		margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border); background: var(--surface);
+	}
+	.ws-teams-head {
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		font-size: var(--text-xs); font-weight: 600; color: var(--fg-muted);
+	}
+	.ws-team-row {
+		display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+		padding: 8px 0; border-top: 1px solid var(--border);
+	}
+	.ws-team-row:first-of-type { margin-top: 8px; }
+	.ws-team-row:last-child { padding-bottom: 2px; }
+	.ws-team-form {
+		margin-top: 10px; padding: 12px; border-radius: var(--radius-ctrl);
+		border: 1px solid var(--border-strong); background: var(--panel);
+	}
 
 	/* Dashboard lenses, section labels & return chip */
 	.dash-head { margin-bottom: 12px; }
@@ -3284,12 +3310,10 @@ const topConnEl = document.getElementById('top-conn')
 const toastEl = document.getElementById('toast')
 
 let board = { issues: [], done: [], repos: [], workspaces: [], open: 0, needsYou: 0, needsByRepo: {}, limited: [], failing: { issues: 0, runs: 0, reasons: [] } }
-let workspacesMeta = { workspaces: [], config: null, repos: [], linearTeams: [] }
+let workspacesMeta = { workspaces: [], config: null, repos: [], linearTeams: [], contributors: [] }
 let wsEditorId = null
 let wsDraft = null
-let teamsMeta = { teams: [], contributors: [] }
-let teamEditorId = null
-let teamDraft = null
+let wsTeamEditor = null // { workspaceId, teamId: '__new__' | string, name, logins: string[], extraLogins, filter }
 const teamModal = { el: null }
 const settingsCache = { data: null, mcpInfo: null, webhookInfo: null, dirty: true }
 
@@ -4056,7 +4080,32 @@ function setRepoScope(next, { keepOpen = false } = {}) {
 		scopeSearch = ''
 		scopeSaveName = ''
 	}
-	if (prev !== next) renderedIssueShellId = null
+	if (prev !== next) {
+		renderedIssueShellId = null
+		const viewer = dashState.data?.developerFilter?.viewer || null
+		const parsed = parseDashDevsSpec(dashDevs, viewer)
+		if (parsed.teams?.length) {
+			const workspaces = knownWorkspaces()
+			const nextWsList = workspacesForDashScope(next, workspaces)
+			const validTeamIds = new Set(nextWsList.flatMap((w) => (w.teams || []).map((t) => String(t.id).toLowerCase())))
+			if (validTeamIds.size > 0 || nextWsList.length > 0) {
+				const kept = parsed.teams.filter((id) => validTeamIds.has(String(id).toLowerCase()))
+				if (kept.length !== parsed.teams.length) {
+					const hasMultiInNext = nextWsList.reduce((n, w) => n + (w.teams?.length || 0), 0) >= 2
+					const nextDevs = kept.length || parsed.selected.length
+						? formatDashDevsSpec('selected', parsed.selected, viewer, kept)
+						: (hasMultiInNext ? 'all' : 'me')
+					dashDevs = nextDevs
+					dashState.returnDevs = null
+					dashState.scTeamFilter = ''
+					try {
+						if (nextDevs === 'me') sessionStorage.removeItem('factory-dash-devs')
+						else sessionStorage.setItem('factory-dash-devs', nextDevs)
+					} catch {}
+				}
+			}
+		}
+	}
 	drawSidebar()
 	draw()
 	notifyHostState()
@@ -5379,6 +5428,37 @@ function dashDevLabel(spec, data) {
 	return `${parsed.selected.length} developers`
 }
 
+function workspacesForDashScope(scope, workspaces = knownWorkspaces()) {
+	const list = Array.isArray(workspaces) ? workspaces : []
+	const spec = parseScope(scope)
+	if (spec.kind === 'all') return list
+	if (spec.kind === 'workspace') {
+		const hit = workspaceById(spec.id, list)
+		return hit ? [hit] : []
+	}
+	if (spec.kind === 'repo') {
+		return list.filter((w) => (w.repos || []).some((r) => String(r).toLowerCase() === spec.repo))
+	}
+	const exact = matchedWorkspaceForRepos(spec.repos, list)
+	if (exact) return [exact]
+	const want = new Set(spec.repos.map((r) => String(r).toLowerCase()))
+	return list.filter((w) => (w.repos || []).some((r) => want.has(String(r).toLowerCase())))
+}
+
+function activeWorkspaceForDash(scope = repoScope, workspaces = knownWorkspaces()) {
+	const matched = workspacesForDashScope(scope, workspaces)
+	return matched.length === 1 ? matched[0] : null
+}
+
+function teamDisplayName(team, allGroups = []) {
+	if (!team) return ''
+	const name = String(team.name || '')
+	if (!team.workspaceName) return name
+	const low = name.toLowerCase()
+	const dup = (allGroups || []).some((g) => g.id !== team.id && String(g.name || '').toLowerCase() === low)
+	return dup ? `${team.workspaceName} · ${name}` : name
+}
+
 function parseTeamLoginsInput(raw) {
 	return [...new Set(String(raw || '').split(/[\s,;\n]+/).map((s) => s.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))]
 }
@@ -5394,27 +5474,29 @@ function knownTeamContributors(teams = []) {
 		else if (!cur.name && name) cur.name = String(name).trim()
 	}
 	for (const d of dashState.data?.developers || []) add(d.login, d.name)
-	for (const c of teamsMeta.contributors || []) add(c.login, c.name)
+	for (const c of workspacesMeta.contributors || []) add(c.login, c.name)
 	for (const tm of teams || []) for (const l of tm.logins || []) add(l, null)
 	return [...map.values()].sort((a, b) => a.login.localeCompare(b.login))
 }
 
+function pruneDeletedDashTeam(removedId) {
+	if (!removedId) return
+	if (dashState.scTeamFilter === removedId) dashState.scTeamFilter = ''
+	const viewer = dashState.data?.developerFilter?.viewer || null
+	const parsed = parseDashDevsSpec(dashDevs, viewer)
+	if (parsed.teams?.some((t) => t.toLowerCase() === String(removedId).toLowerCase())) {
+		const remainingTeams = parsed.teams.filter((t) => t.toLowerCase() !== String(removedId).toLowerCase())
+		dashDevs = formatDashDevsSpec('selected', parsed.selected, viewer, remainingTeams)
+		try {
+			if (dashDevs === 'me') sessionStorage.removeItem('factory-dash-devs')
+			else sessionStorage.setItem('factory-dash-devs', dashDevs)
+		} catch {}
+	}
+}
+
 function syncTeamsState(nextTeams, { removedId = null } = {}) {
 	const list = Array.isArray(nextTeams) ? nextTeams : []
-	teamsMeta = { ...teamsMeta, teams: list }
-	if (removedId && dashState.scTeamFilter === removedId) dashState.scTeamFilter = ''
-	if (removedId) {
-		const viewer = dashState.data?.developerFilter?.viewer || null
-		const parsed = parseDashDevsSpec(dashDevs, viewer)
-		if (parsed.teams?.some((t) => t.toLowerCase() === String(removedId).toLowerCase())) {
-			const remainingTeams = parsed.teams.filter((t) => t.toLowerCase() !== String(removedId).toLowerCase())
-			dashDevs = formatDashDevsSpec('selected', parsed.selected, viewer, remainingTeams)
-			try {
-				if (dashDevs === 'me') sessionStorage.removeItem('factory-dash-devs')
-				else sessionStorage.setItem('factory-dash-devs', dashDevs)
-			} catch {}
-		}
-	}
+	if (removedId) pruneDeletedDashTeam(removedId)
 	if (dashState.data) {
 		dashState.data = { ...dashState.data, developerGroups: list }
 		for (const [k, slot] of reads) {
@@ -5422,19 +5504,45 @@ function syncTeamsState(nextTeams, { removedId = null } = {}) {
 		}
 	}
 	markReadsDirty('dash:')
-	markReadsDirty('teams')
+	markReadsDirty('workspaces')
 	dashState.rev++
+}
+
+async function refreshWorkspacesAfterTeamChange({ removedId = null } = {}) {
+	if (removedId) pruneDeletedDashTeam(removedId)
+	try {
+		const fresh = await api('GET', '/api/workspaces')
+		workspacesMeta = fresh
+		syncSavedWorkspaces(fresh.workspaces || [])
+		const scoped = workspacesForDashScope(repoScope, fresh.workspaces || []).flatMap((w) =>
+			(w.teams || []).map((t) => ({ ...t, workspaceId: w.id, workspaceName: w.name }))
+		)
+		syncTeamsState(scoped, { removedId })
+	} catch {
+		markReadsDirty('dash:')
+		markReadsDirty('workspaces')
+		dashState.rev++
+	}
+	drawSidebar()
 }
 
 async function saveDashDevGroup(name, logins) {
 	const cleanName = String(name || '').trim()
 	if (!cleanName) { toast('Enter a name for the team'); return false }
+	const activeWs = activeWorkspaceForDash()
+	if (!activeWs) {
+		openTeamModal(null, {
+			initialName: cleanName,
+			initialLogins: logins,
+			onSaved: (saved) => setDashDevs('selected', [], { teams: [saved.id] })
+		})
+		return true
+	}
 	try {
-		const created = await api('POST', '/api/teams', { name: cleanName, logins })
-		const next = [...(dashState.data?.developerGroups || teamsMeta.teams || []), created]
-		syncTeamsState(next)
+		const created = await api('POST', `/api/workspaces/${encodeURIComponent(activeWs.id)}/teams`, { name: cleanName, logins })
+		await refreshWorkspacesAfterTeamChange()
 		setDashDevs('selected', [], { teams: [created.id], keepOpen: true })
-		toast(`Created team "${created.name}"`)
+		toast(`Created team "${created.name}" in ${activeWs.name}`)
 		return true
 	} catch (e) {
 		toast(`Could not create team: ${e.message}`)
@@ -5445,8 +5553,7 @@ async function saveDashDevGroup(name, logins) {
 async function deleteDashDevGroup(group) {
 	try {
 		await api('DELETE', `/api/teams/${encodeURIComponent(group.id)}`)
-		const next = (dashState.data?.developerGroups || teamsMeta.teams || []).filter((g) => g.id !== group.id)
-		syncTeamsState(next, { removedId: group.id })
+		await refreshWorkspacesAfterTeamChange({ removedId: group.id })
 		toast(`Removed team "${group.name}"`)
 		drawDashboard()
 	} catch (e) {
@@ -5454,18 +5561,25 @@ async function deleteDashDevGroup(group) {
 	}
 }
 
-function openTeamModal(team = null, { initialLogins = [], onSaved = null } = {}) {
+function openTeamModal(team = null, { workspaceId = null, initialName = '', initialLogins = [], onSaved = null } = {}) {
 	dashState.devMenuOpen = false
 	const isEdit = !!team
+	const workspaces = knownWorkspaces()
+	const activeWs = activeWorkspaceForDash(repoScope, workspaces)
+	const defaultWsId = workspaceId || team?.workspaceId || activeWs?.id || workspaces[0]?.id || '__new_ws__'
+	const curSelectedRepos = selectedScopeRepos(repoScope, workspaces)
 	const draft = {
-		name: team ? team.name : '',
+		workspaceId: defaultWsId,
+		newWsName: '',
+		newWsRepos: curSelectedRepos.join(', '),
+		name: team ? team.name : String(initialName || ''),
 		logins: team ? [...(team.logins || [])].map((l) => l.toLowerCase()) : [...new Set(initialLogins.map((l) => String(l).toLowerCase()))],
 		extraLogins: '',
 		filter: ''
 	}
 	const dlg = lazyDialog(teamModal, { class: 'modal', 'aria-label': isEdit ? `Edit team ${team.name}` : 'Create team' })
 	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
-	const allTeams = dashState.data?.developerGroups || teamsMeta.teams || []
+	const allTeams = [...workspaces.flatMap((w) => w.teams || []), ...(dashState.data?.developerGroups || [])]
 	let contributors = knownTeamContributors(allTeams)
 	const checkGrid = h('div', { class: 'team-modal-list' })
 	const renderChecks = () => {
@@ -5489,6 +5603,32 @@ function openTeamModal(team = null, { initialLogins = [], onSaved = null } = {})
 		}) : [h('span', { class: 'muted', style: 'font-size:12px' }, 'No matching GitHub users')]))
 	}
 	if (contributors.length) renderChecks()
+
+	const newWsFields = h('div', { class: 'stack', style: `gap:8px;${draft.workspaceId === '__new_ws__' ? '' : 'display:none'}` },
+		field('New workspace / company name', h('input', {
+			value: draft.newWsName,
+			placeholder: 'Acme Corp',
+			maxlength: '60',
+			oninput: (e) => { draft.newWsName = e.target.value }
+		})),
+		field('Repositories', h('input', {
+			value: draft.newWsRepos,
+			placeholder: 'owner/web, owner/api',
+			oninput: (e) => { draft.newWsRepos = e.target.value }
+		}), 'Comma-separated owner/name slugs belonging to this workspace.')
+	)
+
+	const wsSelect = h('select', {
+		'aria-label': 'Workspace',
+		onchange: (e) => {
+			draft.workspaceId = e.target.value
+			newWsFields.style.display = draft.workspaceId === '__new_ws__' ? '' : 'none'
+		}
+	},
+		...workspaces.map((w) => h('option', { value: w.id, selected: draft.workspaceId === w.id }, `${w.name} (${(w.repos || []).length} ${(w.repos || []).length === 1 ? 'repo' : 'repos'})`)),
+		h('option', { value: '__new_ws__', selected: draft.workspaceId === '__new_ws__' }, '+ Create new workspace...')
+	)
+
 	const nameInp = h('input', {
 		value: draft.name,
 		placeholder: 'Platform',
@@ -5497,6 +5637,7 @@ function openTeamModal(team = null, { initialLogins = [], onSaved = null } = {})
 	})
 	const saveBtn = h('button', { type: 'submit', class: 'btn primary' }, isEdit ? 'Save changes' : 'Create team')
 	const form = h('form', {
+		style: 'display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden',
 		onsubmit: async (e) => {
 			e.preventDefault()
 			saveBtn.disabled = true
@@ -5504,12 +5645,24 @@ function openTeamModal(team = null, { initialLogins = [], onSaved = null } = {})
 			const extra = parseTeamLoginsInput(draft.extraLogins)
 			const logins = [...new Set([...draft.logins, ...extra])]
 			try {
+				let targetWsId = draft.workspaceId
+				let createdNewWs = null
+				if (targetWsId === '__new_ws__') {
+					const wsName = draft.newWsName.trim()
+					if (!wsName) throw new Error('Enter a name for the new workspace')
+					const wsRepos = draft.newWsRepos.split(/[,\s\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+					createdNewWs = await api('POST', '/api/workspaces', { name: wsName, repos: wsRepos })
+					targetWsId = createdNewWs.id
+				}
 				const saved = isEdit
-					? await api('PUT', `/api/teams/${encodeURIComponent(team.id)}`, { name: draft.name.trim(), logins })
-					: await api('POST', '/api/teams', { name: draft.name.trim(), logins })
-				const cur = dashState.data?.developerGroups || teamsMeta.teams || []
-				const next = isEdit ? cur.map((g) => (g.id === saved.id ? saved : g)) : [...cur, saved]
-				syncTeamsState(next)
+					? await api('PUT', `/api/teams/${encodeURIComponent(team.id)}`, {
+						name: draft.name.trim(),
+						logins,
+						...(targetWsId && targetWsId !== '__new_ws__' ? { workspaceId: targetWsId } : {})
+					})
+					: await api('POST', `/api/workspaces/${encodeURIComponent(targetWsId)}/teams`, { name: draft.name.trim(), logins })
+				await refreshWorkspacesAfterTeamChange()
+				if (createdNewWs) setRepoScope(`ws:${createdNewWs.id}`)
 				dlg.close()
 				toast(isEdit ? `Updated team "${saved.name}"` : `Created team "${saved.name}"`)
 				if (onSaved) onSaved(saved)
@@ -5521,33 +5674,36 @@ function openTeamModal(team = null, { initialLogins = [], onSaved = null } = {})
 			}
 		}
 	},
-		h('div', { class: 'mhead' },
-			h('h3', {}, isEdit ? `Edit team "${team.name}"` : 'New team'),
+		h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 24px;border-bottom:1px solid var(--border);flex:none' },
+			h('h3', { style: 'margin:0;font-size:15px;font-weight:600' }, isEdit ? `Edit team "${team.name}"` : 'New team'),
 			h('button', { type: 'button', class: 'btn ghost icon-only', 'aria-label': 'Close', onclick: () => dlg.close() }, icon('close', 'sm'))
 		),
-		h('div', { class: 'mbody stack', style: 'gap:12px' },
+		h('div', { class: 'sheet-body', style: 'gap:12px;padding:18px 24px' },
+			field('Company / workspace', wsSelect, 'Teams belong to a workspace (group of repositories).'),
+			newWsFields,
 			field('Team name', nameInp),
 			field('GitHub users', h('div', { class: 'stack', style: 'gap:8px' },
 				contributors.length > 6 ? h('input', { type: 'search', placeholder: 'Filter discovered GitHub users...', oninput: (e) => { draft.filter = e.target.value; renderChecks() } }) : null,
 				contributors.length ? checkGrid : null,
 				h('input', { value: draft.extraLogins, placeholder: 'Add GitHub usernames (comma or space separated, e.g. alice, @bob)', oninput: (e) => { draft.extraLogins = e.target.value } })
 			), 'Select discovered contributors or enter any GitHub usernames.'),
-			errEl,
-			h('div', { class: 'team-modal-foot' },
-				h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
-				saveBtn
-			)
+			errEl
+		),
+		h('div', { class: 'sheet-foot', style: 'justify-content:flex-end;gap:8px;flex:none' },
+			h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+			saveBtn
 		)
 	)
 	fill(dlg, form)
 	if (!dlg.open) dlg.showModal()
 	nameInp.focus()
-	if (!teamsMeta.contributors?.length) {
-		api('GET', '/api/teams').then((fresh) => {
+	if (!workspacesMeta.contributors?.length) {
+		api('GET', '/api/workspaces').then((fresh) => {
 			if (!fresh) return
-			teamsMeta = { teams: fresh.teams || teamsMeta.teams, contributors: fresh.contributors || [] }
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
 			if (!dlg.open) return
-			const nextContribs = knownTeamContributors(teamsMeta.teams)
+			const nextContribs = knownTeamContributors((fresh.workspaces || []).flatMap((w) => w.teams || []))
 			if (nextContribs.length > contributors.length) {
 				contributors = nextContribs
 				renderChecks()
@@ -5796,24 +5952,29 @@ function devTeamsOf(dev, groups) {
 	if (Array.isArray(dev?.teams) && dev.teams.length) return dev.teams
 	const lk = String(dev?.login || '').toLowerCase()
 	if (!lk || !Array.isArray(groups) || !groups.length) return []
-	return groups.filter((g) => (g.logins || []).some((l) => String(l).toLowerCase() === lk)).map((g) => ({ id: g.id, name: g.name }))
+	return groups
+		.filter((g) => (g.logins || []).some((l) => String(l).toLowerCase() === lk))
+		.map((g) => ({ id: g.id, name: g.name, ...(g.workspaceId ? { workspaceId: g.workspaceId } : {}), ...(g.workspaceName ? { workspaceName: g.workspaceName } : {}) }))
 }
 
-function renderTeamBadges(teams, colorMap, { max = 2, compact = false } = {}) {
+function renderTeamBadges(teams, colorMap, { max = 2, compact = false, groups = null } = {}) {
 	if (!Array.isArray(teams) || !teams.length) return []
+	const allGroups = groups || dashState.data?.developerGroups || []
 	const shown = teams.slice(0, max)
 	const extra = teams.length - shown.length
 	const pills = shown.map((t) => {
 		const c = colorMap?.get(t.id) || colorMap?.get(String(t.name || '').toLowerCase()) || 'var(--series-1)'
-		return h('span', { class: `dash-team-pill${compact ? ' compact' : ''}`, title: `Team: ${t.name}` },
+		const lbl = teamDisplayName(t, allGroups)
+		const tip = t.workspaceName ? `${t.workspaceName} / ${t.name}` : `Team: ${t.name}`
+		return h('span', { class: `dash-team-pill${compact ? ' compact' : ''}`, title: tip },
 			h('span', { class: 'dot', style: `background:${c}` }),
-			h('span', { class: 'lbl' }, t.name)
+			h('span', { class: 'lbl' }, lbl)
 		)
 	})
 	if (extra > 0) {
 		pills.push(h('span', {
 			class: `dash-team-pill${compact ? ' compact' : ''}`,
-			title: `Teams: ${teams.map((t) => t.name).join(', ')}`
+			title: `Teams: ${teams.map((t) => (t.workspaceName ? `${t.workspaceName} / ${t.name}` : t.name)).join(', ')}`
 		}, `+${extra}`))
 	}
 	return pills
@@ -8381,17 +8542,31 @@ function buildDashDevPicker(data) {
 	const renderTeamRows = (query) => {
 		const q = String(query || '').trim().toLowerCase()
 		const filtered = q
-			? groups.filter((g) => g.name.toLowerCase().includes(q) || (g.logins || []).some((l) => String(l).toLowerCase().includes(q)))
+			? groups.filter((g) =>
+				g.name.toLowerCase().includes(q) ||
+				String(g.workspaceName || '').toLowerCase().includes(q) ||
+				(g.logins || []).some((l) => String(l).toLowerCase().includes(q))
+			)
 			: groups
+		const activeWs = activeWorkspaceForDash()
 		if (!filtered.length) {
 			return groups.length
 				? [h('div', { class: 'dash-dev-hint' }, 'No matching teams')]
-				: [h('div', { class: 'dash-dev-hint' }, 'Create teams to compare them on the Dashboard and label developers.')]
+				: [h('div', { class: 'dash-dev-hint' }, activeWs ? `No teams in "${activeWs.name}" yet. Add teams to compare them and label developers.` : 'Create a workspace and add teams to compare them and label developers.')]
 		}
-		return filtered.map((g) => {
+		const distinctWs = new Set(filtered.map((g) => g.workspaceId || ''))
+		const showWsHeaders = distinctWs.size > 1
+		const nodes = []
+		let lastWsKey = null
+		for (const g of filtered) {
+			const wsKey = g.workspaceId || ''
+			if (showWsHeaders && wsKey !== lastWsKey) {
+				lastWsKey = wsKey
+				nodes.push(h('div', { class: 'dash-team-ws-hdr' }, g.workspaceName || 'Unassigned'))
+			}
 			const checked = activeTeamIds.has(g.id)
 			const c = tColors.get(g.id) || 'var(--series-1)'
-			return h('div', { class: `dash-dev-grp-row${checked ? ' on' : ''}` },
+			nodes.push(h('div', { class: `dash-dev-grp-row${checked ? ' on' : ''}` },
 				h('button', {
 					type: 'button',
 					class: 'dash-dev-chk',
@@ -8405,7 +8580,7 @@ function buildDashDevPicker(data) {
 					type: 'button',
 					class: `scope-opt${checked ? ' on' : ''}`,
 					role: 'menuitem',
-					title: `${g.name}: ${g.logins.map((l) => `@${l}`).join(', ')}`,
+					title: `${g.workspaceName ? `${g.workspaceName} / ` : ''}${g.name}: ${g.logins.map((l) => `@${l}`).join(', ')}`,
 					onclick: () => setDashDevs('selected', [], { teams: [g.id] })
 				},
 					h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
@@ -8426,8 +8601,9 @@ function buildDashDevPicker(data) {
 					'aria-label': `Delete team ${g.name}`,
 					onclick: (e) => { e.stopPropagation(); deleteDashDevGroup(g) }
 				}, icon('trash', 'sm'))
-			)
-		})
+			))
+		}
+		return nodes
 	}
 
 	const renderDevRows = (query, sortKey = dashState.devSort) => {
@@ -8597,7 +8773,11 @@ function buildDashDevPicker(data) {
 				devs.length > 1 ? h('span', { class: 'scope-cnt' }, devs.length) : null
 			),
 			h('div', { class: 'dash-dev-sep' },
-				h('span', {}, activeTeams.length > 1 ? `Teams (${activeTeams.length} selected)` : 'Teams'),
+				h('span', {}, (() => {
+					const activeWs = activeWorkspaceForDash()
+					if (activeTeams.length > 1) return `Teams (${activeTeams.length} selected)`
+					return activeWs ? `Teams · ${activeWs.name}` : 'Teams'
+				})()),
 				h('span', { class: 'dash-dev-sep-acts' },
 					groups.length ? h('span', {}, groups.length) : null,
 					h('button', {
@@ -8732,18 +8912,19 @@ function buildTeamsOverviewCard(data) {
 			mainTxt = perDev ? `${formatTeamVal(v || 0, 'prs', true)}/dev` : `${t.prsMerged || 0} PRs`
 			subTxt = perDev ? `${t.prsMerged || 0} total` : `${t.prsMergedPerMember}/dev`
 		}
+		const dispName = teamDisplayName(t, teams)
 		return h('div', { class: 'team-ov-row' },
 			h('button', {
 				type: 'button',
 				class: 'dev-comp-who',
-				title: `Focus dashboard on team ${t.name} (${t.logins.map((l) => `@${l}`).join(', ')})`,
+				title: `Focus dashboard on team ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name} (${t.logins.map((l) => `@${l}`).join(', ')})`,
 				onclick: () => focusDashTeam(t.id)
 			},
 				h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-				h('span', { class: 'dev-comp-name' }, t.name),
+				h('span', { class: 'dev-comp-name' }, dispName),
 				h('span', { class: 'scope-cnt' }, t.memberCount)
 			),
-			h('div', { class: 'team-ov-track', title: `${t.name}: ${mainTxt}${subTxt ? ` (${subTxt})` : ''}` },
+			h('div', { class: 'team-ov-track', title: `${dispName}: ${mainTxt}${subTxt ? ` (${subTxt})` : ''}` },
 				h('div', { class: 'team-ov-fill', style: `width:${pctW}%;background:${c}` })
 			),
 			h('div', { class: 'team-ov-val' },
@@ -8972,12 +9153,13 @@ function buildTeamComparisonTrendsCard(data) {
 	const teamPills = h('div', { class: 'dev-vel-pills' }, ...sorted.map((t) => {
 		const on = activeSet.has(t.id)
 		const c = colors.get(t.id) || 'var(--series-1)'
+		const dispName = teamDisplayName(t, sorted)
 		return h('button', {
 			type: 'button',
 			class: `dev-vel-pill${on ? '' : ' off'}`,
-			title: on ? `Hide ${t.name} from chart` : `Show ${t.name} on chart`,
+			title: on ? `Hide ${dispName} from chart` : `Show ${dispName} on chart`,
 			onclick: () => toggleTeamLine(t.id)
-		}, h('i', { style: `background:${c}` }), t.name, h('b', {}, `${formatTeamVal(metricTotalOf(t), sortKey, perDev)}${perDev ? '/d' : ''}`))
+		}, h('i', { style: `background:${c}` }), dispName, h('b', {}, `${formatTeamVal(metricTotalOf(t), sortKey, perDev)}${perDev ? '/d' : ''}`))
 	}))
 
 	card = chartCard({
@@ -9102,18 +9284,19 @@ function buildTeamComparisonCard(data) {
 						const openTotal = (t.openDraftPrs || 0) + (t.openReviewPrs || 0)
 						const scoreTone = t.avgScore === null ? 'low' : t.avgScore >= 75 ? 'high' : t.avgScore >= 50 ? 'mid' : 'low'
 						const deltaInfo = typeof t.avgScoreDelta === 'number' ? formatScoreDelta(t.avgScoreDelta, null, data.days) : null
+						const dispName = teamDisplayName(t, ordered)
 						return h('tr', {},
 							h('td', {}, h('span', { class: 'sc-idx' }, idx + 1)),
 							h('td', {},
 								h('button', {
 									type: 'button',
 									class: 'sc-dev-btn',
-									title: `Focus dashboard on ${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
+									title: `Focus dashboard on ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
 									onclick: () => focusDashTeam(t.id)
 								},
 									h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
 									h('span', { class: 'sc-dev-meta' },
-										h('span', { class: 'sc-dev-name' }, t.name),
+										h('span', { class: 'sc-dev-name' }, dispName),
 										h('span', { class: 'sc-dev-handle' }, `${t.activeMembers}/${t.memberCount} active`)
 									)
 								)
@@ -9173,14 +9356,15 @@ function buildTeamComparisonCard(data) {
 
 	const teamBtn = (t) => {
 		const c = colors.get(t.id) || 'var(--series-1)'
+		const dispName = teamDisplayName(t, teams)
 		return h('button', {
 			type: 'button',
 			class: 'dev-comp-who',
-			title: `Focus dashboard on ${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
+			title: `Focus dashboard on ${t.workspaceName ? `${t.workspaceName} / ` : ''}${t.name}: ${t.logins.map((l) => `@${l}`).join(', ')}`,
 			onclick: () => focusDashTeam(t.id)
 		},
 			h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-			h('span', { class: 'dev-comp-name' }, t.name),
+			h('span', { class: 'dev-comp-name' }, dispName),
 			h('span', { class: 'scope-cnt' }, t.memberCount)
 		)
 	}
@@ -18414,20 +18598,16 @@ function invalidateCockpitAndDash() {
  * Settings without them when their read fails. */
 async function fetchSettingsData({ force = false } = {}) {
 	const optional = (key, url) => load(key, url, { force }).catch(() => null)
-	const [data, mcpInfo, webhookInfo, wsData, tmData] = await Promise.all([
+	const [data, mcpInfo, webhookInfo, wsData] = await Promise.all([
 		load('settings', '/api/settings', { force }),
 		optional('mcp', '/api/mcp'),
 		optional('webhook', '/api/webhook'),
-		optional('workspaces', '/api/workspaces'),
-		optional('teams', '/api/teams')
+		optional('workspaces', '/api/workspaces')
 	])
 	Object.assign(settingsCache, { data, mcpInfo, webhookInfo, dirty: false })
 	if (wsData) {
-		workspacesMeta = wsData
+		workspacesMeta = { ...wsData, contributors: wsData.contributors || workspacesMeta.contributors || [] }
 		board.workspaces = wsData.workspaces || []
-	}
-	if (tmData) {
-		teamsMeta = { teams: tmData.teams || [], contributors: tmData.contributors || [] }
 	}
 	drawSidebar()
 	return settingsCache
@@ -18607,33 +18787,178 @@ function renderWorkspacesSettings() {
 		}
 	}
 
+	const openTeamEditor = (ws, team = null) => {
+		wsTeamEditor = {
+			workspaceId: ws.id,
+			teamId: team ? team.id : '__new__',
+			name: team ? team.name : '',
+			logins: team ? [...(team.logins || [])].map((l) => l.toLowerCase()) : [],
+			extraLogins: '',
+			filter: ''
+		}
+		renderSettingsView()
+	}
+
+	const saveWsTeam = async (btn, teamErrEl) => {
+		if (!wsTeamEditor) return
+		btn.disabled = true
+		teamErrEl.textContent = ''
+		const extra = parseTeamLoginsInput(wsTeamEditor.extraLogins)
+		const logins = [...new Set([...wsTeamEditor.logins, ...extra])]
+		const payload = { name: wsTeamEditor.name.trim(), logins }
+		try {
+			if (wsTeamEditor.teamId === '__new__') {
+				await api('POST', `/api/workspaces/${encodeURIComponent(wsTeamEditor.workspaceId)}/teams`, payload)
+			} else {
+				await api('PUT', `/api/teams/${encodeURIComponent(wsTeamEditor.teamId)}`, payload)
+			}
+			wsTeamEditor = null
+			const fresh = await api('GET', '/api/workspaces')
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
+			invalidateCockpitAndDash()
+			toast('Team saved')
+			drawSidebar()
+			renderSettingsView()
+		} catch (e) {
+			teamErrEl.textContent = e.message
+			btn.disabled = false
+		}
+	}
+
+	const removeWsTeam = async (ws, team) => {
+		if (!(await ask(`Delete team "${team.name}" from "${ws.name}"?`, { action: 'Delete', danger: true }))) return
+		try {
+			await api('DELETE', `/api/teams/${encodeURIComponent(team.id)}`)
+			if (wsTeamEditor?.teamId === team.id) wsTeamEditor = null
+			const fresh = await api('GET', '/api/workspaces')
+			workspacesMeta = fresh
+			syncSavedWorkspaces(fresh.workspaces || [])
+			pruneDeletedDashTeam(team.id)
+			invalidateCockpitAndDash()
+			toast(`Deleted team "${team.name}"`)
+			drawSidebar()
+			renderSettingsView()
+		} catch (e) {
+			toast(e.message)
+		}
+	}
+
+	const contributors = knownTeamContributors(list.flatMap((w) => w.teams || []))
+
+	const renderWsTeamsBox = (ws) => {
+		const wsTeams = Array.isArray(ws.teams) ? ws.teams : []
+		const colors = teamColorMap(wsTeams)
+		const isEditingHere = wsTeamEditor && wsTeamEditor.workspaceId === ws.id
+		let inlineForm = null
+		if (isEditingHere) {
+			const teamErrEl = h('p', { class: 'error', style: 'margin-top:6px' })
+			const checkGrid = h('div', { class: 'team-modal-list' })
+			const renderChecks = () => {
+				const q = String(wsTeamEditor.filter || '').trim().toLowerCase()
+				const shown = q
+					? contributors.filter((c) => c.login.toLowerCase().includes(q) || String(c.name || '').toLowerCase().includes(q))
+					: contributors
+				fill(checkGrid, ...(shown.length ? shown.map((c) => {
+					const lk = c.login.toLowerCase()
+					return h('label', { class: 'ws-check' },
+						h('input', {
+							type: 'checkbox',
+							checked: wsTeamEditor.logins.includes(lk),
+							onchange: (e) => {
+								if (e.target.checked) { if (!wsTeamEditor.logins.includes(lk)) wsTeamEditor.logins.push(lk) }
+								else wsTeamEditor.logins = wsTeamEditor.logins.filter((x) => x !== lk)
+							}
+						}),
+						h('span', { class: 'mono', title: c.name ? `${c.name} (@${c.login})` : `@${c.login}` }, c.name ? `${c.name} (@${c.login})` : `@${c.login}`)
+					)
+				}) : [h('span', { class: 'muted', style: 'font-size:12px' }, 'No matching GitHub users')]))
+			}
+			if (contributors.length) renderChecks()
+			inlineForm = h('div', { class: 'ws-team-form stack', style: 'gap:10px' },
+				h('strong', { style: 'font-size:13px' }, wsTeamEditor.teamId === '__new__' ? `New team in ${ws.name}` : `Edit ${wsTeamEditor.name}`),
+				field('Team name', h('input', { value: wsTeamEditor.name, placeholder: 'Platform', maxlength: '48', oninput: (e) => { wsTeamEditor.name = e.target.value } })),
+				field('GitHub users', h('div', { class: 'stack', style: 'gap:8px' },
+					contributors.length > 6 ? h('input', { type: 'search', value: wsTeamEditor.filter, placeholder: 'Filter discovered GitHub users...', oninput: (e) => { wsTeamEditor.filter = e.target.value; renderChecks() } }) : null,
+					contributors.length ? checkGrid : null,
+					h('input', { value: wsTeamEditor.extraLogins, placeholder: 'Add GitHub usernames (comma or space separated, e.g. alice, @bob)', oninput: (e) => { wsTeamEditor.extraLogins = e.target.value } })
+				)),
+				teamErrEl,
+				h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' },
+					h('button', { type: 'button', class: 'btn sm', onclick: () => { wsTeamEditor = null; renderSettingsView() } }, 'Cancel'),
+					h('button', { type: 'button', class: 'btn primary sm', onclick: (e) => saveWsTeam(e.currentTarget, teamErrEl) }, 'Save team')
+				)
+			)
+		}
+
+		return h('div', { class: 'ws-teams-box' },
+			h('div', { class: 'ws-teams-head' },
+				h('span', {}, wsTeams.length ? `Teams (${wsTeams.length})` : 'Teams'),
+				!isEditingHere ? h('button', { type: 'button', class: 'btn sm', onclick: () => openTeamEditor(ws, null) }, '+ Add team') : null
+			),
+			inlineForm,
+			!wsTeams.length && !isEditingHere
+				? h('p', { class: 'muted', style: 'margin-top:6px;font-size:12px' }, 'No teams in this workspace yet. Add teams to compare them on the Dashboard and label developers on scorecards.')
+				: null,
+			...wsTeams.map((tm) => {
+				const c = colors.get(tm.id) || 'var(--series-1)'
+				return h('div', { class: 'ws-team-row' },
+					h('div', { style: 'min-width:0;flex:1' },
+						h('div', { style: 'display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600' },
+							h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
+							tm.name,
+							h('span', { class: 'muted', style: 'font-weight:400;font-size:11.5px' }, count(tm.logins.length, 'member'))
+						),
+						h('div', { class: 'ws-chips' }, ...tm.logins.map((login) => chip(`@${login}`)))
+					),
+					h('div', { style: 'display:flex;gap:6px;flex:none' },
+						h('button', {
+							type: 'button',
+							class: 'btn sm',
+							onclick: () => {
+								setRepoScope(`ws:${ws.id}`)
+								setDashDevs('selected', [], { teams: [tm.id] })
+								navigateHash('#/dashboard/team')
+							}
+						}, 'Dashboard'),
+						h('button', { type: 'button', class: 'btn sm', onclick: () => openTeamEditor(ws, tm) }, 'Edit'),
+						h('button', { type: 'button', class: 'btn sm', onclick: () => removeWsTeam(ws, tm) }, 'Delete')
+					)
+				)
+			})
+		)
+	}
+
 	return [
 		h('div', { class: 'shead', style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px' },
-			h('div', {}, h('h2', {}, 'Workspaces & Cockpit'), h('p', {}, 'Group repositories, Linear teams, and standup schedules on this machine. Nothing is committed to repositories.')),
+			h('div', {}, h('h2', {}, 'Workspaces & teams'), h('p', {}, 'Group repositories into a workspace (for example, one per company), define teams under each workspace, and configure standup schedules. Nothing is committed to repositories.')),
 			!wsDraft ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openEditor(null) }, '+ New workspace') : null
 		),
 		editorCard,
 		h('section', { class: 'card', style: 'margin-top:14px' },
 			h('div', { class: 'part' },
-				h('h3', {}, 'Named workspaces'),
+				h('h3', {}, 'Workspaces'),
 				!list.length
-					? h('p', { class: 'muted', style: 'margin-top:8px' }, 'No workspaces yet. Create one to scope Cockpit, Board, Dashboard, and Standup across multiple repositories.')
-					: h('div', { style: 'margin-top:8px' }, ...list.map((ws) => h('div', { class: 'ws-card-row' },
-						h('div', { style: 'min-width:0;flex:1' },
-							h('div', { style: 'font-weight:600' }, ws.name),
-							h('div', { class: 'ws-chips' },
-								...ws.repos.map((r) => chip(r)),
-								...ws.linearTeams.map((t) => chip(`Linear: ${t}`, 'accent')),
-								ws.requireLinearOnPr ? chip('Require Linear', 'warn') : null,
-								!ws.requireReviewToMerge ? chip('Solo merge') : null,
-								chip(`${ws.standupTime} ${ws.standupTimezone}`)
+					? h('p', { class: 'muted', style: 'margin-top:8px' }, 'No workspaces yet. Create one to group a company\'s repositories, define its teams, and scope Cockpit, Dashboard, and Standup.')
+					: h('div', { style: 'margin-top:8px' }, ...list.map((ws) => h('div', { class: 'ws-block' },
+						h('div', { class: 'ws-block-top' },
+							h('div', { style: 'min-width:0;flex:1' },
+								h('div', { style: 'font-weight:600;font-size:14px' }, ws.name),
+								h('div', { class: 'ws-chips' },
+									...ws.repos.map((r) => chip(r)),
+									...ws.linearTeams.map((t) => chip(`Linear: ${t}`, 'accent')),
+									ws.requireLinearOnPr ? chip('Require Linear', 'warn') : null,
+									!ws.requireReviewToMerge ? chip('Solo merge') : null,
+									chip(`${ws.standupTime} ${ws.standupTimezone}`)
+								)
+							),
+							h('div', { style: 'display:flex;gap:6px;flex:none' },
+								h('button', { type: 'button', class: 'btn sm', onclick: () => setRepoScope(`ws:${ws.id}`) }, repoScope === `ws:${ws.id}` ? 'Active' : 'Use'),
+								h('button', { type: 'button', class: 'btn sm', onclick: () => openEditor(ws) }, 'Edit'),
+								h('button', { type: 'button', class: 'btn sm', onclick: () => removeWorkspace(ws) }, 'Delete')
 							)
 						),
-						h('div', { style: 'display:flex;gap:6px;flex:none' },
-							h('button', { type: 'button', class: 'btn sm', onclick: () => setRepoScope(`ws:${ws.id}`) }, repoScope === `ws:${ws.id}` ? 'Active' : 'Use'),
-							h('button', { type: 'button', class: 'btn sm', onclick: () => openEditor(ws) }, 'Edit'),
-							h('button', { type: 'button', class: 'btn sm', onclick: () => removeWorkspace(ws) }, 'Delete')
-						)
+						renderWsTeamsBox(ws)
 					)))
 			)
 		),
@@ -18674,140 +18999,11 @@ function renderWorkspacesSettings() {
 	]
 }
 
-function renderTeamsSettings() {
-	const list = teamsMeta.teams || []
-	const colors = teamColorMap(list)
-	const contributors = knownTeamContributors(list)
-	const errEl = h('p', { class: 'error', style: 'margin-top:8px' })
-
-	const openEditor = (team) => {
-		teamEditorId = team ? team.id : '__new__'
-		teamDraft = team
-			? { name: team.name, logins: [...(team.logins || [])], extraLogins: '', filter: '' }
-			: { name: '', logins: [], extraLogins: '', filter: '' }
-		renderSettingsView()
-	}
-
-	const saveTeam = async (btn) => {
-		if (!teamDraft) return
-		btn.disabled = true
-		errEl.textContent = ''
-		const extra = parseTeamLoginsInput(teamDraft.extraLogins)
-		const logins = [...new Set([...teamDraft.logins.map((l) => l.toLowerCase()), ...extra])]
-		const payload = { name: teamDraft.name.trim(), logins }
-		try {
-			if (teamEditorId === '__new__') await api('POST', '/api/teams', payload)
-			else await api('PUT', `/api/teams/${encodeURIComponent(teamEditorId)}`, payload)
-			teamEditorId = null
-			teamDraft = null
-			const fresh = await api('GET', '/api/teams')
-			teamsMeta = { teams: fresh.teams || [], contributors: fresh.contributors || [] }
-			syncTeamsState(teamsMeta.teams)
-			toast('Team saved')
-			renderSettingsView()
-		} catch (e) {
-			errEl.textContent = e.message
-			btn.disabled = false
-		}
-	}
-
-	const removeTeam = async (team) => {
-		if (!(await ask(`Delete team "${team.name}"?`, { action: 'Delete', danger: true }))) return
-		try {
-			await api('DELETE', `/api/teams/${encodeURIComponent(team.id)}`)
-			const fresh = await api('GET', '/api/teams')
-			teamsMeta = { teams: fresh.teams || [], contributors: fresh.contributors || [] }
-			syncTeamsState(teamsMeta.teams, { removedId: team.id })
-			toast('Team deleted')
-			renderSettingsView()
-		} catch (e) {
-			toast(e.message)
-		}
-	}
-
-	let editorCard = null
-	if (teamDraft) {
-		const checkGrid = h('div', { class: 'team-modal-list' })
-		const renderChecks = () => {
-			const q = String(teamDraft.filter || '').trim().toLowerCase()
-			const shown = q
-				? contributors.filter((c) => c.login.toLowerCase().includes(q) || String(c.name || '').toLowerCase().includes(q))
-				: contributors
-			fill(checkGrid, ...(shown.length ? shown.map((c) => {
-				const lk = c.login.toLowerCase()
-				return h('label', { class: 'ws-check' },
-					h('input', {
-						type: 'checkbox',
-						checked: teamDraft.logins.includes(lk),
-						onchange: (e) => {
-							if (e.target.checked) { if (!teamDraft.logins.includes(lk)) teamDraft.logins.push(lk) }
-							else teamDraft.logins = teamDraft.logins.filter((x) => x !== lk)
-						}
-					}),
-					h('span', { class: 'mono', title: c.name ? `${c.name} (@${c.login})` : `@${c.login}` }, c.name ? `${c.name} (@${c.login})` : `@${c.login}`)
-				)
-			}) : [h('span', { class: 'muted', style: 'font-size:12px' }, 'No matching GitHub users')]))
-		}
-		if (contributors.length) renderChecks()
-		editorCard = h('section', { class: 'card', style: 'margin-top:14px' },
-			h('div', { class: 'part' },
-				h('h3', {}, teamEditorId === '__new__' ? 'New team' : `Edit ${teamDraft.name}`),
-				h('div', { class: 'stack', style: 'margin-top:12px;gap:12px' },
-					field('Team name', h('input', { value: teamDraft.name, placeholder: 'Platform', maxlength: '48', oninput: (e) => { teamDraft.name = e.target.value } })),
-					field('GitHub users', h('div', { class: 'stack', style: 'gap:8px' },
-						contributors.length > 6 ? h('input', { type: 'search', value: teamDraft.filter, placeholder: 'Filter discovered GitHub users...', oninput: (e) => { teamDraft.filter = e.target.value; renderChecks() } }) : null,
-						contributors.length ? checkGrid : null,
-						h('input', { value: teamDraft.extraLogins, placeholder: 'Add GitHub usernames (comma or space separated, e.g. alice, @bob)', oninput: (e) => { teamDraft.extraLogins = e.target.value } })
-					), 'Pick from discovered contributors or type any GitHub usernames.'),
-					errEl,
-					h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' },
-						h('button', { type: 'button', class: 'btn', onclick: () => { teamEditorId = null; teamDraft = null; renderSettingsView() } }, 'Cancel'),
-						h('button', { type: 'button', class: 'btn primary', onclick: (e) => saveTeam(e.currentTarget) }, 'Save team')
-					)
-				)
-			)
-		)
-	}
-
-	return [
-		h('div', { class: 'shead', style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px' },
-			h('div', {}, h('h2', {}, 'Teams'), h('p', {}, 'Group GitHub users into teams to compare teams on the Dashboard and show team badges on developer scorecards. Saved on this machine.')),
-			!teamDraft ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => openEditor(null) }, '+ New team') : null
-		),
-		editorCard,
-		h('section', { class: 'card', style: 'margin-top:14px' },
-			h('div', { class: 'part' },
-				h('h3', {}, 'Configured teams'),
-				!list.length
-					? h('p', { class: 'muted', style: 'margin-top:8px' }, 'No teams yet. Create teams to compare team velocity, speed, quality, and reviews across your repositories.')
-					: h('div', { style: 'margin-top:8px' }, ...list.map((tm) => {
-						const c = colors.get(tm.id) || 'var(--series-1)'
-						return h('div', { class: 'ws-card-row' },
-							h('div', { style: 'min-width:0;flex:1' },
-								h('div', { style: 'display:flex;align-items:center;gap:7px;font-weight:600' },
-									h('span', { class: 'dev-comp-dot', style: `background:${c}` }),
-									tm.name,
-									h('span', { class: 'muted', style: 'font-weight:400;font-size:12px' }, count(tm.logins.length, 'member'))
-								),
-								h('div', { class: 'ws-chips' }, ...tm.logins.map((login) => chip(`@${login}`)))
-							),
-							h('div', { style: 'display:flex;gap:6px;flex:none' },
-								h('button', { type: 'button', class: 'btn sm', onclick: () => { setDashDevs('selected', [], { teams: [tm.id] }); navigateHash('#/dashboard/team') } }, 'Dashboard'),
-								h('button', { type: 'button', class: 'btn sm', onclick: () => openEditor(tm) }, 'Edit'),
-								h('button', { type: 'button', class: 'btn sm', onclick: () => removeTeam(tm) }, 'Delete')
-							)
-						)
-					}))
-			)
-		)
-	]
-}
-
 function renderSettingsView() {
 	const { data, mcpInfo, webhookInfo } = settingsCache
 	if (!data || route().page !== 'settings') return
 	const projects = Object.entries(data.repos)
-	const validScopes = new Set(['workspaces', 'teams', 'appearance', 'integrations', 'global', ...projects.map(([r]) => `repo:${r}`)])
+	const validScopes = new Set(['workspaces', 'appearance', 'integrations', 'global', ...projects.map(([r]) => `repo:${r}`)])
 	if (!validScopes.has(settingsScope)) settingsScope = 'global'
 	const scope = settingsScope
 	const name = scope.startsWith('repo:') ? scope.slice('repo:'.length) : null
@@ -18839,8 +19035,6 @@ function renderSettingsView() {
 	let rightPane
 	if (scope === 'workspaces') {
 		rightPane = renderWorkspacesSettings()
-	} else if (scope === 'teams') {
-		rightPane = renderTeamsSettings()
 	} else if (scope === 'appearance') {
 		rightPane = [
 			h('div', { class: 'shead' }, h('h2', {}, 'Appearance & preferences'), h('p', {}, 'Saved on this device.')),
@@ -18906,7 +19100,6 @@ function renderSettingsView() {
 		h('div', { class: 'sgrid' },
 			h('div', { class: 'snav', role: 'navigation', 'aria-label': 'Settings sections' },
 				navItem('workspaces', 'Workspaces'),
-				navItem('teams', 'Teams'),
 				navItem('global', 'All projects'),
 				navItem('appearance', 'Appearance'),
 				navItem('integrations', 'MCP & Webhooks'),

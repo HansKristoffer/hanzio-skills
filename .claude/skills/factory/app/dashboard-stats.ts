@@ -7,7 +7,7 @@ import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapsho
 import { sameLogin } from './settings.ts'
 import type { T3CockpitSnapshot } from './t3mcp.ts'
 import { isLongLivedBranch, type LinearStateType, type ReviewState } from './source-helpers.ts'
-import { scopeRepos, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
+import { scopeRepos, teamsForScope, workspaceForScope, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
@@ -24,12 +24,16 @@ export type DashboardDeveloperFilter = {
 export type DashboardTeamRef = {
 	id: string
 	name: string
+	workspaceId?: string
+	workspaceName?: string
 }
 
 export type DashboardDeveloperGroup = {
 	id: string
 	name: string
 	logins: string[]
+	workspaceId?: string
+	workspaceName?: string
 }
 
 export type DashboardContributor = {
@@ -151,6 +155,8 @@ export type DashboardDeveloperVelocity = {
 export type DashboardTeamComparison = {
 	id: string
 	name: string
+	workspaceId?: string
+	workspaceName?: string
 	logins: string[]
 	memberCount: number
 	activeMembers: number
@@ -186,6 +192,8 @@ export type DashboardTeamComparison = {
 export type DashboardTeamVelocity = {
 	id: string
 	name: string
+	workspaceId?: string
+	workspaceName?: string
 	memberCount: number
 	prsCreated: number[]
 	prsMerged: number[]
@@ -824,6 +832,27 @@ export function validateDeveloperGroupPatch(
 	}
 	const logins = rec.logins !== undefined ? cleanGroupLogins(rec.logins) : current.logins
 	return { id: current.id, name, logins }
+}
+
+/** Resolves teams owned by workspaces covering `scope`, merged with any standalone legacy groups (deduped by id). */
+export function resolveScopedTeams(
+	scope: ScopeSpec,
+	workspaces: Workspace[],
+	extraGroups?: DashboardDeveloperGroup[]
+): DashboardDeveloperGroup[] {
+	const out: DashboardDeveloperGroup[] = []
+	const seen = new Set<string>()
+	for (const tm of teamsForScope(scope, workspaces)) {
+		if (seen.has(tm.id)) continue
+		seen.add(tm.id)
+		out.push(tm)
+	}
+	for (const grp of extraGroups ?? []) {
+		if (seen.has(grp.id)) continue
+		seen.add(grp.id)
+		out.push(grp)
+	}
+	return out
 }
 
 /** Parses `""` / `"me"` -> current user, `"all"` / `"global"` -> all developers, `"team:<id|name>"` / `"group:<id|name>"` (one or more, comma-separated) -> teams, `"alice,bob"` -> selected developers. */
@@ -1991,10 +2020,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	const rosterPrAuthorOf = (p: DashboardPr): string | null => (p.author?.trim() ? p.author.trim() : rosterIsTeam ? null : viewerLogin)
 	const rosterReviewerOf = (r: DashboardReviewGiven): string | null => (r.reviewer?.trim() ? r.reviewer.trim() : rosterIsTeam ? null : viewerLogin)
 
-	const developerGroups = input.developerGroups ?? []
+	const developerGroups = resolveScopedTeams(input.scope, input.workspaces, input.developerGroups)
 	const teamsByLogin = new Map<string, DashboardTeamRef[]>()
 	for (const group of developerGroups) {
-		const ref: DashboardTeamRef = { id: group.id, name: group.name }
+		const ref: DashboardTeamRef = {
+			id: group.id,
+			name: group.name,
+			...(group.workspaceId ? { workspaceId: group.workspaceId } : {}),
+			...(group.workspaceName ? { workspaceName: group.workspaceName } : {})
+		}
 		for (const rawLogin of group.logins) {
 			const key = rawLogin.trim().toLowerCase()
 			if (!key) continue
@@ -4040,6 +4074,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			row: {
 				id: team.id,
 				name: team.name,
+				...(team.workspaceId ? { workspaceId: team.workspaceId } : {}),
+				...(team.workspaceName ? { workspaceName: team.workspaceName } : {}),
 				logins: team.logins,
 				memberCount,
 				activeMembers,
@@ -4074,6 +4110,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			vel: {
 				id: team.id,
 				name: team.name,
+				...(team.workspaceId ? { workspaceId: team.workspaceId } : {}),
+				...(team.workspaceName ? { workspaceName: team.workspaceName } : {}),
 				memberCount,
 				prsCreated: velCreated,
 				prsMerged: velMerged,

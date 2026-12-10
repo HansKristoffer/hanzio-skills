@@ -262,7 +262,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 				properties: {
 					scope: str('ws:<id> for one workspace (workspaces lists them), owner/name for one repository, or comma-separated owner/name slugs for multiple repositories. All repositories by default.'),
 					days: { type: 'integer', enum: [7, 14, 30, 90], description: 'Lookback window in days: 7, 14 (default), 30, or 90.' },
-					devs: str('Developer or team filter: "me" (default, current user only), "all" (global across all human developers on the project), "team:<name or id>" or "group:<name or id>" (one or more comma-separated teams, e.g. "team:Platform,team:Product"), or comma-separated GitHub logins (e.g. "alice" or "alice,bob").'),
+					devs: str('Developer or team filter: "me" (default, current user only), "all" (global across all human developers on the project), "team:<name or id>" or "group:<name or id>" (one or more comma-separated teams scoped to the active workspace/repos, e.g. "team:Platform,team:Product"), or comma-separated GitHub logins (e.g. "alice" or "alice,bob").'),
 					sync: { type: 'boolean', description: 'true refreshes the historical snapshot now; false answers from cache without syncing. Default: sync when cold or older than 5 minutes.' }
 				}
 			},

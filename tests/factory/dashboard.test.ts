@@ -4133,10 +4133,11 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(globalRes.developers.find((d) => d.login === 'carol')?.teams.map((t) => t.name)).toEqual(['Product'])
 	})
 
-	test('/api/teams CRUD persists across restart, returns discovered contributors, and feeds multi-team /api/dashboard/stats', async () => {
+	test('/api/workspaces/:id/teams scopes multi-team dashboard stats by company/workspace without cross-company leaks', async () => {
 		const ghServer = startFakeGitHubSearchServer([
 			makeGhPrNode({ repo: 'acme/app', number: 21, author: 'alice', createdAt: NOW - 2 * DAY }),
-			makeGhPrNode({ repo: 'acme/api', number: 22, author: 'carol', createdAt: NOW - 3 * DAY })
+			makeGhPrNode({ repo: 'acme/api', number: 22, author: 'carol', createdAt: NOW - 3 * DAY }),
+			makeGhPrNode({ repo: 'beta/app', number: 23, author: 'sam', createdAt: NOW - 2 * DAY })
 		])
 		const prevApiUrl = process.env.FACTORY_GH_API_URL
 		const prevToken = process.env.GH_TOKEN
@@ -4146,13 +4147,16 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		delete process.env.FACTORY_GH
 		const h: Harness = setup({ t3Events: false, selfUpdate: false })
 		try {
-			await h.call('POST', '/api/workspaces', { name: 'Company', repos: ['acme/app', 'acme/api'] })
+			const wsAcme = await h.call('POST', '/api/workspaces', { name: 'Acme', repos: ['acme/app', 'acme/api'] })
+			const wsBeta = await h.call('POST', '/api/workspaces', { name: 'Beta', repos: ['beta/app'] })
 			await h.call('POST', '/api/dashboard/refresh', { scope: '', devs: 'all', force: true })
 
-			const t1 = await h.call('POST', '/api/teams', { name: 'Platform', logins: ['@Alice', 'bob'] })
+			const t1 = await h.call('POST', `/api/workspaces/${wsAcme.body.id}/teams`, { name: 'Platform', logins: ['@Alice', 'bob'] })
 			expect(t1.status).toBe(201)
-			const t2 = await h.call('POST', '/api/teams', { name: 'Product', logins: ['carol'] })
+			const t2 = await h.call('POST', `/api/workspaces/${wsAcme.body.id}/teams`, { name: 'Product', logins: ['carol'] })
 			expect(t2.status).toBe(201)
+			const tBeta = await h.call('POST', `/api/workspaces/${wsBeta.body.id}/teams`, { name: 'Platform', logins: ['sam'] })
+			expect(tBeta.status).toBe(201)
 
 			const updated = await h.call('PUT', `/api/teams/${t2.body.id}`, { name: 'Product Core', logins: ['carol', 'dave'] })
 			expect(updated.status).toBe(200)
@@ -4160,22 +4164,35 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 			expect(updated.body.logins).toEqual(['carol', 'dave'])
 
 			h.restart()
-			const listed = await h.call('GET', '/api/teams')
+			const listed = await h.call('GET', '/api/workspaces')
 			expect(listed.status).toBe(200)
-			expect(listed.body.teams.map((t: any) => t.name)).toEqual(['Platform', 'Product Core'])
 			expect(listed.body.contributors.map((c: any) => c.login)).toContain('alice')
 			expect(listed.body.contributors.map((c: any) => c.login)).toContain('carol')
 
-			const stats = await h.call('GET', `/api/dashboard/stats?scope=&days=14&devs=team:${t1.body.id},team:${t2.body.id}`)
-			expect(stats.status).toBe(200)
-			expect(stats.body.developerFilter.selectedTeams).toEqual([t1.body.id, t2.body.id])
-			expect(stats.body.teamBreakdown.map((t: any) => t.name).sort()).toEqual(['Platform', 'Product Core'])
-			expect(stats.body.developerBreakdown.find((d: any) => d.login === 'alice')?.teams[0]?.name).toBe('Platform')
-			expect(stats.body.developerBreakdown.find((d: any) => d.login === 'carol')?.teams[0]?.name).toBe('Product Core')
+			// Scoping to Acme workspace returns ONLY Acme's teams (Beta's Platform never leaks!)
+			const acmeStats = await h.call('GET', `/api/dashboard/stats?scope=ws:${wsAcme.body.id}&days=14&devs=team:${t1.body.id},team:${t2.body.id}`)
+			expect(acmeStats.status).toBe(200)
+			expect(acmeStats.body.developerGroups.map((g: any) => `${g.workspaceName}/${g.name}`)).toEqual(['Acme/Platform', 'Acme/Product Core'])
+			expect(acmeStats.body.developerFilter.selectedTeams).toEqual([t1.body.id, t2.body.id])
+			expect(acmeStats.body.teamBreakdown.map((t: any) => t.name).sort()).toEqual(['Platform', 'Product Core'])
+			expect(acmeStats.body.developerBreakdown.find((d: any) => d.login === 'alice')?.teams[0]).toMatchObject({ name: 'Platform', workspaceName: 'Acme' })
+			expect(acmeStats.body.developerBreakdown.find((d: any) => d.login === 'carol')?.teams[0]).toMatchObject({ name: 'Product Core', workspaceName: 'Acme' })
+
+			// Scoping to a single repo inside Acme (acme/app) still attaches Acme's teams!
+			const repoStats = await h.call('GET', '/api/dashboard/stats?scope=acme/app&days=14&devs=all')
+			expect(repoStats.status).toBe(200)
+			expect(repoStats.body.developerGroups.map((g: any) => g.workspaceName)).toEqual(['Acme', 'Acme'])
+			expect(repoStats.body.developerBreakdown.find((d: any) => d.login === 'alice')?.teams[0]?.name).toBe('Platform')
+
+			// Scoping to Beta sees ONLY Beta's Platform team
+			const betaStats = await h.call('GET', `/api/dashboard/stats?scope=ws:${wsBeta.body.id}&days=14&devs=all`)
+			expect(betaStats.status).toBe(200)
+			expect(betaStats.body.developerGroups.map((g: any) => `${g.workspaceName}/${g.name}`)).toEqual(['Beta/Platform'])
 
 			const del = await h.call('DELETE', `/api/teams/${t1.body.id}`)
 			expect(del.status).toBe(200)
-			expect((await h.call('GET', '/api/teams')).body.teams.map((t: any) => t.name)).toEqual(['Product Core'])
+			const afterDel = await h.call('GET', '/api/teams')
+			expect(afterDel.body.teams.map((t: any) => `${t.workspaceName}/${t.name}`)).toEqual(['Acme/Product Core', 'Beta/Platform'])
 		} finally {
 			h.close()
 			ghServer.stop()
@@ -4468,15 +4485,61 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(lensCards[2].textContent).toContain('Developer trends over time')
 		expect(lensCards[3].textContent).toContain('Developer scorecard')
 
-		// Settings -> Teams view renders configured teams and members
-		page.run(`teamsMeta = ${JSON.stringify({ teams: groups, contributors: [{ login: 'alice', name: 'Alice' }, { login: 'carol', name: 'Carol' }] })}`)
-		const settingsNodes = fn.renderTeamsSettings()
+		// Settings -> Workspaces view renders teams nested under each workspace with + Add team
+		const wsFixture = [
+			{
+				id: 'ws_11223344',
+				name: 'Acme Corp',
+				repos: ['acme/app', 'acme/api'],
+				linearTeams: ['ENG'],
+				requireLinearOnPr: false,
+				requireReviewToMerge: true,
+				standupTime: '09:30',
+				standupTimezone: 'UTC',
+				teams: groups
+			},
+			{
+				id: 'ws_55667788',
+				name: 'Beta Inc',
+				repos: ['beta/app'],
+				linearTeams: [],
+				requireLinearOnPr: false,
+				requireReviewToMerge: true,
+				standupTime: '09:30',
+				standupTimezone: 'UTC',
+				teams: [{ id: 'tm_99999999', name: 'Platform', logins: ['sam'] }]
+			}
+		]
+		page.run(`workspacesMeta = ${JSON.stringify({ workspaces: wsFixture, repos: ['acme/app', 'acme/api', 'beta/app'], linearTeams: [], contributors: [{ login: 'alice', name: 'Alice' }, { login: 'carol', name: 'Carol' }] })}; board.workspaces = workspacesMeta.workspaces`)
+		const settingsNodes = fn.renderWorkspacesSettings()
 		const wrap = fn.document.createElement('div')
 		for (const n of settingsNodes) if (n) wrap.appendChild(n)
-		expect(wrap.textContent).toContain('Configured teams')
+		expect(wrap.textContent).toContain('Workspaces & teams')
+		expect(wrap.textContent).toContain('Acme Corp')
+		expect(wrap.textContent).toContain('Teams (3)')
 		expect(wrap.textContent).toContain('Platform')
 		expect(wrap.textContent).toContain('@alice')
 		expect(wrap.textContent).toContain('Product')
-		expect(wrap.textContent).toContain('+ New team')
+		expect(wrap.textContent).toContain('+ Add team')
+
+		// Multi-workspace picker groups teams under company headers and disambiguates duplicate names
+		const multiWsSample = {
+			...sample,
+			developerGroups: [
+				{ id: 'dg_11111111', name: 'Platform', logins: ['alice', 'bob'], workspaceId: 'ws_11223344', workspaceName: 'Acme Corp' },
+				{ id: 'tm_99999999', name: 'Platform', logins: ['sam'], workspaceId: 'ws_55667788', workspaceName: 'Beta Inc' }
+			]
+		}
+		page.run(`dashState.data = ${JSON.stringify(multiWsSample)}; dashState.devMenuOpen = true; repoScope = ''`)
+		const multiPicker = fn.buildDashDevPicker(multiWsSample)
+		const wsHeaders = [...multiPicker.querySelectorAll('.dash-team-ws-hdr')].map((el: any) => el.textContent)
+		expect(wsHeaders).toEqual(['Acme Corp', 'Beta Inc'])
+		expect(fn.teamDisplayName(multiWsSample.developerGroups[0], multiWsSample.developerGroups)).toBe('Acme Corp · Platform')
+		expect(fn.teamDisplayName(multiWsSample.developerGroups[1], multiWsSample.developerGroups)).toBe('Beta Inc · Platform')
+
+		// Switching workspace prunes stale team IDs belonging to the previous workspace
+		page.run(`repoScope = 'ws:ws_11223344'; dashDevs = 'team:dg_11111111'; drawSidebar = () => {}; draw = () => {}; notifyHostState = () => {}`)
+		fn.setRepoScope('ws:ws_55667788')
+		expect(page.run('dashDevs')).toBe('me')
 	})
 })

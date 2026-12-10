@@ -2,10 +2,22 @@
 // Pure validation and scope helpers; zero npm dependencies.
 import { randomBytes } from 'node:crypto'
 
+export type WorkspaceTeam = {
+	id: string
+	name: string
+	logins: string[]
+}
+
+export type ScopedWorkspaceTeam = WorkspaceTeam & {
+	workspaceId: string
+	workspaceName: string
+}
+
 export type Workspace = {
 	id: string
 	name: string
 	repos: string[]
+	teams?: WorkspaceTeam[]
 	linearTeams: string[]
 	linearOrg?: string
 	requireLinearOnPr: boolean
@@ -44,6 +56,10 @@ export type ScopeSpec =
 	| { kind: 'repos'; repos: string[] }
 
 const WORKSPACE_ID_RE = /^ws_[0-9a-f]{8}$/
+const TEAM_ID_RE = /^(?:tm|dg)_[0-9a-f]{8}$/
+const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i
+const TEAM_NAME_MAX = 48
+const WORKSPACE_TEAMS_MAX = 40
 export const REPO_SLUG_RE = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
 const LINEAR_TEAM_KEY_RE = /^[A-Z][A-Z0-9_]{0,19}$/
 const LINEAR_ORG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i
@@ -154,6 +170,35 @@ export function workspaceForScope(spec: ScopeSpec, workspaces: Workspace[]): Wor
 	return spec.kind === 'workspace' ? (workspaces.find((w) => w.id === spec.id) ?? null) : null
 }
 
+/** Workspaces that belong to `spec`: the single workspace for `ws:<id>`, all for `all`, exact repo-list match or overlapping workspaces for repo/repos. */
+export function workspacesForScope(spec: ScopeSpec, workspaces: Workspace[]): Workspace[] {
+	if (spec.kind === 'all') return workspaces
+	if (spec.kind === 'workspace') {
+		const hit = workspaces.find((w) => w.id === spec.id)
+		return hit ? [hit] : []
+	}
+	if (spec.kind === 'repo') {
+		const target = spec.repo.toLowerCase()
+		return workspaces.filter((w) => w.repos.some((r) => r.toLowerCase() === target))
+	}
+	const want = new Set(spec.repos.map((r) => r.toLowerCase()))
+	const wantSig = [...want].sort().join(',')
+	const exact = workspaces.find((w) => [...new Set(w.repos.map((r) => r.toLowerCase()))].sort().join(',') === wantSig)
+	if (exact) return [exact]
+	return workspaces.filter((w) => w.repos.some((r) => want.has(r.toLowerCase())))
+}
+
+/** Teams owned by the workspace(s) covering `spec`, tagged with their workspace id and name. */
+export function teamsForScope(spec: ScopeSpec, workspaces: Workspace[]): ScopedWorkspaceTeam[] {
+	const out: ScopedWorkspaceTeam[] = []
+	for (const ws of workspacesForScope(spec, workspaces)) {
+		for (const tm of ws.teams ?? []) {
+			out.push({ id: tm.id, name: tm.name, logins: tm.logins, workspaceId: ws.id, workspaceName: ws.name })
+		}
+	}
+	return out
+}
+
 export class WorkspaceValidationError extends Error {
 	constructor(message: string) {
 		super(message)
@@ -220,6 +265,98 @@ const list =
 		return [...out]
 	}
 
+function createTeamId(): string {
+	return `tm_${randomBytes(4).toString('hex')}`
+}
+
+function cleanTeamName(raw: unknown): string {
+	if (typeof raw !== 'string') bad('team name is required')
+	const name = raw.replace(/\s+/g, ' ').trim()
+	if (!name) bad('team name is required')
+	if (name.length > TEAM_NAME_MAX) bad(`team name must be at most ${TEAM_NAME_MAX} characters`)
+	return name
+}
+
+function cleanTeamLogins(raw: unknown): string[] {
+	if (!Array.isArray(raw)) bad('logins must be a list of GitHub usernames')
+	const seen = new Set<string>()
+	for (const item of raw) {
+		if (typeof item !== 'string') bad('each login must be a string')
+		const login = item.trim().replace(/^@+/, '').toLowerCase()
+		if (!login || !GITHUB_LOGIN_RE.test(login)) bad(`invalid GitHub username '${item}'`)
+		seen.add(login)
+	}
+	const list = [...seen].sort()
+	if (list.length === 0) bad('select at least one GitHub user')
+	return list
+}
+
+export function validateNewWorkspaceTeam(raw: unknown, existing: WorkspaceTeam[], allExistingIds?: Set<string>): WorkspaceTeam {
+	if (!isObject(raw)) bad('team must be a JSON object')
+	for (const key of Object.keys(raw)) if (key !== 'name' && key !== 'logins') bad(`team: unknown field '${key}'`)
+	if (existing.length >= WORKSPACE_TEAMS_MAX) bad(`at most ${WORKSPACE_TEAMS_MAX} teams are allowed per workspace`)
+	const name = cleanTeamName(raw.name)
+	if (existing.some((t) => t.name.toLowerCase() === name.toLowerCase())) bad(`team '${name}' already exists in this workspace`)
+	const logins = cleanTeamLogins(raw.logins)
+	let id = createTeamId()
+	while (existing.some((t) => t.id === id) || allExistingIds?.has(id)) id = createTeamId()
+	return { id, name, logins }
+}
+
+export function validateWorkspaceTeamPatch(raw: unknown, current: WorkspaceTeam, existing: WorkspaceTeam[]): WorkspaceTeam {
+	if (!isObject(raw)) bad('team patch must be a JSON object')
+	for (const key of Object.keys(raw)) if (key !== 'name' && key !== 'logins') bad(`team: unknown field '${key}'`)
+	const name = raw.name !== undefined ? cleanTeamName(raw.name) : current.name
+	if (existing.some((t) => t.id !== current.id && t.name.toLowerCase() === name.toLowerCase())) {
+		bad(`team '${name}' already exists in this workspace`)
+	}
+	const logins = raw.logins !== undefined ? cleanTeamLogins(raw.logins) : current.logins
+	return { id: current.id, name, logins }
+}
+
+export function normalizeWorkspaceTeams(raw: unknown, lenient = true): WorkspaceTeam[] {
+	if (!Array.isArray(raw)) return lenient ? [] : bad('teams must be an array')
+	const out: WorkspaceTeam[] = []
+	const seenIds = new Set<string>()
+	const seenNames = new Set<string>()
+	for (const item of raw) {
+		if (!isObject(item)) {
+			if (!lenient) bad('each team must be a JSON object')
+			continue
+		}
+		if (!lenient) for (const key of Object.keys(item)) if (key !== 'id' && key !== 'name' && key !== 'logins') bad(`teams: unknown field '${key}'`)
+		try {
+			const name = cleanTeamName(item.name)
+			const nameKey = name.toLowerCase()
+			if (seenNames.has(nameKey)) {
+				if (!lenient) bad(`duplicate team '${name}'`)
+				continue
+			}
+			const logins = cleanTeamLogins(item.logins)
+			let id = typeof item.id === 'string' && TEAM_ID_RE.test(item.id) ? item.id : null
+			if (!id) {
+				if (lenient) continue
+				id = createTeamId()
+			}
+			while (seenIds.has(id)) {
+				if (lenient) { id = null; break }
+				id = createTeamId()
+			}
+			if (!id) continue
+			seenIds.add(id)
+			seenNames.add(nameKey)
+			out.push({ id, name, logins })
+		} catch (error) {
+			if (!lenient) throw error
+		}
+		if (out.length >= WORKSPACE_TEAMS_MAX) {
+			if (!lenient && raw.length > WORKSPACE_TEAMS_MAX) bad(`at most ${WORKSPACE_TEAMS_MAX} teams are allowed per workspace`)
+			break
+		}
+	}
+	return out
+}
+
 const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
 	name: (raw) => {
 		const name = typeof raw === 'string' ? raw.trim() : bad('name is required')
@@ -233,6 +370,7 @@ const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
 		'repositories',
 		100
 	),
+	teams: (raw, _label, lenient) => normalizeWorkspaceTeams(raw, lenient),
 	linearTeams: list(
 		(item) => {
 			const key = item.trim().toUpperCase()
@@ -257,6 +395,7 @@ const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
 const newWorkspaceBase = (): Omit<Workspace, 'id'> => ({
 	name: '',
 	repos: [],
+	teams: [],
 	linearTeams: [],
 	requireLinearOnPr: false,
 	requireReviewToMerge: true,
