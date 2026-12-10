@@ -7857,6 +7857,7 @@ function buildTeamTrendsCard(data) {
 	const card = chartCard({
 		title: hasMultiTeams ? 'Developer trends over time' : 'Team trends over time',
 		sub: `${sortLabel} across ${count(sorted.length, 'developer')} over the last ${data.days} days`,
+		cls: hasMultiTeams ? 'dash-section' : '',
 		badge: h('div', { class: 'chart-head-meta' },
 			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
 				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total'),
