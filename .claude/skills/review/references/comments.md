@@ -120,6 +120,6 @@ Keep an approval brief: one or two sentences, plus at most one short bullet each
 - On round 1 of a request-changes or comment review, the second paragraph shows the author that the change was understood, in plain words (when it differs from the PR's description, that difference is the first finding); under **The ask**, summarize each requirement plainly in a few words and link the source ticket or issue.
 - On a re-review, **Still open** replaces **Blocking** for unresolved earlier threads (with links), paired with any new blockers; omit resolved threads, omit **The ask** unless a requirement is still `partial` or `missing`, and note a rebase or force push in one short phrase rather than walking through each commit.
 - Leave out any section with nothing in it. Keep **Checked** concise (one to three short bullets, or folded into the opening sentence on an approval).
-- The footer names the reviewers that ran, the reviewed `<short sha>`, and `Via <model> on behalf of <login>`. Name a missing reviewer as missing.
+- The footer names the reviewers that ran, the reviewed `<short sha>`, and `Via <model> on behalf of <login>` (`post-review.py` appends the `Via` line from `"model"` when omitted). Name a missing reviewer as missing.
 
 Before saving, read every comment and the summary, quotes included, for secrets and private details.

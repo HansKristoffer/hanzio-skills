@@ -3917,6 +3917,17 @@ export function startServer(options: ServerOptions) {
 	const footerFor = (issue: IssueRow, who: string) =>
 		`<sub>*Via ${parseResolved(issue).settings.orchestrator.model ?? 'The factory'} on behalf of ${who}*</sub>`
 
+	const LEGACY_ATTRIBUTION_BANNER =
+		/^[ \t]*(?:\r?\n)*>[ \t]*\[!NOTE\][ \t]*\r?\n(?:>[ \t]*\r?\n)*>[ \t]*(?:🤖[ \t]*)?.+?\s+(?:reviewing|responding)\s+on\s+behalf\s+of\s+.+?[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/i
+	const TRAILING_VIA_FOOTER = /(?:[ \t]*\r?\n)*<sub>\s*\*?Via\s+.+?\s+on\s+behalf\s+of\s+.+?\*?\s*<\/sub>[ \t]*$/i
+
+	function stripCallerAttribution(raw: string): string {
+		let cleaned = raw
+		while (LEGACY_ATTRIBUTION_BANNER.test(cleaned)) cleaned = cleaned.replace(LEGACY_ATTRIBUTION_BANNER, '')
+		while (TRAILING_VIA_FOOTER.test(cleaned)) cleaned = cleaned.replace(TRAILING_VIA_FOOTER, '')
+		return cleaned.trim()
+	}
+
 	/** Which model did each stage, from the runs that finished. A stage that fell back to another model names both. */
 	function whoDidTheWork(issue: IssueRow) {
 		const done = runsOf(issue.id).filter((r) => r.state === 'done' && r.model)
@@ -4078,7 +4089,9 @@ export function startServer(options: ServerOptions) {
 			const { item } = itemOf(issue.id, text(body.item, 'item', { required: true })!)
 			const outcome = oneOf(body.outcome, ['fixed', 'declined', 'answered'] as const, 'outcome')
 			const commit = outcome === 'fixed' ? text(body.commit, 'commit', { required: true, max: 64 })! : null
-			const words = text(body.text, 'text', { required: outcome !== 'fixed', max: 20_000 })
+			const rawWords = text(body.text, 'text', { required: outcome !== 'fixed', max: 20_000 })
+			const words = rawWords ? stripCallerAttribution(rawWords) || null : null
+			if (outcome !== 'fixed' && !words) fail(400, 'text is required')
 			const lines: string[] = []
 			if (item.kind !== 'thread') lines.push(`Re: ${item.url}`)
 			const fixedLead = commit ? `Fixed in ${commitRef(commit, repoWebBase(url))}.` : null
@@ -4104,7 +4117,8 @@ export function startServer(options: ServerOptions) {
 		if (budget) fail(409, `round refused: ${budget}`)
 		const round = latestRound(issue.id)
 		if (!round || round.ended_at) fail(409, 'no review round is open: a round opens when a person asks for changes')
-		const summary = text(body.text, 'text', { required: true, max: 20_000 })!
+		const summary = stripCallerAttribution(text(body.text, 'text', { required: true, max: 20_000 })!)
+		if (!summary) fail(400, 'text is required')
 		return {
 			url,
 			body: [summary, footerFor(issue, who), marker].join('\n\n'),

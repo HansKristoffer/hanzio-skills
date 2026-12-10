@@ -88,12 +88,15 @@ while i < len(fields) and fields[i]:
 print(json.dumps(out))
 PY
 
-# A stub gh: answers the three reads and records the one write.
+# A stub gh: answers the reads and records the one write.
 bin="$root/bin"
 mkdir -p "$bin"
 cat > "$bin/gh" << 'GH'
 #!/usr/bin/env bash
 case "$*" in
+  "api user --jq .login")
+    printf '%s\n' "${STUB_LOGIN:-alice}"
+    ;;
   "api repos/o/r/pulls/7") printf '{"head":{"sha":"%s"}}\n' "$(cat "$STUB/head")" ;;
   "api --paginate repos/o/r/pulls/7/reviews") cat "$STUB/reviews" ;;
   "api --paginate repos/o/r/pulls/7/files") cat "$STUB/files.json" ;;
@@ -233,6 +236,70 @@ write_review '[{"path": "src/keep.ts", "body": "no line"}]'
 run
 expect_exit 2
 expect_has "comments[0].line"
+
+start "missing footer appends Via AI footer by default and uses model from JSON or --model"
+write_review '[]'
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via AI on behalf of alice*</sub>'
+
+start "model in review.json fills the footer, and --model overrides it"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
+run --model "Gemini 4 Neon"
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Summary.\n\n<sub>*Via Gemini 4 Neon on behalf of alice*</sub>'
+
+start "a body ending with a sub footer joins the Via line with <br>"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>Read independently by Claude Fable 5.2, confirmed against abc1234.</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"]' $'Good to merge.\n\n<sub>Read independently by Claude Fable 5.2, confirmed against abc1234.</sub><br>\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
+
+start "an existing Via footer is not duplicated"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Good to merge.\\n\\n<sub>Read independently.</sub><br>\\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
+
+start "a legacy [!NOTE] attribution banner is stripped and its model feeds the footer"
+printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of bob**\\n\\n**Needs changes.** Fix the race.\\n\\n<sub>Read independently.</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_has "stripped legacy [!NOTE] attribution banner"
+expect_json "$STUB/posted.json" '"[!NOTE]" in p["body"]' False
+expect_json "$STUB/posted.json" 'p["body"]' $'**Needs changes.** Fix the race.\n\n<sub>Read independently.</sub><br>\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>'
+
+start "a legacy [!NOTE] banner paired with an existing Via footer strips only the banner"
+printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of alice**\\n\\n**Good to merge.**\\n\\n<sub>Read independently.</sub><br>\\n<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" '"[!NOTE]" in p["body"]' False
+expect_json "$STUB/posted.json" 'p["body"].count("on behalf of")' 1
+expect_json "$STUB/posted.json" 'p["body"].startswith("**Good to merge.**")' True
+
+start "a non-attribution [!NOTE] callout is preserved"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "> [!NOTE]\\n> Run the migration before deploy.\\n\\n**Good to merge.**", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].startswith("> [!NOTE]\n> Run the migration before deploy.")' True
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
+
+start "loose comments sit above the trailing footer block"
+printf '{"pr": 7, "head": "%s", "model": "Claude Opus 5.5", "body": "Summary.\\n\\n<sub>Read independently.</sub>", "comments": [{"path": "src/keep.ts", "line": 20, "body": "far"}]}\n' "$head" > "$review"
+run
+expect_exit 0
+expect_json "$STUB/posted.json" 'p["body"].index("src/keep.ts:20") < p["body"].index("<sub>Read independently.</sub>")' True
+expect_json "$STUB/posted.json" 'p["body"].endswith("<sub>*Via Claude Opus 5.5 on behalf of alice*</sub>")' True
+
+start "a body with only a legacy [!NOTE] banner and no comments is refused"
+printf '{"pr": 7, "head": "%s", "body": "> [!NOTE]\\n> 🤖 **Claude Opus 5.5 reviewing on behalf of alice**\\n", "comments": []}\n' "$head" > "$review"
+run
+expect_exit 2
+expect_has "has neither a body nor comments"
 
 if [ "$failures" -gt 0 ]; then
   echo "post-review.test: $failures failure(s) in $cases cases" >&2

@@ -3,12 +3,13 @@
 
 Usage:
     python3 -I post-review.py <review.json> [--submit comment|approve|request-changes]
-                              [--repo OWNER/REPO] [--dry-run] [--json]
+                              [--repo OWNER/REPO] [--model NAME] [--dry-run] [--json]
 
 review.json:
     {
       "pr": 123,
       "head": "<the head sha the review was written against>",
+      "model": "<optional model name for the attribution footer>",
       "body": "<the summary>",
       "comments": [
         {"path": "src/a.ts", "line": 42, "startLine": 40, "side": "RIGHT", "body": "..."}
@@ -25,6 +26,11 @@ GitHub refuses a whole review when one comment sits on a line outside the PR's d
 so each comment is checked against the diff first. One that cannot be anchored is
 moved into the summary under its path and line. A span that leaves its hunk is cut
 down to its last line.
+
+Any leading legacy `[!NOTE]` attribution banner is stripped from the summary, and a
+small `<sub>*Via <model> on behalf of <login>*</sub>` footer is appended at the bottom
+when missing (--model overrides review.json's "model"; falls back to the stripped
+banner's model or "AI", and the signed-in `gh` login).
 
 --dry-run prints the request body and writes nothing.
 
@@ -55,6 +61,24 @@ import tempfile
 
 EVENTS = {"comment": "COMMENT", "approve": "APPROVE", "request-changes": "REQUEST_CHANGES"}
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+LEGACY_BANNER = re.compile(
+    r"\A[ \t]*(?:\r?\n)*"
+    r">[ \t]*\[!NOTE\][ \t]*\r?\n"
+    r"(?:>[ \t]*\r?\n)*"
+    r">[ \t]*(?:🤖[ \t]*)?(.+?)\s+(?:reviewing|responding)\s+on\s+behalf\s+of\s+(.+?)[ \t]*(?:\r?\n|$)"
+    r"(?:[ \t]*\r?\n)*",
+    re.IGNORECASE,
+)
+VIA_FOOTER = re.compile(
+    r"<sub>\s*\*?Via\s+.+?\s+on\s+behalf\s+of\s+.+?\*?\s*</sub>",
+    re.IGNORECASE,
+)
+TRAILING_SUB_BLOCK = re.compile(
+    r"(?:\A|\r?\n[ \t]*\r?\n)"
+    r"((?:<sub>[^\r\n]*</sub>[ \t]*(?:<br\s*/?>)?[ \t]*\r?\n)*"
+    r"<sub>[^\r\n]*</sub>[ \t]*)$",
+    re.IGNORECASE,
+)
 
 
 class Stop(Exception):
@@ -117,7 +141,24 @@ def commentable(patch: str) -> dict[tuple[str, int], int]:
     return lines
 
 
-def read_review(path: str) -> dict:
+def strip_legacy_banner(body: str) -> tuple[str, str | None, bool]:
+    """Strip leading legacy `[!NOTE]` attribution banner(s); return (body, extracted_model, stripped)."""
+    model: str | None = None
+    stripped = False
+    while True:
+        match = LEGACY_BANNER.match(body)
+        if not match:
+            break
+        stripped = True
+        if not model:
+            candidate = " ".join(match.group(1).strip(" *_").split())
+            if candidate:
+                model = candidate
+        body = body[match.end() :]
+    return body, model, stripped
+
+
+def read_review(path: str) -> tuple[dict, str | None, bool]:
     try:
         with open(path, encoding="utf-8") as handle:
             review = json.load(handle)
@@ -131,6 +172,9 @@ def read_review(path: str) -> dict:
     need(isinstance(review, dict), "must be a JSON object")
     need(isinstance(review.get("pr"), int), '"pr" must be the PR number')
     need(isinstance(review.get("head"), str) and len(review["head"]) >= 7, '"head" must be the reviewed commit sha')
+    model = review.get("model")
+    need(model is None or isinstance(model, str), '"model" must be a string')
+    review["model"] = " ".join(model.split()) if isinstance(model, str) and model.strip() else None
     review.setdefault("body", "")
     review.setdefault("comments", [])
     need(isinstance(review["body"], str), '"body" must be a string')
@@ -144,8 +188,10 @@ def read_review(path: str) -> dict:
         need(comment.setdefault("side", "RIGHT") in ("RIGHT", "LEFT"), f"{where}.side must be RIGHT or LEFT")
         start = comment.get("startLine")
         need(start is None or (isinstance(start, int) and 1 <= start <= comment["line"]), f"{where}.startLine must be a line number at or before line")
+    body, banner_model, stripped_banner = strip_legacy_banner(review["body"])
+    review["body"] = body
     need(review["body"].strip() or review["comments"], "has neither a body nor comments")
-    return review
+    return review, banner_model, stripped_banner
 
 
 def place(comments: list[dict], patches: dict[str, str]) -> tuple[list[dict], list[dict], list[str]]:
@@ -172,10 +218,35 @@ def place(comments: list[dict], patches: dict[str, str]) -> tuple[list[dict], li
     return inline, loose, notes
 
 
-def with_loose(body: str, loose: list[dict]) -> str:
-    parts = [body.rstrip()] if body.strip() else []
+def split_trailing_footer(body: str) -> tuple[str, str]:
+    """Separate a trailing `<sub>...</sub>` footer block so loose comments sit above it."""
+    trimmed = body.rstrip()
+    match = TRAILING_SUB_BLOCK.search(trimmed)
+    if not match:
+        return trimmed, ""
+    return trimmed[: match.start()].rstrip(), match.group(1).rstrip()
+
+
+def current_login() -> str:
+    who = gh("api", "user", "--jq", ".login").strip()
+    if not who:
+        raise Stop(1, "gh api user returned an empty login")
+    return who
+
+
+def format_body(body: str, loose: list[dict], model: str | None) -> str:
+    main, footer = split_trailing_footer(body)
+    parts = [main] if main else []
     for comment in loose:
         parts.append(f"---\n\n**`{comment['path']}:{comment['line']}`** (outside the changed lines)\n\n{comment['body'].strip()}")
+    if not VIA_FOOTER.search(body):
+        via = f"<sub>*Via {model or 'AI'} on behalf of {current_login()}*</sub>"
+        if footer:
+            footer = f"{re.sub(r'(?:<br\s*/?>[ \t]*)+$', '', footer, flags=re.IGNORECASE).rstrip()}<br>\n{via}"
+        else:
+            footer = via
+    if footer:
+        parts.append(footer)
     return "\n\n".join(parts)
 
 
@@ -184,6 +255,7 @@ def run(argv: list[str]) -> int:
     parser.add_argument("review")
     parser.add_argument("--submit", choices=sorted(EVENTS))
     parser.add_argument("--repo")
+    parser.add_argument("--model")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("-h", "--help", action="store_true")
@@ -195,7 +267,7 @@ def run(argv: list[str]) -> int:
         print(__doc__.strip(), file=sys.stderr)
         return 2
 
-    review = read_review(args.review)
+    review, banner_model, stripped_banner = read_review(args.review)
     repo = args.repo or gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     pull = f"repos/{repo}/pulls/{review['pr']}"
 
@@ -208,7 +280,11 @@ def run(argv: list[str]) -> int:
 
     patches = {item["filename"]: item["patch"] for item in pages(f"{pull}/files") if item.get("patch")}
     inline, loose, notes = place(review["comments"], patches)
-    payload: dict = {"commit_id": head, "body": with_loose(review["body"], loose), "comments": inline}
+    if stripped_banner:
+        notes.insert(0, "stripped legacy [!NOTE] attribution banner")
+    cli_model = " ".join(args.model.split()) if args.model and args.model.strip() else None
+    model = cli_model or review["model"] or banner_model
+    payload: dict = {"commit_id": head, "body": format_body(review["body"], loose, model), "comments": inline}
     if args.submit:
         payload["event"] = EVENTS[args.submit]
 
