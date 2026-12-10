@@ -2336,7 +2336,7 @@
 
 	/* Settings (T3 Code SettingsGroup / SettingsRow rhythm) */
 	.sgrid { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 28px; align-items: start; }
-	.snav { position: sticky; top: 24px; display: grid; gap: 2px; min-width: 0; }
+	.snav { position: sticky; top: 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 	.snav-h { margin-top: 14px; padding: 0 10px 4px; font-size: var(--text-2xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-subtle); }
 	.snav button {
 		display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -19015,7 +19015,7 @@ function renderSettingsView() {
 		settingsScope = k; settingsSeed = settingsSaved = null; renderSettingsView()
 	}
 	const navItem = (k, label, where) => h('button', { type: 'button', 'data-snav': k, class: k === scope ? 'on' : '', onclick: () => pick(k) },
-		h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, label),
+		h('span', { style: 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, label),
 		where ? h('span', { class: 'where' }, where) : null
 	)
 	const seen = { provider: new Set(), model: new Set() }
@@ -19099,7 +19099,7 @@ function renderSettingsView() {
 		h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'Configure models, review rules, merge behavior and appearance. A running issue keeps the settings it started with.'))),
 		h('div', { class: 'sgrid' },
 			h('div', { class: 'snav', role: 'navigation', 'aria-label': 'Settings sections' },
-				navItem('workspaces', 'Workspaces'),
+				navItem('workspaces', 'Workspaces & teams'),
 				navItem('global', 'All projects'),
 				navItem('appearance', 'Appearance'),
 				navItem('integrations', 'MCP & Webhooks'),
