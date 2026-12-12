@@ -18,6 +18,8 @@ import {
 	searchLinearIssues,
 	startLinearCockpitPrefetch,
 	wrapupLinearIssue,
+	checksFromRollup,
+	reviewOpinions,
 	type CockpitGitHubSearchHit,
 	type CockpitLinearIssue,
 	type CockpitLinearSearchHit,
@@ -109,8 +111,8 @@ export const DASHBOARD_SYNC_MS = 30 * 60_000
 export const COCKPIT_SOURCES: readonly CockpitSourceName[] = ['github', 'linear', 't3', 'agentgate']
 
 const DAY_MS = 24 * 60 * 60 * 1000
-/** How long a submitted review is remembered against GitHub reads that started before it: longer than any read takes. */
-const REVIEW_SUBMIT_MEMORY_MS = 10 * 60_000
+/** Remember removed requests for longer than an in-flight GitHub read can take. */
+const REVIEW_REMOVAL_MEMORY_MS = 10 * 60_000
 /** A merged or closed thread ends this long after it was seen in that state. */
 const FOLLOW_CLOSED_KEEP_MS = 7 * DAY_MS
 /** An open thread nobody touched for this long ends; a tombstone (an unfollow or an ended follow) this old that no
@@ -125,6 +127,8 @@ const LINEAR_ID_RE = /^[A-Z][A-Z0-9_]*-\d+$/
 const SHA40_RE = /^[0-9a-f]{40}$/i
 
 type LiveMergePr = {
+	latestOpinionatedReviews?: { nodes: Record<string, any>[] }
+	commits?: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
 	state?: string
 	isDraft?: boolean
 	headRefOid?: string
@@ -171,7 +175,7 @@ export type CockpitServiceDeps = {
 	intakeProjects: (roots?: Map<string, string>) => { repo: string; intake: { teams: string[] } }[]
 	collectFactoryIssues: () => CockpitFactoryIssue[]
 	/** Fail-closed Factory merge-gate check used by `prMerge` so broken gate configs never allow bypassing the gate. */
-	checkPrMergeGate: (prUrl: string) => { held: boolean; issueId?: string; reason?: string }
+	checkPrMergeGate: (prUrl: string, headOid: string) => { held: boolean; issueId?: string; reason?: string }
 	/** The factory's issues and reviewed PRs for the Dashboard (#/dashboard). */
 	collectDashboardFactoryData: () => { issues: DashboardFactoryIssue[]; reviewedPrUrls: Set<string> }
 	/** Linear teams per repository from Intake sources. */
@@ -228,9 +232,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		agentgate: AgentgateHealth | null
 	} = { github: null, linear: null, t3: null, agentgate: null }
 	const previousPrs = new Map<string, CockpitPr>()
-	/** When the viewer last submitted a review on each PR, by `prUrlKey`. A GitHub read that started before then still
-	 * lists the PR as asking for their review; its hit is dropped when the read lands. */
-	const reviewSubmittedAt = new Map<string, number>()
+	/** A sync that started before a review submission or PR closure may still list the old request. */
+	const reviewRemovedAt = new Map<string, number>()
 	const lastSourceRefreshAt = new Map<CockpitSourceName, number>()
 	let lastLocalT3RefreshAt = 0
 	type RefreshRun = { sources: Set<CockpitSourceName>; localOnly: boolean; force: boolean }
@@ -263,7 +266,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	const DASHBOARD_SNAPSHOT_MAX = 8
 
 	/** A view's JSON with its ETag and gzip, made once and handed to the HTTP response. */
-	type CachedPayload<T> = { key: string; at: number; data: T; readonly etag: string; readonly json: string; readonly gzip: Uint8Array | null }
+	type CachedPayload<T> = { key: string; at: number; data: T; readonly etag: string; readonly json: string; readonly gzip: ReturnType<typeof Bun.gzipSync> | null }
 	const payloads = new Map<string, CachedPayload<unknown>>()
 	const encoder = new TextEncoder()
 	const dataVersionStmt = db.query('pragma data_version')
@@ -288,7 +291,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const data = build(now)
 		let json: string | null = null
 		let etag: string | null = null
-		let gzip: Uint8Array | null | undefined
+		let gzip: ReturnType<typeof Bun.gzipSync> | null | undefined
 		const entry: CachedPayload<T> = {
 			key,
 			at: now,
@@ -325,12 +328,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const teamKeys = knownTeamKeys(cache.linear, workspaces)
 		const key = JSON.stringify([teamKeys, workspaces.map((w) => [w.repos, w.requireReviewToMerge])])
 		if (!openPrMemo || openPrMemo.github !== cache.github || openPrMemo.key !== key) {
-			openPrMemo = { github: cache.github, key, index: indexOpenPrs(cache.github, { workspaces, teamKeys, previousPrs }) }
+			openPrMemo = { github: cache.github, key, index: indexOpenPrs(cache.github, { workspaces, teamKeys }) }
 		}
 		return openPrMemo.index
 	}
 
-	/** Remembers each open PR's readiness while GitHub knows its merge state, for a later read where it answers UNKNOWN. */
+	/** Keeps the previous base branch to recognize a retargeted stack after its parent merges. */
 	function updatePreviousPrs() {
 		const { prs } = openPrs()
 		for (const [alias, pr] of prs) if (pr.mergeStateStatus !== 'UNKNOWN') previousPrs.set(alias, pr)
@@ -1392,17 +1395,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const method = oneOf(b.method, ['squash', 'merge', 'rebase'] as const, 'method') as MergeMethod
 		const rebaseChildren = b.rebaseChildren === true
 
-		let gateCheck: { held: boolean; issueId?: string; reason?: string }
-		try {
-			gateCheck = deps.checkPrMergeGate(prUrl)
-		} catch (err) {
-			const detail = err instanceof Error ? err.message : String(err)
-			fail(409, `Cannot verify Factory merge gate for PR #${number}: ${detail}`)
+		function requireFactoryGate() {
+			let gate
+			try {
+				gate = deps.checkPrMergeGate(prUrl, headOid)
+			} catch (err) {
+				const detail = err instanceof Error ? err.message : String(err)
+				fail(409, `Cannot verify Factory merge gate for PR #${number}: ${detail}`)
+			}
+			if (gate.held) fail(403, gate.reason ?? `PR #${number} is held by Factory issue ${gate.issueId ?? 'unknown'}.`)
 		}
-		if (gateCheck.held) {
-			fail(403, gateCheck.reason ?? `PR #${number} is held by Factory issue ${gateCheck.issueId ?? 'unknown'}. Approve its merge gate in Factory first.`)
-		}
-		// Readiness is the last sync's PR with the live state on top: without it there is nothing to check.
+		requireFactoryGate()
 		if (!cachedPr) fail(409, `PR #${number} is not in the last Cockpit sync; refresh the Cockpit and try again.`)
 
 		const allowedMethods: MergeMethod[] = [...cachedPr.allowedMergeMethods]
@@ -1433,7 +1436,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			live = await readLivePr(
 				repo,
 				number,
-				'state isDraft headRefOid headRefName baseRefName baseRefOid reviewDecision mergeStateStatus mergeable isInMergeQueue author { login }'
+				`state isDraft headRefOid headRefName baseRefName baseRefOid reviewDecision mergeStateStatus mergeable isInMergeQueue author { login }
+				latestOpinionatedReviews(first: 100) { nodes { state submittedAt author { login __typename } } }
+				commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`
 			)
 		} catch (error) {
 			fail(502, `Could not read ${prUrl}: ${(error as Error).message}`)
@@ -1452,7 +1457,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 
 		const requireReviewToMerge = requireReviewToMergeIn(repo, loadWorkspaces())
 		const repoOpenPrs = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo)
-		const baseRef = String(live.baseRefName ?? cachedPr.baseRef)
+		const baseRef = String(live.baseRefName ?? '')
+		if (!baseRef || baseRef !== cachedPr.baseRef) fail(409, `PR #${number} base branch changed. Refresh Cockpit and verify the target.`)
 		const baseOid = typeof live.baseRefOid === 'string' && live.baseRefOid ? live.baseRefOid : cachedPr.baseOid
 		const hasOpenStackParent = !isLongLivedBranch(baseRef) && repoOpenPrs.some((other) => other.number !== number && other.headRef === baseRef)
 		const rawDecision = String(live.reviewDecision ?? '')
@@ -1461,9 +1467,14 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const liveMergeState = String(live.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 		const liveHasConflict = String(live.mergeable ?? '').toUpperCase() === 'CONFLICTING' || liveMergeState === 'DIRTY'
 
+		const checks = checksFromRollup(live.commits?.nodes?.[0]?.commit.statusCheckRollup)
 		const livePr: CockpitPr = {
 			...cachedPr,
-			isDraft: live.isDraft === true,
+			stale: false,
+			...reviewOpinions(live, viewerLogin),
+			checksState: checks.state,
+			failingChecks: checks.failing,
+			isDraft: false,
 			baseRef,
 			...(baseOid ? { baseOid } : {}),
 			headOid: liveHead,
@@ -1484,6 +1495,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			fail(409, `PR #${number} is not ready to merge (${readiness.readiness}${readiness.blockedReason ? `: ${readiness.blockedReason}` : ''}).`)
 		}
 
+		// Decisions or a new Factory read can arrive while GitHub answers.
+		requireFactoryGate()
 		const outcome = await mergeAsync(repo, number, method, headOid)
 
 		// Re-read the PR for its merge time, and to catch a merge that finished after polling stopped.
@@ -2536,7 +2549,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					})
 					if (stopped) return
 					if (snap.ok) {
-						cache.github = withoutReviewsSubmittedSince(snap, readStartedAt)
+						cache.github = withoutRequestsRemovedSince(snap, readStartedAt)
 						saveCache('github', snap.fetchedAt, cache.github)
 						// Only a Following read that worked is written (a failed one carries no candidates).
 						if (snap.followCandidates) {
@@ -2701,18 +2714,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return { ok: true, refreshing: false, sources: sourcesSummary() }
 	}
 
-	function withoutReviewsSubmittedSince(snap: GitHubCockpitSnapshot, since: number): GitHubCockpitSnapshot {
-		for (const [key, at] of reviewSubmittedAt) if (at < since - REVIEW_SUBMIT_MEMORY_MS) reviewSubmittedAt.delete(key)
-		const reviewHits = snap.reviewHits.filter((h) => (reviewSubmittedAt.get(prUrlKey(h.url)) ?? 0) < since)
+	function withoutRequestsRemovedSince(snap: GitHubCockpitSnapshot, since: number): GitHubCockpitSnapshot {
+		for (const [key, at] of reviewRemovedAt) if (at < since - REVIEW_REMOVAL_MEMORY_MS) reviewRemovedAt.delete(key)
+		const reviewHits = snap.reviewHits.filter((h) => (reviewRemovedAt.get(prUrlKey(h.url)) ?? 0) < since)
 		return reviewHits.length === snap.reviewHits.length ? snap : { ...snap, reviewHits }
 	}
 
-	/** GitHub drops the viewer's review request on any review they submit, a comment too, so the PR leaves the review
-	 * queue now rather than at the next sync. Null is a review dismissed since: no new review went in. */
-	function onReviewSubmitted(prUrl: string, submittedAs: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null): boolean {
-		if (stopped || !prUrl || !submittedAs) return false
+	/** Drop the request as soon as the viewer submits or the PR closes. A later sync can see a new request. */
+	function removeReviewRequest(prUrl: string): boolean {
+		if (stopped || !prUrl) return false
 		const key = prUrlKey(prUrl)
-		reviewSubmittedAt.set(key, Date.now())
+		reviewRemovedAt.set(key, Date.now())
 		if (!cache.github || !cache.github.reviewHits.length) return false
 		const nextHits = cache.github.reviewHits.filter((h) => prUrlKey(h.url) !== key)
 		if (nextHits.length === cache.github.reviewHits.length) return false
@@ -2789,9 +2801,11 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			if (!cur) byLogin.set(key, { login, name: name?.trim() || null })
 			else if (!cur.name && name?.trim()) cur.name = name.trim()
 		}
-		if (cache.github?.viewerLogin) add(cache.github.viewerLogin)
-		for (const pr of [...(cache.github?.authored ?? []), ...(cache.github?.reviewRequested ?? []), ...(cache.github?.openPrs ?? [])]) {
-			add(pr.author)
+		add(cache.github?.login)
+		for (const pr of cache.github?.reviewHits ?? []) add(pr.author)
+		for (const pr of cache.github?.openPrs ?? []) {
+			for (const approval of pr.approvedBy) add(approval.login)
+			for (const reviewer of pr.changesRequestedBy) add(reviewer)
 		}
 		for (const store of [dashboardTeamSnapshots, dashboardSnapshots]) {
 			for (const snap of store.values()) {
@@ -2848,7 +2862,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		checkMorningDigest,
 		latchSnoozeWakes,
 		activeSnoozedPrNumbers,
-		onReviewSubmitted,
+		removeReviewRequest,
 		pollSources,
 		syncDashboards,
 		onThreadSettled,

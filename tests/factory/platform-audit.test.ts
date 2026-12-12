@@ -370,14 +370,19 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 	test('rounds.nextStep does not oscillate woke_for and clears head_seen on revert to last.head', () => {
 		const now = 1_700_000_000_000
 		const last: PrReviewRow = {
-			id: 1,
+			id: 'r1',
 			issue_id: 'iss-1',
+			closed_as: null,
+			followup_handled_at: null,
+			login: 'alice',
+			since: null,
+			blocking: 1,
 			pr_url: 'https://github.com/acme/app/pull/9',
 			round: 1,
 			review_id: 100,
 			review_url: 'https://github.com/acme/app/pull/9#pullrequestreview-100',
 			head: 'aaa111',
-			recommend: 'request_changes',
+			recommend: 'request-changes',
 			comments: 1,
 			state: 'submitted',
 			submitted_as: 'CHANGES_REQUESTED',

@@ -26,6 +26,8 @@ export type MergeMethod = 'squash' | 'merge' | 'rebase'
 export type MergeReadiness = 'ready' | 'needs-update' | 'needs-rebase' | 'waiting-on-base' | 'partial-approval' | 'blocked'
 
 export type CockpitPr = {
+	/** Details retained from a previous sync because the current read failed. */
+	stale?: boolean
 	repo: string
 	defaultBranch: string
 	number: number
@@ -57,7 +59,7 @@ export type CockpitPr = {
 	failingChecks: string[]
 	requestedReviewers: string[]
 	approvedBy: { login: string; at: number }[]
-	approvalComments: { id: string; login: string; at: number; excerpt: string; url: string }[]
+	approvalComments: { approved?: boolean; id: string; login: string; at: number; excerpt: string; url: string }[]
 	changesRequestedBy: string[]
 	dismissedApprovals: { login: string; at: number }[]
 	unresolvedHumanThreads: number
@@ -106,6 +108,7 @@ function prBaseOf(node: Record<string, any>, knownTeamKeys: string[]) {
 }
 
 export type CockpitLinearIssue = {
+	stale?: boolean
 	id: string
 	identifier: string
 	teamKey: string
@@ -257,6 +260,8 @@ export type GitHubCockpitSnapshot = {
 	login: string | null
 	rateRemaining: number | null
 	reviewsTruncated: boolean
+	/** Retained with the requests if only their search fails. */
+	reviewsFetchedAt?: number
 	openPrs: CockpitPr[]
 	mergedPrs: CockpitPr[]
 	mentions: CockpitMention[]
@@ -371,6 +376,17 @@ function rollupToChecksState(raw: unknown): CockpitPr['checksState'] {
 	return 'none'
 }
 
+export function checksFromRollup(rollup?: { state?: string; contexts?: { nodes?: Record<string, any>[]; pageInfo?: { hasPreviousPage?: boolean } } } | null) {
+	const contexts = rollup?.contexts?.nodes
+	const checks = summarizeChecks(Array.isArray(contexts) ? contexts : [])
+	// Only the aggregate covers jobs outside the last page. For complete results use the latest run per workflow and job.
+	if (!contexts?.length || rollup?.contexts?.pageInfo?.hasPreviousPage) {
+		const state = rollupToChecksState(rollup?.state)
+		if (state === 'failing' || (state === 'pending' && checks.state !== 'failing') || checks.state === 'none') checks.state = state
+	}
+	return checks
+}
+
 // GitHub works out merge state and the check rollup one pull request at a time inside a request, so one page of
 // 25 took 7 to 9 s (2026-12-03, 58 open PRs) and ran into the 10 s limit that answers HTTP 502. The list below
 // reads only what names a pull request; the details are read by id in small chunks that run side by side.
@@ -427,9 +443,9 @@ const OPEN_PR_FIELDS = `
 				statusCheckRollup {
 					state
 					contexts(last: 100) {
-						pageInfo { hasNextPage }
+						pageInfo { hasPreviousPage }
 						nodes {
-							... on CheckRun { name status conclusion completedAt }
+							... on CheckRun { name status conclusion completedAt checkSuite { workflowRun { workflow { name } } } }
 							... on StatusContext { context state createdAt }
 						}
 					}
@@ -507,7 +523,7 @@ const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 		nodes {
 			... on PullRequest {
 				repository { nameWithOwner }
-				number title url createdAt updatedAt baseRefName headRefName headRefOid isDraft reviewDecision
+				number title url state createdAt updatedAt baseRefName headRefName headRefOid isDraft reviewDecision
 				author { login }
 				additions deletions changedFiles
 				reviewRequests(first: 20) {
@@ -558,6 +574,20 @@ function parseMergeMethods(repoObj: Record<string, any> | undefined): { allowed:
 	return { allowed, defaultMethod }
 }
 
+export function reviewOpinions(node: { latestOpinionatedReviews?: { nodes?: Record<string, any>[] } }, viewer: string | null) {
+	const opinionated = Array.isArray(node.latestOpinionatedReviews?.nodes) ? node.latestOpinionatedReviews.nodes : []
+	const approvedBy: { login: string; at: number }[] = []
+	const changesRequestedBy: string[] = []
+	for (const r of opinionated) {
+		if (!isOtherHuman(r?.author, viewer)) continue
+		const login = String(r.author.login)
+		if (r.state === 'APPROVED') approvedBy.push({ login, at: parseMs(r.submittedAt) })
+		else if (r.state === 'CHANGES_REQUESTED') changesRequestedBy.push(login)
+	}
+
+	return { approvedBy, changesRequestedBy }
+}
+
 export function parseOpenPrNode(node: Record<string, any>, viewer: string | null, knownTeamKeys: string[]): CockpitPr {
 	const base = prBaseOf(node, knownTeamKeys)
 	const { repo } = base
@@ -565,12 +595,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
 	const lastCommitNode = node.commits?.nodes?.[0]?.commit
 	const rollup = lastCommitNode?.statusCheckRollup
-	const contexts = rollup?.contexts?.nodes ?? []
-	const checks = summarizeChecks(Array.isArray(contexts) ? contexts : [])
-	if (rollup?.contexts?.pageInfo?.hasNextPage && checks.state === 'passing' && rollup.state) {
-		const fallbackState = rollupToChecksState(rollup.state)
-		if (fallbackState === 'failing' || fallbackState === 'pending') checks.state = fallbackState
-	}
+	const checks = checksFromRollup(rollup)
 	const lastCommitAt = parseMs(lastCommitNode?.committedDate)
 	const lastCommitHeadline = cleanExcerpt(lastCommitNode?.messageHeadline, 140)
 	const lastCommit = lastCommitAt || lastCommitHeadline ? { committedAt: lastCommitAt, headline: lastCommitHeadline } : null
@@ -582,15 +607,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		else if (r?.slug) requestedReviewers.push(`team:${String(r.slug).toLowerCase()}`)
 	}
 
-	const opinionated = Array.isArray(node.latestOpinionatedReviews?.nodes) ? node.latestOpinionatedReviews.nodes : []
-	const approvedBy: { login: string; at: number }[] = []
-	const changesRequestedBy: string[] = []
-	for (const r of opinionated) {
-		if (!isOtherHuman(r?.author, viewer)) continue
-		const login = String(r.author.login)
-		if (r.state === 'APPROVED') approvedBy.push({ login, at: parseMs(r.submittedAt) })
-		else if (r.state === 'CHANGES_REQUESTED') changesRequestedBy.push(login)
-	}
+	const { approvedBy, changesRequestedBy } = reviewOpinions(node, viewer)
 
 	const allReviews = Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []
 	const approvalComments: CockpitPr['approvalComments'] = []
@@ -612,6 +629,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 				// The inline comments are their own threads on GitHub, so the note says they came with the review.
 				const inline = inlineCount > 0 ? `${inlineCount} inline comment${inlineCount === 1 ? '' : 's'}` : ''
 				approvalComments.push({
+					approved: r.state === 'APPROVED',
 					id: String(r.id ?? `${repo}#${node.number}:${login}:${at}`),
 					login,
 					at,
@@ -764,7 +782,7 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 	if (!via) return null
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
-	if (!repo || !number || node.isDraft === true) return null
+	if (!repo || !number || node.isDraft === true || (node.state && node.state !== 'OPEN')) return null
 	const reqNodes = Array.isArray(node.reviewRequests?.nodes) ? node.reviewRequests.nodes : []
 	const requestsTruncated = node.reviewRequests?.pageInfo?.hasNextPage === true
 	const viewerRequestedDirectly = Boolean(viewer && reqNodes.some((req: any) => req?.requestedReviewer?.login && sameLogin(req.requestedReviewer.login, viewer)))
@@ -1356,12 +1374,15 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 				mapPool(chunked(ids, OPEN_PR_DETAIL_CHUNK), OPEN_PR_DETAIL_CONCURRENCY, async (chunk) => {
 					try {
 						const data = await runGraphQl(openPrDetailsQuery(chunk), {}, call)
+						const missing = new Set(chunk)
 						for (const node of Array.isArray(data.nodes) ? data.nodes : []) {
 							if (!node || typeof node !== 'object' || !node.number || !node.id) continue
+							missing.delete(String(node.id))
 							// One that closed or merged since it was listed is no longer open work.
 							if (String(node.state ?? 'OPEN').toUpperCase() !== 'OPEN') continue
 							read.set(String(node.id), parseOpenPrNode(node, viewer, options.knownTeamKeys))
 						}
+						for (const id of missing) failed.add(id)
 					} catch (error) {
 						for (const id of chunk) failed.add(id)
 						keptBecause ??= errorText(error)
@@ -1387,7 +1408,8 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					// Its chunk failed: it stays as the last sync read it. One that is new since then is missing until the next sync.
 					anyKept = true
 					const last = previousById.get(id)
-					if (last) open.push(last)
+					if (last) open.push({ ...last, stale: true })
+					keptBecause ??= 'GitHub omitted PR details'
 				}
 			}
 			if (anyKept) kept.push('some open PRs')
@@ -1546,6 +1568,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			login,
 			rateRemaining: rate.remaining,
 			reviewsTruncated: reviewRequests.truncated,
+			reviewsFetchedAt: kept.includes('review requests') ? previous?.reviewsFetchedAt ?? previous?.fetchedAt ?? 0 : fetchedAt,
 			openPrs,
 			mergedPrs,
 			mentions,
@@ -2153,7 +2176,7 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		const attachmentsFailed = attachmentPages.some((page) => page === null)
 		for (const last of options.previous?.issues ?? []) {
 			if (byId.has(last.identifier)) continue
-			if (unread.has(last.identifier) || (attachmentsFailed && last.linkedPrUrls.length > 0)) byId.set(last.identifier, last)
+			if (unread.has(last.identifier) || (attachmentsFailed && last.linkedPrUrls.length > 0)) byId.set(last.identifier, { ...last, stale: true })
 		}
 		for (const [identifier, urls] of urlsByIssue) {
 			const issue = byId.get(identifier)

@@ -1,0 +1,29 @@
+# A day in Factory
+
+Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Check the source times at the bottom. If a read failed, Cockpit can still show the last snapshot. Refresh before relying on it, especially before assuming a queue is empty.
+
+## What needs me?
+
+| Look here | What to do |
+| --- | --- |
+| **React now** | Answer a decision, investigate a failure, check a draft or merge a ready PR. A queued PR stays in **Running**. |
+| **Inbox** and **Following** | Catch mentions, approvals with comments and movement on work you joined. |
+| **Reviews** | Check your drafts and direct requests first. Pick up a team review when you have room. Search by PR number, author or ticket. |
+| **Waiting on others** | See who or what can move the work forward. Add a note to remember the next check, or snooze it. |
+| **Wrap up** | Check the open Linear ticket or saved reminder after a merge. Use **Standup** for the wider list of what shipped. |
+
+## Start or continue work
+
+In the project's T3 Code thread, give Factory a link, the outcome you want and any limits.
+
+- “Use Factory to build the export in this Linear issue. Keep the existing CSV format and ask before merging.”
+- “Use Factory to finish this PR. Fix the failing test on the existing branch.”
+- “Use Factory to review this teammate's PR and its stack. Leave the review private.”
+
+For ongoing work, reopen its Factory issue or thread. The issue shows the latest proof, open choices and what the thread is waiting for. On a build, check the agreed criteria and the proof on the current commit. Approval of a plan and permission to merge are separate choices. Enable auto-ship only if you want Factory to proceed when the project's checks allow it.
+
+## Before sending a review
+
+**Submit review** opens the draft. Read the verdict, comments and private notes before confirming. For a stack, check each layer. If the head moved, use **View review** to check which commit was reviewed. Ask the thread to redo the review if needed.
+
+If a PR merged with a private blocking finding, decide in the thread whether to follow up. **Mark handled** clears that reminder locally. It posts nothing and leaves other drafts available.

@@ -125,6 +125,33 @@ export const RESULT_SHAPES = {
 
 export type ResultKind = keyof typeof RESULT_SHAPES
 
+export function failedReviewProof(result: { reproductionOnHead?: string; testsFailWithoutFix?: boolean | string; ask?: { status: string }[] }) {
+	return result.reproductionOnHead === 'fails' || result.testsFailWithoutFix === false || result.ask?.some((a) => a.status === 'missing')
+}
+
+/** Once this slice ships the orchestrator files each follow-up with its prerequisites' issue numbers. */
+export function checkPlan(plan: { criteria: string[]; proof: string; later: { title: string; body: string; after?: string[] }[] }) {
+	const criteria = new Set(plan.criteria.map((c) => c.trim()))
+	if (!criteria.size || criteria.has('') || criteria.size !== plan.criteria.length) return 'result.criteria: give one to five distinct, checkable criteria'
+	if (!plan.proof.trim()) return 'result.proof: say how to verify this slice'
+	if (plan.later.some((s) => !s.body.trim())) return 'result.later: describe the work in each follow-up'
+	const remaining = new Map(plan.later.map((slice) => [slice.title, slice.after ?? []]))
+	if (remaining.size !== plan.later.length || plan.later.some((s) => !s.title.trim())) return 'result.later: give each follow-up a distinct, nonempty title'
+	for (const [title, after] of remaining) {
+		for (const dependency of after) {
+			if (!remaining.has(dependency)) return `result.later: "${title}" depends on unknown title "${dependency}"`
+		}
+	}
+	while (remaining.size) {
+		const before = remaining.size
+		for (const [title, after] of remaining) {
+			if (after.every((dependency) => !remaining.has(dependency))) remaining.delete(title)
+		}
+		if (remaining.size === before) return `result.later: circular dependencies prevent filing ${[...remaining.keys()].join(', ')}`
+	}
+	return null
+}
+
 /** Every outcome a child can end with: done with its stage's result, or the stops that apply to that stage. */
 export function outcomeShape(kind: ResultKind): Shape {
 	const stops: Shape[] = [

@@ -33,7 +33,7 @@ async function built() {
 		built: 'The orders page shows a selection bar',
 		prUrl: 'https://github.com/acme/api/pull/7',
 		commit: 'abc1234',
-		claims: [],
+		claims: [{ claim: 'Selecting an order opens the bar', evidence: 'selection.test.ts passed' }],
 		notChecked: ['Safari'],
 		leftOut: ['Bulk delete'],
 		decisions: [{ decision: 'The bar sticks to the bottom', confidence: 'medium' }]

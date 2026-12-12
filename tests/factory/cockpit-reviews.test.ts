@@ -262,11 +262,15 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 				mergedPrs: [],
 				mentions: [],
 				reviewsGiven: [],
-				reviewHits: [makeHit({ number: 401, via: 'direct' }), makeHit({ number: 402, via: 'direct' }), makeHit({ number: 403, via: 'direct' })]
+				reviewHits: [makeHit({ number: 401, via: 'direct' }), makeHit({ number: 402, via: 'direct' }), makeHit({ number: 403, via: 'direct' }), makeHit({ number: 404, via: 'direct' })]
 			},
 			linear: null,
 			t3: null,
-			factoryIssues: [reviewIssue('iss_run', 401, { running: true }), reviewIssue('iss_pending', 402, { pendingReviewRoundIds: ['rnd_1'], needsYou: true })],
+			factoryIssues: [
+				reviewIssue('iss_run', 401, { running: true }),
+				reviewIssue('iss_pending', 402, { pendingReviewRoundIds: ['rnd_1'], needsYou: true }),
+				reviewIssue('iss_submitted', 404, {})
+			],
 			reviewSkips: new Set(),
 			unconfiguredReviewRepos: [],
 			ackedIds: new Set(),
@@ -280,9 +284,11 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.reviewQueue.map((r) => [r.prs[0]!.number, r.factoryReviewState])).toEqual([
 			[401, 'running'],
 			[402, 'pending'],
-			[403, null]
+			[403, null],
+			[404, 'waiting']
 		])
-		expect(res.counts.directReviews).toBe(3)
+		expect(res.reviewQueue.map((r) => r.nowBucket)).toEqual(['motion', 'react', 'react', null])
+		expect(res.counts.directReviews).toBe(4)
 		expect(res.counts.react).toBe(2)
 		expect(res.counts.motion).toBe(1)
 	})
@@ -356,6 +362,57 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(res.counts.directReviews).toBe(0)
 		expect(res.counts.react).toBe(1)
 		expect(res.counts.motion).toBe(0)
+	})
+
+	test('adjacent PRs with independent Factory drafts stay separate while a stack missing a request stays together', () => {
+		const bottom = makeHit({ number: 31, headRef: 'base' })
+		const top = makeHit({ number: 32, baseRef: 'base' })
+		const issue = (id: string, pr: typeof top, stack: string[] = []): CockpitFactoryIssue => ({
+			id, title: pr.title, repo: pr.repo, pipeline: 'review', stage: 'review', prUrl: pr.url, prStackUrls: stack,
+			running: false, needsYou: true, actionLabel: 'Submit review', openDecisionIds: [], pendingReviewRoundIds: [id],
+			hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW
+		})
+		const read = (factoryIssues: CockpitFactoryIssue[], reviewHits = [top, bottom]) => buildReviewQueue({
+			reviewHits, scopeReposSet: null, workspaceLinearTeams: [], teamKeys: [], factoryIssues, reviewSkips: new Set(),
+			snoozesByAlias: new Map(), notesByAlias: new Map(), linearUrlById: new Map(), linearOrgSlug: null, now: NOW
+		})
+		const separate = read([issue('one', bottom), issue('two', top)])
+		expect(separate.map((r) => r.factoryIssueId).sort()).toEqual(['one', 'two'])
+		const stack = issue('one', bottom, [bottom.url, makeHit({ number: 33 }).url, top.url])
+		const together = read([stack], [{ ...top, baseRef: 'missing' }, bottom])
+		expect(together.map((r) => r.prs.map((p) => p.number))).toEqual([[31, 32]])
+	})
+
+	test('a Factory review without a current request is counted and searchable by any PR in its stack', () => {
+		const page = loadPage().window
+		const item = { title: 'Order totals', factoryPipeline: 'review', prs: [], aliases: ['factory:issue', 'pr:acme/app#40', 'pr:acme/app#41'], reasons: [] }
+		const data = { buckets: { react: [item] }, counts: { teamReviews: 3, factoryOnlyReviews: 1 } }
+		const model = page.cockpitKanbanModel(data, { quick: 'reviews', query: '#41' })
+		expect(model.totalVisible).toBe(1)
+		expect(model.columns.find((c: { id: string }) => c.id === 'pickup').reviewAllCount).toBe(4)
+		expect(page.matchesCockpitSearch(item, '#42')).toBe(false)
+	})
+
+	test('only a newer GitHub read can stale a draft, and a stale draft sends the viewer to Factory', () => {
+		const hit = makeHit()
+		const read = (reviewsFetchedAt: number) => buildReviewQueue({
+			reviewHits: [hit], reviewsFetchedAt, scopeReposSet: null, workspaceLinearTeams: [], teamKeys: [],
+			factoryIssues: [{
+				id: 'rev', title: hit.title, repo: hit.repo, pipeline: 'review', stage: 'review', prUrl: hit.url, prStackUrls: [],
+				running: false, needsYou: true, actionLabel: 'Submit review', openDecisionIds: [], pendingReviewRoundIds: ['round'],
+				pendingHeads: [{ url: hit.url, head: 'a'.repeat(40), createdAt: NOW }], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW
+			}],
+			reviewSkips: new Set(), snoozesByAlias: new Map(), notesByAlias: new Map(), linearUrlById: new Map(), linearOrgSlug: null, now: NOW
+		})[0]!
+		expect(read(NOW - 1).factoryReviewState).toBe('pending')
+		const stale = read(NOW + 1)
+		expect(stale).toMatchObject({ nowBucket: 'react', factoryReviewState: 'attention', factoryReviewAlert: 'New commits since review' })
+		const page = loadPage().window
+		for (const row of [page.renderReviewRow(stale), page.renderKanbanReviewCard(stale), page.renderStandupDirectReviewRow(stale)]) {
+			expect(row.textContent).toContain('New commits since review')
+			expect(row.textContent).not.toContain('Submit')
+			expect(row.querySelector('a[href="#/issue/rev"]')).toBeTruthy()
+		}
 	})
 
 	test('a PR with one approval stays in review while GitHub still requires more reviews', () => {

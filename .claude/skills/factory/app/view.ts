@@ -170,10 +170,12 @@ export type DeriveStatusInput = {
 
 /** What the board needs of a review issue's rounds. */
 export type ReviewStatus = {
+	closed?: 'merged' | 'closed'
+	warning?: string | null
 	/** The round the thread runs now, and since when; null between rounds. */
 	running: { n: number; since: number } | null
 	/** The latest saved round. */
-	last: Pick<PrReviewRow, 'round' | 'state' | 'head' | 'told_head' | 'recommend' | 'blocking' | 'comments' | 'submitted_as' | 'created_at'> | null
+	last: Pick<PrReviewRow, 'round' | 'state' | 'head' | 'told_head' | 'recommend' | 'blocking' | 'comments' | 'submitted_as' | 'created_at'> & { head_seen?: string | null } | null
 	/** Why the service cannot see the pending review on GitHub; null when it can. */
 	unseen: string | null
 	/** Present when one review thread tracks a multi-PR stack. */
@@ -225,6 +227,11 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		group = 'done'
 		tone = outcome === 'shipped' ? 'ok' : 'idle'
 		label = outcomeLabel(outcome ?? state)
+	} else if (review?.warning) {
+		group = 'needs'
+		tone = 'warn'
+		label = review.warning
+		detail = dotted(threadGone && 'Thread gone', review.stack?.open ? `${review.stack.open} PRs still open` : null)
 	} else if (threadGone) {
 		group = 'needs'
 		tone = 'bad'
@@ -267,6 +274,10 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		label = 'Usage limit'
 		detail = dotted(waiting.note, 'Resumes automatically')
 		until = waiting.until
+	} else if (review?.closed || review?.stack?.open === 0) {
+		group = 'waiting'
+		tone = 'idle'
+		label = review.closed ? `PR ${review.closed}` : 'Stack finished'
 	} else if (review?.running) {
 		// A review issue has no runs: its thread does the round itself.
 		group = 'working'
@@ -295,7 +306,7 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		detail = dotted(`${review.stack.total} PR stack`, 'Your pending draft on GitHub blocked saving it')
 		since = lastReview?.created_at ?? null
 		alarm = dotted(review.stack.stale && 'New commits since a pending review', review.unseen)
-	} else if (lastReview?.state === 'pending') {
+	} else if (!review?.stack && lastReview?.state === 'pending') {
 		group = 'needs'
 		tone = 'warn'
 		label = 'Submit your review'
@@ -306,8 +317,9 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 			plural(lastReview.comments, 'comment')
 		)
 		since = lastReview.created_at
-		alarm = dotted(lastReview.told_head && lastReview.told_head !== lastReview.head && 'New commits since this review', review?.unseen)
-	} else if (lastReview?.state === 'chat') {
+		const seen = lastReview.head_seen ?? lastReview.told_head
+		alarm = dotted(seen && seen !== lastReview.head && 'New commits since this review', review?.unseen)
+	} else if (!review?.stack && lastReview?.state === 'chat') {
 		group = 'needs'
 		tone = 'warn'
 		label = 'Review is in the thread'

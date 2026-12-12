@@ -301,7 +301,7 @@ test('an issue with a source gets the folder after research even when research s
 	const { issue } = (await h.call('POST', '/api/threads', { repo: 'acme/api', title: 'Checkout fails', source: 'https://github.com/acme/api/issues/5' })).body
 	const as = (path: string, body: Record<string, unknown>) => h.as(issue)('POST', path, body)
 	const run = (await as('/api/issue/run', { stage: 'research' })).body.run as string
-	const research = { asked: 'Checkout fails', kind: 'bug', size: 'S', route: 'implement', checks: [] }
+	const research = { asked: 'Checkout fails', kind: 'bug', size: 'S', route: 'implement', reproduction: { notPossible: 'Requires the affected account' }, checks: [] }
 	await h.as('child')('POST', `/api/runs/${run}/report`, { text: 'done', done: true, result: { outcome: 'done', result: research } })
 	const brief = (await as('/api/issue/run', { stage: 'implement' })).body.brief as string
 	expect(brief).toContain('### The item the issue came from')

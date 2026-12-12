@@ -151,6 +151,44 @@ describe('the Cockpit reads GitHub', () => {
 		expect(second.ok).toBe(true)
 		expect(second.error).toBe('some open PRs kept from the last sync (gh: HTTP 502)')
 		expect(second.openPrs.map((p) => p.title)).toEqual(['as read last time'])
+		expect(second.openPrs[0]?.stale).toBe(true)
+	})
+
+	test('a missing detail node marks just that PR stale, while a closed search hit is discarded', async () => {
+		const prs = [prNode(101, { id: 'NODE_101' }), prNode(102, { id: 'NODE_102' })]
+		replies({ 'cockpit-open': openReply(prs) })
+		const first = await sync()
+		const closed = prNode(200, {
+			state: 'MERGED', author: { login: 'other' }, reviewRequests: { nodes: [{ requestedReviewer: { login: 'person-0' } }] }
+		})
+		replies({
+			'cockpit-open': openReply(prs),
+			'cockpit-pr-details': { out: { data: { nodes: [null, prs[1]] } } },
+			'cockpit-reviews-direct': openReply([closed])
+		})
+		const second = await sync({ previous: first })
+		expect(second.error).toContain('some open PRs')
+		expect(second.openPrs.map((p) => [p.number, !!p.stale])).toEqual([[101, true], [102, false]])
+		expect(second.reviewHits).toEqual([])
+	})
+
+	test('uses every workflow and the aggregate for checks before the last page', async () => {
+		const run = (name: string, conclusion: string) => ({
+			name: 'test', status: 'COMPLETED', conclusion, checkSuite: { workflowRun: { workflow: { name } } }
+		})
+		const withChecks = (number: number, nodes: unknown[], hasPreviousPage: boolean) => prNode(number, {
+			commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE', contexts: { pageInfo: { hasPreviousPage }, nodes } } } }] }
+		})
+		replies({
+			'cockpit-open': openReply([
+				withChecks(101, [run('API', 'FAILURE'), run('Web', 'SUCCESS')], false),
+				withChecks(102, [run('Web', 'SUCCESS')], true)
+			])
+		})
+		const snap = await sync()
+		expect(detailCalls()[0]).toContain('hasPreviousPage')
+		expect(detailCalls()[0]).toContain('workflowRun')
+		expect(snap.openPrs.map((p) => p.checksState)).toEqual(['failing', 'failing'])
 	})
 
 	test('a list that fails beside the open pull requests is kept from the last sync and named', async () => {
@@ -165,6 +203,7 @@ describe('the Cockpit reads GitHub', () => {
 		expect(second.ok).toBe(true)
 		expect(second.error).toBe('merged PRs, review requests kept from the last sync (gh: HTTP 504)')
 		expect(second.mergedPrs.map((p) => p.number)).toEqual([90])
+		expect(second.reviewsFetchedAt).toBe(first.fetchedAt)
 		expect(second.openPrs.map((p) => p.number)).toEqual([101])
 	})
 
@@ -659,8 +698,10 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		process.env.FACTORY_T3_URL = t3.url
 		h = setup({ t3Events: false, cockpitAutoCooldownMs: 0, cockpitManualCooldownMs: 0 })
 		const work = scratchRepo(h.dir, 'acme/app').work
+		const head = 'a'.repeat(40)
 		const reviewNode = (number: number) =>
 			prNode(number, {
+				headRefOid: head,
 				author: { login: 'person-1' },
 				reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [{ asCodeOwner: false, requestedReviewer: { login: 'person-0' } }] }
 			})
@@ -680,7 +721,6 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 		ghReplies()
 		expect((await h.call('POST', '/api/cockpit/refresh', { force: true })).body.ok).toBe(true)
 
-		const head = 'a'.repeat(40)
 		for (const [tid, num, revId] of [
 			['rev-401', 401, 1001],
 			['rev-402', 402, 1002]
@@ -717,6 +757,21 @@ describe('cockpit sync optimizations: per-source cooldown, ETag/304, cockpitAfte
 			h.as(tid)('POST', '/api/issue/review/written', { reviewId, submittedAs, submittedAt: '2026-12-03T16:45:00Z' })
 		return { queue, written, ghReplies }
 	}
+
+	test('a PR that closes between syncs leaves Reviews as soon as the review poll sees it', async () => {
+		const { queue } = await pendingFactoryReviews()
+		const pr = (state: string) => {
+			const pullRequest = { state, headRefOid: 'a'.repeat(40), reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } }
+			return { out: { data: { repository: { pullRequest } } } }
+		}
+		h.gh.replies({
+			'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: { login: 'person-0' } } },
+			'review-state #401': pr('MERGED'),
+			'review-state #402': pr('OPEN')
+		})
+		await h.server.reconcile()
+		expect(await queue()).toEqual([[402, 'pending']])
+	})
 
 	// GitHub drops the reviewer's request on any review they submit, a comment too (on 2026-12-03 a stack layer
 	// submitted as a comment stayed in the queue as "View review" until the next sync took it out).

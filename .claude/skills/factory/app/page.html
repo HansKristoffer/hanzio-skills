@@ -4248,6 +4248,9 @@ function stackPillState(pr) {
 		pr.state === 'merged' ? ['p-merged', 'merged']
 		: pr.state === 'closed' ? ['p-closed', 'closed']
 		: pr.state === 'draft' ? ['p-draft', 'draft']
+		: pr.stale ? ['p-review', 'GitHub data out of date']
+		: pr.isInMergeQueue ? ['p-review', 'in merge queue']
+		: pr.factoryMergeHeld ? ['p-review', 'Factory merge gate']
 		: pr.state === 'fix' ? ['p-fix', 'needs attention']
 		: pr.mergeReadiness === 'ready' ? ['p-ok', 'ready to merge']
 		: pr.mergeReadiness === 'partial-approval' ? ['p-review', 'partially approved, more reviews required']
@@ -4348,6 +4351,33 @@ function cockpitReadinessBadge(item) {
 	return null
 }
 
+// Use the service's classification across every view, including explicit null for work waiting on someone else.
+function reviewNowBucket(r) {
+	if (r.skipped || r.snooze) return null
+	if (r.nowBucket !== undefined) return r.nowBucket
+	if (r.factoryReviewState === 'pending' || r.factoryReviewState === 'attention') return 'react'
+	if (r.origin !== 'direct' || r.factoryReviewState === 'waiting') return null
+	return r.factoryReviewState === 'running' ? 'motion' : 'react'
+}
+
+function matchesCockpitSearch(item, q) {
+	if (!q) return true
+	return [item.title, item.repo, item.author, item.key, item.linear?.identifier, item.linearId, item.note?.body, item.factoryReviewAlert,
+		...(item.aliases || []).filter((a) => a.startsWith('pr:')), ...(item.prs || []).map((p) => `#${p.number}`)].join(' ').toLowerCase().includes(q)
+}
+
+function nowReviews(queue, q, quick) {
+	const active = queue.filter(reviewNowBucket)
+	const visible = (r) => (!quick || quick === 'reviews') && matchesCockpitSearch(r, q)
+	const mine = active.filter(visible).sort((a, b) => Number(!!b.factoryIssueId) - Number(!!a.factoryIssueId))
+	return {
+		count: active.length,
+		react: mine.filter((r) => reviewNowBucket(r) === 'react'),
+		motion: mine.filter((r) => reviewNowBucket(r) === 'motion'),
+		picks: queue.filter((r) => r.origin !== 'direct' && !r.skipped && !r.snooze && !r.factoryIssueId && visible(r))
+	}
+}
+
 /** Pure column & count model for the Cockpit Kanban Overview lens (`#/kanban`). */
 function cockpitKanbanModel(data, filter = {}) {
 	const buckets = data?.buckets || {}
@@ -4365,24 +4395,11 @@ function cockpitKanbanModel(data, filter = {}) {
 	const showSnoozed = !!filter.showSnoozed
 
 	const matchesWork = (item) => {
-		if (quick === 'reviews') return false
+		if (quick === 'reviews' && item.factoryPipeline !== 'review') return false
 		if (quick === 'merge' && !item.mergeReadyPr) return false
 		if (quick === 'ci' && !(item.reasons || []).some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))) return false
 		if (quick === 'missing-linear' && item.missingLinear !== 'required') return false
-		if (q) {
-			const hay = `${item.title || ''} ${item.key || ''} ${item.repo || ''} ${item.linear?.identifier || ''} ${(item.prs || []).map((p) => `#${p.number}`).join(' ')} ${item.note?.body || ''}`.toLowerCase()
-			if (!hay.includes(q)) return false
-		}
-		return true
-	}
-
-	const matchesReview = (rev) => {
-		if (quick && quick !== 'reviews') return false
-		if (q) {
-			const hay = `${rev.title || ''} ${rev.repo || ''} ${rev.author || ''} ${rev.linearId || ''} ${(rev.prs || []).map((p) => `#${p.number}`).join(' ')} ${rev.note?.body || ''}`.toLowerCase()
-			if (!hay.includes(q)) return false
-		}
-		return true
+		return matchesCockpitSearch(item, q)
 	}
 
 	const allWork = [...reactAll, ...wrapupAll, ...motionAll, ...waitingAll, ...pickupAll]
@@ -4390,17 +4407,8 @@ function cockpitKanbanModel(data, filter = {}) {
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
 	const ciCommentCount = allWork.filter((it) => (it.reasons || []).some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))).length
 
-	const activeDirectReviews = reviewQueue.filter((r) => !r.skipped && !r.snooze
-		&& (r.origin === 'direct' || (r.factoryIssueId && r.factoryReviewState === 'pending')))
-	const filteredDirect = activeDirectReviews.filter(matchesReview)
-		.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending'))
-	const reactDirect = filteredDirect.filter((r) => r.factoryReviewState !== 'running')
-	const motionDirect = filteredDirect.filter((r) => r.factoryReviewState === 'running')
-
-	const teamPicks = reviewQueue
-		.filter((r) => r.origin !== 'direct' && !r.skipped && !r.snooze && !r.factoryIssueId)
-		.filter(matchesReview)
-		.slice(0, 6)
+	const { count: reviewCount, react: reactDirect, motion: motionDirect, picks } = nowReviews(reviewQueue, q, quick)
+	const teamPicks = picks.slice(0, 6)
 
 	const reactWork = reactAll.filter(matchesWork)
 	const motionWork = motionAll.filter(matchesWork)
@@ -4425,7 +4433,7 @@ function cockpitKanbanModel(data, filter = {}) {
 			readyCount: reactWork.filter((it) => !!it.mergeReadyPr).length,
 			work: reactWork,
 			reviews: reactDirect,
-			reviewDivider: 'Direct reviews',
+			reviewDivider: 'Reviews',
 			count: reactWork.length + reactDirect.length,
 			empty: 'Nothing needs you right now.'
 		},
@@ -4463,7 +4471,7 @@ function cockpitKanbanModel(data, filter = {}) {
 			reviews: teamPicks,
 			reviewDivider: 'Team reviews',
 			reviewAllHref: '#/reviews',
-			reviewAllCount: data?.counts?.teamReviews ?? 0,
+			reviewAllCount: cockpitReviewCount(data),
 			count: pickupWork.length + teamPicks.length,
 			empty: 'No drafts or unstarted tickets.'
 		},
@@ -4506,7 +4514,7 @@ function cockpitKanbanModel(data, filter = {}) {
 		counts: {
 			mergeReady: mergeReadyCount,
 			ciComments: ciCommentCount,
-			directReviews: activeDirectReviews.length,
+			directReviews: reviewCount + allWork.filter((it) => it.factoryPipeline === 'review').length,
 			missingLinear: data?.counts?.missingLinear ?? 0,
 			snoozed: data?.counts?.snoozed ?? snoozedAll.length,
 			followingUnseen: followingUnseen.length
@@ -9989,7 +9997,7 @@ function cockpitLensSwitcher(active) {
 	}, label, cnt !== null && cnt !== undefined ? h('span', { class: 'cnt', 'data-ck-lens-cnt': id, style: 'margin-left:5px;font:500 11px/1 var(--mono);opacity:0.75' }, String(cnt)) : null)
 	return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Cockpit lenses' },
 		btn('now', 'Now', '#/', ck ? ck.counts.react : null),
-		btn('reviews', 'Reviews', '#/reviews', ck ? ck.counts.teamReviews : null),
+		btn('reviews', 'Reviews', '#/reviews', ck ? cockpitReviewCount(ck) : null),
 		btn('following', 'Following', '#/following', ck ? (ck.counts.following ?? 0) : null),
 		btn('standup', 'Standup', '#/standup', null),
 		btn('factory', 'Factory', '#/board', factoryCount)
@@ -10043,7 +10051,7 @@ function syncCockpitLensCounts() {
 		const nowEl = root.querySelector('[data-ck-lens-cnt="now"]')
 		if (nowEl && ck) nowEl.textContent = String(ck.counts.react)
 		const revEl = root.querySelector('[data-ck-lens-cnt="reviews"]')
-		if (revEl && ck) revEl.textContent = String(ck.counts.teamReviews)
+		if (revEl && ck) revEl.textContent = String(cockpitReviewCount(ck))
 		const folEl = root.querySelector('[data-ck-lens-cnt="following"]')
 		if (folEl && ck) folEl.textContent = String(ck.counts.following ?? 0)
 		const facEl = root.querySelector('[data-ck-lens-cnt="factory"]')
@@ -10219,7 +10227,7 @@ function latestReviewByPr(data) {
  * stack is a stack of its own PR. */
 function pendingReviewEntries(data) {
 	const latest = latestReviewByPr(data)
-	const stack = data.stack?.length ? data.stack : [{ url: data.issue.prUrl, number: prNumber(data.issue.prUrl), title: data.issue.title, state: 'open' }]
+	const stack = data.stack?.length ? data.stack : [{ url: data.issue.prUrl, number: prNumber(data.issue.prUrl), title: data.issue.title, state: latest.get((data.issue.prUrl || '').toLowerCase())?.closedAs || 'open' }]
 	return stack.flatMap((s) => {
 		const r = s.url && s.state === 'open' ? latest.get(s.url.toLowerCase()) : null
 		return r?.state === 'pending' ? [{ r, name: s.number ? `#${s.number}` : 'PR', title: s.title || data.issue.title, number: s.number }] : []
@@ -10273,10 +10281,18 @@ async function openCockpitReviewSheet(factoryIssueId) {
 	}
 }
 
+function cockpitReviewCount(data) {
+	return (data?.counts?.teamReviews || 0) + (data?.counts?.factoryOnlyReviews || 0)
+}
+
 function recomputeReviewCounts(d) {
 	if (!d?.counts) return
 	const active = (d.reviewQueue || []).filter((r) => !r.skipped && !r.snooze)
 	d.counts.teamReviews = active.length
+	d.counts.factoryOnlyReviews = [...(d.buckets?.react || []), ...(d.buckets?.motion || [])].filter((it) => it.factoryPipeline === 'review').length
+	for (const bucket of ['react', 'motion']) {
+		d.counts[bucket] = (d.buckets?.[bucket] || []).length + active.filter((r) => reviewNowBucket(r) === bucket).length
+	}
 	d.counts.directReviews = active.filter((r) => r.origin === 'direct').length
 	d.counts.ownTeamReviews = active.filter((r) => r.origin === 'own-team').length
 	d.counts.crossTeamReviews = active.filter((r) => r.origin === 'cross-team').length
@@ -10829,6 +10845,7 @@ function renderReviewThreadChip(rev) {
 		return newTabLink(threadPr.threadLink, { class: 'chip ck-live-chip', 'data-tip': tip, 'aria-label': tip, onclick: (e) => e.stopPropagation() },
 			threadPr.threadRunning ? h('span', { class: 'd' }) : icon('thread', 'sm'), 'T3 thread')
 	}
+	if (rev.factoryIssueId) return null
 	const headRef = rev.prs?.[0]?.headRef
 	return renderStartThreadChip({
 		onStart: () => quickStartCockpitT3(rev, {
@@ -10968,7 +10985,7 @@ function renderWorkThreadChips(item, { allowStart = true, max = 2, labelMax = 0 
 				l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), label)
 		})
 	}
-	if (!allowStart) return []
+	if (!allowStart || item.factoryIssueId || item.prs?.some((p) => p.isInMergeQueue)) return []
 	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed')
 	const primaryPr = openPrs[0] || item.prs?.[0] || null
 	return [renderStartThreadChip({
@@ -10989,7 +11006,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	let primary = null
 	let primaryKind = ''
 
-	if (item.mergeReadyPr) {
+	if (item.mergeReadyPr && !item.mergeReadyPr.isInMergeQueue) {
 		primaryKind = 'merge'
 		if (item.mergeReadyPr.factoryMergeHeld && item.factoryIssueId) {
 			primary = h('a', { class: 'btn primary sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Factory merge gate')
@@ -11022,7 +11039,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	} else if (item.bucket === 'pickup' && bestThread && isThreadUrl(bestThread.link)) {
 		primaryKind = 'open-thread'
 		primary = newTabLink(bestThread.link, { class: 'btn sm', 'data-primary-act': '1' }, 'Open T3')
-	} else if (item.waitingOn) {
+	} else if (item.waitingOn?.who?.length) {
 		primaryKind = 'nudge'
 		primary = h('button', { type: 'button', class: 'btn sm', 'data-primary-act': '1', onclick: () => copyText(formatCockpitNudge(item), 'Copied review nudge') }, icon('copy', 'sm'), 'Nudge')
 	} else {
@@ -11769,7 +11786,7 @@ function openCockpitLaunchModal(item, opts = {}) {
 }
 
 function buildCockpitLaunchAction(item) {
-	if (item.factoryIssueId || (item.threads && item.threads.length)) return null
+	if (item.factoryIssueId || item.prs?.some((p) => p.isInMergeQueue) || (item.threads && item.threads.length)) return null
 	if (item.linear || item.prs?.length) {
 		const busy = cockpitBusyKeys.has(`t3:${item.key}`)
 		const openPr = (item.prs || []).find((p) => p.state !== 'merged' && p.state !== 'closed') || item.prs?.[0]
@@ -12143,10 +12160,13 @@ function renderStackToggle(stackKey, count) {
 function stackLayerStatus(p, prs = []) {
 	if (p.state === 'merged') return { text: 'Merged', tone: 'ok' }
 	if (p.state === 'closed') return { text: 'Closed', tone: '' }
+	if (p.stale) return { text: 'GitHub data out of date', tone: 'warn' }
+	if (p.isInMergeQueue) return { text: 'In merge queue', tone: 'live' }
+	if (p.factoryMergeHeld) return { text: 'Factory merge gate', tone: 'warn' }
 	if (p.baseMerged || p.mergeReadiness === 'needs-rebase') return { text: 'Parent merged · rebase', tone: 'warn' }
 	if (p.mergeReadiness === 'ready') return { text: 'Ready to merge', tone: 'ok' }
 	if (p.hasConflict) return { text: 'Conflict', tone: 'bad' }
-	if (p.changesRequestedCount > 0) return { text: 'Changes requested', tone: 'bad' }
+	if (p.changesRequested || p.changesRequestedCount > 0) return { text: 'Changes requested', tone: 'bad' }
 	if (p.checksState === 'failing') return { text: 'CI failing', tone: 'bad' }
 	if (p.mergeReadiness === 'needs-update') return { text: 'Branch behind', tone: 'warn' }
 	if (p.state === 'draft') return { text: 'Draft', tone: '' }
@@ -12189,9 +12209,9 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 			const updateKey = `update:${p.repo}#${p.number}`
 			const updateBusy = cockpitBusyKeys.has(updateKey)
 
-			const layerPrimary = !reviewMode && item.mergeReadyPr?.number === p.number && !item.mergeReadyPr.factoryMergeHeld
+			const layerPrimary = !reviewMode && item.mergeReadyPr?.number === p.number && item.mergeReadyPr.repo === p.repo && !item.mergeReadyPr.factoryMergeHeld && !item.mergeReadyPr.isInMergeQueue
 				? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: (e) => { e.stopPropagation(); openCockpitMergeModal(item) } }, `Merge #${p.number}`)
-				: !reviewMode && item.rebasePr?.number === p.number
+				: !reviewMode && item.rebasePr?.number === p.number && item.rebasePr.repo === p.repo
 					? buildRebaseButton(item.rebasePr, { label: 'Rebase' })
 				: !reviewMode && isOpen && p.canUpdateBranch && p.headOid
 					? h('button', {
@@ -12653,13 +12673,13 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			? 'In merge queue'
 			: item.mergeReadyPr.factoryMergeHeld
 				? 'Factory merge gate'
-				: 'Approved · ready'
+				: 'Ready to merge'
 		: item.rebasePr && item.bucket !== 'motion'
 			? `Base #${item.rebasePr.parentNumber} merged`
 		: item.updateBranchPr?.canUpdate
 			? 'Behind base branch'
 			: item.needsWrapUp
-				? 'Merged · Linear open'
+				? item.linear ? 'Merged · Linear open' : 'Merged · Saved note'
 				: item.missingLinear === 'required'
 					? 'Missing Linear ticket'
 					: item.nextStep
@@ -12945,7 +12965,7 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 			renderOwnNote(rev)
 		],
 		size: renderSizeCol(rev, { showQuick: true }),
-		status: { tone: ciTone(rev.checksState), text: `CI ${rev.checksState} · ${rev.humanApprovals.length} appr`, sub: [via, when(rev.oldestCreatedAt)] },
+		status: { tone: rev.factoryReviewAlert ? 'warn' : ciTone(rev.checksState), text: rev.factoryReviewAlert || `CI ${rev.checksState} · ${rev.humanApprovals.length} appr`, sub: [via, when(rev.oldestCreatedAt)] },
 		actions,
 		drawer: rev.prs.length > 1 && cockpitState.expandedStacks.has(stackKey) ? renderStackLayers(rev, { reviewMode: true }) : null,
 		item: rev,
@@ -13284,11 +13304,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		if (cockpitFilter.quick === 'merge' && !item.mergeReadyPr) return false
 		if (cockpitFilter.quick === 'ci' && !item.reasons.some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))) return false
 		if (cockpitFilter.quick === 'missing-linear' && item.missingLinear !== 'required') return false
-		if (q) {
-			const hay = `${item.title} ${item.key} ${item.repo || ''} ${item.linear?.identifier || ''} ${item.prs.map((p) => `#${p.number}`).join(' ')}`.toLowerCase()
-			if (!hay.includes(q)) return false
-		}
-		return true
+		return matchesCockpitSearch(item, q)
 	}
 
 	const allWork = [
@@ -13302,8 +13318,8 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
 	const ciCommentCount = allWork.filter((it) => it.reasons.some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))).length
 
-	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; patchCockpitNow(data) }
-	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; patchCockpitNowResults(data) }
+	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; patchCockpitNow(cockpitState.data || data) }
+	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; patchCockpitNowResults(cockpitState.data || data) }
 	const hasActiveFilters = !!(cockpitFilter.bucket || cockpitFilter.quick || q)
 
 	// Patch filter pills only when counts, active pills, or >=2 char search button changes.
@@ -13311,7 +13327,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	if (shell._pillsSig !== pillsSig) {
 		shell._pillsSig = pillsSig
 		fill(shell.tpillsEl,
-			h('button', { type: 'button', class: `btn sm${!cockpitFilter.quick && !cockpitFilter.bucket ? ' primary' : ''}`, onclick: () => { cockpitFilter.quick = ''; cockpitFilter.bucket = ''; patchCockpitNow(data) } }, 'All'),
+			h('button', { type: 'button', class: `btn sm${!cockpitFilter.quick && !cockpitFilter.bucket ? ' primary' : ''}`, onclick: () => { cockpitFilter.quick = ''; cockpitFilter.bucket = ''; patchCockpitNow(cockpitState.data || data) } }, 'All'),
 			mergeReadyCount || cockpitFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${mergeReadyCount})`) : null,
 			ciCommentCount || cockpitFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${ciCommentCount})`) : null,
 			data.counts.missingLinear || cockpitFilter.quick === 'missing-linear' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'missing-linear' ? ' primary' : ''}`, onclick: () => toggleQuick('missing-linear') }, `Missing Linear (${data.counts.missingLinear})`) : null,
@@ -13320,16 +13336,8 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		)
 	}
 
-	// Direct requests plus team reviews the Factory finished and the viewer still has to submit.
-	const activeDirectReviews = (data.reviewQueue || []).filter((r) => !r.skipped && !r.snooze
-		&& (r.origin === 'direct' || (r.factoryIssueId && r.factoryReviewState === 'pending')))
-	const filteredDirectReviews = !q
-		? activeDirectReviews
-		: activeDirectReviews.filter((r) => `${r.title} ${r.repo} ${r.author} ${r.linearId || ''} ${(r.prs || []).map((p) => `#${p.number}`).join(' ')}`.toLowerCase().includes(q))
-	const topTeamPicks = (data.reviewQueue || [])
-		.filter((r) => r.origin !== 'direct' && !r.skipped && !r.snooze && !r.factoryIssueId)
-		.filter((r) => !q || `${r.title} ${r.repo} ${r.author} ${r.linearId || ''} ${(r.prs || []).map((p) => `#${p.number}`).join(' ')}`.toLowerCase().includes(q))
-		.slice(0, 3)
+	const reviews = nowReviews(data.reviewQueue || [], q, cockpitFilter.quick)
+	const topTeamPicks = reviews.picks.slice(0, 3)
 
 	const showBucket = (name) => !cockpitFilter.bucket || cockpitFilter.bucket === name
 	const reactItems = data.buckets.react.filter(matchesItem)
@@ -13339,13 +13347,8 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const pickupItems = data.buckets.pickup.filter(matchesItem)
 	const snoozedItems = (data.snoozed || []).filter(matchesItem)
 
-	const directReviewSpecs = (running) => !cockpitFilter.quick
-		? filteredDirectReviews
-			.filter((r) => (r.factoryReviewState === 'running') === running)
-			// Reviews ready to submit go above the ones still to start.
-			.sort((a, b) => Number(b.factoryReviewState === 'pending') - Number(a.factoryReviewState === 'pending'))
-			.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderReviewRow(rev, { showRepo }) }))
-		: []
+	const directReviewSpecs = (running) => reviews[running ? 'motion' : 'react']
+		.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderReviewRow(rev, { showRepo }) }))
 	const workSpec = (it, calm = false) => ({
 		key: `work:${it.key}`,
 		sig: rowSig('work', calm, showRepo, it),
@@ -13465,11 +13468,11 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		if (showBucket('wrapup') && (wrapupItems.length || (!q && !cockpitFilter.quick))) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'now:wrapup', {
 				title: 'Wrap up', dotColor: 'var(--ok)', countVal: wrapupItems.length,
-				hint: 'Recently merged PRs with open Linear follow-up',
+				hint: 'Merged PRs with an open ticket or saved reminder',
 				specs: wrapupSpecs,
 				footerEl: wrapupFooterEl,
 				defaultCollapsed: !wrapupItems.length,
-				empty: 'Nothing to wrap up. A merged PR whose Linear ticket is still open lands here.',
+				empty: 'No open tickets or saved reminders after a merge.',
 				hasActiveFilters, live
 			}))
 		}
@@ -13503,9 +13506,9 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 			}))
 		}
 		if (showBucket('pickup') && (topTeamPicks.length || pickupItems.length || !cockpitFilter.quick)) {
-			shell.teamCntEl.textContent = `${topTeamPicks.length} of ${data.counts.teamReviews}`
+			shell.teamCntEl.textContent = `${topTeamPicks.length} of ${reviews.picks.length}`
 			shell.teamFootStats.textContent = `${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.directReviews} direct`
-			shell.teamFootLink.textContent = `Open all ${data.counts.teamReviews} →`
+			shell.teamFootLink.textContent = `Open all ${cockpitReviewCount(data)} →`
 			if (topTeamPicks.length) {
 				shell.teamCardEl._emptyShown = false
 				reconcileKeyedRows(shell.teamCardEl, topTeamPicks.map((rev) => ({
@@ -13546,7 +13549,7 @@ function patchCockpitNow(data, { live = false } = {}) {
 	const shell = ensureCockpitNowShell()
 	shell.scopePill.hidden = !repoScope
 	if (repoScope) shell.scopePill.textContent = scopeLabel(repoScope)
-	shell.subEl.textContent = `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${data.counts.teamReviews} reviews`
+	shell.subEl.textContent = `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${cockpitReviewCount(data)} reviews`
 	patchCockpitHeaderControls(shell, data)
 
 	const isCold = !!data.cold
@@ -13890,8 +13893,8 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 
 	const titleText = cleanCockpitTitle(rev.title, rev.linearId)
 	const sizeObj = (rev.additions || rev.deletions) ? { additions: rev.additions, deletions: rev.deletions, changedFiles: rev.changedFiles || 0 } : null
-	const statusTone = ciTone(rev.checksState)
-	const statusText = `CI ${rev.checksState} · ${(rev.humanApprovals || []).length} appr`
+	const statusTone = rev.factoryReviewAlert ? 'warn' : ciTone(rev.checksState)
+	const statusText = rev.factoryReviewAlert || `CI ${rev.checksState} · ${(rev.humanApprovals || []).length} appr`
 	const stackEl = renderPrStack(rev.prs, stackKey, { showRepo: false, compact: rev.prs.length > 2 })
 	const diffEl = formatKanbanDiff(sizeObj)
 	const activeThread = rev.threadLink ? renderReviewThreadChip(rev) : null
@@ -14119,11 +14122,11 @@ function patchCockpitKanbanBoard(data, { live = false } = {}) {
 
 	const toggleQuick = (k) => {
 		cockpitKanbanFilter.quick = cockpitKanbanFilter.quick === k ? '' : k
-		patchCockpitKanbanBoard(data, { live: false })
+		patchCockpitKanbanBoard(cockpitState.data || data, { live: false })
 	}
 	const toggleSnoozedCol = () => {
 		cockpitKanbanFilter.showSnoozed = !cockpitKanbanFilter.showSnoozed
-		patchCockpitKanbanBoard(data, { live: false })
+		patchCockpitKanbanBoard(cockpitState.data || data, { live: false })
 	}
 	const pillsSig = [
 		cockpitKanbanFilter.quick,
@@ -14141,7 +14144,7 @@ function patchCockpitKanbanBoard(data, { live = false } = {}) {
 			h('button', { type: 'button', class: `btn sm${!cockpitKanbanFilter.quick ? ' primary' : ''}`, onclick: () => { cockpitKanbanFilter.quick = ''; patchCockpitKanbanBoard(data, { live: false }) } }, 'All'),
 			model.counts.mergeReady || cockpitKanbanFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${model.counts.mergeReady})`) : null,
 			model.counts.ciComments || cockpitKanbanFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${model.counts.ciComments})`) : null,
-			model.counts.directReviews || cockpitKanbanFilter.quick === 'reviews' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'reviews' ? ' primary' : ''}`, onclick: () => toggleQuick('reviews') }, `Direct reviews (${model.counts.directReviews})`) : null,
+			model.counts.directReviews || cockpitKanbanFilter.quick === 'reviews' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'reviews' ? ' primary' : ''}`, onclick: () => toggleQuick('reviews') }, `Reviews (${model.counts.directReviews})`) : null,
 			model.counts.missingLinear || cockpitKanbanFilter.quick === 'missing-linear' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'missing-linear' ? ' primary' : ''}`, onclick: () => toggleQuick('missing-linear') }, `Missing Linear (${model.counts.missingLinear})`) : null,
 			q.length >= 2 ? h('button', { type: 'button', class: 'btn quiet sm', onclick: () => openCmdPalette(q) }, icon('search', 'sm'), 'Search Linear & GitHub') : null,
 			model.counts.snoozed || cockpitKanbanFilter.showSnoozed ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.showSnoozed ? ' primary' : ''}`, onclick: toggleSnoozedCol }, `Snoozed (${model.counts.snoozed})`) : null
@@ -14211,7 +14214,7 @@ function patchCockpitKanban(data, { live = false } = {}) {
 	const shell = ensureCockpitKanbanShell()
 	shell.scopePill.hidden = !repoScope
 	if (repoScope) shell.scopePill.textContent = scopeLabel(repoScope)
-	shell.subEl.textContent = `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${data.counts.teamReviews} reviews`
+	shell.subEl.textContent = `${data.counts.react + data.counts.motion + data.counts.waiting + data.counts.pickup + data.counts.wrapup} active · ${data.counts.snoozed} snoozed · ${cockpitReviewCount(data)} reviews`
 	patchCockpitHeaderControls(shell, data)
 
 	const isCold = !!data.cold
@@ -14253,11 +14256,7 @@ function filterReviewQueueItems(queue, filter) {
 		if (filter.ciGreen && r.checksState !== 'passing') return false
 		if (filter.zeroAppr && (r.humanApprovals || []).length > 0) return false
 		if (filter.stacks && (r.prs || []).length < 2) return false
-		if (q) {
-			const hay = `${r.title} ${r.repo} ${r.author} ${r.linearId || ''} ${(r.prs || []).map((p) => `#${p.number}`).join(' ')}`.toLowerCase()
-			if (!hay.includes(q)) return false
-		}
-		return true
+		return matchesCockpitSearch(r, q)
 	})
 }
 
@@ -14285,7 +14284,6 @@ function ensureCockpitReviewsShell() {
 	)
 
 	const topUnconfSlot = h('div', { style: 'display:contents' })
-	const activeFactorySlot = h('div', { style: 'display:contents' })
 	const searchKbd = h('span', { class: 'kbd' }, '/')
 	const searchInput = h('input', {
 		type: 'search',
@@ -14318,12 +14316,12 @@ function ensureCockpitReviewsShell() {
 	const resultsEl = h('div', { 'data-ck-rev-results': '1' })
 	const bottomUnconfSlot = h('div', { style: 'display:contents' })
 	const footSlot = h('div', { style: 'display:contents' })
-	const warmWrap = h('div', { style: 'display:contents' }, topUnconfSlot, activeFactorySlot, filterBar, resultsEl, bottomUnconfSlot, footSlot)
+	const warmWrap = h('div', { style: 'display:contents' }, topUnconfSlot, filterBar, resultsEl, bottomUnconfSlot, footSlot)
 	const root = h('div', { class: 'page-enter', 'data-ck-lens': 'reviews' }, headEl, coldCard, warmWrap)
 
 	cockpitReviewsShell = {
 		root, truncPill, scopePill, subEl, agSlot, inboxSlot, coldCard, warmWrap,
-		topUnconfSlot, activeFactorySlot, searchInput, searchKbd, filterBtnsEl, resultsEl, bottomUnconfSlot, footSlot,
+		topUnconfSlot, searchInput, searchKbd, filterBtnsEl, resultsEl, bottomUnconfSlot, footSlot,
 		sections: new Map(), _agSig: null, _inboxSig: null, _footSig: null, _topSig: null, _btnsSig: null
 	}
 	return cockpitReviewsShell
@@ -14332,8 +14330,11 @@ function ensureCockpitReviewsShell() {
 function patchCockpitReviewsResults(data, { live = false } = {}) {
 	const shell = ensureCockpitReviewsShell()
 	const queue = data.reviewQueue || []
-	const hiddenCount = queue.filter((r) => r.skipped || r.snooze).length
-	const filtered = filterReviewQueueItems(queue, cockpitReviewFilter)
+	const hiddenCount = queue.filter((r) => r.skipped || r.snooze).length + (data.snoozed || []).filter((it) => it.factoryPipeline === 'review').length
+	const matches = filterReviewQueueItems(queue, cockpitReviewFilter)
+	const active = (r) => !cockpitReviewFilter.hidden && r.factoryIssueId && r.factoryReviewState !== 'waiting'
+	const activeFactory = matches.filter(active)
+	const filtered = matches.filter((r) => !active(r))
 	const byOrigin = {
 		direct: filtered.filter((r) => r.origin === 'direct'),
 		'own-team': filtered.filter((r) => r.origin === 'own-team'),
@@ -14341,13 +14342,13 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 		untagged: filtered.filter((r) => r.origin === 'untagged')
 	}
 
-	const toggleOrigin = (o) => { cockpitReviewFilter.origin = cockpitReviewFilter.origin === o ? '' : o; patchCockpitReviewsResults(data) }
-	const toggleFlag = (k) => { cockpitReviewFilter[k] = !cockpitReviewFilter[k]; patchCockpitReviewsResults(data) }
+	const toggleOrigin = (o) => { cockpitReviewFilter.origin = cockpitReviewFilter.origin === o ? '' : o; patchCockpitReviewsResults(cockpitState.data || data) }
+	const toggleFlag = (k) => { cockpitReviewFilter[k] = !cockpitReviewFilter[k]; patchCockpitReviewsResults(cockpitState.data || data) }
 	const resetFilters = () => {
 		Object.assign(cockpitReviewFilter, { origin: '', quick: false, ciGreen: false, zeroAppr: false, stacks: false, hidden: false, query: '' })
 		shell.searchInput.value = ''
 		shell.searchKbd.hidden = false
-		patchCockpitReviewsResults(data)
+		patchCockpitReviewsResults(cockpitState.data || data)
 	}
 
 	const qTrim = cockpitReviewFilter.query.trim()
@@ -14355,13 +14356,13 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 		cockpitReviewFilter.origin, cockpitReviewFilter.quick ? 1 : 0, cockpitReviewFilter.ciGreen ? 1 : 0,
 		cockpitReviewFilter.zeroAppr ? 1 : 0, cockpitReviewFilter.stacks ? 1 : 0, cockpitReviewFilter.hidden ? 1 : 0,
 		qTrim.length >= 2 ? 1 : 0, hiddenCount,
-		data.counts.teamReviews, data.counts.directReviews, data.counts.ownTeamReviews, data.counts.crossTeamReviews, data.counts.untaggedReviews
+		cockpitReviewCount(data), data.counts.directReviews, data.counts.ownTeamReviews, data.counts.crossTeamReviews, data.counts.untaggedReviews
 	].join('|')
 	if (shell._btnsSig !== btnsSig) {
 		shell._btnsSig = btnsSig
 		fill(shell.filterBtnsEl,
 			h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Review origin' },
-				h('button', { type: 'button', class: !cockpitReviewFilter.origin && !cockpitReviewFilter.hidden ? 'on' : '', onclick: () => { cockpitReviewFilter.origin = ''; cockpitReviewFilter.hidden = false; patchCockpitReviewsResults(data) } }, `All ${data.counts.teamReviews}`),
+				h('button', { type: 'button', class: !cockpitReviewFilter.origin && !cockpitReviewFilter.hidden ? 'on' : '', onclick: () => { cockpitReviewFilter.origin = ''; cockpitReviewFilter.hidden = false; patchCockpitReviewsResults(cockpitState.data || data) } }, `All ${cockpitReviewCount(data)}`),
 				data.counts.directReviews || cockpitReviewFilter.origin === 'direct' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'direct' ? 'on' : '', onclick: () => toggleOrigin('direct') }, `Direct ${data.counts.directReviews}`) : null,
 				data.counts.ownTeamReviews || cockpitReviewFilter.origin === 'own-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'own-team' ? 'on' : '', onclick: () => toggleOrigin('own-team') }, `Own team ${data.counts.ownTeamReviews}`) : null,
 				data.counts.crossTeamReviews || cockpitReviewFilter.origin === 'cross-team' ? h('button', { type: 'button', class: cockpitReviewFilter.origin === 'cross-team' ? 'on' : '', onclick: () => toggleOrigin('cross-team') }, `Cross-team ${data.counts.crossTeamReviews}`) : null,
@@ -14378,7 +14379,10 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 
 	const explicitUntagged = cockpitReviewFilter.origin === 'untagged' || !!qTrim
 	const hasHigherPriority = byOrigin.direct.length > 0 || byOrigin['own-team'].length > 0 || byOrigin['cross-team'].length > 0
-	const showRepo = new Set(queue.map((r) => r.repo).filter(Boolean)).size > 1
+	// A review can start from a pasted URL with no GitHub request. Keep its Factory actions reachable here.
+	const factoryOnly = (cockpitReviewFilter.hidden ? data.snoozed || [] : [...data.buckets.react, ...data.buckets.motion])
+		.filter((it) => it.factoryPipeline === 'review' && matchesCockpitSearch(it, qTrim.toLowerCase()))
+	const showRepo = new Set([...queue, ...factoryOnly].map((r) => r.repo).filter(Boolean)).size > 1
 	const revSpec = (rev, showOrigin = false) => ({
 		key: `revq:${rev.key}`,
 		sig: rowSig('revq', showRepo, showOrigin, rev),
@@ -14396,7 +14400,21 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 	}
 
 	const children = []
-	if (!filtered.length) {
+	const showOutside = !cockpitReviewFilter.origin && !cockpitReviewFilter.quick && !cockpitReviewFilter.ciGreen && !cockpitReviewFilter.zeroAppr && !cockpitReviewFilter.stacks
+	const factoryRows = [
+		...activeFactory.map((rev) => revSpec(rev, true)),
+		...(showOutside ? factoryOnly : []).map((it) => ({
+			key: `factory:${it.key}`, sig: rowSig('work', showRepo, it), item: it,
+			render: () => renderWorkItemRow(it, { showRepo })
+		}))
+	]
+	if (factoryRows.length) {
+		children.push(getOrPatchCockpitSection(shell.sections, 'rev:factory', {
+			title: cockpitReviewFilter.hidden ? 'Snoozed Factory reviews' : 'Factory reviews',
+			dotColor: 'var(--agent)', countVal: factoryRows.length, hint: 'Reviews you have started', specs: factoryRows, live
+		}))
+	}
+	if (!filtered.length && !children.length) {
 		children.push(h('section', { class: 'card', style: 'padding:24px;text-align:center;margin-top:16px' },
 			h('h3', {}, 'No matching review requests'),
 			h('p', { class: 'muted', style: 'margin-top:6px' }, qTrim.length >= 2 ? 'Search live across Linear and GitHub, or clear the active review filters.' : queue.length ? 'Try clearing one of the active review filters.' : 'Your direct and team review queues are empty.'),
@@ -14405,7 +14423,7 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 				queue.length ? h('button', { type: 'button', class: 'btn sm', onclick: resetFilters }, 'Reset filters') : null
 			)
 		))
-	} else if (cockpitReviewFilter.hidden) {
+	} else if (filtered.length && cockpitReviewFilter.hidden) {
 		children.push(getOrPatchCockpitSection(shell.sections, 'rev:hidden', {
 			title: 'Snoozed & Skipped', dotColor: 'var(--series-5)', countVal: filtered.length,
 			hint: 'Hidden from active review counts', collapsedHint: 'Collapsed · click to expand',
@@ -14449,7 +14467,7 @@ function patchCockpitReviews(data, { live = false } = {}) {
 	shell.truncPill.hidden = !data.sources?.github?.reviewsTruncated
 	shell.scopePill.hidden = !repoScope
 	if (repoScope) shell.scopePill.textContent = scopeLabel(repoScope)
-	shell.subEl.textContent = `${data.counts.directReviews} direct · ${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.untaggedReviews} other`
+	shell.subEl.textContent = `${data.counts.directReviews} direct · ${data.counts.ownTeamReviews} own team · ${data.counts.crossTeamReviews} cross-team · ${data.counts.untaggedReviews} other${data.counts.factoryOnlyReviews ? ` · ${data.counts.factoryOnlyReviews} in Factory only` : ''}`
 	patchCockpitHeaderControls(shell, data)
 
 	const isCold = !!data.cold
@@ -14458,11 +14476,7 @@ function patchCockpitReviews(data, { live = false } = {}) {
 	if (isCold) return shell.root
 
 	const queue = data.reviewQueue || []
-	const activeFactory = queue.filter((r) => r.factoryIssueId && !r.skipped && !r.snooze)
-	const pendingFactory = activeFactory.filter((r) => r.factoryReviewState === 'pending')
-	const runningFactory = activeFactory.filter((r) => r.factoryReviewState === 'running')
-	const unconf = (data.unconfiguredReviewRepos || []).join(',')
-	const topSig = `${unconf}|${queue.length ? 1 : 0}|${pendingFactory.map((r) => r.factoryIssueId).join(',')}|${runningFactory.length}`
+	const topSig = JSON.stringify([data.unconfiguredReviewRepos, !!queue.length])
 	if (shell._topSig !== topSig) {
 		shell._topSig = topSig
 		if (data.unconfiguredReviewRepos?.length && !queue.length) {
@@ -14472,21 +14486,6 @@ function patchCockpitReviews(data, { live = false } = {}) {
 			))
 		} else {
 			shell.topUnconfSlot.replaceChildren()
-		}
-		if (activeFactory.length) {
-			fill(shell.activeFactorySlot, h('section', { class: 'card', style: 'padding:12px 16px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap' },
-				h('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
-					h('strong', { style: 'font-size:13px' }, 'Active Factory reviews'),
-					pendingFactory.length ? chip(`${pendingFactory.length} ready to submit`, 'ok') : null,
-					runningFactory.length ? chip(`${runningFactory.length} running`, 'accent') : null
-				),
-				h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-					...pendingFactory.slice(0, 3).map((r) => h('button', { type: 'button', class: 'btn primary sm', ...reviewPrefetchProps(r.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(r.factoryIssueId) }, `Submit #${r.prs[0]?.number}`)),
-					runningFactory.length ? h('a', { class: 'btn sm', href: '#/board' }, 'View running') : null
-				)
-			))
-		} else {
-			shell.activeFactorySlot.replaceChildren()
 		}
 		if (data.unconfiguredReviewRepos?.length && queue.length) {
 			fill(shell.bottomUnconfSlot, h('div', { class: 'notice quiet', style: 'margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap' },
@@ -14560,7 +14559,7 @@ function formatStandupCopy(standup) {
 	for (const rev of sec.directReviews || []) {
 		const pr = rev.prs?.[0]
 		const ref = pr?.url ? ` (${mdLink(`#${pr.number}`, pr.url)})` : ''
-		const prefix = rev.factoryReviewState === 'pending' ? 'Submit review' : `Review for @${rev.author}`
+		const prefix = rev.factoryReviewAlert || (rev.factoryReviewState === 'pending' ? 'Submit review' : `Review for @${rev.author}`)
 		upNextLines.push(`- ${prefix}: ${rev.title}${ref}`)
 	}
 	for (const item of sec.upNextWork || []) {
@@ -14765,7 +14764,7 @@ function renderStandupReviewGivenRow(rg, { showRepo = false } = {}) {
 function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
 	const stackKey = `standup-rev:${rev.key}`
 	const pending = rev.factoryReviewState === 'pending' && rev.factoryIssueId
-	const primaryUrl = pending ? `#/issue/${encodeURIComponent(rev.factoryIssueId)}` : ((isUrl(rev.prs?.[0]?.url) && rev.prs[0].url) || '#/reviews')
+	const primaryUrl = rev.factoryIssueId ? `#/issue/${encodeURIComponent(rev.factoryIssueId)}` : ((isUrl(rev.prs?.[0]?.url) && rev.prs[0].url) || '#/reviews')
 	return cockpitRow({
 		cls: 'ck-su-row calm',
 		attrs: { 'data-review-key': rev.key },
@@ -14773,10 +14772,10 @@ function renderStandupDirectReviewRow(rev, { showRepo = false } = {}) {
 		title: standupTitle(primaryUrl, rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
 		body: [h('div', { class: 'ck-meta' }, ...joinCockpitMeta(
 			renderPrStack(rev.prs, stackKey, { showRepo }),
-			h('span', {}, pending ? 'Factory review ready' : `@${rev.author} asked you directly`)
+			h('span', {}, pending ? 'Factory review ready' : rev.factoryReviewAlert ? 'Factory review' : `Requested on @${rev.author}’s PR`)
 		))],
 		size: renderSizeCol(rev, { showQuick: true, ageNode: when(rev.oldestCreatedAt) }),
-		status: pending
+		status: rev.factoryReviewAlert ? { tone: 'warn', text: rev.factoryReviewAlert } : pending
 			? { tone: 'ok', text: 'Ready to submit', sub: 'Factory review' }
 			: { tone: ciTone(rev.checksState), text: `CI ${rev.checksState}`, sub: count(rev.humanApprovals.length, 'approval') },
 		drawer: (rev.prs?.length || 0) > 1 && cockpitState.expandedStacks.has(stackKey) ? renderStackLayers(rev, { reviewMode: true }) : null,
@@ -14842,7 +14841,7 @@ function renderStandupView() {
 	const agSig = ag ? `${ag.checkedAt || 0}:${(ag.alerts || []).map((a) => `${a.severity}:${a.title}`).join(',')}` : ''
 	const inboxSig = ck ? `${ck.counts?.unreadInbox || 0}:${(ck.inbox || []).map((x) => x.id).join(',')}` : ''
 	const ckHeaderSig = ck
-		? `${ck.counts?.react || 0}:${ck.counts?.teamReviews || 0}:${ck.counts?.following || 0}:${inboxSig}:${ck.digestEnabled ? 1 : 0}:${agSig}:${cockpitState.inboxOpen ? 1 : 0}:${cockpitState.agOpen ? 1 : 0}`
+		? `${ck.counts?.react || 0}:${cockpitReviewCount(ck)}:${ck.counts?.following || 0}:${inboxSig}:${ck.digestEnabled ? 1 : 0}:${agSig}:${cockpitState.inboxOpen ? 1 : 0}:${cockpitState.agOpen ? 1 : 0}`
 		: 'none'
 	const standupSig = [
 		cockpitStandup.rev,
@@ -14934,7 +14933,7 @@ function renderStandupView() {
 	const revSub = revSubParts.join(' · ') || 'No PRs reviewed'
 
 	const nextSubParts = []
-	if (sec.directReviews.length) nextSubParts.push(`${sec.directReviews.length} direct review${sec.directReviews.length === 1 ? '' : 's'}`)
+	if (sec.directReviews.length) nextSubParts.push(`${sec.directReviews.length} review${sec.directReviews.length === 1 ? '' : 's'}`)
 	if (sec.upNextWork.length) nextSubParts.push(`${sec.upNextWork.length} queued`)
 	if (sec.follows.length) nextSubParts.push(`${sec.follows.length} follow${sec.follows.length === 1 ? '' : 's'}`)
 	const nextSub = nextSubParts.join(' · ') || (st.footer.teamReviewsWaiting ? `${st.footer.teamReviewsWaiting} team reviews` : 'All clear')
@@ -15069,7 +15068,7 @@ function renderStandupView() {
 		const nextNodes = []
 		if (sec.directReviews.length) {
 			nextNodes.push(
-				renderStandupSubhead({ label: 'Direct reviews waiting on you', dotColor: 'var(--agent)', count: sec.directReviews.length, showCols: claimCols() }),
+				renderStandupSubhead({ label: 'Reviews waiting on you', dotColor: 'var(--agent)', count: sec.directReviews.length, showCols: claimCols() }),
 				...sec.directReviews.map((rev) => renderStandupDirectReviewRow(rev, { showRepo }))
 			)
 		}
@@ -15096,10 +15095,10 @@ function renderStandupView() {
 			title: 'Also up next',
 			dotColor: 'var(--fg-subtle)',
 			count: st.stats.upNext,
-			hint: 'Direct reviews waiting on you, followed threads, and queued work',
+			hint: 'Reviews waiting on you, followed threads, and queued work',
 			defaultCollapsed: !st.stats.upNext && !cockpitStandup.filter,
 			bodyNodes: nextNodes,
-			emptyText: 'No direct reviews or queued tickets waiting.',
+			emptyText: 'No reviews or queued tickets waiting.',
 			footerEl: teamFoot
 		}))
 	}
@@ -16334,6 +16333,7 @@ const DONE_NAMES = { submitted: 'Submitted', dropped: 'Dropped' }
 const FILE_STATUS_CHIP = { added: ['Added', 'ok'], removed: ['Removed', 'bad'], renamed: ['Renamed', 'accent'], copied: ['Copied', 'accent'] }
 
 function roundChip(r) {
+	if (r.closedAs) return chip(cap(r.closedAs), r.blocking ? 'warn' : '')
 	if (r.state === 'pending') return chip('Pending: submit it', 'warn', true)
 	if (r.state === 'chat') return chip('In the thread', 'warn', true)
 	if (r.state === 'discarded') return chip('Discarded')
@@ -16942,6 +16942,25 @@ function reviewView(data, status) {
 		await Promise.all([refreshBoard(), drawIssue(i.id, route().tab, { force: true })])
 	}
 	const btn = control(h('button', { type: 'button', class: 'btn sm', onclick: () => check() }, icon('refresh', 'sm'), 'Check GitHub'))
+	const followups = (data.followups || []).map(({ number, roundId, blocking }) => h('div', {
+		class: 'rv-notice', role: 'status', style: 'margin:10px 12px;align-items:center;flex-wrap:wrap'
+	},
+		icon('alert', 'sm'),
+		h('span', { style: 'flex:1 1 220px' }, `#${number} merged with ${count(blocking, 'unsubmitted blocking finding')}. Decide in the thread whether to follow up.`),
+		control(h('button', {
+			type: 'button', class: 'btn sm', 'aria-label': `Mark follow-up on #${number} handled`,
+			title: 'Clear this reminder only. Nothing is posted to GitHub.',
+			onclick: async () => {
+				setBusy(true); showError('')
+				try {
+					await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/handled`, { roundId })
+					toast(`Marked #${number} handled. Nothing was posted.`)
+					setBusy(false)
+					await reload()
+				} catch (e) { showError(e.message); setBusy(false) }
+			}
+		}, 'Mark handled'))
+	))
 	const check = async () => {
 		setBusy(true); showError('')
 		try {
@@ -16961,7 +16980,7 @@ function reviewView(data, status) {
 			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/submit`, payload)
 			const n = out.submitted.length
 			dropSubmittedReviews(i.id, out.submitted.map((s) => s.pr))
-			toast(n === 1 ? `Submitted: ${SUBMITTED_NAMES[out.submitted[0].submittedAs].toLowerCase()}` : `Submitted ${n} reviews`)
+			toast(n === 1 ? `Submitted: ${(SUBMITTED_NAMES[out.submitted[0].submittedAs] || 'Dismissed').toLowerCase()}` : `Submitted ${n} reviews`)
 			res = { ok: true, error: '' }
 		} catch (e) {
 			showError(e.message)
@@ -17032,6 +17051,7 @@ function reviewView(data, status) {
 					all
 				)
 			),
+			...followups,
 			h('div', {}, ...stack.map((s, idx) => {
 				const r = latestByPr.get(s.url.toLowerCase()) || null
 				const stChip = s.state !== 'open'
@@ -17059,7 +17079,8 @@ function reviewView(data, status) {
 		)
 	}
 
-	if (i.state === 'open' && rounds[0]?.state === 'pending' && !status?.running) {
+	const canSubmit = i.state === 'open' && rounds[0]?.state === 'pending' && !rounds[0].closedAs && !status?.running
+	if (canSubmit) {
 		prefetchReviewIssue(i.id, rounds[0].prUrl || i.prUrl || null, false)
 	}
 
@@ -17069,9 +17090,10 @@ function reviewView(data, status) {
 			h('div', { class: 'row', style: 'gap:6px' },
 				out(i.prUrl && `${i.prUrl}/files`, 'Files on GitHub', 'github', 'btn sm'),
 				out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
-				i.state === 'open' && rounds[0]?.state === 'pending' ? btn : null
+				canSubmit ? btn : null
 			)
 		),
+		...followups,
 		rounds.length
 			? h('div', {}, ...rounds.map((r, idx) => h('div', { class: 'rv-round' },
 				h('span', { class: 'rv-n mono' }, `R${r.round}`),
@@ -17083,7 +17105,7 @@ function reviewView(data, status) {
 				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
 				h('div', { class: 'row rv-links' },
 					out(r.reviewUrl, 'Review', 'out', 'alink'),
-					idx === 0 && r.state === 'pending' && i.state === 'open' && !status?.running
+					idx === 0 && canSubmit
 						? submitBtn({ r, name: `round ${r.round}`, title: i.title, number: null })
 						: null
 				)

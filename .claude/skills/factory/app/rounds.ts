@@ -20,7 +20,7 @@ export type RoundInput = {
 	now: number
 }
 
-export type RoundPatch = Partial<Pick<PrReviewRow, 'head_seen' | 'head_seen_at' | 'told_head' | 'woke_for'>>
+export type RoundPatch = Partial<Pick<PrReviewRow, 'head_seen' | 'head_seen_at' | 'told_head' | 'woke_for' | 'closed_as'>>
 
 export type RoundStep =
 	| { action: 'none'; patch: RoundPatch }
@@ -54,6 +54,7 @@ export function nextStep({ last, pr, login, teams, now }: RoundInput): RoundStep
 			: {}
 
 	if (last.state === 'pending') {
+		if (!moved && last.told_head) patch.told_head = null
 		if (moved && last.told_head !== pr.head) return { action: 'tell-pending', head: pr.head, patch: { ...patch, told_head: pr.head } }
 		return { action: 'none', patch }
 	}

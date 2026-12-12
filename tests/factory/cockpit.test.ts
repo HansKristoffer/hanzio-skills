@@ -118,7 +118,7 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(failing).toEqual({ state: 'failing', failing: ['ci/e2e'] })
 	})
 
-	test('computeMergeReadiness handles multi-reviewer partial approvals, BLOCKED checks, UNSTABLE warning, UNKNOWN carry-forward, stack parents, and solo repos', () => {
+	test('computeMergeReadiness handles multi-reviewer partial approvals, BLOCKED checks, UNSTABLE warning, UNKNOWN status, stack parents, and solo repos', () => {
 		// 1 approval in a 2-reviewer repo -> partial-approval (NOT ready)
 		expect(
 			computeMergeReadiness(
@@ -173,13 +173,15 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			}).readiness
 		).toBe('ready')
 
-		// UNKNOWN carries forward prior readiness for the same headOid
-		const carried = computeMergeReadiness(makePr({ mergeStateStatus: 'UNKNOWN', headOid: 'b'.repeat(40) }), {
-			hasOpenStackParent: false,
-			requireReviewToMerge: true,
-			previousPr: { headOid: 'b'.repeat(40), mergeReadiness: 'ready', mergeWarning: null, mergeBlockedReason: null }
-		})
-		expect(carried.readiness).toBe('ready')
+		for (const reviewDecision of ['REVIEW_REQUIRED', 'APPROVED'] as const) {
+			expect(computeMergeReadiness(makePr({ mergeStateStatus: 'UNKNOWN', reviewDecision }), {
+				hasOpenStackParent: false, requireReviewToMerge: true
+			}).readiness).toBe('blocked')
+		}
+		for (const change of [{ checksState: 'failing' }, { reviewDecision: 'CHANGES_REQUESTED' }, { stale: true }, { isInMergeQueue: true }] as const) {
+			const p = makePr({ mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', ...change })
+			expect(computeMergeReadiness(p, { hasOpenStackParent: false, requireReviewToMerge: true }).readiness).toBe('blocked')
+		}
 
 		// Solo unprotected repo with requireReviewToMerge: false -> ready when CLEAN + passing
 		expect(
@@ -188,6 +190,27 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 				requireReviewToMerge: false
 			}).readiness
 		).toBe('ready')
+	})
+
+	test('a failed GitHub read keeps the last snapshot without assigning stale fixes or claiming CI is running', () => {
+		const openPrs = [
+			makePr({ number: 7, hasConflict: true, checksState: 'failing', reviewDecision: 'CHANGES_REQUESTED', unresolvedHumanThreads: 1 }),
+			makePr({ number: 8, checksState: 'pending', isInMergeQueue: true })
+		]
+		const github: GitHubCockpitSnapshot = {
+			ok: false, fetchedAt: NOW - 60_000, error: 'Offline', login: 'person-0', rateRemaining: null, reviewsTruncated: false,
+			openPrs, mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: []
+		}
+		const result = joinCockpit({
+			scope: { kind: 'all' }, workspaces: [WS], github, linear: null, t3: null, factoryIssues: [], reviewSkips: new Set(),
+			unconfiguredReviewRepos: [], ackedIds: new Set(), snoozes: [], agentgate: null, digestEnabled: false, cold: false, refreshing: false, now: NOW
+		})
+		expect(result.counts).toMatchObject({ react: 0, motion: 0, waiting: 2 })
+		for (const item of result.buckets.waiting) {
+			expect(item.nextStep).toBe('GitHub data out of date')
+			expect(item.prs[0]?.stale).toBe(true)
+			expect(item.mergeReadyPr).toBeNull()
+		}
 	})
 
 	test("an unprotected PR's readiness follows its own repo's workspace in every scope, as the merge does", () => {
@@ -911,7 +934,9 @@ describe('a tag on my own open PR', () => {
 					comments: []
 				}
 			],
-			notifications: []
+			notifications: ['OTHER-9', 'CORE-1'].map((id) => ({
+				id, issueIdentifier: id, who: 'alex', createdAt: NOW, type: 'issueMention', excerpt: 'Question', url: `https://linear.app/acme/issue/${id}`
+			}))
 		}
 		const follows = [
 			{
@@ -969,7 +994,12 @@ describe('a tag on my own open PR', () => {
 
 		const itemKeys = (c: typeof byRepos.cockpit) => Object.values(c.buckets).flat().map((w) => w.key).sort()
 		expect(itemKeys(byRepos.cockpit)).toEqual(itemKeys(byWs.cockpit))
-		expect(itemKeys(byRepos.cockpit)).toEqual(['linear:CORE-1', 'pr:acme/api#2', 'pr:acme/api#4'])
+		// A merged PR with no open ticket belongs in Shipped, without an invented follow-up.
+		expect(itemKeys(byRepos.cockpit)).toEqual(['linear:CORE-1', 'pr:acme/api#2'])
+		for (const { cockpit } of [byRepos, byWs]) {
+			expect(cockpit.buckets.wrapup).toEqual([])
+			expect(cockpit.inbox.map((n) => n.id)).toEqual(['lin-notif:CORE-1'])
+		}
 		expect(itemKeys(byRepos.cockpit)).not.toContain('linear:OTHER-9')
 		expect(itemKeys(byRepos.cockpit)).not.toContain('pr:acme/other#3')
 

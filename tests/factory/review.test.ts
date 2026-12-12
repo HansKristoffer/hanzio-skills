@@ -60,7 +60,7 @@ async function storeResults() {
 				built: 'Exports of any size now finish',
 				prUrl: PR,
 				commit: HEAD,
-				claims: [],
+				claims: [{ claim: 'Exports finish', evidence: 'export.test.ts passed' }],
 				notChecked: ['Accounts over 1M rows'],
 				leftOut: [],
 				decisions: [
@@ -340,6 +340,38 @@ test('after a push the gate wants a risk check and a review or approval of the n
 	expect((await await cli(['gate'])).json.ready).toBe(true)
 })
 
+test('the Cockpit cannot merge a newer commit with a ready Factory gate for the previous head', async () => {
+	await storeResults()
+	h.gh.pr(rawPr())
+	await as('/api/issue/risk', { head: HEAD, none: true })
+	expect((await cli(['gate'])).json.ready).toBe(true)
+	h.gh.replies({ user: { out: 'me' } })
+	const refused = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 7, method: 'squash', headOid: 'd'.repeat(40) })
+	expect(refused.status, JSON.stringify(refused.body)).toBe(403)
+	expect(refused.body.error).toContain('Factory has not checked this PR head')
+	expect(ghCalls('merge-async')).toHaveLength(0)
+})
+
+test('declining a blocking finding on the same head needs a clean re-review, and a mismatched historic result cannot cover it', async () => {
+	const judge = async (findings: unknown[]) => {
+		const run = (await as('/api/issue/run', { stage: 'review', head: HEAD })).body.run
+		const result = { commit: HEAD, findings, reproductionOnHead: 'none', testsFailWithoutFix: true,
+			risk: { door: 'two-way', reach: 'local', unrelated: [], focus: [] }, reviewers: [{ provider: 'codex', model: 'gpt-6-astra' }] }
+		const res = await h.as('judge')('POST', `/api/runs/${run}/report`, { text: 'reviewed', done: true, result: { outcome: 'done', result } })
+		expect(res.status).toBe(200)
+		return { run, ids: res.body.findings }
+	}
+	h.gh.pr(rawPr())
+	await as('/api/issue/risk', { head: HEAD, none: true })
+	const first = await judge([{ file: 'src/a.ts', line: 1, severity: 'important', text: 'Missing guard' }])
+	await as('/api/issue/finding', { id: first.ids[0], outcome: 'declined', note: 'Already guarded by the caller' })
+	expect((await cli(['gate'])).json.blockers.map((b: { code: string }) => b.code)).toContain('internal-review')
+	const clean = await judge([])
+	expect((await cli(['gate'])).json.ready).toBe(true)
+	h.server.db.query("update runs set result = json_set(result, '$.result.commit', ?) where id = ?").run('e'.repeat(40), clean.run)
+	expect((await cli(['gate'])).json.blockers.map((b: { code: string }) => b.code)).toContain('internal-review')
+})
+
 test('a merge decision clears ask only when answered Merge on the current head; never cannot be loosened', async () => {
 	await storeResults()
 	h.gh.pr(rawPr())
@@ -441,7 +473,7 @@ test('a recorded nit fix commit keeps internalCovered true without a second revi
 	await h.as('c1')('POST', `/api/runs/${implement}/report`, {
 		text: 'done',
 		done: true,
-		result: { outcome: 'done', result: { built: 'Fixed', prUrl: PR, commit: HEAD, claims: [], notChecked: [], leftOut: [], decisions: [] } }
+		result: { outcome: 'done', result: { built: 'Fixed', prUrl: PR, commit: HEAD, claims: [{ claim: 'Exports finish', evidence: 'export.test.ts passed' }], notChecked: [], leftOut: [], decisions: [] } }
 	})
 	const rev = (await as('/api/issue/run', { stage: 'review', head: HEAD })).body.run
 	const revRes = await h.as('c2')('POST', `/api/runs/${rev}/report`, {
@@ -472,7 +504,7 @@ test('fixing an important finding alongside a nit in one commit does not bypass 
 	await h.as('c1')('POST', `/api/runs/${impl1}/report`, {
 		text: 'done',
 		done: true,
-		result: { outcome: 'done', result: { built: 'Fixed', prUrl: PR, commit: HEAD, claims: [], notChecked: [], leftOut: [], decisions: [] } }
+		result: { outcome: 'done', result: { built: 'Fixed', prUrl: PR, commit: HEAD, claims: [{ claim: 'Exports finish', evidence: 'export.test.ts passed' }], notChecked: [], leftOut: [], decisions: [] } }
 	})
 	const rev = (await as('/api/issue/run', { stage: 'review', head: HEAD })).body.run
 	const revRes = await h.as('c2')('POST', `/api/runs/${rev}/report`, {
@@ -505,7 +537,7 @@ test('fixing an important finding alongside a nit in one commit does not bypass 
 				built: 'Fixed both',
 				prUrl: PR,
 				commit: fixCommit,
-				claims: [],
+				claims: [{ claim: 'Exports finish', evidence: 'export.test.ts passed' }],
 				notChecked: [],
 				leftOut: [],
 				decisions: [],

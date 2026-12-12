@@ -468,6 +468,14 @@ const SECTIONS: Section[] = [
 					return post('/api/issue/review/discarded', { reviewId: round.reviewId })
 				}
 			},
+			{
+				usage: ['review handled <round-id>'],
+				about: ['clear a merged PR follow-up after the user decided, without posting to GitHub'],
+				run: async (_, [roundId, ...rest]) => {
+					if (!roundId || rest.length) throw new UsageError('review handled: give one round id from review status followups')
+					return post('/api/issue/review/handled', { roundId })
+				}
+			},
 			{ usage: ['review status'], about: ['every round with its state, and what the issue waits for'], run: () => post('/api/issue/review/status') }
 		]
 	},
