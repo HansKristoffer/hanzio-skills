@@ -4,10 +4,10 @@
 # `gh` serves it the way GitHub's API does and records what the script posts.
 #
 # Usage:
-#   bash post-review.test.sh
+#   bash tests/review/post-review.test.sh
 set -uo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/post-review.py"
+script="$(cd "$(dirname "$0")/../.." && pwd)/.claude/skills/review/scripts/post-review.py"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
@@ -50,8 +50,13 @@ seq 1 12 | sed 's/^/moved /' > "$repo/src/old-name.ts"
 printf 'gone 1\ngone 2\ngone 3\n' > "$repo/src/gone.ts"
 printf '\000\001\002' > "$repo/logo.bin"
 git -C "$repo" add -A
-git -C "$repo" commit -qm base
-base=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" commit -qm initial
+git -C "$repo" switch -qc feature
+git -C "$repo" commit --allow-empty -qm base
+git init -q --bare -b main "$root/origin.git"
+git -C "$repo" remote add origin "$root/origin.git"
+git -C "$repo" push -q origin HEAD:main
+base=$(git -C "$repo" merge-base origin/main HEAD)
 
 sed -i.bak -e '3s/.*/keep three/' -e '36s/.*/keep thirty-six/' "$repo/src/keep.ts"
 rm "$repo/src/keep.ts.bak" "$repo/src/gone.ts"
@@ -188,6 +193,37 @@ expect_exit 0
 expect_has "src/keep.ts:3-36 leaves its hunk"
 expect_json "$STUB/posted.json" '"start_line" in p["comments"][0]' False
 expect_json "$STUB/posted.json" 'p["comments"][0]["line"]' 36
+
+replacement=$(cat <<'EOF'
+Could we handle both here?\n\n```suggestion\nreplacement\n```
+EOF
+)
+
+start "an applicable suggestion keeps every line of its replacement range"
+write_review '[{"path":"src/keep.ts","startLine":2,"line":4,"body":"'"$replacement"'"}]'
+run
+expect_exit 0
+expect_json "$STUB/posted.json" '[(c["start_line"], c["line"], "```suggestion" in c["body"]) for c in p["comments"]]' "[(2, 4, True)]"
+
+start "a suggestion across hunks never replaces just the last line"
+write_review '[{"path":"src/keep.ts","startLine":3,"line":36,"body":"'"$replacement"'"}]'
+run --submit comment
+expect_exit 2
+expect_has "src/keep.ts:3-36"
+[ ! -e "$STUB/posted.json" ] || fail "posted a shortened suggestion"
+
+start "a suggestion outside the diff stops even a dry run"
+write_review '[{"path":"src/keep.ts","line":20,"body":"'"$replacement"'"}]'
+run --dry-run
+expect_exit 2
+expect_has "src/keep.ts:20"
+
+start "a suggestion on deleted lines stops the entire draft"
+write_review '[{"path":"src/new.ts","line":1,"body":"normal comment"},{"path":"src/gone.ts","line":2,"side":"LEFT","body":"'"$replacement"'"}]'
+run
+expect_exit 2
+expect_has "src/gone.ts:2"
+[ ! -e "$STUB/posted.json" ] || fail "posted a partial draft"
 
 start "--json prints only the saved review, as one line on stdout"
 write_review '[{"path": "src/keep.ts", "line": 3, "body": "one"}, {"path": "src/keep.ts", "line": 20, "body": "far"}]'
