@@ -52,13 +52,12 @@ On low-risk changes under roughly 80 source lines, pure moves or docs alone, tak
 
 | Reviewer | Provider | Model | Options |
 | --- | --- | --- | --- |
-| Claude Fable 5.2 | `claudeAgent` | `claude-fable-5-2` | `effort: high` |
-| Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: xhigh` (on `cursor`: `reasoning_effort: xhigh`) |
+| Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: high` (on `cursor`: `reasoning_effort: high`) |
+| GPT 6.3 Astra | `codex` | `gpt-6.3-astra` | `reasoningEffort: xhigh` |
 
 Reviewers named in the user's prompt or the repository's instructions replace these.
 
-- **T3 Code:** call `orchestrator_capabilities` once to confirm the targets, then `delegate_task` once per reviewer with `role: "review"` and the target above. In **GitHub PR mode**, pass `isolation: "worktree"` so each reviewer checks out the PR head cleanly. In **Local code mode**, run without `isolation: "worktree"` (strictly read-only against the current checkout so both reviewers see uncommitted and untracked changes without touching the working tree). Follow each task's `next` without polling.
-- **Claude Code without T3:** the Agent tool reaches Fable 5.2 (`model: "claude-fable-5-2"`, `effort: "high"`, with `isolation: "worktree"` in PR mode only).
+- **T3 Code:** call `orchestrator_capabilities` once to confirm the targets, then `delegate_task` once per reviewer with `role: "review"` and the provider, model and `target.options` above. In **GitHub PR mode**, pass `isolation: "worktree"` so each reviewer checks out the PR head cleanly. In **Local code mode**, run without `isolation: "worktree"` (strictly read-only against the current checkout so both reviewers see uncommitted and untracked changes without touching the working tree). Follow each task's `next` without polling.
 - **Other harnesses without `delegate_task`:** use the harness's native subagent tool when it can run a listed reviewer, otherwise follow the fallback below.
 - A reviewer the harness cannot start is skipped, and its absence is named in your reply (and in the review's footer in PR mode). Never swap in another model for it, except in factory mode, which takes the brief's spares. With no reviewer at all, follow [references/reviewer.md](references/reviewer.md) yourself and call the review single-model.
 
@@ -88,7 +87,7 @@ For behaviour changes, exercise the highest-risk path even if no reviewer spots 
 
 The **browser rule** is a hard gate. Follow [references/browser.md](references/browser.md) whenever the change touches screens, forms, shared UI, styling, routing, URL state, login, impersonation, client auth, SSR, hydration, client data hooks or caching. It also applies whenever a finding claims what a user sees or saves, even on a backend diff.
 
-Start the app and `agent-browser` alongside the reviewers. Exercise the feature as each intended kind of user, probe failure paths and inspect screenshots visually. Test a shared component on a real consuming screen, using Storybook only when none exists. Only a documented hard blocker in the browser guide excuses a required pass.
+Start the app alongside the reviewers. Use **GPT 6.3 Astra at xhigh** for every browser pass, including fast paths, UI claims and rechecks after fixes or cleanup. Follow the tester assignment in [references/browser.md](references/browser.md). Exercise the feature as each intended kind of user, probe failure paths and inspect screenshots visually. Test a shared component on a real consuming screen, using Storybook only when none exists. Only a documented hard blocker in the browser guide excuses a required pass.
 
 Done when every available reviewer has started with the facts-only brief, you have read the full diff yourself, and, when the browser rule applies, the app and `agent-browser` pass are under way (or a documented hard blocker from [references/browser.md](references/browser.md) is recorded).
 

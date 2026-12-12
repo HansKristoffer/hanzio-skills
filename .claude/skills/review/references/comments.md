@@ -68,7 +68,7 @@ Read the whole review once more. Remove repeats, unverified fixes and any reques
 
 Pass the single-line attribution footer in `review.json`'s `"footer"` field (so `post-review.py` appends it cleanly at the very bottom, even when loose comments move into the summary, and never duplicates it):
 
-- Two-model review: `<sub>*Reviewed with Claude Fable 5.2 & Gemini 4 Neon at <short sha> · via <model> on behalf of <login>*</sub>`
+- Two-model review: `<sub>*Reviewed with <first reviewer model> & <second reviewer model> at <short sha> · via <model> on behalf of <login>*</sub>`
 - Single-model review (fast path or one reviewer unavailable): `<sub>*Reviewed with <reviewer model> at <short sha> on behalf of <login>*</sub>` (add `, <other reviewer> skipped` only when a second reviewer failed to start on a full review)
 
-`<model>` is the human-readable model name the harness reports, and `<login>` is `gh api user --jq .login`. If `"footer"` is omitted and the body has no attribution line, `post-review.py` appends `<sub>*Via <model> on behalf of <login>*</sub>` automatically.
+Name only models that actually reviewed the code. A browser-only tester does not count. `<model>` is the human-readable model name the harness reports, and `<login>` is `gh api user --jq .login`. If `"footer"` is omitted and the body has no attribution line, `post-review.py` appends `<sub>*Via <model> on behalf of <login>*</sub>` automatically.

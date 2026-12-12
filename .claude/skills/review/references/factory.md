@@ -26,7 +26,7 @@ Because you are already a blind subagent in your own isolated worktree (never th
 
 ## 3. Test in the browser
 
-When the browser rule applies, call the Skill tool with `agent-browser` before the first browser command. Use the probes in [browser.md](browser.md) steps 2 and 3. The brief supplies the intended behaviour and the app.
+When the browser rule applies, follow the GPT 6.3 Astra xhigh tester assignment and probes in [browser.md](browser.md). Keep the tester blind and pass only the app, roles and flows. A browser-only tester does not review the diff. The brief supplies the intended behaviour and the app.
 
 The factory's dev environment is the app: the orchestrator starts it with `factory preview up` before the review when the change triggers the skill's **browser rule**, and This run's `App:` line gives its address. When `App:` is present and the browser rule applies, running `agent-browser` (in a session named `agent-browser --session review-<run>`) and visually inspecting captured screenshots is a **hard gate**, run in parallel while Reviewer 2 works on M/L. Leave the app running and start no app of your own. With no `App:` line when the browser rule applies, write `Browser verification skipped: no App: line in brief; <what rests on code reading>` in `notChecked`, and settle UI-shaped findings from the code.
 
