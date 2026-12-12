@@ -27,7 +27,8 @@ in as sees it, and that person submits or discards it on the PR's Files changed 
 GitHub refuses a whole review when one comment sits on a line outside the PR's diff,
 so each comment is checked against the diff first. One that cannot be anchored is
 moved into the summary under its path and line. A span that leaves its hunk is cut
-down to its last line.
+down to its last line. A clickable suggestion must keep its entire range on the
+new side of one hunk. Otherwise the script stops before sending the review.
 
 A footer from --footer or review.json's "footer" is placed at the very bottom after
 any moved comments. When omitted and the summary has no attribution footer, a small
@@ -63,6 +64,7 @@ import tempfile
 
 EVENTS = {"comment": "COMMENT", "approve": "APPROVE", "request-changes": "REQUEST_CHANGES"}
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+SUGGESTION = re.compile(r"^[ \t]*(?:`{3,}|~{3,})[ \t]*suggestion\b", re.MULTILINE)
 ATTRIBUTION_FOOTER = re.compile(
     r"<sub>[^\r\n]*\bon behalf of\b[^\r\n]*</sub>",
     re.IGNORECASE,
@@ -177,16 +179,21 @@ def place(comments: list[dict], patches: dict[str, str]) -> tuple[list[dict], li
     anchors = {path: commentable(patch) for path, patch in patches.items()}
     for comment in comments:
         path, line, side = comment["path"], comment["line"], comment["side"]
-        hunk = anchors.get(path, {}).get((side, line))
+        lines = anchors.get(path, {})
+        hunk = lines.get((side, line))
+        start = comment.get("startLine") or line
+        same_hunk = hunk is not None and lines.get((side, start)) == hunk
+        if SUGGESTION.search(comment["body"]) and (side != "RIGHT" or not same_hunk):
+            span = f"{start}-{line}" if start != line else str(line)
+            raise Stop(2, f"{path}:{span}: anchor the entire suggestion in one RIGHT hunk or describe the fix in prose")
         if hunk is None:
             loose.append(comment)
             reason = "is outside the diff" if path in anchors else "has no diff to comment on"
             notes.append(f"{path}:{line} {reason}; moved into the summary")
             continue
         placed = {"path": path, "line": line, "side": side, "body": comment["body"]}
-        start = comment.get("startLine")
-        if start is not None and start != line:
-            if anchors[path].get((side, start)) == hunk:
+        if start != line:
+            if same_hunk:
                 placed["start_line"] = start
                 placed["start_side"] = side
             else:
