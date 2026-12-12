@@ -68,6 +68,77 @@ const review = (findings: unknown[], extra: Record<string, unknown> = {}) => ({
 })
 const important = { file: 'src/export.ts', line: 12, severity: 'important', text: 'The stream is never closed' }
 
+test('a direct build still needs proof, and a bug needs a reproduction or a concrete gap', async () => {
+	for (const reproduction of [undefined, { notPossible: ' ' }, { ...research.reproduction, observed: '' }]) {
+		expect((await runWith('research', done({ ...research, reproduction }))).res.body.error).toContain('reproduction')
+	}
+	expect((await runWith('research', done({ ...research, route: 'review' }))).res.body.error).toContain('existing PR')
+	expect((await runWith('research', done({ asked: 'Let users export invoices', kind: 'feature', size: 'S', route: 'implement', checks: [] }))).res.status).toBe(200)
+	expect((await runWith('implement', done({ ...implement(), claims: [] }))).res.body.error).toContain('claims')
+	expect((await runWith('implement', done(implement()))).res.status).toBe(200)
+})
+
+test('a feature plan can be shipped in dependency order and its criteria reach implementation and blind review', async () => {
+	await runWith('research', done({ asked: 'Let users export invoices', kind: 'feature', size: 'M', route: 'plan', checks: [] }))
+	const plan = {
+		planned: 'Export invoices', outline: ['Stream CSV'], plan: 'Use the shared exporter.',
+		criteria: ['CSV includes every invoice', 'Cancel closes the stream'], proof: 'Run the export tests', undecided: [],
+		later: [{ title: 'Print', body: 'Print the PDF', after: ['PDF'] }, { title: 'PDF', body: 'Render invoices' }]
+	}
+	for (const bad of [{ criteria: [] }, { proof: ' ' }, { later: [plan.later[0]] },
+		{ later: [plan.later[0], { ...plan.later[1], after: ['Print'] }] }]) {
+		expect((await runWith('plan', done({ ...plan, ...bad }))).res.status).toBe(400)
+	}
+	expect((await runWith('plan', done(plan))).res.status).toBe(200)
+	const run = (await as('/api/issue/run', { stage: 'implement' })).body
+	expect(run.brief).toContain('Cancel closes the stream')
+	const report = (result: unknown) => as(`/api/runs/${run.run}/report`, { text: 'built', done: true, result: done(result) })
+	const claims = [...implement().claims, { claim: 'Cancel closes the stream', evidence: 'cancel.test.ts passed' }]
+	expect((await report(implement())).body.error).toContain('claims')
+	expect((await report({ ...implement(), claims, commit: ' ' })).body.error).toContain('commit')
+	expect((await report({ ...implement(), claims, prUrl: 'https://github.com/acme/other/pull/7' })).body.error).toContain('prUrl')
+	expect((await report({ ...implement(), claims })).status).toBe(200)
+	const brief = (await as('/api/issue/run', { stage: 'review' })).body.brief
+	expect(brief).toContain('Cancel closes the stream')
+	expect(brief).not.toContain('IMPLEMENTER-CLAIM-TEXT')
+	const ask = plan.criteria.map((requirement) => ({ requirement, status: 'met', where: 'export.test.ts' }))
+	expect((await runWith('review', done(review([], { ask: [ask[0], ask[0]] })))).res.body.error).toContain('Cancel closes the stream')
+	expect((await runWith('review', done(review([], { ask })))).res.status).toBe(200)
+	expect((await runWith('implement', done({ ...implement(), claims, prUrl: 'https://github.com/acme/api/pull/9' }))).res.status).toBe(400)
+	expect((await as('/api/issue/status')).body.issue.prUrl).toBe(implement().prUrl)
+})
+
+test('a blind review can only sign off its assigned commit and must surface failed proof as important', async () => {
+	await runWith('research', done(research))
+	const head = 'abc1234'.padEnd(40, 'a')
+	const { run } = (await as('/api/issue/run', { stage: 'review', head })).body
+	const report = (extra: Record<string, unknown>, findings: unknown[] = []) =>
+		as(`/api/runs/${run}/report`, { text: 'reviewed', done: true, result: done(review(findings, extra)) })
+	for (const bad of [
+		{ commit: 'abc1234'.padEnd(40, 'b') }, { reviewers: [] }, { reproductionOnHead: 'none' },
+		{ reproductionOnHead: 'fails' }, { testsFailWithoutFix: false }, { ask: [{ requirement: 'Exports finish', status: 'missing' }] }
+	]) expect((await report(bad)).status).toBe(400)
+	expect((await as('/api/issue/status')).body.runs.at(-1).state).toBe('running')
+	expect((await report({ commit: head, reproductionOnHead: 'fails' }, [important])).status).toBe(200)
+})
+
+test('each open PR finding takes one outcome, while pre-existing issues stay out of the fix round', async () => {
+	await runWith('implement', done(implement()))
+	const { res } = await runWith('review', done(review([important, { ...important, severity: 'pre-existing', text: 'Old leak' }])))
+	const [bug, old] = res.body.findings
+	const fix = { id: bug, outcome: 'fixed', commit: 'def5678' }
+	const { run, brief } = (await as('/api/issue/run', { stage: 'implement' })).body
+	expect(brief).toContain(bug)
+	expect(brief).not.toContain(old)
+	const report = (findings: unknown[]) => as(`/api/runs/${run}/report`, { text: 'built', done: true, result: done(implement(findings)) })
+	for (const invalid of [[], [fix, fix], [fix, { ...fix, id: old }]]) expect((await report(invalid)).status).toBe(400)
+	expect((await report([fix])).status).toBe(200)
+	expect((await runWith('implement', done(implement([fix])))).res.status).toBe(400)
+	const rechecked = await runWith('review', done(review([], { upheld: [bug], reproductionOnHead: 'fails' })))
+	expect(rechecked.res.status).toBe(200)
+	expect((await as('/api/issue/run', { stage: 'implement' })).body.brief).toContain(bug)
+})
+
 test('every stage takes a valid result, and refuses a wrong key naming its path while the run stays open', async () => {
 	for (const kind of Object.keys(RESULT_SHAPES) as ResultKind[]) {
 		expect(check(done(example(RESULT_SHAPES[kind])), outcomeShape(kind))).toBeNull()

@@ -105,6 +105,7 @@ test('two saved rounds chain their heads, wait on the author, and the build loop
 	expect(hook.posts.map((p) => [p.event, p.summary])).toEqual([['decision', `Review ready to submit: ${PR}`]])
 
 	expect((await saved(NEXT, pending(12))).json).toEqual({ round: 2, since: HEAD })
+	expect(h.server.factoryCockpitIssues()[0]!.pendingReviewRoundIds).toHaveLength(1)
 	const item = await boardItem()
 	// A pending round waits on the user, not the author.
 	expect(item.waiting).toBeNull()
@@ -117,6 +118,28 @@ test('two saved rounds chain their heads, wait on the author, and the build loop
 	await h.server.checkQuiet(later(60))
 	expect(sends()).toHaveLength(0)
 	expect(prViews()).toBe(viewsBefore)
+})
+
+test('a saved draft stays actionable without a GitHub search hit and a retry cannot resurrect it', async () => {
+	await startReview()
+	const cockpit = async () => (await h.call('GET', '/api/cockpit')).body
+	await saved(HEAD, ['--chat'])
+	expect((await cockpit()).buckets.react[0]).toMatchObject({ factoryIssueId: THREAD, nextStep: 'Review is in the thread' })
+	const savedDraft = await saved(HEAD, pending(11))
+	expect((await saved(HEAD, pending(11))).json).toEqual(savedDraft.json)
+	const snapshot = await cockpit()
+	expect(snapshot.counts.react).toBe(1)
+	expect(snapshot.counts.factoryOnlyReviews).toBe(1)
+	const reviews = await h.tool('cockpit_overview', { section: 'reviews', sync: false })
+	expect(reviews.total).toBe(1)
+	expect(reviews.items[0].factoryIssueId).toBe(THREAD)
+	expect(snapshot.buckets.react[0]).toMatchObject({ factoryIssueId: THREAD, reasons: ['factory-review-submit'] })
+	expect((await h.call('GET', '/api/cockpit?scope=acme/other')).body.counts.react).toBe(0)
+	h.gh.replies({ 'review-by-id': reviewOut('APPROVED', SUBMITTED_AT), 'review-state': OPEN_PR })
+	await h.server.reconcile()
+	expect((await saved(HEAD, pending(11))).code).toBe(1)
+	expect(roundRow().state).toBe('submitted')
+	expect((await cockpit()).counts.react).toBe(0)
 })
 
 test('a running round shows as working until it is saved, and one that goes quiet is nudged, then stuck', async () => {
@@ -671,6 +694,9 @@ test('a single-thread stack review tracks rounds per PR, submits one or all, and
 	await h.server.reconcile(Date.now())
 	expect(sends()).toHaveLength(beforeCloseSends + 1)
 	expect(sends().at(-1)?.stdin).toContain('every PR in the stack is done')
+	expect((await boardItem()).waiting).toBeNull()
+	expect((await boardItem()).derived.label).toBe('Stack finished')
+	expect((await cli(['review', 'status'])).json.waitsFor).toContain('close')
 })
 
 test('a stacked PR merged with unsubmitted blocking findings warns instead of closing silently', async () => {
@@ -702,6 +728,13 @@ test('a stacked PR merged with unsubmitted blocking findings warns instead of cl
 	expect(sends()).toHaveLength(before + 1)
 	expect(sends().at(-1)?.stdin).toContain('unsubmitted blocking findings remained on #7 (2 blocking)')
 	expect(sends().at(-1)?.stdin).toContain('do not settle')
+	expect((await boardItem()).derived.label).toContain('unsubmitted')
+	expect((await cli(['review', 'status'])).json.waitsFor).toContain('unsubmitted')
+	h.replies({})
+	await h.server.reconcile()
+	expect((await boardItem()).state).toBe('open')
+	expect(h.server.factoryCockpitIssues()[0]!.reviewAlert).toContain('#7')
+	expect(h.server.factoryCockpitIssues()[0]!.pendingReviewRoundIds).toHaveLength(0)
 })
 
 test('a partial stack merge with unsubmitted blocking findings warns without offering close, retries on failed send, and keeps the stack open', async () => {
@@ -741,11 +774,37 @@ test('a partial stack merge with unsubmitted blocking findings warns without off
 	expect(warning).toContain(`${PR1} (in this stack) was merged while round 1 still had 2 unsubmitted blocking findings`)
 	expect(warning).toContain('Keep this stack issue open for the remaining PRs')
 	expect(warning).not.toContain('close the issue')
+	expect((await boardItem()).derived.label).toContain('unsubmitted')
+	const status = (await cli(['review', 'status'])).json
+	expect(status.waitsFor).toContain('#7')
+	expect(status.waitsFor).toContain('#8')
+	expect(h.server.factoryCockpitIssues()[0]!.pendingReviewRoundIds).toHaveLength(1)
 
 	// A third poll does not repeat the delivered warning, and the stack issue stays open for #8.
 	await h.server.reconcile(Date.now())
 	expect(sends()).toHaveLength(before + 2)
 	expect((await boardItem()).state).toBe('open')
+
+	// Clearing the reminder locally neither submits the sibling nor asks again when the last layer closes.
+	const path = `/api/issues/${THREAD}/review/handled`
+	const [first, second] = status.stack
+	expect(status.followups).toEqual([{ number: 7, roundId: first.latest.id, blocking: 2 }])
+	const ghBefore = h.gh.calls().length
+	expect((await h.call('POST', path, { roundId: second.latest.id })).status).toBe(409)
+	expect((await h.call('POST', path, { roundId: first.latest.id })).status).toBe(200)
+	expect((await h.call('POST', path, { roundId: first.latest.id })).status).toBe(200)
+	expect(h.gh.calls()).toHaveLength(ghBefore)
+	const remaining = (await cli(['review', 'status'])).json
+	expect(remaining.followups).toEqual([])
+	expect(remaining.waitsFor).not.toContain('#7')
+	expect(remaining.waitsFor).toContain('#8')
+	expect(remaining.stack[0].latest.state).toBe('pending')
+	expect(h.server.factoryCockpitIssues()[0]!.pendingReviewRoundIds).toEqual([second.latest.id])
+	const merged = { state: 'MERGED', headRefOid: NEXT, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } }
+	h.gh.replies({ 'review-state': { out: { data: { repository: { pullRequest: merged } } } } })
+	await h.server.reconcile()
+	expect(sends().at(-1)?.stdin).toContain('every PR in the stack is done')
+	expect(sends().at(-1)?.stdin).not.toContain('unsubmitted')
 })
 
 test('Check GitHub wakes a re-requested round without waiting for the background timer', async () => {

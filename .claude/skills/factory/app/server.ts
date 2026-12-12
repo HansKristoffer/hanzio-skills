@@ -154,7 +154,7 @@ import {
 	type Item,
 	type PrState
 } from './pr.ts'
-import { check, lintAsk, outcomeShape } from './results.ts'
+import { check, checkPlan, failedReviewProof, lintAsk, outcomeShape } from './results.ts'
 import { runReplay } from './replay.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
@@ -163,7 +163,7 @@ import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow
 import { createT3Events, type Settled } from './t3events.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
-import { deriveBrief, deriveStatus, latestResult, publicEvent, publicRound, type ReviewStatus } from './view.ts'
+import { deriveBrief, deriveStatus, latestResult, publicEvent, publicRound, type ReviewStatus, type StageResult } from './view.ts'
 import { createChanges } from './changes.ts'
 import { createSelfUpdater, type SelfUpdateOptions } from './self-update.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
@@ -353,7 +353,7 @@ export async function detectTailnet(): Promise<Tailnet | null> {
 function preparePageAssets(rawHtml: string, version: string, encoder: TextEncoder) {
 	const fullGzip = Bun.gzipSync(encoder.encode(rawHtml), { level: 9 })
 	const fullEtag = `W/"${version}"`
-	const assets = new Map<string, { contentType: string; body: string; gzip: Uint8Array; etag: string }>()
+	const assets = new Map<string, { contentType: string; body: string; gzip: ReturnType<typeof Bun.gzipSync>; etag: string }>()
 	const styleStart = rawHtml.indexOf('<style>')
 	const styleEnd = styleStart >= 0 ? rawHtml.indexOf('</style>', styleStart) : -1
 	const toastIdx = rawHtml.indexOf('id="toast"')
@@ -405,7 +405,7 @@ export function startServer(options: ServerOptions) {
 	const respond = (
 		req: Request,
 		body: string,
-		{ type = 'application/json; charset=utf-8', cache = 'no-cache', etag = `W/"${Bun.hash(body).toString(36)}"`, gzip }: { type?: string; cache?: string; etag?: string; gzip?: Uint8Array | null } = {}
+		{ type = 'application/json; charset=utf-8', cache = 'no-cache', etag = `W/"${Bun.hash(body).toString(36)}"`, gzip }: { type?: string; cache?: string; etag?: string; gzip?: ReturnType<typeof Bun.gzipSync> | null } = {}
 	) => {
 		const headers: Record<string, string> = { etag, 'cache-control': cache, vary: 'accept-encoding' }
 		if (etagMatches(req.headers.get('if-none-match'), etag)) return new Response(null, { status: 304, headers })
@@ -484,6 +484,26 @@ export function startServer(options: ServerOptions) {
 			if (!prev || r.round >= prev.round) map.set(key, r)
 		}
 		return map
+	}
+	/** Open drafts and post-merge decisions belong to individual PRs, even in a shared review thread. */
+	function reviewWork(issue: IssueRow, rounds: PrReviewRow[]) {
+		const byPr = latestRoundsByPr(issue, rounds)
+		const pending: PrReviewRow[] = []
+		const chat: PrReviewRow[] = []
+		const followups: { number: number; roundId: string; blocking: number }[] = []
+		for (const pr of trackedPrs(issue)) {
+			const last = byPr.get(pr.url.toLowerCase())
+			if (!last || (last.state !== 'pending' && last.state !== 'chat')) continue
+			const state = last.closed_as ?? pr.state
+			if (state === 'merged') {
+				if (unsubmittedBlockers(last, state)) followups.push({ number: pr.number, roundId: last.id, blocking: last.blocking })
+			} else if (state === 'open' && !issue.round_started_at) {
+				if (last.state === 'pending') pending.push(last)
+				else chat.push(last)
+			}
+		}
+		const warning = followups.length ? `Merged with unsubmitted blocking findings on ${followups.map((f) => '#' + f.number).join(', ')}` : null
+		return { pending, chat, warning, followups }
 	}
 	const issueCoversPr = (issue: Pick<IssueRow, 'pr_url' | 'source' | 'pr_stack'>, url: string) =>
 		[issue.pr_url, issue.source, ...stackOf(issue).map((s) => s.url)].some((u) => u && samePr(u, url))
@@ -580,14 +600,9 @@ export function startServer(options: ServerOptions) {
 	}
 	/** A review issue between rounds whose latest round (on any tracked PR) waits on the user. */
 	const reviewAsks = (issue: IssueRow, rounds: PrReviewRow[]) => {
-		if (issue.pipeline !== 'review' || issue.round_started_at) return false
-		const byPr = latestRoundsByPr(issue, rounds)
-		for (const pr of trackedPrs(issue)) {
-			if (pr.state !== 'open') continue
-			const state = byPr.get(pr.url.toLowerCase())?.state
-			if (state === 'pending' || state === 'chat') return true
-		}
-		return false
+		if (issue.pipeline !== 'review') return false
+		const { pending, chat, warning } = reviewWork(issue, rounds)
+		return !!(pending.length || chat.length || warning)
 	}
 	const blockingOpen = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional)
 	/** Answers go to the thread together once no open question, plan or block is left. An open merge decision holds
@@ -615,8 +630,9 @@ export function startServer(options: ServerOptions) {
 
 	const findingsOf = (id: string) =>
 		db.query('select * from findings where issue_id = $id order by rowid').all({ id }) as FindingRow[]
-	/** A finding still to act on: no outcome yet, or declined and then upheld by a later review. */
+	/** A finding still to act on: no outcome yet, or reopened by a later review. */
 	const isOpenFinding = (f: FindingRow) => f.outcome === null || f.outcome === 'upheld'
+	const needsFix = (f: FindingRow) => f.subject === 'pr' && f.severity !== 'pre-existing' && isOpenFinding(f)
 
 	/** The risk of the PR as a whole. A later review reads only the new commits, so its verdict alone understates
 	 * the change: a one-way door and the widest reach of any round stand, and every round's focus is kept. */
@@ -959,6 +975,10 @@ export function startServer(options: ServerOptions) {
 		if (i.pipeline !== 'review') return null
 		const stack = stackOf(i)
 		const last = rounds.at(-1) ?? null
+		const closed = last?.closed_as
+		if (!stack.length && closed) {
+			return { running: null, last, unseen: null, closed, warning: reviewWork(i, rounds).warning }
+		}
 		if (stack.length > 1) {
 			const byPr = latestRoundsByPr(i, rounds)
 			const open = stack.filter((s) => s.state === 'open')
@@ -968,12 +988,13 @@ export function startServer(options: ServerOptions) {
 			const reviewed = latest.filter(Boolean).length
 			const blocking = [...pending, ...chat].reduce((sum, r) => sum + r.blocking, 0)
 			const comments = [...pending, ...chat].reduce((sum, r) => sum + r.comments, 0)
-			const stale = pending.some((r) => r.told_head && r.told_head !== r.head)
+			const stale = pending.some((r) => r.head_seen && r.head_seen !== r.head)
 			const maxRound = latest.reduce((max, r) => Math.max(max, r?.round ?? 0), 0)
 			const nextN = reviewed < open.length ? 1 : maxRound + 1
 			return {
-				running: i.round_started_at ? { n: nextN, since: i.round_started_at } : null,
-				last,
+				running: open.length && i.round_started_at ? { n: nextN, since: i.round_started_at } : null,
+				last: rounds.findLast((r) => open.some((s) => samePr(s.url, r.pr_url))) ?? null,
+				warning: reviewWork(i, rounds).warning,
 				unseen: pending.length ? i.pr_read_error : null,
 				stack: { total: stack.length, open: open.length, reviewed, pending: pending.length, chat: chat.length, blocking, comments, stale }
 			}
@@ -1030,14 +1051,15 @@ export function startServer(options: ServerOptions) {
 			const stack = stackOf(i)
 			if (stack.length > 1) {
 				if (i.round_started_at || reviewAsks(i, rounds)) return null
-				const latest = [...latestRoundsByPr(i, rounds).values()]
+				const byPr = latestRoundsByPr(i, rounds)
+				const latest = stack.flatMap((s) => s.state === 'open' ? byPr.get(s.url.toLowerCase()) ?? [] : [])
 				if (!latest.length) return null
 				const since = Math.max(...latest.map((r) => r.submitted_at ?? r.created_at))
 				const hasNew = latest.some((r) => newCommitsSinceReview(r, r.head_seen ?? r.head))
 				return { on: 'review' as const, note: hasNew ? 'New commits since your review' : null, since, who: [prAuthor(i)], until: null, overdue: false, safetyNet: 'on' }
 			}
 			const last = rounds.at(-1)
-			if (i.round_started_at || !last || (last.state !== 'submitted' && last.state !== 'discarded')) return null
+			if (i.round_started_at || !last || last.closed_as || (last.state !== 'submitted' && last.state !== 'discarded')) return null
 			const note = newCommitsSinceReview(last, last.head_seen ?? last.head) ? 'New commits since your review' : null
 			return { on: 'review' as const, note, since: last.submitted_at ?? last.created_at, who: [prAuthor(i)], until: null, overdue: false, safetyNet: 'on' }
 		}
@@ -1292,13 +1314,14 @@ export function startServer(options: ServerOptions) {
 		const id = thread(req)
 		const child = ['add', 'list', 'remove'].includes(String(action)) && !getIssue(id)
 		const explicitRun = typeof runId === 'string' && runId.trim() ? runId.trim() : null
-		let run: { id: string; issue_id: string; thread_id: string | null } | null = null
+		type EvidenceRun = Pick<RunRow, 'id' | 'issue_id' | 'thread_id'> | null
+		let run: EvidenceRun = null
 		if (child && explicitRun) {
-			run = db.query(`select id, issue_id, thread_id from runs where id = $run and state = 'running'`).get({ run: explicitRun }) as typeof run
+			run = db.query(`select id, issue_id, thread_id from runs where id = $run and state = 'running'`).get({ run: explicitRun }) as EvidenceRun
 			if (run && !run.thread_id) db.query('update runs set thread_id = $caller where id = $id').run({ caller: id, id: run.id })
 			else if (run && run.thread_id !== id) fail(403, `run ${explicitRun} belongs to another thread`)
 		} else if (child) {
-			run = db.query(`select id, issue_id, thread_id from runs where thread_id = $id and state = 'running' order by started_at desc limit 1`).get({ id }) as typeof run
+			run = db.query(`select id, issue_id, thread_id from runs where thread_id = $id and state = 'running' order by started_at desc limit 1`).get({ id }) as EvidenceRun
 		}
 		const issue = run && getIssue(run.issue_id)
 		if (issue?.state === 'open') return issue
@@ -1608,7 +1631,7 @@ export function startServer(options: ServerOptions) {
 				const { findings: _outcomes, ...whole } = earlier
 				parts.push(json('Your result of the earlier round', whole))
 			}
-			const open = findings.filter((f) => f.subject === 'pr' && isOpenFinding(f))
+			const open = findings.filter(needsFix)
 			const section = list(
 				'Review findings to act on',
 				open,
@@ -1628,7 +1651,7 @@ export function startServer(options: ServerOptions) {
 					`- URL: ${pr ?? 'unknown: ask the orchestrator to run factory update --pr first'}`,
 					`- Base branch: ${baseBranch}`,
 					`- Head to review: ${head ?? 'unknown'}`,
-					...(reviewed ? [`- Reviewed before at ${reviewed}: review only \`git diff ${reviewed}..${head ?? '<head>'}\``] : [])
+					...(reviewed ? [`- Reviewed before at ${reviewed}. If it is an ancestor, use \`git diff ${reviewed}..${head ?? '<head>'}\`. Otherwise review the full PR.`] : [])
 				].join('\n')
 			)
 			const reproduction = research?.result.reproduction as { command?: string } | undefined
@@ -1649,7 +1672,7 @@ export function startServer(options: ServerOptions) {
 			const section = list(
 				'Findings of earlier rounds, with what became of them',
 				earlier,
-				'Repeat none of them. For each `declined` one, judge the reason against the code: list its id in `upheld` when the finding still holds.'
+				'Check earlier fixes and declines against this head. If the same problem still occurs, put its id in `upheld` once instead of filing it again.'
 			)
 			if (section) parts.push(section)
 		}
@@ -1853,7 +1876,7 @@ export function startServer(options: ServerOptions) {
 				if (body.result === undefined) {
 					fail(400, `--done for a ${kind} run needs --result-file with the stage's result; run ${runId} stays open`)
 				}
-				const problem = check(body.result, outcomeShape(kind)) ?? checkRunFindings(issue.id, run, body.result)
+				const problem = check(body.result, outcomeShape(kind)) ?? checkStageResult(issue, run, body.result)
 				if (problem) fail(400, `the result was refused and run ${runId} stays open: ${problem}`)
 			}
 			const eventMsg = `${run.stage} ${body.done ? 'done' : 'failed'}: ${message}`
@@ -1888,19 +1911,66 @@ export function startServer(options: ServerOptions) {
 		return { ok: true }
 	}
 
-	/** An implement or review result may only name findings for its subject, and fixed/declined entries need their proof. */
-	function checkRunFindings(issueId: string, run: RunRow, value: unknown) {
-		const parsed = value as { outcome?: string; result?: { findings?: { id?: string; outcome?: string; commit?: string; reason?: string }[]; upheld?: string[] } }
-		if (parsed.outcome !== 'done' || !parsed.result) return null
-		const subject = run.stage === 'review' && run.subject === 'plan' ? 'plan' : 'pr'
-		const known = new Set(findingsOf(issueId).filter((f) => f.subject === subject).map((f) => f.id))
-		const named = [...(parsed.result.upheld ?? []), ...(parsed.result.findings ?? []).map((f) => f.id).filter((id): id is string => !!id)]
-		const missing = named.find((id) => !known.has(id))
-		if (missing) return `result: ${missing} is not a finding of this issue (${subject}); the ids are in the brief`
+	/** Check the handoff against the facts in the brief before changing the issue or any finding. */
+	function checkStageResult(issue: IssueRow, run: RunRow, value: unknown) {
+		// The stage shape has already been checked. Narrow only the fields used for cross-stage checks.
+		const { outcome, result } = value as { outcome: string; result: StageResult }
+		if (outcome !== 'done') return null
+		if (run.stage === 'research') {
+			if (result.route === 'review' && !issue.pr_url) return 'result.route: review needs an existing PR'
+			const repro = result.reproduction
+			if ((result.kind === 'bug' || repro) && !repro?.notPossible?.trim() &&
+				!(repro?.command?.trim() && repro.base.trim() && repro.observed.trim())) {
+				return 'result.reproduction: give the command, base and observed failure or explain why reproduction was not possible'
+			}
+			return null
+		}
+		if (run.stage === 'plan') return checkPlan({ criteria: result.criteria, proof: result.proof, later: result.later })
+		const findings = findingsOf(issue.id)
 		if (run.stage === 'implement') {
-			for (const [i, f] of (parsed.result.findings ?? []).entries()) {
+			const pr = normalizePrUrl(result.prUrl)
+			const repo = pr?.split('/').slice(3, 5).join('/').toLowerCase()
+			if (!pr || (issue.pr_url ? !samePr(issue.pr_url, pr) : issue.repo.includes('/') && repo !== issue.repo.toLowerCase())) {
+				return `result.prUrl: use ${issue.pr_url ?? 'the PR in ' + issue.repo}`
+			}
+			if (!/^[a-f0-9]{7,64}$/i.test(result.commit)) return 'result.commit: give the pushed commit SHA'
+			const criteria = latestResult(runsOf(issue.id), 'plan')?.result.criteria ?? []
+			const claims: { claim: string; evidence: string }[] = result.claims
+			if (!claims.length || claims.length < criteria.length || claims.some((c) => !c.claim.trim() || !c.evidence.trim())) {
+				return 'result.claims: give a claim with evidence for each requirement or plan criterion'
+			}
+			const open = new Set(findings.filter(needsFix).map((f) => f.id))
+			for (const [i, f] of (result.findings ?? []).entries()) {
+				if (!open.delete(f.id)) return `result.findings[${i}]: use each open finding id from the brief once, got ${f.id}`
 				if (f.outcome === 'fixed' && !f.commit?.trim()) return `result.findings[${i}].commit: fixed finding needs the commit`
 				if (f.outcome === 'declined' && !f.reason?.trim()) return `result.findings[${i}].reason: declined finding needs a reason`
+			}
+			return open.size ? `result.findings: give an outcome for ${[...open].join(', ')}` : null
+		}
+		const known = new Map(findings.filter((f) => f.subject === run.subject).map((f) => [f.id, f]))
+		for (const id of result.upheld ?? []) {
+			const prior = known.get(id)
+			if (!prior) return `result: ${id} is not a finding of this issue (${run.subject}); the ids are in the brief`
+			if (prior.outcome !== 'declined' && prior.outcome !== 'fixed') return `result.upheld: ${id} has no fix or decline to recheck`
+		}
+		if (run.subject === 'pr') {
+			if (!/^[a-f0-9]{7,64}$/i.test(result.commit) || (run.head && !sameCommit(result.commit, run.head))) {
+				return `result.commit: review the assigned head ${run.head ?? 'and give its SHA'}`
+			}
+			if (!result.reviewers.length || result.reviewers.some((r: { provider: string; model: string }) => !r.provider.trim() || !r.model.trim())) {
+				return 'result.reviewers: list the provider and model of each reviewer, including yourself'
+			}
+			const runs = runsOf(issue.id)
+			const criteria: string[] = latestResult(runs, 'plan')?.result.criteria ?? []
+			const checked = new Set(result.ask?.map((a: { requirement: string }) => a.requirement.trim()))
+			const missing = criteria.find((c) => !checked.has(c.trim()))
+			if (missing) return `result.ask: quote and assess every plan criterion, including "${missing}"`
+			if (result.reproductionOnHead === 'none' && latestResult(runs, 'research')?.result.reproduction?.command) {
+				return 'result.reproductionOnHead: run the reproduction from the brief on this head or report blocked'
+			}
+			if (failedReviewProof(result) && !result.findings.some((f: { severity: string }) => f.severity === 'important') &&
+				!result.upheld?.some((id: string) => known.get(id)?.severity === 'important')) {
+				return 'result.findings: report the failed proof or missing requirement as an important finding'
 			}
 		}
 		return null
@@ -1933,7 +2003,7 @@ export function startServer(options: ServerOptions) {
 			}
 			for (const id of (result.upheld ?? []) as string[]) {
 				db.query(
-					`update findings set outcome = 'upheld', outcome_run = $run where id = $id and (outcome = 'declined' or (subject = 'plan' and outcome = 'fixed'))`
+					`update findings set outcome = 'upheld', outcome_run = $run where id = $id and outcome in ('declined', 'fixed')`
 				).run({ run: run.id, id })
 			}
 			return ids
@@ -2453,7 +2523,7 @@ export function startServer(options: ServerOptions) {
 		const workspaces = loadWorkspaces()
 		const config = loadCockpitConfig()
 		const repos = [...checkouts().keys()].sort()
-		let teams: { id: string; key: string; name: string }[] = []
+		let teams: Awaited<ReturnType<typeof linearTeams>> = []
 		const key = linearKey()
 		if (key) {
 			try {
@@ -2648,13 +2718,16 @@ export function startServer(options: ServerOptions) {
 			const { issue, runs, decisions } = d
 			const openDecs = decisions.filter(isOpenDecision)
 			const prStack = trackedPrs(issue)
-			// A stack's round runs until every open PR in it is saved: the ones saved so far are not ready to submit yet.
-			const stackRunning = prStack.length > 1 && issue.round_started_at !== null
-			const rounds = stackRunning ? [] : d.prReviews.filter((r) => r.state === 'pending')
+			const derived = derivedFor(d)
+			const { pending, warning } = reviewWork(issue, d.prReviews)
+			const reviewAlert = warning ?? (pending.some((r) => r.head_seen && r.head_seen !== r.head)
+				? 'New commits since review'
+				: pending.length && issue.pr_read_error ? 'Check pending review on GitHub' : null)
 			const prUrl = issue.pr_url ?? (issue.pipeline === 'review' && issue.source ? normalizePrUrl(issue.source) : null)
 			const oneLine = (value: unknown) => (typeof value === 'string' && value.trim() ? value.replace(/\s+/g, ' ').trim().slice(0, 280) : null)
 			const built = oneLine(latestResult(runs, 'implement')?.result.built)
 			const planned = oneLine(latestResult(runs, 'plan')?.result.planned)
+			const hold = issue.pipeline === 'build' && prUrl ? factoryHold(prUrl, undefined, builds) : null
 			return {
 				id: issue.id,
 				repo: issue.repo.toLowerCase(),
@@ -2667,12 +2740,16 @@ export function startServer(options: ServerOptions) {
 				prStackUrls: prStack.map((p) => p.url),
 				needsYou: needsYouOf(d),
 				running: runs.some((r) => r.state === 'running') || issue.round_started_at !== null,
-				actionLabel: derivedFor(d).label || null,
+				actionLabel: reviewAlert || derived.label || null,
+				...(reviewAlert && { reviewAlert }),
+				...(pending.length && { pendingHeads: pending.map((r) => ({ url: r.pr_url || prUrl!, head: r.head, createdAt: r.created_at })) }),
 				openDecisionIds: openDecs.map((x) => x.id),
-				pendingReviewRoundIds: rounds.map((r) => r.id),
+				pendingReviewRoundIds: pending.map((r) => r.id),
 				hasMergeDecision: openDecs.some((x) => x.kind === 'merge'),
 				// The rule the Cockpit's Merge refuses on, so the row never says ready to merge when Merge would refuse.
-				mergeGateHeld: issue.pipeline === 'build' && !!prUrl && factoryHold(prUrl, builds).held,
+				mergeGateHeld: !!hold?.held,
+				...(hold?.held && { mergeGateReason: hold.detail }),
+				...(hold && d.pr?.head && { mergeGateHead: d.pr.head }),
 				updatedAt: issue.updated_at,
 				...(built ? { built } : {}),
 				...(planned ? { planned } : {})
@@ -2744,7 +2821,7 @@ export function startServer(options: ServerOptions) {
 		checkouts,
 		intakeProjects,
 		collectFactoryIssues: collectFactoryCockpitIssues,
-		checkPrMergeGate: (prUrl: string) => factoryHold(prUrl),
+		checkPrMergeGate: (url, head) => factoryHold(url, head),
 		collectDashboardFactoryData,
 		intakeRepoTeams,
 		stateRevision: () => factoryRev,
@@ -2969,7 +3046,7 @@ export function startServer(options: ServerOptions) {
 					url: item.url,
 					isDraft: false,
 					baseRef: item.baseRef ?? '',
-					headRef: item.headRef,
+					headRef: item.headRef!,
 					createdAt: item.createdAt,
 					head: item.head
 				}))
@@ -3834,25 +3911,19 @@ export function startServer(options: ServerOptions) {
 		if (settings.reviewRounds === 0) return true
 		if (pr.approvedBy.some((a) => coversCommit(issue, pr, a.commit))) return true
 		if (mergeApprovedFrom(issue, pr, decisions)) return true
-		const doneReviews = runs.filter((r) => {
-			if (r.stage !== 'review' || r.subject !== 'pr' || r.state !== 'done' || !r.result) return false
-			return (JSON.parse(r.result) as { outcome: string }).outcome === 'done'
-		})
-		if (!doneReviews.length) return false
-		if (findings.some((f) => f.subject === 'pr' && f.severity === 'important' && isOpenFinding(f))) return false
-		const reviewedHead = doneReviews.some((r) => {
-			const result = JSON.parse(r.result!) as { result?: { commit?: string } }
-			return coversCommit(issue, pr, result.result?.commit) || coversCommit(issue, pr, r.head)
-		})
-		if (reviewedHead) return true
-		// A head pushed solely by the orchestrator to fix nit findings from a clean review (zero important findings
-		// on the latest review run) needs no second review round. An implement run fixing an important finding alongside
-		// a nit must still be reviewed.
-		const latestReview = doneReviews.at(-1)!
-		const latestHadImportant = findings.some((f) => f.run_id === latestReview.id && f.severity === 'important')
-		if (latestHadImportant) return false
+		const review = latestResult(runs, 'review', 'pr')
+		if (!review) return false
+		const { run, result } = review
+		// A declared target is not evidence that the reviewer read it. Older results may disagree with the target.
+		if (run.head && !sameCommit(result.commit, run.head)) return false
+		if (failedReviewProof(result)) return false
+		// A fix or decline alone cannot make the review that raised or upheld the problem clean.
+		if (findings.some((f) => f.subject === 'pr' && f.severity === 'important' &&
+			(isOpenFinding(f) || f.run_id === run.id || result.upheld?.includes(f.id)))) return false
+		if (coversCommit(issue, pr, result.commit)) return true
+		// Only the orchestrator's nit fixes from this clean review can skip a further round.
 		return findings.some(
-			(f) => f.subject === 'pr' && f.severity === 'nit' && f.outcome === 'fixed' && f.outcome_run === null && coversCommit(issue, pr, f.outcome_note)
+			(f) => f.run_id === run.id && f.severity === 'nit' && f.outcome === 'fixed' && f.outcome_run === null && coversCommit(issue, pr, f.outcome_note)
 		)
 	}
 
@@ -3894,15 +3965,18 @@ export function startServer(options: ServerOptions) {
 	/** Whether a PR waits on its factory issue before anyone merges it: an open build issue works it (as its PR or one
 	 * of a stack) and has an open merge decision, or a merge gate that is not ready or cannot be read. The Cockpit shows
 	 * this, and its Merge refuses on it. */
-	function factoryHold(prUrl: string, open = loadIssues(`state = 'open' and pipeline = 'build' and (pr_url is not null or pr_stack is not null)`)) {
+	function factoryHold(prUrl: string, expectedHead?: string, open = loadIssues(`state = 'open' and pipeline = 'build' and (pr_url is not null or pr_stack is not null)`)) {
 		for (const d of open.filter((d) => d.issue.pipeline === 'build' && issueCoversPr(d.issue, prUrl))) {
-			const held = (reason: string) => ({ held: true as const, issueId: d.issue.id, reason: `PR is held by Factory issue ${d.issue.id}${reason}` })
-			if (d.decisions.some((x) => isOpenDecision(x) && x.kind === 'merge')) return held(' (open merge decision). Approve its merge gate in Factory first.')
+			const held = (detail: string) => ({ held: true as const, issueId: d.issue.id, detail, reason: `PR is held by Factory issue ${d.issue.id}. ${detail}` })
+			if (d.decisions.some((x) => isOpenDecision(x) && x.kind === 'merge')) return held('Open merge decision. Approve its merge gate in Factory first.')
 			try {
 				const gate = gateOf(d)
-				if (!gate.ready) return held(`: ${gate.blockers[0]?.text ?? 'merge gate is not ready'}.`)
+				if (!gate.ready) return held(gate.blockers[0]?.text ?? 'Factory merge gate is not ready')
+				if (expectedHead && gate.head.toLowerCase() !== expectedHead.toLowerCase()) {
+					return held('Factory has not checked this PR head. Refresh the PR in Factory.')
+				}
 			} catch (error) {
-				return held(`: could not verify merge gate (${(error as Error).message}).`)
+				return held(`Could not verify merge gate (${(error as Error).message}).`)
 			}
 		}
 		return { held: false as const }
@@ -4287,6 +4361,14 @@ export function startServer(options: ServerOptions) {
 		const last = prRounds.at(-1) ?? null
 		const lastSubmitted = prRounds.findLast((r) => r.state === 'submitted') ?? null
 		const stack = stackOf(issue)
+		// A retry after a lost response must not add a round or bring back a submitted/discarded draft.
+		const existing = reviewId === null ? null : prRounds.find((r) => r.review_id === reviewId)
+		if (existing) {
+			if (existing !== last || existing.state !== 'pending' || existing.head !== head || !sameLogin(existing.login, login)) {
+				fail(409, `review ${reviewId} is already recorded for round ${existing.round}. Read factory review status.`)
+			}
+			return { ...(stack.length > 1 && { pr: prUrl }), round: existing.round, since: existing.since }
+		}
 		// A pending save fills in the chat round it follows, unless the service woke the thread for a new round on this PR since.
 		const fills = !chat && last?.state === 'chat' && (stack.length > 1 ? !last.woke_for : !issue.round_started_at)
 		const round = fills ? last.round : (last?.round ?? 0) + 1
@@ -4343,6 +4425,8 @@ export function startServer(options: ServerOptions) {
 		const entry = trackedPrs(issue).find((p) => samePr(p.url, prUrl))
 		if (entry && entry.state !== 'open') fail(409, `#${entry.number} is ${entry.state}: its pending review can no longer be submitted`)
 		const last = latestRoundsByPr(issue, roundsOf(issue.id)).get(prUrl.toLowerCase()) ?? fail(409, `no review round is saved yet for ${prUrl}`)
+		const closed = last.closed_as
+		if (closed) fail(409, `PR is ${closed}. Its review cannot be submitted.`)
 		if (last.state !== 'pending' || last.review_id === null) {
 			fail(409, `round ${last.round} is ${last.state}, not pending: there is no pending review on GitHub for it`)
 		}
@@ -4367,7 +4451,7 @@ export function startServer(options: ServerOptions) {
 		// A merged or closed PR keeps its pending row until the service next reads it, but takes no review.
 		for (const pr of trackedPrs(issue).filter((p) => p.state === 'open')) {
 			const last = byPr.get(pr.url.toLowerCase())
-			if (!last || last.state !== 'pending' || last.review_id === null) continue
+			if (!last || last.state !== 'pending' || last.review_id === null || last.closed_as) continue
 			if (!sameLogin(who, last.login)) {
 				fail(409, `round ${last.round} on #${pr.number} was saved by @${last.login}, and gh here reads GitHub as @${who}, which cannot see it`)
 			}
@@ -4391,7 +4475,8 @@ export function startServer(options: ServerOptions) {
 		invalidateReviewCache(issue.id, round.pr_url || issue.pr_url || undefined)
 		const prTag = stackOf(issue).length > 1 ? ` on #${round.pr_url.split('/').pop()}` : ''
 		addEvent(issue.id, 'review', `Round ${round.round}${prTag} submitted on GitHub${as ? ` as ${as.toLowerCase().replace('_', ' ')}` : ', since dismissed'}`)
-		if (!cockpit.onReviewSubmitted(round.pr_url || issue.pr_url || '', as)) emitCockpit()
+		// A dismissed review may have been requested again. Only a new submission clears the request.
+		if (!as || !cockpit.removeReviewRequest(round.pr_url || issue.pr_url || '')) emitCockpit()
 	}
 
 	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */
@@ -4546,7 +4631,7 @@ export function startServer(options: ServerOptions) {
 					.filter((p) => p.state === 'open')
 					.flatMap((p) => {
 						const last = byPr.get(p.url.toLowerCase())
-						return last && last.state === 'pending' && last.review_id !== null ? [{ url: p.url, reviewId: last.review_id, round: last }] : []
+						return last && last.state === 'pending' && last.review_id !== null && !last.closed_as ? [{ url: p.url, reviewId: last.review_id, round: last }] : []
 					})
 		const now = Date.now()
 		let warmed = 0
@@ -4664,7 +4749,7 @@ export function startServer(options: ServerOptions) {
 			})
 			// Read-only pre-check in parallel (or a single `nodes(ids: [...])` query) when multiple PRs in a stack remove comments.
 			const batchChecks = itemsWithRemovals.length > 1 ? await reviewCommentIdsBatch(itemsWithRemovals) : null
-			const submitted: { pr: string; round: number; submittedAs: string; url: string }[] = []
+			const submitted: { pr: string; round: number; submittedAs: PrReviewRow['submitted_as']; url: string }[] = []
 			for (const item of items) {
 				const prNum = item.url.split('/').pop()
 				const before = () => (submitted.length ? `Submitted ${submitted.map((s) => `#${s.pr.split('/').pop()}`).join(', ')}, then ` : '')
@@ -4745,14 +4830,29 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	/** Clear only the selected round's local reminder. Never submit or discard a GitHub draft here. */
+	function reviewHandled(issue: IssueRow, body: Record<string, unknown>) {
+		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		const roundId = text(body.roundId, 'roundId', { required: true })!
+		const rounds = roundsOf(issue.id)
+		if (rounds.some((r) => r.id === roundId && r.followup_handled_at)) return { ok: true }
+		const followup = reviewWork(issue, rounds).followups.find((f) => f.roundId === roundId)
+		if (!followup) fail(409, 'No outstanding post-merge follow-up for this round. Read the review again.')
+		db.query('update pr_reviews set followup_handled_at = $at where id = $roundId').run({ at: Date.now(), roundId })
+		addEvent(issue.id, 'review', `Follow-up on merged PR #${followup.number} marked handled`)
+		emitCockpit()
+		return { ok: true }
+	}
+
 	/** Every round, and what the issue waits for now. */
 	function reviewStatus(issue: IssueRow) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
 		const rounds = roundsOf(issue.id)
 		const stack = stackOf(issue)
 		const author = prAuthor(issue)
+		const { warning, followups } = reviewWork(issue, rounds)
 		if (stack.length > 1) {
-			const byPr = latestRoundsByPr(issue, roundsOf(issue.id))
+			const byPr = latestRoundsByPr(issue, rounds)
 			const prs = stack.map((s) => {
 				const prRounds = rounds.filter((r) => samePr(r.pr_url || issue.pr_url || '', s.url))
 				const last = byPr.get(s.url.toLowerCase()) ?? null
@@ -4761,22 +4861,31 @@ export function startServer(options: ServerOptions) {
 				return { ...s, latest: last ? publicPrReview(last) : null, since }
 			})
 			const open = prs.filter((p) => p.state === 'open')
-			const pending = open.filter((p) => p.latest?.state === 'pending' || p.latest?.state === 'chat')
-			const waitsFor =
-				issue.state !== 'open'
-					? `nothing: the issue is ${issue.state}`
-					: issue.round_started_at
-						? `this thread: reviewing the stack (${open.filter((p) => p.latest).length} of ${open.length} open PRs saved)`
-						: pending.length
-							? `the user: ${pending.length} pending review${pending.length === 1 ? '' : 's'} to submit (${pending.map((p) => `#${p.number}`).join(', ')})`
-							: `${author}: waiting on updates to the stack`
-			return { pr: issue.pr_url, stack: prs, rounds: rounds.map(publicPrReview), waitsFor }
+			const pending = open.filter((p) => p.latest?.state === 'pending')
+			const chat = open.filter((p) => p.latest?.state === 'chat')
+			const actions = [
+				warning,
+				pending.length && `${pending.length} pending review${pending.length === 1 ? '' : 's'} to submit (${pending.map((p) => `#${p.number}`).join(', ')})`,
+				chat.length && `review in the thread for ${chat.map((p) => '#' + p.number).join(', ')}`
+			].filter(Boolean)
+			let waitsFor = `${author}: waiting on updates to the stack`
+			if (issue.state !== 'open') waitsFor = `nothing: the issue is ${issue.state}`
+			else if (warning || (!issue.round_started_at && actions.length)) waitsFor = `the user: ${actions.join('. ')}`
+			else if (!open.length) waitsFor = 'this thread: close the review issue'
+			else if (issue.round_started_at) waitsFor = `this thread: reviewing the stack (${open.filter((p) => p.latest).length} of ${open.length} open PRs saved)`
+			return { pr: issue.pr_url, stack: prs, rounds: rounds.map(publicPrReview), followups, waitsFor }
 		}
 		const last = rounds.at(-1) ?? null
 		const lastSubmitted = rounds.findLast((r) => r.state === 'submitted') ?? null
 		const since = last?.state === 'discarded' ? (lastSubmitted?.head ?? null) : (last?.head ?? null)
 		const waitsFor = (): string => {
 			if (issue.state !== 'open') return `nothing: the issue is ${issue.state}`
+			const closed = last?.closed_as
+			if (closed) {
+				return unsubmittedBlockers(last, closed)
+					? 'the user: the PR merged with unsubmitted blocking findings'
+					: 'this thread: close the review issue'
+			}
 			if (issue.round_started_at || !last) return `this thread: round ${(last?.round ?? 0) + 1} runs; record it with factory review saved`
 			switch (last.state) {
 				case 'pending':
@@ -4789,7 +4898,7 @@ export function startServer(options: ServerOptions) {
 				}
 			}
 		}
-		return { pr: issue.pr_url, since, rounds: rounds.map(publicPrReview), waitsFor: waitsFor() }
+		return { pr: issue.pr_url, since, rounds: rounds.map(publicPrReview), followups, waitsFor: waitsFor() }
 	}
 
 	/** Reads each pending round's review on GitHub (across every PR in a stack). A submitted one is recorded with
@@ -4805,7 +4914,7 @@ export function startServer(options: ServerOptions) {
 			for (const pr of trackedPrs(issue)) {
 				if (pr.state !== 'open') continue
 				const last = byPr.get(pr.url.toLowerCase())
-				if (last?.state !== 'pending' || last.review_id === null) continue
+				if (last?.state !== 'pending' || last.review_id === null || last.closed_as) continue
 				sawPending = true
 				const cannot = `Can't see round ${last.round}'s pending review on GitHub`
 				try {
@@ -4820,7 +4929,9 @@ export function startServer(options: ServerOptions) {
 						own ??= login()
 						const me = await own
 						if (sameLogin(me, last.login)) {
-							await reviewState(pr.url)
+							// A draft can disappear when its PR merges. Let the close check surface any private blockers.
+							const state = await reviewState(pr.url)
+							if (state.state !== 'OPEN') continue
 							recordDiscarded(issue, last, 'was deleted on GitHub')
 							continue
 						}
@@ -4873,7 +4984,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	const unsubmittedBlockers = (round: PrReviewRow | null | undefined, as: 'merged' | 'closed') =>
-		as === 'merged' && round && (round.state === 'pending' || round.state === 'chat') && round.blocking > 0 ? round.blocking : 0
+		as === 'merged' && round && !round.followup_handled_at && (round.state === 'pending' || round.state === 'chat') && round.blocking > 0 ? round.blocking : 0
 
 	const closeMessage = (url: string, as: 'merged' | 'closed', blockers = 0, roundNum?: number) =>
 		blockers > 0
@@ -4894,6 +5005,7 @@ export function startServer(options: ServerOptions) {
 			return
 		}
 		if (state === 'OPEN' || getIssue(issue.id)?.state !== 'open') return
+		cockpit.removeReviewRequest(issue.pr_url)
 		const as = state === 'MERGED' ? 'merged' : 'closed'
 		const show = gone(issue) ? null : await threadShow(issue.id)
 		if (getIssue(issue.id)?.state !== 'open') return
@@ -4936,6 +5048,7 @@ export function startServer(options: ServerOptions) {
 				if (getIssue(issue.id)?.state !== 'open') break
 
 				if (pr.state !== 'OPEN') {
+					cockpit.removeReviewRequest(url)
 					const as = pr.state === 'MERGED' ? 'merged' : 'closed'
 					const blockers = unsubmittedBlockers(last, as)
 					if (stack.length) {
@@ -4949,14 +5062,16 @@ export function startServer(options: ServerOptions) {
 						if (issue.pr_url) await closeBeforeFirstRound(issue)
 						continue
 					}
+					// Observing a merge and delivering its warning are separate. A failed send must not
+					// leave a Submit action on a finished PR or lose the user's private findings.
+					if (last.closed_as !== as) {
+						patchRound(last.id, { closed_as: as }, issue.id)
+						if (roundStartedAt) db.query('update issues set round_started_at = null where id = $id').run({ id: issue.id })
+					}
 					const show = gone(issue) ? null : await threadShow(issue.id)
 					if (getIssue(issue.id)?.state !== 'open') break
 					if (!show) {
-						const detail =
-							blockers > 0
-								? `The PR was merged with ${blockers} unsubmitted blocking finding${blockers === 1 ? '' : 's'} while T3 Code no longer had the thread`
-								: `The PR was ${as} on GitHub while T3 Code no longer had the thread`
-						closeFromOutside(issue, 'reviewed', detail)
+						if (!blockers) closeFromOutside(issue, 'reviewed', `The PR was ${as} on GitHub while T3 Code no longer had the thread`)
 					} else if (last.woke_for !== `close:${as}`) {
 						try {
 							await sendTo(issue.id, 'close', closeMessage(url, as, blockers, last.round))
@@ -4967,9 +5082,14 @@ export function startServer(options: ServerOptions) {
 				}
 
 				if (!last) continue
+				if (last.closed_as) {
+					last.closed_as = null
+					last.woke_for = null
+					patchRound(last.id, { closed_as: null, woke_for: null }, issue.id)
+				}
 				const step = nextStep({ last, pr, login: last.login, teams, now })
 				const { woke_for, told_head, ...seen } = step.patch
-				patchRound(last.id, seen, issue.id)
+				patchRound(last.id, told_head === null ? { ...seen, told_head } : seen, issue.id)
 
 				const told = async (kind: string, message: string, marks: RoundPatch) => {
 					try {
@@ -5017,7 +5137,7 @@ export function startServer(options: ServerOptions) {
 
 			if (stack.length && stackChanged) {
 				const openRemaining = stack.filter((s) => s.state === 'open')
-				const clearRunning = !!roundStartedAt && openRemaining.length > 0 && openRemaining.every((s) => byPr.has(s.url.toLowerCase()))
+				const clearRunning = !!roundStartedAt && openRemaining.every((s) => byPr.has(s.url.toLowerCase()))
 				db.query(
 					`update issues set pr_stack = $stack, updated_at = $now${clearRunning ? ', round_started_at = null' : ''} where id = $id`
 				).run({ stack: JSON.stringify(stack), now, id: issue.id })
@@ -5026,7 +5146,8 @@ export function startServer(options: ServerOptions) {
 			if (stack.length && stack.every((s) => s.state !== 'open')) {
 				const show = gone(issue) ? null : await threadShow(issue.id)
 				if (!show) {
-					closeFromOutside(issue, 'reviewed', 'Every PR in the stack was merged or closed on GitHub while T3 Code no longer had the thread')
+					const missed = stack.some((s) => s.state === 'merged' && unsubmittedBlockers(byPr.get(s.url.toLowerCase()), 'merged'))
+					if (!missed) closeFromOutside(issue, 'reviewed', 'Every PR in the stack was merged or closed on GitHub while T3 Code no longer had the thread')
 				} else if (!db.query(`select 1 from sends where issue_id = $id and kind = 'close'`).get({ id: issue.id })) {
 					const summary = stack.map((s) => `#${s.number} (${s.state})`).join(', ')
 					const missed = stack
@@ -5539,6 +5660,7 @@ export function startServer(options: ServerOptions) {
 						})),
 						rounds: d.rounds.map(publicRound),
 						reviews: issue.pipeline === 'review' ? d.prReviews.map(publicPrReview) : [],
+						...(issue.pipeline === 'review' && issue.state === 'open' && { followups: reviewWork(issue, d.prReviews).followups }),
 						...(stackOf(issue).length > 1 && { stack: stackOf(issue) })
 					}
 				] as const
@@ -6021,6 +6143,12 @@ export function startServer(options: ServerOptions) {
 		return raw
 	}
 
+	/** Let an unfinished sync continue in the background. Report a failure if it arrived before the deadline. */
+	async function syncWithin(run: Promise<unknown>, limitMs: number): Promise<string | null> {
+		const result = run.then(() => null, (error: Error) => error.message)
+		return (await Promise.race([result, Bun.sleep(limitMs)])) ?? null
+	}
+
 	/** Validates scope and syncs stale Cockpit sources for MCP callers that never open the page. */
 	async function prepareCockpitMcp(scope: string | null, sync: boolean | undefined) {
 		const raw = validateMcpScope(scope)
@@ -6032,10 +6160,7 @@ export function startServer(options: ServerOptions) {
 		const stale = cold || Date.now() - oldest >= staleAfterMs
 		let syncError: string | null = null
 		if (sync === true || (sync === undefined && stale)) {
-			const run = cockpit.refresh({ auto: sync !== true }).catch((e: Error) => {
-				syncError = e.message
-			})
-			await Promise.race([run, Bun.sleep(COCKPIT_SYNC_WAIT_MS)])
+			syncError = await syncWithin(cockpit.refresh({ auto: sync !== true }), COCKPIT_SYNC_WAIT_MS)
 		}
 		return { raw, syncError }
 	}
@@ -6065,13 +6190,9 @@ export function startServer(options: ServerOptions) {
 		let syncError: string | null = null
 		const synced = sync === true || (sync === undefined && stale)
 		if (synced) {
-			const run = cockpit
-				.refreshDashboard({ scope: raw, devs, team: isTeam, force: sync === true, auto: sync !== true })
-				.catch((e: Error) => {
-					syncError = e.message
-				})
+			const run = cockpit.refreshDashboard({ scope: raw, devs, team: isTeam, force: sync === true, auto: sync !== true })
 			const old = !dataAt || Date.now() - dataAt >= DASHBOARD_OLD_MS
-			await Promise.race([run, Bun.sleep(old ? DASHBOARD_OLD_SYNC_WAIT_MS : COCKPIT_SYNC_WAIT_MS)])
+			syncError = await syncWithin(run, old ? DASHBOARD_OLD_SYNC_WAIT_MS : COCKPIT_SYNC_WAIT_MS)
 		}
 		const data = cockpit.dashboardStats(raw, days, devs)
 		return {
@@ -6191,6 +6312,7 @@ export function startServer(options: ServerOptions) {
 		'POST /api/issue/pr/written': cli(prWritten),
 		'POST /api/issue/review/status': cli((issue) => reviewStatus(issue), 'any'),
 		'POST /api/issue/review/saved': cli(reviewSaved),
+		'POST /api/issue/review/handled': cli(reviewHandled),
 		'POST /api/issue/review/submit': cli((issue, input) => {
 			const event = GH_EVENTS[oneOf(input.event, ['approve', 'request-changes', 'comment'] as const, 'event')]
 			if (input.all === true) return { items: pendingRoundsAll(issue, input.login).map((r) => ({ ...r, event })) }
@@ -6263,6 +6385,10 @@ export function startServer(options: ServerOptions) {
 		'POST /api/issues/:id/review/discard': async ({ id, body }) => pageReviewDiscard(id, await body()),
 		// Under /api/issues/, not the CLI's /api/issue/, so agentgate's proxy can let the embedded page reach it.
 		'POST /api/issues/:id/review/check': ({ id }) => reviewCheck(id),
+		'POST /api/issues/:id/review/handled': async ({ id, body }) => {
+			const input = await body()
+			return reviewHandled(openOnly(issueOr404(id)), input)
+		},
 
 		'GET /api/intake': () => intakeView(),
 		'GET /api/intake/reviews': ({ query }) => reviewsView(query('refresh') === '1'),
@@ -6374,7 +6500,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** The Cockpit's views come with their own ETag, which leaves out when they were built. */
-	const cached = (req: Request, view: { json: string; etag: string; gzip: Uint8Array | null }) => respond(req, view.json, { etag: view.etag, gzip: view.gzip })
+	const cached = (req: Request, view: { json: string; etag: string; gzip: ReturnType<typeof Bun.gzipSync> | null }) => respond(req, view.json, { etag: view.etag, gzip: view.gzip })
 
 	/** The handler for a path: the exact one, else one with `:id` for a segment, or `*` for the rest of the path. */
 	function routeOf(method: string, pathname: string): { handler: Handler; id: string } | null {

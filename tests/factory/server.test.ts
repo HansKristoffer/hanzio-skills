@@ -204,7 +204,7 @@ test('page message sends a note to the thread, board exposes repos, derived stat
 	await h.as('child')('POST', `/api/runs/${research}/report`, {
 		text: 'done',
 		done: true,
-		result: { outcome: 'done', result: { asked: 'Large account exports time out', kind: 'bug', size: 'S', route: 'implement', checks: [] } }
+		result: { outcome: 'done', result: { asked: 'Large account exports time out', kind: 'bug', size: 'S', route: 'implement', reproduction: { notPossible: 'Requires the affected account' }, checks: [] } }
 	})
 	const plan = (await h.as('t1')('POST', '/api/issue/run', { stage: 'plan' })).body.run
 	await h.as('child-p')('POST', `/api/runs/${plan}/report`, {

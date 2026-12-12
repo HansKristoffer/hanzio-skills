@@ -6,7 +6,7 @@ After the internal review, the PR goes to the people and bots on GitHub. This fi
 
 ## 1. Go ready
 
-When the last internal review of the head is clean (step 7 of `SKILL.md`):
+Start after step 7 of `SKILL.md`. Include any remaining risk in the handoff to GitHub reviewers. If a land run is already open, resume it with step 2 below.
 
 1. `factory run --stage land`. It answers `{ run, note }`; the land run lasts until the merge, and `note` is the project's `land.note` (how it deploys and how to check it).
 2. For a PR the issue took in that this login did not open, skip this step. Otherwise call the Skill tool with `land-pr` and bring the PR's title and body up to date in place using its **Write the PR body** template (the implementer wrote them for the first commit, under the repository's PR template when it has one). The title says what the final diff does for its user, with the headline number of a measured change. Keep the body focused and scannable: include the claims/evidence you proved and the merge danger (`reviewRisk` in `factory status`: the widest risk any review round found, since a later round reads only the new commits), and leave out what `factory pr ready` adds in step 5, so nothing repeats.

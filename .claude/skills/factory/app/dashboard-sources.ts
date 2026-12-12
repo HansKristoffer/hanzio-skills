@@ -146,7 +146,7 @@ function deltaSyncWindow(
 const GRAPHQL_TIMEOUT_RE = /empty 200 response|HTTP 50[234]|timed? ?out|Something went wrong while executing/i
 
 /** Awaits every sibling promise before rethrowing the first rejection so failed syncs never leave stray retries behind. */
-async function allSettledOrThrow<T extends readonly Promise<unknown>[]>(
+async function allSettledOrThrow<const T extends readonly Promise<unknown>[]>(
 	promises: T
 ): Promise<{ [K in keyof T]: Awaited<T[K]> }> {
 	const settled = await Promise.allSettled(promises)

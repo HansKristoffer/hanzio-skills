@@ -427,7 +427,12 @@ export const MIGRATIONS = [
 		expires_at integer,
 		expired_at integer
 	);
-	create index idx_rulings_repo on rulings (repo, expired_at);`
+	create index idx_rulings_repo on rulings (repo, expired_at);`,
+	// A PR can close before the service reaches its thread. Keep the GitHub state and the user's follow-up
+	// separate from wake delivery, including close messages sent by older versions.
+	`alter table pr_reviews add column closed_as text check (closed_as in ('merged', 'closed'));
+	alter table pr_reviews add column followup_handled_at integer;
+	update pr_reviews set closed_as = substr(woke_for, 7) where woke_for in ('close:merged', 'close:closed');`
 ]
 
 export const MAX_EVENT = 2000
@@ -587,8 +592,12 @@ export type PrReviewRow = {
 	head_seen_at: number | null
 	/** The head the thread was last told about while this round was pending. */
 	told_head: string | null
-	/** The trigger that already woke the thread: `request:<ISO createdAt>` or `head:<sha>`. */
+	/** Trigger already delivered to the thread. */
 	woke_for: string | null
+	/** The single PR's observed state. For stacks each layer already has its own state. */
+	closed_as: 'merged' | 'closed' | null
+	/** The user dealt with unposted findings after merge. The draft's actual verdict stays unchanged. */
+	followup_handled_at: number | null
 	/** Normalized hash of the PR diff against its base branch when this round was saved; null if unavailable. */
 	diff_hash?: string | null
 	/** Private notes for the human reviewer (Needs your eyes), shown in the review drawer and never posted to GitHub. */
@@ -614,6 +623,7 @@ export type PrReview = {
 	submittedAt: number | null
 	/** A newer head the service saw on the PR since this round's head. */
 	headSeen: string | null
+	closedAs?: 'closed' | 'merged'
 	/** Private notes for the human reviewer, shown in the review drawer and never posted to GitHub. */
 	reviewerNotes: string | null
 }
@@ -637,6 +647,7 @@ export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	createdAt: row.created_at,
 	submittedAt: row.submitted_at,
 	headSeen: row.head_seen && row.head_seen !== row.head ? row.head_seen : null,
+	closedAs: row.closed_as ?? undefined,
 	reviewerNotes: row.reviewer_notes ?? null
 })
 

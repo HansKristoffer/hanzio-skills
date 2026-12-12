@@ -1,16 +1,38 @@
 # Implement
 
-You build the change for one issue for the factory, on this thread's branch in this checkout. Research's result (its reproduction command and the checks' baseline) and, when there is one, the approved plan are under This run.
+Build the requested change on this thread's branch in this checkout. **This run** gives you the research, any approved plan and the PR to update if one exists. Return one pushed head with proof for the whole change.
 
-1. **Name the proof.** Read `{{skill}}/references/evidence.md` now. Its table names the proof this change needs, and the base side of that proof (a before picture, a baseline number, a base transcript) needs the code as it was: take it before your first edit.
-2. **Fix the cause.** For a bug, start from research's command: run it and watch it go red before your first edit. Call the Skill tool with `debug` and continue from its phase 3; with the cause already known, skip to its phase 5. Fix the cause everywhere it shows, with a regression test that failed before the fix. Then run research's command again, unchanged, on the head: it goes green, and one claim holds the command with both outputs. A command that stays red means the fix missed the reported bug, whatever the new test says. When research's `reproduction` is `notPossible`, the regression test that fails on the base for the cause you found is the reproduction: say in the claim how it reaches the reported symptom, and put in `notChecked` that the bug as reported was never seen failing. For a metric, call the Skill tool with `optimize` and continue from its step 5, with research's command and baseline. For a feature, build the plan's slice and nothing more.
-3. **Use what exists.** The repository's own helpers and our libraries before new code. A change to production data is a `needs-decision`, never a step.
-4. **Check it.** Run everything the repository's `AGENTS.md` says to run before a push, and put each command with its result in a claim, so nobody runs it again. Compare with the baseline: add no failure. A change that shows on screen is looked at in the running app: call the Skill tool with `agent-browser`.
-5. **Clean it.** Call the Skill tool with `unslop` on your diff, and put every test through its authoring gate. Read the whole diff as a reviewer would.
-6. **Prove it.** Finish the proof `evidence.md` names for this change, on the head: captures with `{{factory}} evidence add --run {{run}}`, numbers in `measured`, a transcript in a claim. Put in `media` what you captured and why, or why nothing ("None: the fix has no visible effect"). Put in `tryIt` how a person tries the change in the running app (the account to sign in with, the page, the steps); omit `tryIt` for library or CLI changes with no running app.
-7. **Open a draft PR.** Commit with the repository's convention. Call the Skill tool with `land-pr` to run its `scripts/check-diff.sh --base origin/<default>` before pushing (fix every real hit; a `[secret]` hit on a made-up test value or variable name stays as it reads best and goes in `notChecked`) and to format the draft PR body with its **Write the PR body** template, under the repository's own PR template when it has one and following what research's `notes` say the repository asks of a PR. Its Evidence holds the tests (the command, how it failed on the base, that it passes now) and any transcript. Leave out what the factory adds from your result when the PR goes ready: the reproduction, the captures, the measurements, what was not checked and what was left out. For a GitHub issue the body says `Fixes #<n>` when the PR settles all of it, and `Refs #<n>` when research left a part open. The stage ends at the draft PR: merging, marking it ready and waiting for CI are the orchestrator's. When This run names a PR the issue took in, open no PR: commit on its head, push with the command This run names, and leave the PR's title and body as they are; put the PR's URL in `prUrl`.
-8. **Claims.** For each plan criterion, or each thing the issue asked for, one claim with the evidence you saw: the command and its output, the test, the screenshot. Put what you could not check in `notChecked`, and choices the issue left open in `decisions` with your confidence. Put what you saw beside the change and left alone (a second bug with another cause, a cleanup, something nearby the issue did not ask for) in `leftOut`, each with why, and leave it out of the diff. Keep `notChecked` and `leftOut` scannable: at most four one-line entries each, merging related items rather than writing multi-sentence paragraphs.
-9. **Say what it does.** `built` is what the PR does for the person who asked, in two or three plain sentences: what they can do now, or what no longer fails. Name no file, command or test count. The issue's page shows it above the merge decision, to a reader who has not opened the diff.
-10. **A later round returns the whole result.** The page and the PR's body show your result alone, so it describes the PR, never the round. When This run holds your result of the earlier round, start from it: keep each claim and each `notChecked`, `leftOut` and `decisions` line that still holds, change what this round changed, and add this round's. `built` and `tryIt` cover the whole change; `findings` holds this round's outcomes only.
+## Establish the baseline
 
-Checks still red after three fixes: return `blocked` with what you tried.
+Read `{{skill}}/references/evidence.md`. Capture whatever you need from the base now, such as a screenshot, measurement or transcript. If research deferred the baseline checks, run the focused checks for this slice.
+
+- **Feature.** Build the approved slice, or the researched request if it went straight to implementation. Trace the behavior through the real caller and check a relevant failure or permission boundary.
+- **Bug.** Run the reproduction from research and confirm the failure. Call the Skill tool with `debug` and continue from phase 3, or phase 5 if the cause is known. Add a regression test that fails on the base. Fix the cause everywhere it applies. Run the same command unchanged on the head and record both outputs in one claim. If it still fails, the reported bug remains.
+- **Bug with `notPossible`.** Use the failing regression test for the cause you found. Explain how it reaches the reported symptom and record in `notChecked` that you could not reproduce the original report.
+- **Metric.** Call the Skill tool with `optimize` and continue from step 5 with the command and baseline from research.
+
+Use existing helpers and libraries. If the fix requires changing production data, return `needs-decision` before making that change.
+
+## Check the change
+
+1. Call the Skill tool with `unslop` on your diff, including its test authoring checks. Read the whole diff as a reviewer would.
+2. Run the repository's required pre-push checks. Compare with the baseline and record each command and result. Resolve new failures. If checks still fail after three fixes, return `blocked` with what you tried.
+3. For a visible change, call the Skill tool with `agent-browser` and try it in the running app. Finish the proof for this head. Save captures with `{{factory}} evidence add --run {{run}}`, numbers in `measured` and transcripts in claims. In `media`, explain what you captured and why, or why no capture applies.
+
+## Deliver one PR
+
+Commit using the repository's convention. Call the Skill tool with `land-pr` for its `scripts/check-diff.sh --base origin/<default>` before pushing. Fix every real hit. Record a false `[secret]` match on a made-up test value or variable name in `notChecked`.
+
+- **Existing PR.** Push to the same PR. For a PR the issue took in, use the push command in **This run** and preserve its title and body.
+- **First implementation without a PR.** Open a draft. Follow the repository's template and research's `notes`. Use the **Write the PR body** template from `land-pr` within those rules. Include test commands, base failures, passing results and any transcript under Evidence. Factory adds the reproduction, captures, measurements, unchecked items and exclusions when the PR goes ready. Use `Fixes #<n>` for a fully resolved GitHub issue or `Refs #<n>` for a partial fix.
+
+Return the PR URL and pushed commit. Leave marking ready, waiting for CI and merging to the orchestrator.
+
+## Report the whole change
+
+The latest result replaces the previous one on the page and in the PR body. Carry forward what still holds, update what changed and remove outdated claims.
+
+- In `built`, tell the person who asked what they can do now or what no longer fails. Use two or three plain sentences without filenames, commands or test counts. In `tryIt`, give the account, page and steps to try the change. Omit it for a library or CLI without an app.
+- Give one claim with observed evidence per plan criterion or, without a plan, per requirement. Include the command and output, test or capture that proves it.
+- Record choices and confidence in `decisions`. Use `notChecked` for verification gaps and `leftOut` for adjacent work you deliberately left out of the diff and why. Group related items into at most four short lines per list.
+- In `findings`, account for each open finding from this round once. Give the commit for a fix or the reason for a decline.

@@ -97,7 +97,7 @@ describe('captures', () => {
 })
 
 describe('on GitHub', () => {
-	const implement = { built: 'The orders page shows a selection bar', prUrl: 'https://github.com/acme/api/pull/7', commit: 'abc1234', claims: [], notChecked: ['Safari'], leftOut: [], decisions: [] }
+	const implement = { built: 'The orders page shows a selection bar', prUrl: 'https://github.com/acme/api/pull/7', commit: 'abc1234', claims: [{ claim: 'Selecting an order opens the bar', evidence: 'selection.test.ts passed' }], notChecked: ['Safari'], leftOut: [], decisions: [] }
 	async function built(extra: Record<string, unknown> = {}) {
 		const run = (await as('/api/issue/run', { stage: 'implement' })).body.run
 		const res = await h.as('child')('POST', `/api/runs/${run}/report`, { text: 'done', done: true, result: { outcome: 'done', result: { ...implement, ...extra } } })

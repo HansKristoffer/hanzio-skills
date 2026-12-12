@@ -118,6 +118,32 @@ test('the first call syncs a Cockpit no page has opened, and answers with what t
 	expect(data.standup).toBeUndefined()
 })
 
+test('compact React pages cover the same actions as Now, including direct reviews, without truncating the full response', async () => {
+	const replies = baseReplies()
+	const hits = Array.from({ length: 13 }, (_, i) => ({
+		...pr, number: 200 + i, title: 'Review ' + i, url: `https://github.com/acme/app/pull/${200 + i}`,
+		author: { login: 'sam' }, headRefName: 'feature/' + i, reviewRequests: { nodes: [{ requestedReviewer: { login: 'person-0' } }] }
+	}))
+	const requests = { out: { data: { search: { issueCount: hits.length, nodes: hits } } } }
+	h.gh.replies({ ...replies, 'cockpit-reviews-direct': requests, 'cockpit-reviews-any': requests })
+	const first = await overview({ section: 'react' })
+	expect(first.sources.github.ok).toBe(true)
+	expect(first.items).toHaveLength(10)
+	expect(first.nextOffset).toBe(10)
+	expect(first.total).toBe(first.counts.react)
+	expect(first.buckets).toBeUndefined()
+	const tail = await overview({ section: 'react', offset: first.nextOffset, sync: false })
+	expect(tail.nextOffset).toBeNull()
+	expect(tail.sources.github.fetchedAt).toBe(first.sources.github.fetchedAt)
+	const full = await overview({ sync: false })
+	const all = [...first.items, ...tail.items]
+	expect(all.map((it) => it.key)).toEqual([...full.buckets.react, ...full.reviewQueue].map((it) => it.key))
+	expect(all.at(-1)).toMatchObject({ nextStep: 'Review requested', origin: 'direct', author: 'sam' })
+	expect((await overview({ section: 'reviews', sync: false })).total).toBe(13)
+	expect((await overview({ offset: 10 })).error).toContain('section')
+	expect((await overview({ section: 'unknown' })).error).toContain('section')
+})
+
 test('a fresh Cockpit is not synced again unless asked', async () => {
 	const first = (await overview()).sources.github.fetchedAt
 	await Bun.sleep(5)

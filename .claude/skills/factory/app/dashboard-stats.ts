@@ -1619,7 +1619,7 @@ function fmtLinesShort(n: number): string {
 	return String(v)
 }
 
-function expectedWorkdaysInWindow(days: DashboardDays): number {
+function expectedWorkdaysInWindow(days: DashboardWindowDays): number {
 	if (days <= 7) return 5
 	if (days <= 14) return 10
 	if (days <= 30) return 22
@@ -1682,7 +1682,7 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 }
 
 export type DeveloperScoreInput = {
-	days: DashboardDays
+	days: DashboardWindowDays
 	prsMerged: number
 	/** Distinct shipped work units (collapsed by Linear issue ID or stack root); defaults to `prsMerged`. */
 	mergedWorkUnits?: number

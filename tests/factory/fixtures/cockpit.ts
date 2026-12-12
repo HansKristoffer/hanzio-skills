@@ -23,7 +23,7 @@ export function joinCockpit(input: Omit<JoinWorkItemsInput, Filled> & Partial<Pi
 		now: Date.now(),
 		...input,
 		previousPrs,
-		openPrs: input.openPrs ?? indexOpenPrs(input.github, { workspaces: input.workspaces, teamKeys: knownTeamKeys(input.linear, input.workspaces), previousPrs })
+		openPrs: input.openPrs ?? indexOpenPrs(input.github, { workspaces: input.workspaces, teamKeys: knownTeamKeys(input.linear, input.workspaces) })
 	})
 }
 

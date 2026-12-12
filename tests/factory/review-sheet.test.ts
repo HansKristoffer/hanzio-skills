@@ -48,6 +48,22 @@ const dialog = () => page.document.body.querySelector('.rv-sheet') as FakeElemen
 const submitButton = () => dialog().querySelector('.sheet-foot .primary') as FakeElement
 
 describe('review drawer', () => {
+	test('an unsubmitted blocker on a merged layer has a local follow-up control, and only the open layer offers Submit', () => {
+		const page = loadPage()
+		page.window.prefetchReviewIssue = () => {}
+		const view = page.window.reviewView({
+			issue: { id: 'i_2', state: 'open', prUrl: pr(1) },
+			stack: [1, 2].map((number) => ({ number, url: pr(number), state: number === 1 ? 'merged' : 'open' })),
+			reviews: [entry(1, 10).r, entry(2, 20).r],
+			followups: [{ roundId: 'r1', number: 1, blocking: 2 }]
+		}, {})
+		expect(view.textContent).toContain('#1 merged with 2 unsubmitted blocking findings')
+		const controls = view.querySelectorAll('button').map((button: FakeElement) => button.getAttribute('aria-label'))
+		expect(controls).toContain('Mark follow-up on #1 handled')
+		expect(controls).not.toContain('Submit review of #1')
+		expect(controls).toContain('Submit review of #2')
+	})
+
 	test('Submit on one PR opens the drawer with its verdict and Submit controls', async () => {
 		const h = loadSheet()
 		h.open({ id: 'i_1' }, [entry(1, 10)], { multi: false, submit: h.submit })

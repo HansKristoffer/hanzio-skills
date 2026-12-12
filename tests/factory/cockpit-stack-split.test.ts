@@ -182,6 +182,36 @@ describe('a ready row splits off the stack above it that still waits on review',
 	const review = pr(12, 't3/export-dialog', 't3/export-configs', inReview)
 	const reviewTop = pr(13, 't3/export-helpers', 't3/export-dialog', inReview)
 
+	test('a queued PR stays in motion with no duplicate Merge or reviewer nudge', () => {
+		const item = rows(join([{ ...ready, isInMergeQueue: true }]))[0]!
+		expect(item).toMatchObject({ bucket: 'motion', nextStep: 'In merge queue (#10)', mergeReadyPr: null, waitingOn: null })
+		expect(item.reasons).not.toContain('ready-to-merge')
+	})
+
+	test('a ready PR stays behind its own Factory decision or changed head, never another repo’s gate', () => {
+		const gate = factoryIssue('api', 'TEAM-5', ready.url)
+		const decision = { ...gate, hasMergeDecision: true, openDecisionIds: ['d1'], actionLabel: 'Approve merge' }
+		const blocked = rows(join([ready], { factoryIssues: [decision] }))[0]!
+		expect(blocked.mergeReadyPr).toBeNull()
+		expect(blocked.prs[0]).toMatchObject({ mergeReadiness: 'blocked', factoryMergeHeld: true })
+		expect(blocked.reasons).toEqual(['factory-decision'])
+		expect(blocked.nextStep).toBe('Approve merge')
+		const old = { ...gate, mergeGateHeld: false, mergeGateHead: 'a'.repeat(40) }
+		const changed = rows(join([ready], { factoryIssues: [old] }))[0]!
+		expect(changed.mergeReadyPr).toBeNull()
+		expect(changed.nextStep).toContain('Factory')
+		const web = { ...ready, repo: 'acme/web', url: 'https://github.com/acme/web/pull/10' }
+		const shared = rows(join([ready, web], { factoryIssues: [decision] }))[0]!
+		expect(shared.mergeReadyPr).toMatchObject({ repo: 'acme/web', number: 10, factoryMergeHeld: false })
+	})
+
+	test('a changes request still needs action even when GitHub provides no reviewer name', () => {
+		const item = rows(join([{ ...ready, reviewDecision: 'CHANGES_REQUESTED' }, review]))[0]!
+		expect(item.mergeReadyPr).toBeNull()
+		expect(item.reasons).toContain('changes-requested')
+		expect(item.nextStep).toContain('#10')
+	})
+
 	test('the in-review PR over an approved one starts a row in Waiting on others, and the one above it comes along', () => {
 		const r = join([ready, approved, review, reviewTop])
 

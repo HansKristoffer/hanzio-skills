@@ -152,6 +152,13 @@ test('a head that moves under a pending round is told once per head, and starts 
 	expect(sent()).toEqual([pendingMessage(NEXT), pendingMessage(THIRD)])
 	expect(roundRow().told_head).toBe(THIRD)
 	expect(issueRow().round_started_at).toBeNull()
+	const row = async () => (await h.call('GET', '/api/cockpit')).body.buckets.react[0]
+	expect((await row()).nextStep).toContain('New commits')
+	expect((await row()).reasons).not.toContain('factory-review-submit')
+	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: ME } }, 'review-state': prState({ head: HEAD }) })
+	await h.server.reconcile()
+	expect((await row()).reasons).toContain('factory-review-submit')
+	expect((await boardItem()).derived.alarm).toBeNull()
 })
 
 test('a merged PR tells the thread once, and with the thread gone the issue closes as reviewed', async () => {
@@ -179,6 +186,43 @@ test('a PR merged while a pending round holds blocking findings warns the user i
 		`Factory: ${PR} was merged while round 1 still had 1 unsubmitted blocking finding. Tell the user what blocking issue landed unposted, ask whether to post a follow-up comment on the merged PR or close the issue, and leave this thread active (do not settle) until they decide.`
 	])
 	expect(issueRow().state).toBe('open')
+	const cockpit = (await h.call('GET', '/api/cockpit')).body
+	expect(cockpit.buckets.react[0].nextStep).toContain('unsubmitted')
+	expect(cockpit.buckets.react[0].factoryActionLabel).toBe('View review')
+	expect((await boardItem()).derived.label).toContain('unsubmitted')
+	expect((await cli(['review', 'status'])).waitsFor).toContain('unsubmitted')
+	expect(cockpit.buckets.react[0].reasons).not.toContain('factory-review-submit')
+	const { followups } = await cli(['review', 'status'])
+	expect(followups[0].number).toBe(7)
+	expect(await cli(['review', 'handled', followups[0].roundId])).toEqual({ ok: true })
+	expect((await cli(['review', 'status'])).waitsFor).toContain('close the review issue')
+	expect((await h.call('GET', '/api/cockpit')).body.counts.react).toBe(0)
+})
+
+test('a draft GitHub removed on merge still alerts the user about unsubmitted blockers', async () => {
+	await roundOne('PENDING')
+	h.replies({ showByThread: { [THREAD]: ended } })
+	h.gh.replies({ 'review-by-id': { code: 1, err: 'gh: Not Found (HTTP 404)' }, 'review-state': prState({ state: 'MERGED' }) })
+	await h.server.reconcile()
+	expect((await boardItem()).derived.label).toContain('unsubmitted')
+	expect((await h.call('GET', '/api/cockpit')).body.buckets.react[0]?.nextStep).toContain('unsubmitted')
+})
+
+test('a merged review stays visible when its thread is unreachable and retries the warning without offering submit', async () => {
+	await roundOne('PENDING')
+	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', user: ME } }, 'review-state': prState({ state: 'MERGED' }) })
+	await h.server.reconcile()
+	expect(issueRow().state).toBe('open')
+	expect((await boardItem()).derived.label).toContain('unsubmitted')
+	expect(h.server.factoryCockpitIssues()[0]!.pendingReviewRoundIds).toEqual([])
+	h.replies({ showByThread: { [THREAD]: ended }, send: { code: 1, out: 'Offline' } })
+	await h.server.reconcile()
+	expect((await cli(['review', 'status'])).rounds[0].closedAs).toBe('merged')
+	h.replies({ showByThread: { [THREAD]: ended } })
+	await h.server.reconcile()
+	await h.server.reconcile()
+	expect(sends()).toHaveLength(2)
+	expect(sent().at(-1)).toContain('unsubmitted')
 })
 
 test('a PR closed without merge while pending with blocking findings sends the normal close wake', async () => {
@@ -186,7 +230,13 @@ test('a PR closed without merge while pending with blocking findings sends the n
 	h.replies({ showByThread: { [THREAD]: ended } })
 	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', submitted_at: null, user: ME } }, 'review-state': prState({ state: 'CLOSED' }) })
 	await h.server.reconcile()
+	expect((await cli(['review', 'status'])).rounds[0].closedAs).toBe('closed')
+	expect((await boardItem()).derived.label).toBe('PR closed')
+	expect((await h.call('GET', '/api/cockpit')).body.counts.react).toBe(0)
 	expect(sent()).toEqual([`Factory: ${PR} was closed. Run factory review status, then close the issue as references/review-pipeline.md says.`])
+	h.gh.replies({ 'review-by-id': { out: { state: 'PENDING', user: ME } }, 'review-state': prState() })
+	await h.server.reconcile()
+	expect((await boardItem()).derived.label).toBe('Submit your review')
 })
 
 test('a message that fails to send records no wake, so the next poll sends it again', async () => {

@@ -206,7 +206,7 @@ export class WorkspaceValidationError extends Error {
 	}
 }
 
-const bad = (message: string): never => {
+function bad(message: string): never {
 	throw new WorkspaceValidationError(message)
 }
 

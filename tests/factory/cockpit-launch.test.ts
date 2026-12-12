@@ -300,6 +300,26 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		})
 		expect(partial.status).toBe(409)
 
+		// An approved snapshot cannot authorize a merge after a queue entry, retarget, failed check or lost approval.
+		for (const [changes, reason] of [
+			[{ isInMergeQueue: true }, /queue/i],
+			[{ baseRefName: 'other' }, /base/i],
+			[{ commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }, /checks|CI/i],
+			[{ reviewDecision: null, latestOpinionatedReviews: { nodes: [] } }, /approval/i],
+			[{ reviewDecision: 'CHANGES_REQUESTED' }, /changes requested/i]
+		] as const) {
+			h.gh.replies(baseGhReplies({
+				'cockpit-merge-check': livePr({
+					state: 'OPEN', isDraft: false, headRefOid: HEAD_SHA, baseRefName: 'main', reviewDecision: 'APPROVED',
+					mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', isInMergeQueue: false, author: { login: 'person-0' },
+					...changes
+				})
+			}))
+			const refused = await h.call('POST', '/api/cockpit/pr/merge', { repo: 'acme/api', number: 101, headOid: HEAD_SHA, method: 'squash' })
+			expect(refused.status, JSON.stringify(refused.body)).toBe(409)
+			expect(JSON.stringify(refused.body)).toMatch(reason)
+		}
+
 		// 5. Merge-queue enqueue (queued: true, merged: false) skips auto-ack and rebases no stack child.
 		h.gh.replies(
 			baseGhReplies({

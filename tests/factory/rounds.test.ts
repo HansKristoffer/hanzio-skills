@@ -10,6 +10,7 @@ const iso = (ms: number) => new Date(ms).toISOString()
 const round = (over: Partial<PrReviewRow> = {}): PrReviewRow => ({
 	id: 'r1',
 	issue_id: 'i1',
+	pr_url: 'https://github.com/acme/app/pull/9',
 	round: 1,
 	head: 'aaa',
 	since: null,
@@ -27,6 +28,8 @@ const round = (over: Partial<PrReviewRow> = {}): PrReviewRow => ({
 	head_seen_at: null,
 	told_head: null,
 	woke_for: null,
+	closed_as: null,
+	followup_handled_at: null,
 	...over
 })
 
