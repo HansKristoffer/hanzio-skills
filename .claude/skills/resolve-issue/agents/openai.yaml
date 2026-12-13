@@ -1,0 +1,4 @@
+interface:
+  display_name: "Resolve Issue"
+  short_description: "Resolve support tickets, data issues and bugs"
+  default_prompt: "Use $resolve-issue to investigate and resolve this report. Verify the smallest safe fix and flag any live changes that need approval."
