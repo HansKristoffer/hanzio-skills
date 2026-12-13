@@ -15,8 +15,10 @@ Use existing helpers and libraries. If the fix requires changing production data
 
 ## Check the change
 
+You own the release checks. Once the diff is stable, start any required `pnpm functions:affected` alongside independent work. Add `--base origin/<parent>` on a stack. Record the command, head, base SHA and deploy, delete or index actions in a progress report for the orchestrator and under **After merge** when required. Recheck if the head, parent or local inputs change. Record unfinished checks in `notChecked`.
+
 1. Call the Skill tool with `unslop` on your diff, including its test authoring checks. Read the whole diff as a reviewer would.
-2. Run the repository's required pre-push checks. Compare with the baseline and record each command and result. Resolve new failures. If checks still fail after three fixes, return `blocked` with what you tried.
+2. Run the repository's required pre-push checks. Compare with the baseline and record each command and result. For a legacy typecheck that hides compiler failures, also use the project launcher's `typecheck` when available or check the pinned compiler's complete diagnostics. A missing result or uncovered source stays unverified. Resolve new failures. If checks still fail after three fixes, return `blocked` with what you tried.
 3. For a visible change, call the Skill tool with `agent-browser` and try it in the running app. Finish the proof for this head. Save captures with `{{factory}} evidence add --run {{run}}`, numbers in `measured` and transcripts in claims. In `media`, explain what you captured and why, or why no capture applies.
 
 ## Deliver one PR

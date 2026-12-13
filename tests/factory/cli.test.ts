@@ -178,27 +178,34 @@ test('preview up starts the detached buncargo run in the checkout and puts its a
 		{ name: 'shopify admin', url: 'https://admin.example.test/store' },
 		{ name: 'web', url: 'http://localhost:5173' }
 	])
-	expect(calls().map((c) => c.args)).toEqual([['dev', '--detach', '--apps=web'], ['url'], ['status', '--json']])
+	const inspect = ['status', '--fast', '--json']
+	expect(calls().map((c) => c.args)).toEqual([inspect, ['dev', '--detach', '--json', '--apps=web'], inspect])
 	expect(calls()[0]!.cwd).toBe(work)
 	expect(status()).toMatchObject({ state: 'up', head: git(work, 'rev-parse', 'HEAD') })
 	expect(status().stopsAt).toBeGreaterThanOrEqual(before + 7_200_000)
 
 	expect(cli(['preview', 'up', '--profile', 'lite'], env).err).toBe('')
-	expect(calls().at(-3)!.args).toEqual(['dev', '--detach', '--profile=lite'])
+	expect(calls().at(-2)!.args).toEqual(['dev', '--detach', '--json', '--profile=lite'])
 	const both = cli(['preview', 'up', '--apps', 'web', '--profile', 'lite'], env)
 	expect(both.code).toBe(1)
 	expect(both.err).toContain('--apps or --profile, not both')
-	expect(calls().at(-1)!.args).toEqual(['status', '--json'])
+	expect(calls().at(-1)!.args).toEqual(inspect)
 
 	const failed = cli(['preview', 'up'], { ...env, FAKE_BUNCARGO_FAIL: '1' })
 	expect(failed.code).toBe(1)
 	expect(failed.err).toContain('did not start')
-	expect(status()).toMatchObject({ state: 'failed', stopsAt: null })
-	expect(status().error).toContain('port 3000 is held by another checkout')
+	expect(failed.err).not.toContain('postgresql://')
+	expect(status()).toMatchObject({ state: 'failed', stopsAt: null, error: 'PORT_BUSY', urls: [] })
 
 	expect(cli(['preview', 'down'], env).code).toBe(0)
-	expect(calls().at(-1)!.args).toEqual(['stop', '--all'])
+	expect(calls().at(-1)!.args).toEqual(['stop', '--run=session-one'])
 	expect(status().state).toBe('down')
+
+	// The same checkout and PID can now belong to a user who restarted the stack.
+	expect(cli(['preview', 'up'], env).code).toBe(0)
+	writeFileSync(log + '.run', 'replacement')
+	expect(cli(['preview', 'down'], env).code).toBe(0)
+	expect(calls().at(-1)!.args).toEqual(inspect)
 	rmSync(join(work, 'dev.config.ts'))
 }, 30_000)
 
@@ -258,7 +265,7 @@ test('preview up runs a project\'s own start command outside the session, and pr
 	try {
 		while (!(await listening())) await Bun.sleep(50)
 		expect(JSON.parse(cli(['preview', 'up', '--url', `web=${url}`], env).out).urls).toEqual([{ name: 'web', url }])
-		expect(JSON.parse(cli(['preview', 'down'], env).out).warning).toContain('factory did not start this app')
+		expect(JSON.parse(cli(['preview', 'down'], env).out).warning).toContain('Any existing run was left alone')
 		expect(await listening()).toBe(true)
 	} finally {
 		mine.kill()
