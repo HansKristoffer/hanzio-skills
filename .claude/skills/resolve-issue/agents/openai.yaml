@@ -1,0 +1,4 @@
+interface:
+  display_name: "Resolve Issue"
+  short_description: "Investigate a reported issue and verify the fix"
+  default_prompt: "Use $resolve-issue to investigate this report, reproduce the problem, and verify the smallest safe fix."
