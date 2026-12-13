@@ -9,7 +9,7 @@ import { APP_DIR, appVersion, factoryHome, factoryPort, hasSystemd, isDefaultIns
 import { parseUrlFlags, repoWebBase, type PreviewUrl } from './evidence.ts'
 import * as gh from './gh.ts'
 import { prepare, pushEvidence } from './media.ts'
-import { answers, buncargoDown, buncargoUp, devSelection, ownAlive, ownLog, ownStart, ownStop, reach, usesBuncargo } from './preview.ts'
+import { answers, buncargoDown, buncargoFor, buncargoUp, devSelection, ownAlive, ownLog, ownStart, ownStop, reach } from './preview.ts'
 import { withOverview, withSections } from './pr.ts'
 import { pushTaken, takeIn } from './takein.ts'
 import { UNIT, install, uninstall, unitInstalled } from './service.ts'
@@ -696,7 +696,7 @@ const SECTIONS: Section[] = [
 			{
 				usage: ['preview up [--apps <a,b> | --profile <name>]', 'preview up --url <name>=<url>... [--timeout <seconds>] -- <command>'],
 				about: [
-					'With a dev.config.ts: start this checkout\'s buncargo run, detached, and put its URLs on the page.',
+					'With a local or matching external buncargo config, start detached and publish the ready apps.',
 					'Neither flag starts the settings\' previewProfile, or buncargo\'s default without one.',
 					'Without one: run the project\'s start command outside this session, with this environment, wait',
 					'until every URL answers (180 seconds), and put them on the page. Without a command, the URLs of an',
@@ -714,9 +714,10 @@ const SECTIONS: Section[] = [
 					}
 					if (urls.length) return previewOwn(top, urls, command, v.timeout)
 					if (command.length) throw new UsageError('preview up: say where the command serves the app: --url <name>=http://localhost:<port> -- <command>')
-					if (!usesBuncargo(top)) {
+					const launcher = buncargoFor(top)
+					if (!launcher) {
 						throw new UsageError(
-							`preview up: ${top} has no dev.config.ts, so there is no buncargo run to start. Give the start command the repository's AGENTS.md names and each address it serves: --url <name>=http://localhost:<port> -- <command>`
+							`preview up: ${top} has no dev.config.ts or matching external buncargo setup. Give the start command the repository's AGENTS.md names and each address it serves: --url <name>=http://localhost:<port> -- <command>`
 						)
 					}
 					// Asked before anything starts, so a thread without an issue starts nothing.
@@ -727,17 +728,19 @@ const SECTIONS: Section[] = [
 					} catch (error) {
 						throw new UsageError((error as Error).message)
 					}
-					const started = buncargoUp(top, selection)
-					if (!started.urls.length) {
-						await post('/api/issue/preview', { state: 'failed', error: (started.output || 'buncargo printed no URL').slice(-MAX_PREVIEW_ERROR) })
-						throw new Error(`the dev environment did not start, and the page says so.\n${started.output}`)
-					}
+					const revision = head()
+					const started = buncargoUp(top, threadId!, launcher, selection)
 					const reached = await reach(started.urls, new URL(String(status.url)).hostname)
-					const warning = [started.output, ...reached.notes].filter(Boolean).join('\n')
+					if (!reached.urls.length || revision !== head()) {
+						const error = started.output || (reached.urls.length ? 'HEAD moved during startup' : 'buncargo reported no ready web app')
+						await post('/api/issue/preview', { state: 'failed', error: error.slice(-MAX_PREVIEW_ERROR) })
+						throw new Error(`the dev environment did not start, and the page says so.\n${error}`)
+					}
+					const warning = reached.notes.join('\n')
 					const result = await post('/api/issue/preview', {
 						state: 'up',
 						urls: reached.urls,
-						head: head(),
+						head: revision,
 						stopsAt: started.stopsAt ?? undefined,
 						error: warning ? warning.slice(-MAX_PREVIEW_ERROR) : undefined
 					})
@@ -751,12 +754,12 @@ const SECTIONS: Section[] = [
 					const top = checkoutTop()
 					const before = (await post('/api/issue/status')).preview as { state?: string } | null
 					const own = ownStop(threadId!)
-					const cargo = usesBuncargo(top) ? buncargoDown(top) : null
+					const cargo = buncargoDown(top, threadId!)
 					const result = await post('/api/issue/preview', { state: 'down' })
 					const warning = [
 						own && !own.ok ? own.output : '',
 						cargo && !cargo.ok ? cargo.output : '',
-						!own && !cargo && before?.state === 'up' ? 'factory did not start this app, so it still runs: stop it the way you started it.' : ''
+						!own && !cargo && before?.state === 'up' ? 'Factory has no record of starting this app here. Any existing run was left alone.' : ''
 					]
 						.filter(Boolean)
 						.join('\n')

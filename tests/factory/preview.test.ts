@@ -1,6 +1,56 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { devSelection, reach } from '../../.claude/skills/factory/app/preview.ts'
-import { freePort } from './fixtures/harness.ts'
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { buncargoFor, devSelection, reach } from '../../.claude/skills/factory/app/preview.ts'
+import { FAKE_BUNCARGO, freePort, git, scratchRepo, tempDir } from './fixtures/harness.ts'
+
+test('the installed wrapper runs only for its origin, waits for seed and leaves an adopted session alone', () => {
+	const home = tempDir()
+	try {
+		const { work } = scratchRepo(home)
+		const log = join(home, 'calls')
+		const config = join(home, '.buncargo/configs/shop/store')
+		mkdirSync(config, { recursive: true })
+		writeFileSync(join(config, 'dev.config.ts'), '')
+		const wrapper = join(config, 'store-buncargo')
+		symlinkSync(FAKE_BUNCARGO, wrapper)
+		const probe = () => {
+			const result = Bun.spawnSync(['bun', '-e', `
+				import { buncargoFor, buncargoUp, buncargoDown } from ${JSON.stringify(join(import.meta.dir, '../../.claude/skills/factory/app/preview.ts'))}
+				const top = process.cwd(), cmd = buncargoFor(top)
+				if (cmd?.waitSeed) {
+					if (!buncargoUp(top, 'issue', cmd, []).urls.length) throw Error('no ready app')
+					buncargoDown(top, 'issue')
+				}
+				console.log(JSON.stringify(cmd))
+			`], { cwd: work, env: { ...process.env, HOME: home, FACTORY_HOME: home, PATH: config + ':' + process.env.PATH,
+				FACTORY_BUNCARGO: '', FAKE_BUNCARGO_LOG: log } })
+			if (result.exitCode) throw Error(result.stderr.toString())
+			return JSON.parse(result.stdout.toString())
+		}
+		expect(buncargoFor(work)).toBeNull()
+		for (const url of ['git@elsewhere.test:Shop/store.git', 'https://github.com/fork/store', 'https://github.com/Shop/store/extra']) {
+			git(work, 'remote', 'set-url', 'origin', url)
+			expect(probe()).toBeNull()
+		}
+		git(work, 'remote', 'set-url', 'origin', 'git@github.com:Shop/store.git')
+		writeFileSync(log + '.run', 'borrowed')
+		expect(probe()).toEqual({ command: [wrapper], waitSeed: true })
+		const calls = readFileSync(log, 'utf8')
+		expect(calls).toContain('"dev","--detach","--wait-seed","--json"')
+		expect(calls).not.toContain('"stop"')
+		writeFileSync(join(work, 'dev.config.ts'), '')
+		expect(probe()).toEqual({ command: ['bunx', 'buncargo'], waitSeed: false })
+		rmSync(join(work, 'dev.config.ts'))
+		git(work, 'remote', 'set-url', 'origin', 'https://github.com/Shop/backend.git')
+		const backend = join(home, '.buncargo/configs/shop/backend')
+		mkdirSync(backend, { recursive: true })
+		writeFileSync(join(backend, 'dev.config.ts'), '')
+		expect(probe()).toEqual({ command: ['bunx', 'buncargo'], waitSeed: false })
+	} finally {
+		rmSync(home, { recursive: true, force: true })
+	}
+})
 
 describe('devSelection', () => {
 	test('apps win over the settings profile, a profile asked for wins over it, and both at once is refused', () => {

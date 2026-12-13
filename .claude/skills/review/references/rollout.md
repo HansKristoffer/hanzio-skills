@@ -25,7 +25,11 @@ Use the copy only if all steps succeeded. A merge conflict needs resolution befo
 
 ## 3. Check the release sequence
 
-Read the project's deploy rules, relevant workflows and manifests. Run its documented read-only impact checks against the right parent. Determine which pieces ship on merge, by hand, or only after a package release and consumer update. Follow the path from changed source to the artifact in use. Check version bumps, generated files, indexes and separately bundled functions when relevant.
+Read the project's deploy rules, relevant workflows and manifests. The lead runs documented read-only impact checks against the immediate parent. Other reviewers use the shared result and independently trace the rollout. Determine which pieces ship on merge, by hand, or only after a package release and consumer update. Follow the path from changed source to the artifact in use. Check version bumps, generated files, indexes and separately bundled functions when relevant.
+
+When the repository requires `pnpm functions:affected`, start it early alongside independent checks. On a stack add `--base origin/<parent>` for this layer. Record the command, head, base SHA, working edits and the deploy, delete and index results. Invalidate after edits to code, dependencies or build inputs, or a head or parent change. A timeout, cancellation or partial output leaves impact unknown. Retry with enough time. Import searches alone cannot prove a bundle is unchanged.
+
+For an older `tsc:check` script that masks failures, keep the required check. If the external launcher's help lists `typecheck`, also run `<launcher> typecheck <project>` with the same stack base. Require exit 0 and a completed summary covering the changed sources. Otherwise run the pinned compiler directly and inspect the complete diagnostics against the base. Leave missing coverage or an interrupted compiler unverified.
 
 Walk the same example through the combinations the deployment process permits.
 

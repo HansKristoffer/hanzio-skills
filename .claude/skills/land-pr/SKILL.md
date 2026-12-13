@@ -23,7 +23,7 @@ Before editing, read the repository's agent and contributor instructions (`AGENT
 
 ## Select the PR and working tree
 
-Use the PR number/URL supplied by the user, or resolve the current branch with `gh pr view`. If the current branch has no PR and the user asked to open or land it, push the branch and create one against the release branch or default branch (`gh pr create --base <base> --title <title> --body-file <file>`), with the body from **Write the PR body**; add `--draft` if the user said so. When creating, updating, describing, or landing **stacked PRs** (where a PR targets a parent PR's branch instead of the default branch), read [references/stacked-prs.md](references/stacked-prs.md) first. Otherwise, if there is no unambiguous PR, ask for the target. Use authenticated `gh` commands; an authentication failure is a blocker, not an empty check list.
+Use the PR number/URL supplied by the user, or resolve the current branch with `gh pr view`. If the current branch has no PR and the user asked to open or land it, push the branch and create one against the release branch or default branch (`gh pr create --base <base> --title <title> --body-file <file>`), with the body from **Write the PR body**; add `--draft` if the user said so. When creating, updating, describing, or landing **stacked PRs** (where a PR targets a parent PR's branch instead of the default branch), read [references/stacked-prs.md](references/stacked-prs.md) first. Otherwise, if there is no unambiguous PR, ask for the target. Prefer the harness's PR and CI tools when available. Use authenticated `gh` commands as a fallback. Treat failed reads as unknown.
 
 ```bash
 git status --short
@@ -66,6 +66,8 @@ For example: "While CI runs: what should I do when #123 is green? Leave it open 
 Ask only once per task. Skip whatever the user already decided: "land and merge it" settles merging, so ask only about the release where it applies, and a user who said to leave it open is not asked at all. Keep watching and fixing regardless of the answer; it only decides what happens after the PR is green. If the PR turns green before the user has answered, wait for the answer before finishing.
 
 ## Watch the current head
+
+For a stack, [check every open layer](references/stacked-prs.md#check-every-open-layer) now, after changes and before reporting status. Refresh the affected layers after each push or retarget.
 
 Run from the repository root. Set `REPO`, `PR`, `BASE`, and `HEAD_SHA` from the resolved metadata, not example values.
 
@@ -141,6 +143,8 @@ When a review, a review comment or a review thread arrives, and before declaring
 ## Publish and continue
 
 After local verification, inspect the diff and stage only the intended fix. Follow the repository's commit message convention, run required pre-commit checks, and commit without bypassing hooks.
+
+Reuse a completed release impact check only for the same head, base and working inputs. When the repository requires `pnpm functions:affected`, one lead starts it early, adds `--base origin/<parent>` on a stack and shares the command, revisions and result. Repeat after relevant edits, dependency or build changes, a new head or a moved base. Report an interrupted check as unknown and retry. Put required deploy, delete and index commands under **After merge**. Leave execution to an authorized release.
 
 Before every push, the first one that opens the PR included, run [scripts/check-diff.sh](scripts/check-diff.sh) against the freshly fetched base branch (`baseRefName` on the base repository's remote): `bash "$SKILL_DIR/scripts/check-diff.sh" --base "origin/$BASE"`. It lists secrets, workflow script injections, and changes that lower the quality floor (suppressions, skipped or focused tests, softened CI steps, removed assertions, deleted tests) as `[rule] file:line`, never the matched text. A `secret` finding blocks the push: remove any real credential and read it from the environment or the repository's secret store (if it was already pushed, removing it does not take it back, so tell the user it must be rotated and ask before going on). Only an obvious synthetic placeholder in a test fixture (a fake key format tested by a redaction or scanner test) can pass after confirming it is not a real secret and explaining why in the commit message or a comment. Fix every other finding, or keep it only with its reason in a code comment or the commit message. Exit 2 means the check could not run; report that instead of pushing unchecked.
 

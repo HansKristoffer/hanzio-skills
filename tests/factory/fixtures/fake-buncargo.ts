@@ -1,24 +1,26 @@
 #!/usr/bin/env bun
-// A stand-in for `bunx buncargo` in tests. It records each call as a JSON line in FAKE_BUNCARGO_LOG.
-// `url` prints two addresses the way buncargo does, and `status --json` names the second as the primary app
-// of a detached run that stops after two idle hours; FAKE_BUNCARGO_FAIL makes `dev` exit 1 with no URL.
-import { appendFileSync } from 'node:fs'
+// A failed start can leave a run and addresses behind, including apps from an earlier start.
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
-if (process.env.FAKE_BUNCARGO_LOG) appendFileSync(process.env.FAKE_BUNCARGO_LOG, `${JSON.stringify({ args, cwd: process.cwd() })}\n`)
-const failing = !!process.env.FAKE_BUNCARGO_FAIL
-if (args[0] === 'dev' && failing) {
-	console.error('api did not come up: port 3000 is held by another checkout')
-	process.exit(1)
+const log = process.env.FAKE_BUNCARGO_LOG!
+const state = log + '.run'
+appendFileSync(log, `${JSON.stringify({ args, cwd: process.cwd() })}\n`)
+const run = { pid: 123, sessionId: existsSync(state) ? readFileSync(state, 'utf8') : 'session-one', detached: true, idleLimitMs: 7_200_000, primaryApp: 'shopify admin' }
+if (args[0] === 'dev') {
+	writeFileSync(state, run.sessionId)
+	const fail = !!process.env.FAKE_BUNCARGO_FAIL
+	console.log(JSON.stringify({
+		pid: run.pid, outcome: fail ? 'failed' : 'up', seed: { status: 'succeeded' },
+		failures: fail ? [{ code: 'PORT_BUSY' }] : [],
+		apps: [
+			{ name: 'web', status: 'ready', url: 'http://localhost:5173' },
+			{ name: 'shopify admin', status: 'ready', url: 'https://admin.example.test/store' },
+			{ name: 'api', status: 'starting', url: 'http://localhost:3000' }
+		],
+		services: [{ url: 'postgresql://example.invalid' }]
+	}))
+	if (fail) process.exit(1)
 }
-if (args[0] === 'url') {
-	if (failing) {
-		console.error('Nothing has a URL yet: is `buncargo dev` running?')
-		process.exit(1)
-	}
-	console.log('web            http://localhost:5173')
-	console.log('shopify admin  https://admin.example.test/store')
-}
-if (args[0] === 'status') {
-	console.log(JSON.stringify({ runs: [{ detached: true, idleLimitMs: 7_200_000, primaryApp: 'shopify admin', apps: [] }] }))
-}
+if (args[0] === 'status') console.log(JSON.stringify({ root: process.cwd(), runs: existsSync(state) ? [run] : [] }))
+if (args[0] === 'stop' && args[1] === '--run=session-one') rmSync(state)

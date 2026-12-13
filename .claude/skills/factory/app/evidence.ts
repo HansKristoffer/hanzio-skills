@@ -152,13 +152,16 @@ export function measuredMarkdown(measured: Measured | null | undefined, repo: st
 	return [measured.how.trim(), table, measured.same?.trim()].filter(Boolean).join('\n\n')
 }
 
-/** `name  https://…` lines, as `buncargo url` prints them. A name can hold spaces. */
-export function parseUrlLines(out: string): PreviewUrl[] {
-	return out
-		.split('\n')
-		.map((line) => line.trim().match(/^(.+?)\s+(https?:\/\/\S+)$/))
-		.filter((match): match is RegExpMatchArray => !!match)
-		.map((match) => ({ name: match[1]!.trim(), url: match[2]! }))
+/** A launch report includes unready apps and services with credentials. Only expose ready web apps. */
+export function readyApps(apps: unknown): PreviewUrl[] {
+	if (!Array.isArray(apps)) return []
+	return apps.flatMap((app) => {
+		if (app?.status !== 'ready' || typeof app.name !== 'string' || !app.name.trim()) return []
+		const url = app.url || app.loopbackUrl
+		if (typeof url !== 'string' || !/^https?:\/\/\S+$/.test(url) || !URL.canParse(url)) return []
+		const { username, password } = new URL(url)
+		return username || password ? [] : [{ name: app.name, url }]
+	})
 }
 
 /** `--url web=http://localhost:5173` flags. */
@@ -181,17 +184,16 @@ export function parseUrlFlags(flags: string[]): PreviewUrl[] {
 	})
 }
 
-/** What `buncargo status --json` says of this checkout's run: the app `buncargo open` opens, and how long a
- * detached run idles before buncargo stops it. Empty when the output is not that JSON. */
-export function parseRun(out: string): { primary?: string; idleMs?: number } {
+type Run = { sessionId: string; pid: number; detached: boolean; primaryApp?: string; idleLimitMs?: number }
+
+/** An unreadable status cannot establish that the checkout had no runs before we started. */
+export function parseRuns(out: string, top: string): Run[] | null {
 	try {
-		const run = JSON.parse(out)?.runs?.[0]
-		return {
-			...(typeof run?.primaryApp === 'string' && { primary: run.primaryApp }),
-			...(run?.detached === true && typeof run.idleLimitMs === 'number' && run.idleLimitMs > 0 && { idleMs: run.idleLimitMs })
-		}
+		const { runs, root } = JSON.parse(out)
+		if (root !== top || !Array.isArray(runs)) return null
+		return runs.every((r) => typeof r?.sessionId === 'string' && r.sessionId && Number.isInteger(r.pid)) ? runs : null
 	} catch {
-		return {}
+		return null
 	}
 }
 

@@ -9,7 +9,8 @@ The review stays **blind**: the PR's title, body and comments, and the implement
 - **The ask:** the requirements in This run's "What was asked" (research's `asked`, the plan's `criteria`) and in the issue, numbered and each quoted with its source.
 - **Target range:** the head This run names against the **Base branch** This run names (`### The PR`). In a later round, use the range in the brief only when the old head is an ancestor. Otherwise read the full PR.
 - **Already raised:** the findings of earlier rounds in This run, with their ids and outcomes. The skill's GitHub threads, house style, stack and re-review sections are not used: the factory keeps the rounds.
-- **Browser:** This run's `App:` line, or none.
+- **Browser:** This run's `App:` line, or none. Confirm the revision, active flags, roles and services. A result from an older revision leaves the current flow unverified.
+- **Release checks:** The implementer owns expensive checks for a Factory build. Trace the rollout independently and tell the orchestrator which results to verify before going ready. Keep implementer claims out of both reviewers' briefs.
 
 ## 2. Review the diff (1 model on size S, 2 models on size M/L)
 

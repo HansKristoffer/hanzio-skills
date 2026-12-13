@@ -3,9 +3,10 @@
 // runs here as a unit of its own, so it lasts as long, and `preview down` can stop it.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { factoryHome, factoryPort, sh, startOutside, unitActive } from './env.ts'
-import { LOOPBACK, onHost, parseRun, parseUrlLines, primaryFirst, type PreviewUrl } from './evidence.ts'
+import { LOOPBACK, onHost, parseRuns, primaryFirst, readyApps, type PreviewUrl } from './evidence.ts'
 
 /** buncargo puts the cause and the next command at the end of its output, in a block of up to 40 lines. */
 const tail = (text: string, lines = 40) => text.trim().split('\n').slice(-lines).join('\n')
@@ -22,10 +23,29 @@ export async function answers(url: string, ms = 2500) {
 
 // ---- buncargo ----
 
-/** FACTORY_BUNCARGO points at another binary, which is what the tests use. */
-const buncargo = () => (process.env.FACTORY_BUNCARGO ? [process.env.FACTORY_BUNCARGO] : ['bunx', 'buncargo'])
+type Launcher = { command: string[]; waitSeed: boolean }
 
-export const usesBuncargo = (top: string) => existsSync(join(top, 'dev.config.ts'))
+/** Match only the checkout's exact GitHub origin. Let buncargo load the config and keep its worktree state. */
+export function buncargoFor(top: string): Launcher | null {
+	const override = process.env.FACTORY_BUNCARGO
+	const native = { command: override ? [override] : ['bunx', 'buncargo'], waitSeed: false }
+	const config = (dir: string) => ['ts', 'js'].some((ext) => existsSync(join(dir, 'dev.config.' + ext)))
+	if (config(top)) return native
+	const origin = sh(['git', 'remote', 'get-url', 'origin'], { cwd: top }).out.toLowerCase()
+	const repo = origin.match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+\/[\w-][\w.-]*?)(?:\.git)?\/?$/)?.[1]
+	if (!repo) return null
+	const base = join(homedir(), '.buncargo', 'configs')
+	const name = repo.slice(repo.indexOf('/') + 1)
+	for (const dir of [join(base, 'github.com', repo), join(base, repo)]) {
+		if (config(dir)) {
+			// Only the matching installation can supply a launcher. Never run a remote-derived name from PATH.
+			const wrapper = Bun.which(join(dir, name + '-buncargo'))
+			return wrapper ? { command: [override || wrapper], waitSeed: true } : native
+		}
+		if (existsSync(dir + '.ts') || existsSync(dir + '.js')) return native
+	}
+	return null
+}
 
 /** What `dev` starts: the apps asked for, the profile asked for, or the settings' profile. buncargo refuses
  * `--apps` with `--profile`, so asking for both is refused here, before anything starts. */
@@ -36,25 +56,67 @@ export function devSelection(asked: { apps?: string; profile?: string }, preview
 	return profile ? [`--profile=${profile}`] : []
 }
 
-/** Starts this checkout's buncargo run in the background and returns its URLs as buncargo prints them, the
- * primary app first, and when buncargo stops the run for idling. */
-export function buncargoUp(top: string, selection: string[] = []) {
-	const started = sh([...buncargo(), 'dev', '--detach', ...selection], { cwd: top })
-	const listed = sh([...buncargo(), 'url'], { cwd: top })
-	const run = listed.ok ? parseRun(sh([...buncargo(), 'status', '--json'], { cwd: top }).out) : {}
-	const urls = listed.ok ? primaryFirst(parseUrlLines(listed.out), run.primary) : []
-	const output = tail(`${started.out}\n${started.err}`)
+function runs(top: string, launcher: Launcher) {
+	const status = sh([...launcher.command, 'status', '--fast', '--json'], { cwd: top })
+	return status.ok ? parseRuns(status.out, top) : null
+}
+
+const sessionFile = (top: string, issue: string) =>
+	join(ownDir(), createHash('sha256').update(JSON.stringify([top, issue])).digest('hex') + '.run')
+
+type Launch = {
+	pid: number
+	outcome: string
+	apps: unknown
+	failures?: { code: string }[]
+	seed?: { status: string }
+}
+
+/** A detached start can adopt an existing run. Also, `url` lists configured apps that never started. */
+export function buncargoUp(top: string, issue: string, launcher: Launcher, selection: string[]) {
+	const failed = (output: string) => ({ urls: [] as PreviewUrl[], output, stopsAt: null })
+	const before = runs(top, launcher)
+	if (!before) return failed('Cannot identify existing buncargo sessions in this checkout. Check status --fast --json.')
+	const wait = launcher.waitSeed ? ['--wait-seed'] : []
+	const started = sh([...launcher.command, 'dev', '--detach', ...wait, '--json', ...selection], { cwd: top })
+	let launch: Launch
+	try {
+		launch = JSON.parse(started.out)
+	} catch {
+		return failed(tail(started.err) || 'buncargo dev returned no launch report')
+	}
+	const run = runs(top, launcher)?.find((r) => r.pid === launch?.pid)
+	// A failed start can leave some apps alive. Keep the handle so preview down can clean those up too.
+	if (run?.detached === true && !before.some((r) => r.sessionId === run.sessionId)) {
+		mkdirSync(ownDir(), { recursive: true })
+		writeFileSync(sessionFile(top, issue), run.sessionId)
+	}
+	// The full JSON includes service credentials. Only the failure codes belong on the page.
+	if (!started.ok || launch?.outcome !== 'up' || (launcher.waitSeed && launch.seed?.status !== 'succeeded')) {
+		const codes = Array.isArray(launch?.failures) ? launch.failures.map((f) => f.code).join(', ') : ''
+		return failed(codes || tail(started.err) || 'buncargo did not finish starting the apps and seed')
+	}
+	if (!run || !Array.isArray(launch.apps)) return failed('No matching buncargo run in this checkout after startup')
 	return {
-		urls,
-		ok: started.ok,
-		output: started.ok ? '' : output || tail(listed.err),
-		stopsAt: run.idleMs ? Date.now() + run.idleMs : null
+		urls: primaryFirst(readyApps(launch.apps), run.primaryApp),
+		output: '',
+		stopsAt: run.detached && run.idleLimitMs ? Date.now() + run.idleLimitMs : null
 	}
 }
 
-export function buncargoDown(top: string) {
-	const stopped = sh([...buncargo(), 'stop', '--all'], { cwd: top })
-	return { ok: stopped.ok, output: stopped.ok ? '' : tail(`${stopped.out}\n${stopped.err}`) }
+export function buncargoDown(top: string, issue: string) {
+	const file = sessionFile(top, issue)
+	if (!existsSync(file)) return null
+	const id = readFileSync(file, 'utf8')
+	const launcher = buncargoFor(top)
+	const live = launcher && runs(top, launcher)
+	if (!launcher || !live) return { ok: false, output: 'Cannot verify the buncargo session. Retry preview down from the original checkout.' }
+	if (live.some((run) => run.sessionId === id && run.detached === true)) {
+		const stopped = sh([...launcher.command, 'stop', `--run=${id}`], { cwd: top })
+		if (!stopped.ok) return { ok: false, output: tail(stopped.err || stopped.out) }
+	}
+	rmSync(file, { force: true })
+	return { ok: true, output: '' }
 }
 
 // ---- where the reader opens it ----

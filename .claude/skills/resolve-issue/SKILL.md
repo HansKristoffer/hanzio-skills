@@ -41,6 +41,11 @@ For tracked work, open the exact ticket. Read all comments, attachments, relatio
 
 Recreate the reported journey on the unchanged revision in isolation, using synthetic data with the same relevant shape and state. Disable real outbound effects. Capture the steps, revision, expected result and actual failure. A setup error or a different failure doesn't count. For UI or device reports, match the role, viewport, input method and sequence, including first use.
 
+For a local app, check the exact checkout, role, active flags and services before reproducing. With buncargo, prefer an in-repo config, then the matching external setup and its project launcher. Check `status --fast --json` before and after `dev --detach --wait-seed --json`. Reuse a run only on the right revision. Match its PID and ready app before opening `url <app> --local`. After verification, use the same launcher and checkout to `stop --run=<sessionId>` only a session you started.
+
+- For triggers, enable the handler's emulator (for example `--profile=functions`). Verify the stored downstream effect after the original action.
+- For a chart, first confirm the same grouped query returns matching local rows, then compare the values. Label simulated data, flags and responses. Record any path they bypassed as unverified.
+
 Reduce this to a repeatable failing check. Exercise the real producer and consumer where data changes shape. Fake the remote dependency at its boundary. When explanations compete, pick a probe where they predict different results. Vary one condition at a time until you can show **where the result first goes wrong** and why the working case escapes. For intermittent failures, control timing or ordering and record failures per attempt before and after.
 
 If the failure won't reproduce, try the affected release or replay a sanitised trace locally. Still blocked? Say what you tried, what remains unproven and the single observation that would distinguish the remaining explanations. Draft that question for support and hand back without a speculative patch.
@@ -64,7 +69,9 @@ Trace sibling paths and other callers before touching shared code. Choose the si
 
 After a change, rerun the failing check, the protected case and the original full journey. Inspect the final state and side effects. If automation cannot reach the failure, give repeatable manual steps, before and after evidence and the remaining gap. Distinguish a simulated result from one seen on a device.
 
-Run the affected suites and repository checks. Compare failures with the unchanged revision and fix any regressions. Remove temporary probes. If the symptom persists, return to the reproduction.
+Start expensive release checks early. When required, own one `pnpm functions:affected` run per revision (add `--base origin/<parent>` on a stack). Give review the command, head, base SHA, working edits and result or pending owner. Collect the result and repeat after input or revision changes. A stopped check leaves deploy, deletion and index impact unknown.
+
+Run the affected suites and repository checks. If an old typecheck script masks errors, also use the project launcher's `typecheck` when listed in its help, or inspect a completed run of the pinned compiler. Require coverage of the changed files. Compare failures with the unchanged revision and fix any regressions. Remove temporary probes. If the symptom persists, return to the reproduction.
 
 Call the Skill tool with `review` in **local code mode** on this issue's changes, including new files and one-off scripts. Supply the sanitised report, reproduction and behaviour that must stay unchanged. Complete the review before preparing a PR, running new code against production or handing back.
 

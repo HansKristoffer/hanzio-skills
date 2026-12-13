@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { commitRef, evidenceMarkdown, measuredMarkdown, onHost, parseRun, parseUrlFlags, parseUrlLines, primaryFirst, repoWebBase, type PublicEvidence } from '../../.claude/skills/factory/app/evidence.ts'
+import { commitRef, evidenceMarkdown, measuredMarkdown, onHost, parseRuns, parseUrlFlags, primaryFirst, readyApps, repoWebBase, type PublicEvidence } from '../../.claude/skills/factory/app/evidence.ts'
 import { git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { prepare, pushEvidence } from '../../.claude/skills/factory/app/media.ts'
 
@@ -421,24 +421,30 @@ describe('the dev environment', () => {
 		}
 	})
 
-	test("buncargo's url lines and --url flags are read into names and addresses", () => {
-		expect(parseUrlLines('web            http://localhost:5173\nshopify admin  https://admin.example.test/store\n\nwarning: slow\n')).toEqual([
-			{ name: 'web', url: 'http://localhost:5173' },
-			{ name: 'shopify admin', url: 'https://admin.example.test/store' }
-		])
+	test('preview URL flags must supply a name and a valid address', () => {
 		expect(parseUrlFlags(['web=http://localhost:3000/?a=b'])).toEqual([{ name: 'web', url: 'http://localhost:3000/?a=b' }])
 		expect(() => parseUrlFlags(['http://localhost:3000'])).toThrow('<name>=<http url>')
 		expect(() => parseUrlFlags(['web=localhost:3000'])).toThrow('<name>=<http url>')
 	})
 
-	test("buncargo's status names the primary app and the idle limit of a detached run", () => {
-		const run = { detached: true, idleLimitMs: 7_200_000, primaryApp: 'web' }
-		expect(parseRun(JSON.stringify({ runs: [run] }))).toEqual({ primary: 'web', idleMs: 7_200_000 })
-		// A run in someone's terminal, and one started with --keep, have no idle limit.
-		expect(parseRun(JSON.stringify({ runs: [{ ...run, detached: false }] }))).toEqual({ primary: 'web' })
-		expect(parseRun(JSON.stringify({ runs: [{ detached: true, primaryApp: 'web' }] }))).toEqual({ primary: 'web' })
-		expect(parseRun(JSON.stringify({ runs: [] }))).toEqual({})
-		expect(parseRun('error: unknown option --json')).toEqual({})
+	test('a ready app can use its local address but never a service URL or embedded credentials', () => {
+		const app = { name: 'shopify admin', status: 'ready', loopbackUrl: 'http://localhost:3000' }
+		expect(readyApps([app])).toEqual([{ name: app.name, url: app.loopbackUrl }])
+		expect(readyApps([{ ...app, url: 'https://admin.example.test/store' }])[0]?.url).toBe('https://admin.example.test/store')
+		expect(readyApps([{ ...app, status: 'starting' }, { ...app, url: 'ftp://invalid' }, { ...app, url: 'https://user@example.test' }])).toEqual([])
+	})
+
+	test('only a valid checkout status distinguishes an empty checkout from unknown ownership', () => {
+		const run = { pid: 123, sessionId: 'live', detached: true, idleLimitMs: 7_200_000, primaryApp: 'web' }
+		const status = (runs: unknown) => JSON.stringify({ root: '/work', runs })
+		expect(parseRuns(status([run]), '/work')).toEqual([run])
+		expect(parseRuns(status([]), '/work')).toEqual([])
+		expect(parseRuns(status([]), '/other')).toBeNull()
+		expect(parseRuns(status([{ pid: 123 }]), '/work')).toBeNull()
+		expect(parseRuns('error: unknown option --json', '/work')).toBeNull()
+	})
+
+	test('the primary app leads when it has an address', () => {
 		const urls = [{ name: 'api', url: 'http://localhost:3000' }, { name: 'web', url: 'http://localhost:5173' }]
 		expect(primaryFirst(urls, 'web').map((u) => u.name)).toEqual(['web', 'api'])
 		expect(primaryFirst(urls, 'expoApp')).toEqual(urls)
