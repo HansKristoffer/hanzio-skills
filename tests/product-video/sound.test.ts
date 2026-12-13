@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { KIT_SOUNDS, RATE, analyzeBeats, atLevel, kitSound, levelBetween, loudest, soundCard, trimmed, wav, type Stereo } from './sound.ts'
+import { KIT_SOUNDS, RATE, analyzeBeats, atLevel, kitSound, levelBetween, loudest, soundCard, trimmed, wav, type Stereo } from '../../.claude/skills/product-video/sound.ts'
 
 const names = Object.keys(KIT_SOUNDS)
 

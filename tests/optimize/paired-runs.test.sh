@@ -2,13 +2,13 @@
 # Tests paired-runs.py against two worktrees of a scratch repository.
 #
 # Usage:
-#   bash .claude/skills/optimize/scripts/paired-runs.test.sh
+#   bash tests/optimize/paired-runs.test.sh
 #
 # The scratch repository has a deleted file, a renamed file and a local base branch
 # behind its remote, and the arms are worktrees made the way SKILL.md describes.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/paired-runs.py"
+script="$(cd "$(dirname "$0")/../../.claude/skills/optimize/scripts" && pwd)/paired-runs.py"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -65,6 +65,12 @@ status=$?
 set -e
 check "A/A run on one checkout exits 0" "$status" 0
 check "A/A run prints a summary" "$(grep -c '^paired diff median' <<< "$output")" 1
+
+set +e
+python3 -I "$script" --control "$scratch/control" --treatment "$scratch/treatment" --pairs 1 --warmup 0 -- test 'two words' = 'two words' > /dev/null
+status=$?
+set -e
+check "arguments containing spaces survive the benchmark" "$status" 0
 
 set +e
 python3 -I "$script" --control "$scratch/control" --treatment "$scratch/treatment" --pairs 1 --warmup 0 -- 'test -f deleted.txt' > /dev/null 2>&1

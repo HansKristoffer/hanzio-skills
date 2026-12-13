@@ -6,7 +6,7 @@ Load this reference from `land-pr` only after merging when the user chose to che
 
 Run this after a merge when the user chose it or said so ("merge it and do the check when it is deployed"), and in a full send when merging deploys. It only reads production.
 
-Wait for the deployments that contain the merge commit with [../scripts/wait-for-deploy.sh](../scripts/wait-for-deploy.sh), in the background as with the checks (in T3 Code, wait on the background task with `t3_background_wait`):
+Wait for the deployments that contain the merge commit with [../scripts/wait-for-deploy.sh](../scripts/wait-for-deploy.sh), and collect its exit status. Use a background command only if the host resumes the session on completion.
 
 ```bash
 bash "$SKILL_DIR/scripts/wait-for-deploy.sh" "$MERGE_SHA" --repo "$REPO" --environment production

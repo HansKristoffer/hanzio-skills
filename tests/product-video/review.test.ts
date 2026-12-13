@@ -17,7 +17,7 @@ import {
 	safePathUnder,
 	startReviewServer,
 	updateMarker
-} from './review.ts'
+} from '../../.claude/skills/product-video/review.ts'
 
 const scratch = await mkdtemp(join(tmpdir(), 'pv-review-test-'))
 afterAll(async () => {
@@ -92,7 +92,7 @@ describe('review HTTP server, Range streaming and live marker persistence', () =
 			markersPath,
 			mediaFile: video,
 			assetRoot: scratch,
-			skillDir: import.meta.dir,
+			skillDir: join(import.meta.dir, '../../.claude/skills/product-video'),
 			host: '127.0.0.1',
 			port: 0
 		})

@@ -2,7 +2,7 @@
 # Tests base-branch-runs.sh against a stub `gh` that serves fixture JSON.
 #
 # Usage:
-#   bash .claude/skills/land-pr/scripts/base-branch-runs.test.sh
+#   bash tests/land-pr/base-branch-runs.test.sh
 #
 # The script reads only the GitHub API (no local git), so the fixtures stand in
 # for `gh run list` output. `gh run list --commit` is answered from
@@ -11,7 +11,7 @@
 # `gh run list --workflow <id>` from $FIXTURES/workflow-<id>.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/base-branch-runs.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/land-pr/scripts" && pwd)/base-branch-runs.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

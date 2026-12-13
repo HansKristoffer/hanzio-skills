@@ -2,7 +2,7 @@
 # Tests snapshot.sh in a scratch repository.
 #
 # Usage:
-#   bash .claude/skills/unslop/scripts/snapshot.test.sh
+#   bash tests/unslop/snapshot.test.sh
 #
 # The scratch repository holds uncommitted feature work of every kind: an edited file,
 # a deleted file, a renamed file, a staged file, an untracked file with a space and a
@@ -10,7 +10,7 @@
 # so there is no remote here.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/snapshot.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/unslop/scripts" && pwd)/snapshot.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

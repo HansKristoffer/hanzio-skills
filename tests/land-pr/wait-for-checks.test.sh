@@ -2,13 +2,13 @@
 # Tests wait-for-checks.sh against a stub `gh` that serves one PR as fixture JSON.
 #
 # Usage:
-#   bash .claude/skills/land-pr/scripts/wait-for-checks.test.sh
+#   bash tests/land-pr/wait-for-checks.test.sh
 #
 # The script reads only the GitHub API (no local git). The stub answers
 # `gh pr view` from $FIXTURES/pr, so each case sets the PR's head and checks.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/wait-for-checks.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/land-pr/scripts" && pwd)/wait-for-checks.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

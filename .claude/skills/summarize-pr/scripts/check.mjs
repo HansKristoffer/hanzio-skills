@@ -173,9 +173,9 @@ const prJsonPath = join(dirname(pagePath), "pr.json")
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
 let mergeBase
 if (existsSync(prJsonPath)) {
-	const { baseRefName, headRefOid } = JSON.parse(readFileSync(prJsonPath, "utf8"))
+	const { baseRefName, baseRefOid, headRefOid } = JSON.parse(readFileSync(prJsonPath, "utf8"))
 	try {
-		mergeBase = git("merge-base", `origin/${baseRefName}`, headRefOid).trim()
+		mergeBase = git("merge-base", baseRefOid ?? `origin/${baseRefName}`, headRefOid).trim()
 	} catch {
 		warnings.push("Cannot find the merge base, so moved or extracted code is not checked. Run the check from the repo of the PR.")
 	}

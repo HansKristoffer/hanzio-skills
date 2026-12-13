@@ -3,9 +3,9 @@ import { $ } from 'bun'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { launchBrowser } from './video.ts'
+import { launchBrowser } from '../../.claude/skills/product-video/video.ts'
 
-const SKILL_DIR = import.meta.dir
+const SKILL_DIR = join(import.meta.dir, '../../.claude/skills/product-video')
 
 /** Loads stage3d.js's pure math helpers directly in Bun without launching a browser. */
 async function loadStage3dMath() {

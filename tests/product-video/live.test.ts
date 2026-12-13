@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 // @ts-expect-error a plain module without types
-import { find, frameDriver } from './live.mjs'
-import { launchBrowser } from './video.ts'
+import { find, frameDriver } from '../../.claude/skills/product-video/live.mjs'
+import { launchBrowser } from '../../.claude/skills/product-video/video.ts'
 
 type Frame = { at: number; shot: boolean }
 

@@ -1,8 +1,8 @@
 -- Read-only health audit for one PostgreSQL 14+ database.
--- Run: psql "$DATABASE_URL" -X -f audit.sql > audit-$(date +%F).txt 2>&1
+-- Use a verified libpq service or private PG environment. See SKILL.md for output handling.
 -- Every section is a SELECT; the session is forced read-only and time-limited.
 
-\set ON_ERROR_STOP off
+\set ON_ERROR_STOP on
 \pset pager off
 \pset null '-'
 SET default_transaction_read_only = on;
@@ -75,6 +75,8 @@ WHERE c.contype = 'f'
   AND NOT EXISTS (
     SELECT 1 FROM pg_index i
     WHERE i.indrelid = c.conrelid
+      AND i.indisvalid AND i.indisready
+      AND i.indnkeyatts >= cardinality(c.conkey)
       AND i.indpred IS NULL
       AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey
       AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] <@ c.conkey)
@@ -93,7 +95,7 @@ WHERE s.idx_scan = 0
   AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = s.indexrelid)
 ORDER BY pg_relation_size(s.indexrelid) DESC;
 
-\echo '== 7. Redundant indexes (same columns as, or a leading prefix of, another index of the same type)'
+\echo '== 7. Possible index overlap (verify key order, operators, collation, INCLUDE and plans before removal)'
 SELECT a.indrelid::regclass AS table_name,
        a.indexrelid::regclass AS redundant_index,
        pg_get_indexdef(a.indexrelid) AS redundant_def,
@@ -107,9 +109,11 @@ JOIN pg_class bc ON bc.oid = b.indexrelid
 JOIN pg_namespace ns ON ns.oid = ac.relnamespace
 WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
   AND ac.relam = bc.relam
+  AND a.indisvalid AND b.indisvalid
   AND NOT a.indisunique
   AND a.indpred IS NULL AND b.indpred IS NULL
   AND a.indexprs IS NULL AND b.indexprs IS NULL
+  AND a.indnkeyatts <= b.indnkeyatts
   AND cardinality(a.indkey::int2[]) <= cardinality(b.indkey::int2[])
   AND array_to_string((b.indkey::int2[])[0:cardinality(a.indkey::int2[]) - 1], ' ') = a.indkey::text
   AND (cardinality(a.indkey::int2[]) < cardinality(b.indkey::int2[]) OR b.indisunique OR a.indexrelid > b.indexrelid)

@@ -3,7 +3,7 @@ import { $ } from 'bun'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from './video.ts'
+import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from '../../.claude/skills/product-video/video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -133,7 +133,7 @@ Film.create({ duration: 3, build(film) {
 </script></body></html>`
 		)
 		try {
-			const output = await $`bun ${join(import.meta.dir, 'video.ts')} lint ${part}`.text()
+			const output = await $`bun ${join(import.meta.dir, '../../.claude/skills/product-video/video.ts')} lint ${part}`.text()
 			expect(output).toContain('lint: clean')
 		} finally {
 			await rm(dir, { recursive: true, force: true })

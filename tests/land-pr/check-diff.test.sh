@@ -3,10 +3,10 @@
 # Runs the whole suite once per awk found (gawk, mawk, nawk, BSD awk).
 #
 # Usage:
-#   bash check-diff.test.sh
+#   bash tests/land-pr/check-diff.test.sh
 set -uo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/check-diff.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/land-pr/scripts" && pwd)/check-diff.sh"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
@@ -393,6 +393,26 @@ YML
   expect_has "[secret] .env:1"
   expect_lacks "test-deleted"
   expect_lacks "assertion-removed"
+
+  start "an unstaged test move preserves the index and still checks edits"
+  git -C "$repo" switch -q main
+  printf "it('computes a total', () => {\n  expect(total()).toBe(17)\n})\n" > "$repo/src/old.test.ts"
+  printf "it('runs', () => {})\n" > "$repo/src/lost.test.ts"
+  commit_all
+  git -C "$repo" switch -qc feature-move
+  mkdir "$repo/tests"
+  mv "$repo/src/old.test.ts" "$repo/tests/new name.test.ts"
+  printf "it.skip('not run', () => {})\n" >> "$repo/tests/new name.test.ts"
+  mv "$repo/src/lost.test.ts" "$repo/src/helper.ts"
+  printf "export const staged = 1\n" >> "$repo/src/base.ts"
+  git -C "$repo" add src/base.ts
+  before=$(git -C "$repo" write-tree)
+  run --base main
+  expect_exit 1
+  expect_lacks "[test-deleted] src/old.test.ts:1"
+  expect_has "[test-deleted] src/lost.test.ts:1"
+  expect_has "[skip] tests/new name.test.ts:4"
+  [ "$(git -C "$repo" write-tree)" = "$before" ] || fail "changed the caller's index"
 
   start "untracked, ignored, binary and spaced paths, unstaged edits"
   printf 'const x = y as any\n' > "$repo/src/new file.ts"

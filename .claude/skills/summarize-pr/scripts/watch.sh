@@ -19,8 +19,8 @@ fingerprint() {
 		"base branch": $pr[0].baseRefName,
 		title: $pr[0].title,
 		description: $description,
-		"review threads": [$threads[0][] | select(.comments[0].author | endswith("[bot]") | not)
-			| {path, line, isResolved, isOutdated, comments: [.comments[].url]}],
+		"review threads": [$threads[0][] | select(.startedByHuman)
+			| {path, line, isResolved, isOutdated, comments: [.comments[] | {url, body}]}],
 		"linked PRs": $linked
 	}'
 }
@@ -45,8 +45,11 @@ while true; do
 		echo "PR #$number is $state. Stop watching."
 		exit 0
 	fi
-	changed=$(jq -rn --argjson old "$old" --argjson new "$(fingerprint "$live")" \
-		'[$old | keys_unsorted[] | select($old[.] != $new[.])] | join(", ")')
+	# Keep long PR descriptions and private comments out of process arguments.
+	new=$(fingerprint "$live") || exit 1
+	changed=$(printf '%s\n%s\n' "$old" "$new" | jq -rs '
+		.[0] as $old | .[1] as $new |
+		[$old | keys_unsorted[] | select($old[.] != $new[.])] | join(", ")') || exit 1
 	if [ -n "$changed" ]; then
 		echo "PR #$number changed: $changed. Run gather.sh again and update the page."
 		exit 0
