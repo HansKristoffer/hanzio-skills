@@ -62,7 +62,9 @@ test('allows a linked checkout, rejects links inside a bundle and reports malfor
 	symlinkSync(repo, checkout, 'dir')
 	symlinkSync(join(repo, 'README.md'), join(dir, 'external.md'))
 	writeFileSync(join(dir, 'guide.md'), '[Local](SKILL.md) [Bad](file%ZZ.md)')
-	expect(checkSkills(checkout)).toEqual([
-		expect.stringContaining('cannot sync'), expect.stringContaining('invalid URL encoding'),
+	// Directory enumeration order varies by filesystem.
+	expect(checkSkills(checkout).sort()).toEqual([
+		expect.stringContaining('external.md:Agentgate cannot sync'),
+		expect.stringContaining('guide.md:1: invalid URL encoding in file%ZZ.md'),
 	])
 })
