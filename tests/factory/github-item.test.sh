@@ -3,10 +3,10 @@
 # `curl` that writes the link it was given into the file.
 #
 # Usage:
-#   bash .claude/skills/factory/scripts/github-item.test.sh
+#   bash tests/factory/github-item.test.sh
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/github-item.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/factory/scripts" && pwd)/github-item.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

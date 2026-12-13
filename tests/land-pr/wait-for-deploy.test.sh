@@ -2,7 +2,7 @@
 # Tests wait-for-deploy.sh against a stub `gh` that serves fixture JSON.
 #
 # Usage:
-#   bash .claude/skills/land-pr/scripts/wait-for-deploy.test.sh
+#   bash tests/land-pr/wait-for-deploy.test.sh
 #
 # The script reads only the GitHub API (no local git), so the fixtures stand in
 # for the deployments, statuses and compare results a real repository returns.
@@ -11,7 +11,7 @@
 # in_progress to success between polls.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/wait-for-deploy.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/land-pr/scripts" && pwd)/wait-for-deploy.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

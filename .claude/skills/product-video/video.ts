@@ -144,7 +144,7 @@ async function init(...rest: string[]) {
 
 /**
  * Voices every scene of `<part>.json` into `<part>/audio/` and writes `<part>/timing.json`.
- * Without an ElevenLabs key it stops so the agent can ask for one; `--say` uses macOS `say`.
+ * Use `--say` for local narration without an ElevenLabs key.
  */
 async function narrate(partFile: string, flag?: string) {
 	const useSay = flag === '--say'
@@ -154,8 +154,8 @@ async function narrate(partFile: string, flag?: string) {
 	const key = useSay || !speaks ? undefined : await elevenLabsKey()
 	if (speaks && !key && !useSay) {
 		console.error(
-			'NO_ELEVENLABS_KEY: ask the user for their ElevenLabs API key, then store it with ' +
-				'`bun video.ts set-key` (key on stdin). Or rerun with --say to narrate with macOS `say` or espeak-ng.'
+			'NO_ELEVENLABS_KEY: use secure secret input to set ELEVENLABS_API_KEY. ' +
+				'Or rerun with --say to narrate with macOS `say` or espeak-ng.'
 		)
 		process.exit(2)
 	}
@@ -2522,7 +2522,7 @@ async function doctor(flag?: string) {
 	add(existsSync(state) ? true : null, existsSync(state) ? `sign-ins saved in ${state.replace(homedir(), '~')}` : `no saved sign-ins (${state.replace(homedir(), '~')}); only needed for a product behind a login`)
 
 	const key = await elevenLabsKey()
-	add(key ? true : null, key ? 'ElevenLabs key (narration, music, effects)' : 'no ElevenLabs key: narration, music and effects need one', key ? undefined : 'printf %s "<key>" | bun video.ts set-key')
+	add(key ? true : null, key ? 'ElevenLabs key (narration, music, effects)' : 'no ElevenLabs key: narration, music and effects need one', key ? undefined : 'bun video.ts set-key < private-key-file')
 	const localVoice = process.platform === 'darwin' ? 'say' : 'espeak-ng'
 	add(Bun.which(localVoice) ? true : null, `${localVoice} for narrate --say (drafts without a key)`, Bun.which(localVoice) ? undefined : `${apt} espeak-ng`)
 
@@ -2550,7 +2550,7 @@ async function doctor(flag?: string) {
  */
 async function setKey() {
 	const key = (await Bun.stdin.text()).trim()
-	if (!key) throw new Error('usage: printf %s "<key>" | bun video.ts set-key')
+	if (!key) throw new Error('usage: bun video.ts set-key < private-key-file')
 
 	const bin = Bun.which('agentgate')
 	if (bin) {
@@ -2571,13 +2571,13 @@ async function setKey() {
 async function requireKey() {
 	const key = await elevenLabsKey()
 	if (key) return key
-	console.error('NO_ELEVENLABS_KEY: ask the user for their ElevenLabs API key, then store it with `bun video.ts set-key` (key on stdin).')
+	console.error('NO_ELEVENLABS_KEY: use secure secret input to set ELEVENLABS_API_KEY.')
 	process.exit(2)
 }
 
 async function elevenLabs(url: string, key: string, body: unknown) {
 	const response = await fetch(url, { method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-	if (response.status === 401) throw new Error('ElevenLabs rejected the key (401): ask the user for a valid key and store it with `set-key`')
+	if (response.status === 401) throw new Error('ElevenLabs returned 401. Check the key and its permissions for this feature.')
 	if (!response.ok) throw new Error(`ElevenLabs ${response.status}: ${await response.text()}`)
 	return response.arrayBuffer()
 }
@@ -2632,7 +2632,7 @@ async function speakElevenLabs(text: string, path: string, key: string) {
 		body: JSON.stringify(body)
 	})
 	if (response.status === 401) {
-		throw new Error('ElevenLabs rejected the key (401): ask the user for a valid key and store it with `set-key`')
+		throw new Error('ElevenLabs returned 401. Check the key and its permissions for this feature.')
 	}
 	if (!response.ok) throw new Error(`ElevenLabs ${response.status}: ${await response.text()}`)
 

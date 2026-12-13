@@ -52,3 +52,42 @@ Check each step succeeded and HEAD matches. On a fetch failure or a moved head, 
 ## Before saving or submitting
 
 Refresh the head, base, PR state and discussion. If the head moved, review the delta as above, retest affected paths and re-anchor every surviving comment. If the base changed, recheck scope and affected consumers. Drop duplicates and anything a new reply or fix settles. If the PR closed or merged, give the review in chat and highlight any confirmed risk still present. Respect the calling workflow's instructions for reporting that outcome.
+
+## Deliver the review
+
+For chat-only feedback, reply directly. Before saving or submitting, [refresh the PR](#before-saving-or-submitting). For the CLI path, save the review as JSON in a private file from `mktemp`. Delete the file after delivery.
+
+```json
+{
+  "pr": 123,
+  "head": "<the head sha the findings were confirmed against>",
+  "body": "<the summary, without the attribution footer>",
+  "footer": "<single-line attribution footer from references/comments.md>",
+  "comments": [{ "path": "src/a.ts", "line": 42, "startLine": 40, "side": "RIGHT", "body": "<the comment>" }]
+}
+```
+
+`side` is `RIGHT` for the new version of a file (the default) and `LEFT` for a removed line. `startLine` is only for a comment that spans lines. Passing `footer` lets `post-review.py` place the attribution line cleanly at the very bottom (after any loose comments moved into the summary) without duplicating it.
+
+[scripts/post-review.py](../scripts/post-review.py) sends the review, where `SKILL_DIR` is this skill's directory:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/post-review.py" "$REVIEW_JSON" --repo "$REPO" --json
+```
+
+Use a native review tool for an authorized public submission when it supports the requested anchors and verdict. Bind it to the verified head SHA. A submit-only tool cannot save a private draft. Keep a draft in chat if pending reviews are unavailable.
+
+What the user asked for decides how far it goes:
+
+| The user asked | Do |
+| --- | --- |
+| to review the PR | Run it as above, which saves a **pending review**. Only the user's account sees it. They edit it, pick the verdict and submit it from the PR's Files changed tab. |
+| to post or submit the review, or the run is unattended and its prompt allows posting | `--submit comment`: the review is public at once, with the verdict in its first line. |
+| to approve or to request changes on this PR, in those words | `--submit approve` or `--submit request-changes`. An approval under the user's login counts toward branch protection, so it takes their word for this PR. |
+| only what you think of it | Reply in the conversation. Nothing goes to GitHub. |
+
+The script checks every comment against the PR's diff and moves one that sits outside the changed lines into the summary, since GitHub refuses the whole review for a single such line. If `"footer"` is omitted and the body has no attribution footer, it appends `<sub>*Via <model> on behalf of <login>*</sub>` at the bottom (from `--model`, `"model"`, or `"AI"`, and the signed-in `gh` login). `--dry-run` prints what it would send. `--json` prints the result as one line on stdout, `{"state", "id", "url", "inline", "summary"}`, so callers that record the review id (like the factory's review pipeline) always get it in one pass. Its exit codes:
+
+- `2`, invalid input. Fix the reported problem and retry. A clickable suggestion must cover exactly the intended lines in one right-side diff hunk. Re-anchor the full replacement or describe the fix in prose.
+- `3`, the head moved. Follow the [re-review steps](#re-review), including checking every surviving anchor and updating `head`, then retry.
+- `4`, the user already has a pending review on this PR: leave it, because it can hold comments they wrote, and give the review in your reply.

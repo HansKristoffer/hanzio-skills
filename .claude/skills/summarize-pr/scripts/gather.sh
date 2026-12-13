@@ -9,14 +9,14 @@ out=${1:?Usage: gather.sh <out-dir> [<PR number, URL or branch>]}
 pr=${2:-}
 mkdir -p "$out"
 
-gh pr view ${pr:+"$pr"} --json number,title,body,url,state,author,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles > "$out/pr.json"
+gh pr view ${pr:+"$pr"} --json number,title,body,url,state,author,baseRefName,baseRefOid,headRefName,headRefOid,additions,deletions,changedFiles > "$out/pr.json"
 number=$(jq -r .number "$out/pr.json")
 gh pr view "$number" --json files --jq '.files[] | "\(.additions)\t\(.deletions)\t\(.path)"' > "$out/files.tsv"
 gh pr diff "$number" > "$out/full.diff"
-# The skill puts a link to the page at the top of the description. It is not the author's text, so the page leaves it out,
-# and watch.sh does not see it as a change.
-summary_link='^> \[!TIP\]\r?\n> Review \[the summary of this PR\]\([^)]*\)(\r?\n)*'
-jq -r --arg link "$summary_link" '.body | sub($link; "") | sub("\\s+$"; "")' "$out/pr.json" > "$out/description.md"
+# A summary tip follows the optional GitHub stack list. Keep the list and the author's words.
+stack='\*\*Stack \(\d+ of \d+[^\r\n]*\):\*\*\r?\n(?:\d+\. [^\r\n]+\r?\n)+(?:\r?\n)*'
+summary_link="^(?<stack>$stack)?"'> \[!TIP\]\r?\n> Review \[the summary of this PR\]\([^)]*\)(\r?\n)*'
+jq -r --arg link "$summary_link" '.body | sub($link; .stack // "") | sub("\\s+$"; "")' "$out/pr.json" > "$out/description.md"
 
 # Review threads on the diff. GitHub Apps (AI reviewers) are "Bot" authors; their logins get the "[bot]" suffix that GitHub shows.
 repo=$(jq -r '.url | capture("github\\.com/(?<owner>[^/]+)/(?<name>[^/]+)/pull") | "\(.owner) \(.name)"' "$out/pr.json")
@@ -93,10 +93,18 @@ echo "PRs that the description links to:"
 	echo "$line"
 done | tee "$out/linked-prs.txt"
 
-# Ensure the PR head commit and base ref exist locally so `git show <head>:<path>` and `check.mjs` work on fresh or fork clones.
+# Fetch missing objects. A remote-tracking branch can exist but point at an earlier base.
 base_ref=$(jq -r .baseRefName "$out/pr.json")
-if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null || ! git rev-parse --verify -q "refs/remotes/origin/$base_ref" >/dev/null 2>&1; then
-	git fetch -q origin "pull/$number/head" "$base_ref" 2>/dev/null || true
+base_sha=$(jq -r .baseRefOid "$out/pr.json")
+if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+	git fetch -q origin "refs/pull/$number/head" || echo "warning: could not fetch PR #$number" >&2
+fi
+if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+	git fetch -q origin "refs/heads/$base_ref" || echo "warning: could not fetch the PR base" >&2
+fi
+if [ "$(jq -r .state "$out/pr.json")" = OPEN ] && ! git merge-base "$base_sha" "$head_sha" >/dev/null; then
+	echo "cannot verify the pinned PR commits; check the base repository, history depth and current head" >&2
+	exit 1
 fi
 
 # Chart and test links point to line numbers in the head commit, so read the code there.

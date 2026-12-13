@@ -1,6 +1,6 @@
 ---
 name: resolve-issue
-description: Investigate and resolve a support ticket or bug report with an explanation, a configuration change, a data correction or a verified code fix. Use for an issue ID, link or pasted report, or when asked to pick the next issue from a support queue.
+description: Investigate a support ticket, pasted report or queue item. Explain expected behaviour or verify a configuration, data or code fix.
 ---
 
 # Resolve an issue
@@ -39,14 +39,14 @@ For tracked work, open the exact ticket. Read all comments, attachments, relatio
 
 ## 3. Prove the fault before editing
 
-Recreate the reported journey on the unchanged revision in isolation, using synthetic data with the same relevant shape and state. Disable real outbound effects. Capture the steps, revision, expected result and actual failure. A setup error or a different failure doesn't count. For UI or device reports, match the role, viewport, input method and sequence, including first use.
+Recreate the reported journey on the unchanged revision in isolation, using synthetic data with the same relevant shape and state. Disable real outbound effects. Capture the steps, revision, expected result and actual failure. A setup error or a different failure doesn't count. For UI or device reports, match the role, viewport, input method and sequence, including first use. For a browser flow, call the Skill tool with `agent-browser`.
 
 For a local app, check the exact checkout, role, active flags and services before reproducing. With buncargo, prefer an in-repo config, then the matching external setup and its project launcher. Check `status --fast --json` before and after `dev --detach --wait-seed --json`. Reuse a run only on the right revision. Match its PID and ready app before opening `url <app> --local`. After verification, use the same launcher and checkout to `stop --run=<sessionId>` only a session you started.
 
 - For triggers, enable the handler's emulator (for example `--profile=functions`). Verify the stored downstream effect after the original action.
 - For a chart, first confirm the same grouped query returns matching local rows, then compare the values. Label simulated data, flags and responses. Record any path they bypassed as unverified.
 
-Reduce this to a repeatable failing check. Exercise the real producer and consumer where data changes shape. Fake the remote dependency at its boundary. When explanations compete, pick a probe where they predict different results. Vary one condition at a time until you can show **where the result first goes wrong** and why the working case escapes. For intermittent failures, control timing or ordering and record failures per attempt before and after.
+Reduce this to a repeatable failing check. Exercise the real producer and consumer where data changes shape. Fake the remote dependency at its boundary. For a difficult or intermittent failure, call the Skill tool with `debug` for the reproduction and probes. Keep this ticket’s scope and write permissions. When explanations compete, pick a probe where they predict different results. Vary one condition at a time until you can show **where the result first goes wrong** and why the working case escapes. For intermittent failures, control timing or ordering and record failures per attempt before and after.
 
 If the failure won't reproduce, try the affected release or replay a sanitised trace locally. Still blocked? Say what you tried, what remains unproven and the single observation that would distinguish the remaining explanations. Draft that question for support and hand back without a speculative patch.
 

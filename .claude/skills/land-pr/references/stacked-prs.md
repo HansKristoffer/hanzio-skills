@@ -28,14 +28,15 @@ git checkout -b feat/billing-worker feat/billing-schema
    - Layer 3: `gh pr create --base feat/billing-worker ...`
 3. **Draft vs ready:** open upper layers with `--draft` when layer 1 is still likely to change shape, or ready-for-review when reviewers should read the whole stack together.
 4. **Titles:** follow the repository's commit convention. If the repo has no stack title convention, adding `[1/3]`, `[2/3]`, `[3/3]` at the end of the title helps reviewers spot the order in PR lists.
-5. **Backfill the stack list:** once every PR in the stack exists, edit the earlier PRs' bodies so every PR links the full stack.
+5. **Link the GitHub stack.** Verify every PR number and base first. Use the official `github/gh-stack` extension (`gh extension install github/gh-stack` if missing). Run `gh stack link <bottom-pr> ... <top-pr>` with existing PR numbers in merge order. For an existing stack, run `gh stack link <stack-number> <new-pr>`. Branch arguments can push code. Use verified numbers only.
+6. Verify the returned stack and order on GitHub. Put its link and full list in every PR body, including earlier layers. Report a failed link explicitly. A chain of base branches alone does not establish a GitHub stack.
 
 ## PR body text for stacked PRs
 
 Put a compact **Stack** block at the very top of every PR in the stack (above the opening paragraph) so a reviewer opening any PR immediately sees the full chain, which PR they are reading, and where to start:
 
 ```markdown
-**Stack (2 of 3):**
+**Stack (2 of 3, [stack #123](https://github.com/<owner>/<repo>/stack/123)):**
 1. #101 Add invoice status column and migration (base: `main`)
 2. **#102 Compute overdue invoices in billing worker** (this PR, base: `#101`)
 3. #103 Show overdue badge on billing page (base: `#102`)

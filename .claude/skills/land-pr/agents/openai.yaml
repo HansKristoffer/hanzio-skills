@@ -1,4 +1,4 @@
 interface:
   display_name: "Land PR"
-  short_description: "Open, describe and land PRs (including stacks), fix conflicts, CI and reviews, check deploys, and ship release-please PRs"
-  default_prompt: "Use $land-pr to open or describe this PR, resolve conflicts, fix failing CI checks and review comments, verify, commit, push, and watch until green. Ask once while CI runs whether to leave it open, merge it, check the deploy, or ship the release."
+  short_description: "Open, monitor or land a PR or stack"
+  default_prompt: "Use $land-pr to resolve conflicts and review feedback, fix CI, verify, push and watch this PR until green. Ask once during CI about any undecided merge or release steps."

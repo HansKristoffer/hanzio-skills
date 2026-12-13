@@ -48,14 +48,15 @@ On an existing review issue, read `factory review status` first. For stacks, use
 A wake message, or the user's word after a discard, starts the next round.
 
 1. **Read the rounds** with `factory review status`. Use its `since` for the PR being reviewed. After a discard this is the last submitted head, or `null` for a full review.
-2. **Move to the PR's current head.** Use the clean, dedicated review checkout. Preserve any local work by switching to a separate clean checkout before resetting.
+2. **Move to the PR's current head.** Use only the dedicated review checkout. Verify `git status --porcelain` is empty and set `PR` and `HEAD_OID` to the number and head from fresh PR metadata. Preserve unrelated work in place and use a separate clean worktree if needed.
 
    ```bash
-   git fetch origin "pull/<number>/head"
-   git reset --hard "<headRefOid>"
+   git fetch origin "pull/$PR/head" &&
+     test "$(git rev-parse FETCH_HEAD)" = "$HEAD_OID" &&
+     git switch --detach "$HEAD_OID"
    ```
 
-   **Done when** `git rev-parse HEAD` is the PR's `headRefOid`.
+   If the head moved, refresh the PR and retry. **Done when** `git rev-parse HEAD` is the PR's `headRefOid`.
 3. **Read the ticket, base branch, and notes again:** re-read the ticket, `baseRefName` (a merged parent retargets a stacked PR to the default branch), and `settings.reviewPipeline.note` from `factory settings`. Any of them can have changed.
 4. **Re-review and save.** Before starting a heavy browser pass and right before saving, check that the PR is still `OPEN` (as in Round 1 step 4: if it already merged mid-round with a confirmed blocking bug, ask with `factory ask --kind blocked` rather than saving or closing silently). Call the Skill tool with `review` on the PR's URL (pending review only, `post-review.py --json`). When `since` is `null` (for example after discarding Round 1 before submit), run a full PR review against `baseRefName`. Otherwise its **Re-review** section runs: it reviews `since..HEAD` only (or the whole PR if a force push rewrote `since`), checks each earlier thread against the code at the head, lists what is still open, and converges by round 3. Keep the GitHub summary short and non-empty (following `review`'s summary shape for the verdict), and put the full per-thread status and check details in the closing message.
 5. **Record the round** from step 4's `post-review.py --json` output (see **Saving a round**). Only **draft replies** in the closing message for threads that genuinely need an answer, follow-up decision, or pushback (skip rubber-stamp "looks good" replies on threads the author already fixed when approving). Keep drafted replies short, warm, and direct (verdict or answer first, code citation and clickable links, no filler or em dashes). They are posted only on the user's word (see **The user's word**).
@@ -114,22 +115,23 @@ The review issue's page has the same **Start dev environment** button as any iss
 
 1. **Pick the checkout.**
    - **One PR:** this worktree. Mid-round, use the head that round reviews and leave the worktree where it is. Between rounds, move it to the PR's head as Round N step 2 does. **Done when** `git rev-parse HEAD` is that head.
-   - **A stack:** always the top open PR's head, which holds every layer, in a checkout of its own. A round can reset this worktree to a lower PR, which would pull the files from under the running app. Put the top PR's number in `$TOP`:
+   - **A stack:** always the top open PR's head, which holds every layer, in a checkout of its own. A round can switch this worktree to a lower PR. Set `TOP` and `TOP_HEAD` from fresh PR metadata. Create a separate checkout on the first start.
 
      ```bash
      dev="$(git rev-parse --show-toplevel)-dev"
-     git fetch origin "pull/$TOP/head"
-     sha=$(git rev-parse FETCH_HEAD)
-     if [ -d "$dev" ]; then git -C "$dev" reset --hard "$sha"; else git worktree add --detach "$dev" "$sha"; fi
-     cd "$dev"
+     git fetch origin "pull/$TOP/head" &&
+       test "$(git rev-parse FETCH_HEAD)" = "$TOP_HEAD" &&
+       git worktree add --detach "$dev" "$TOP_HEAD"
      ```
 
+     If the path exists, check `git worktree list --porcelain` and the issue’s recorded checkout. Reuse only a clean worktree this issue created. On a head change, stop its own preview, fetch and verify the new head as above, then run `git -C "$dev" switch --detach "$TOP_HEAD"`. For an unrelated or dirty directory, choose a fresh path and record it for cleanup. Enter the verified checkout with `cd "$dev"`.
+
      **Done when** `git -C "$dev" rev-parse HEAD` is the top PR's `headRefOid`. A merged or closed top PR makes the next open one down the top.
-2. **Start it** in that checkout as `SKILL.md`'s **The reviewer's dev environment** says, from its choice of `factory preview up` on. Its rules for a `warning` and a failed start hold as written.
+2. **Start it** in that checkout using [the preview guide](preview.md), including the steps for warnings and failed starts.
 3. **Stop** with `factory preview down` in the same checkout (`cd "$dev"` first on a stack), which stops only this issue's own session there. Keep a borrowed run and its checkout intact.
 4. Answer in one line, then **settle** (see **Waiting**). The environment runs on its own, so it does not refuse the settle.
 
-A later round can move the head the environment runs on: the reset of this worktree with one PR, a new push to the top PR on a stack. After that round, an environment that does not reload by itself is started again, step 1 included, so the page's addresses serve the newest head.
+A later round can move the head the environment runs on: a new head in this worktree with one PR, a new push to the top PR on a stack. After that round, an environment that does not reload by itself is started again, step 1 included, so the page's addresses serve the newest head.
 
 ## Stacked PRs (one thread for the whole stack)
 
@@ -160,7 +162,7 @@ Read `factory review status` before acting on a merge wake. Its `followups` list
 
 Keep reviewing open siblings. When all PRs are done and all follow-ups are settled, finish the issue.
 
-1. Stop anything this thread started, the dev environment included (`factory preview down`, run in the stack's `-dev` checkout on a stack), and remove any temporary reading worktree (`git worktree remove`) if one was created, the `-dev` checkout included.
+1. Stop what this thread started. Run `factory preview down` in the recorded preview checkout. Use `git worktree remove` only for clean temporary worktrees created by this run, including the preview checkout.
 2. `factory close --outcome reviewed -` with one line on stdin: merged or closed, and any round still pending.
 3. Settle the thread, as in **Waiting**.
 

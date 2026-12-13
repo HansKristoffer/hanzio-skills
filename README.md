@@ -1,36 +1,58 @@
 # hanzio-skills
 
-Agent skills for Claude Code and Codex, built for TypeScript monorepos (Bun or Node, Prisma, Zod, oRPC, [hanzio](https://github.com/HansKristoffer/hanzio), Vue or React/Expo). Each skill reads the repository's own `AGENTS.md` first and lets it win.
+Skills for Claude Code and Codex in TypeScript monorepos using Bun or Node, Prisma, Zod, oRPC, Vue, React or Expo. Each skill follows the target repository's `AGENTS.md` and `CLAUDE.md`.
+
+Install a skill by copying or symlinking its folder from a clean checkout of `.claude/skills/` into a project's `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex). For all projects use `~/.claude/skills/` or `~/.agents/skills/`, respectively. Keep the references and scripts with the skill. Exclude local secrets and installed dependencies when copying.
+
+## Scope and plan
 
 | Skill | Use it to |
 | --- | --- |
-| [across-repos](.claude/skills/across-repos/SKILL.md) | Make the same change in many repositories (a Bun or dependency upgrade, adopting one of our libraries, a tool or CI rollout): one brief with the user's words, tried on one repository first, then one T3 thread and PR per repository, tracked in one table |
-| [agent-browser](.claude/skills/agent-browser/SKILL.md) | Drive a browser with the agent-browser CLI, our one browser driver for agents: verify a change in the running app, reproduce a UI bug as a loop that goes red, and capture before and after screenshots or a video for the PR |
-| [build-engine](.claude/skills/build-engine/SKILL.md) | Design and build a typed domain engine sized to the smallest one that is correct: one registry of kinds that every type, route, test and renderer is derived from, pure logic and adapters to an external system |
-| [build-tasks](.claude/skills/build-tasks/SKILL.md) | Split an agreed plan or scope into self-contained task documents with a status index, then run them with parallel agents, one per task in its own worktree, merged phase by phase and landed as one PR; in T3 Code, each task can run as its own thread that opens a PR, with a delivery rules file, DONE/BLOCKED reports and a 30-minute check |
-| [create-message](.claude/skills/create-message/SKILL.md) | Draft a casual, scannable message for Slack, email, or chat with clickable links: a short overview when informing, or numbered questions with lettered options and a recommendation when asking; routes Linear items to `linear` |
-| [debug](.claude/skills/debug/SKILL.md) | Find the cause of a bug, flaky test or slowdown: build a command that fails on the exact symptom before forming any theory, test ranked hypotheses against it, and keep it as the regression test |
-| [dispatched-run](.claude/skills/dispatched-run/SKILL.md) | Work one error, feedback or request a webhook pushed to an unattended standalone thread (when not using `factory`): a branch named after the item, stop rules, a regression test, explicit merge rules, and tracker write-back; or fan a queue out to one thread per item |
-| [docs-pr](.claude/skills/docs-pr/SKILL.md) | Review the docs PR a bot opens after a merge: from a Linear issue or PR link, find the docs PRs, check every added line against the source PR, the merged code and the T3 Code threads that built it, propose corrections with sources, and on confirm post them as one review for the docs bot to apply, approve, or close a docs PR another one supersedes |
-| [factory](.claude/skills/factory/SKILL.md) | Build a feature, fix a bug, or take over an existing PR in one T3 Code thread. Factory plans when needed, checks the work independently and follows the repo’s merge rules. For a teammate’s PR or stack, it saves a private review for you to edit and submit. [Daily guide](.claude/skills/factory/references/daily-use.md) to Cockpit, decisions and reviews across repos. |
-| [factory-intake](.claude/skills/factory-intake/SKILL.md) | Run as a scheduled T3 Code task that finds new items in the systems its prompt names (labelled GitHub issues, an error tracker, a feedback queue) and starts one `factory` thread per new item, skipping what the factory already has and items blocked by an open one, within a cap |
-| [grill](.claude/skills/grill/SKILL.md) | Interview in rounds until a plan has no open decisions: every question that can be answered now, each with a recommended answer, and every fact looked up instead of asked |
-| [handoff-thread](.claude/skills/handoff-thread/SKILL.md) | Move a T3 Code thread, with its Claude session and uncommitted code, to another machine through agentgate (for example to run or verify work on a server), and carry on there. Only for sessions in T3 Code with agentgate connected |
-| [land-pr](.claude/skills/land-pr/SKILL.md) | Open or describe a PR (including stacked PRs), watch CI and review bots, resolve conflicts, fix failing CI and review comments, merge when authorized, watch base-branch runs, verify production deploys, and ship release-please releases. Supports unattended "full send" and "full stop" |
-| [linear](.claude/skills/linear/SKILL.md) | Read, draft, create, and update Linear issues, comments, and project or initiative status updates with workspace template checks, outcome-based titles, synced-thread handling, inline decision option lists, and safe write checks |
-| [optimize](.claude/skills/optimize/SKILL.md) | Make something measurably faster, smaller or cheaper: measure it yourself, learn the noise, write the keep bar before any change, then test one change at a time against a control in paired runs, logging every rejected attempt |
-| [our-libs](.claude/skills/our-libs/SKILL.md) | Pick which of our npm packages (hanzio, orpc-fn, better-mastra, better-graphile-worker, measurr, buncargo, expo-release and more) a new or existing project should adopt, what local code each replaces, and how to set it up; links each repo, whose README stays the source of truth |
-| [plan](.claude/skills/plan/SKILL.md) | Plan a change in an existing repo before building it: size it, settle the decisions, and write numbered decisions, exact interfaces, vertical slices with checkable criteria and a proof for each, reviewed by a second model |
-| [postgres-tuning](.claude/skills/postgres-tuning/SKILL.md) | Audit and optimize a Postgres database behind our Prisma apps: run a read-only audit script, rank the findings in a report, fix them with lock-safe migrations or code changes, and measure before and after. |
-| [prod-data](.claude/skills/prod-data/SKILL.md) | Change production data with a reviewed one-off script: dry run on a read-only connection that is proven to refuse writes, counts and samples read before any write, an undo file, small batches and a check afterwards |
-| [product-video](.claude/skills/product-video/SKILL.md) | Make crisp, modern 60 fps product videos (16:9 or 9:16): launch films, explainers, demos and walkthroughs mixing frame-exact motion graphics with real product footage, beat-aligned ElevenLabs audio, captions timed to the voice, the brand's Lottie animations, an interactive review website with spatial/time markers for AI fixes, fast parallel renders and an independent critic |
-| [resolve-issue](.claude/skills/resolve-issue/SKILL.md) | Investigate a support ticket, explain expected behaviour, prepare a safe configuration or data correction, or reproduce and verify the smallest code fix. Check recovery and prevention separately |
-| [retro](.claude/skills/retro/SKILL.md) | Look back over a session, or every session in a repository over the last weeks, and propose changes to the environment, not the code: checks for mechanical mistakes, steering, navigation, fixes to our own skills, and whether earlier retro changes worked |
-| [review](.claude/skills/review/SKILL.md) | Review local work or a GitHub PR with independent reviewers and `agent-browser` for UI changes. Check real callers, the current base and deployment order. Fix and retest local defects, then run fast `unslop`. On PRs, draft concise comments for the author and submit only when asked. Supports blind factory reviews |
-| [scheduled-agents](.claude/skills/scheduled-agents/SKILL.md) | Set up and review agents that run unattended on a timer or webhook: production checks after merges, flaky test reports, error and feedback triage, with fixed windows, a write boundary, duplicate checks, caps, a dry run over past windows and a weekly review that measures each prompt and proposes fixes |
-| [scope-new-project](.claude/skills/scope-new-project/SKILL.md) | Turn a new consulting project's emails, notes, transcripts and designs into a scope checklist with price, phases and questions for the customer, a technical document and a draft reply, using the template repository it runs in to see what must be built; then split the agreed scope into self-contained task documents for parallel AI agents |
-| [summarize-pr](.claude/skills/summarize-pr/SKILL.md) | Build one page that lets a reviewer check a PR's direction without reading all of its code: the story in the author's words, the decisions next to what they shape, shortened diffs within a budget of 20% of the PR's lines, a flow chart and the tests, checked by scripts; published as a Claude Artifact, or written for the factory, which serves it and links it from the PR. Adapted from MeLlamoPablo's summarize-pr |
-| [unslop](.claude/skills/unslop/SKILL.md) | Clean up code, tests and prose after a change, from a baseline snapshot so the pass's own diff can be read and undone apart from the feature: step back to its constraints first, then duct tape, implicit state machines, shallow modules and wide interfaces, swallowed failures and other AI artifacts, typed contracts, dense code spaced out with the comments that say why, Vue and React components, loading, empty and error states, low-value tests, AI-sounding text |
-| [unslop-design](.claude/skills/unslop-design/SKILL.md) | Redesign a screen that looks AI-generated: set a direction from the product, then fix spacing, color, icons, copy, type, layout, details, visuals and motion in that order. Adapted from Damir Sokolovsky's unslop (CC BY 4.0) |
+| [scope-new-project](.claude/skills/scope-new-project/SKILL.md) | Turn client material into a priced scope, technical plan and draft reply. |
+| [grill](.claude/skills/grill/SKILL.md) | Settle the decisions that need your judgment, one round at a time. |
+| [plan](.claude/skills/plan/SKILL.md) | Write a buildable spec with acceptance criteria and an independent review. |
+| [build-engine](.claude/skills/build-engine/SKILL.md) | Derive types, routes, tests and UI from one registry. |
+| [our-libs](.claude/skills/our-libs/SKILL.md) | Find local code our packages can replace and check compatibility. |
 
-Install by copying or symlinking a skill folder into a project's `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex), or into `~/.claude/skills/` for every project.
+## Build and automate
+
+| Skill | Use it to |
+| --- | --- |
+| [build-tasks](.claude/skills/build-tasks/SKILL.md) | Split one plan by file ownership and integrate the work in phases. |
+| [across-repos](.claude/skills/across-repos/SKILL.md) | Pilot a change in one repo, then track the remaining PRs together. |
+| [factory](.claude/skills/factory/SKILL.md) | Run one issue or PR through Factory. See the [daily guide](.claude/skills/factory/references/daily-use.md) for Cockpit, decisions and private reviews. |
+| [factory-intake](.claude/skills/factory-intake/SKILL.md) | Check capacity and duplicates before starting Factory threads. |
+| [dispatched-run](.claude/skills/dispatched-run/SKILL.md) | Handle one unattended error or request and report back to its tracker. |
+| [scheduled-agents](.claude/skills/scheduled-agents/SKILL.md) | Define what a run can write, replay past windows and measure useful results. |
+| [handoff-thread](.claude/skills/handoff-thread/SKILL.md) | Move the current session to another machine and verify what arrived. |
+
+## Investigate and verify
+
+| Skill | Use it to |
+| --- | --- |
+| [resolve-issue](.claude/skills/resolve-issue/SKILL.md) | Work a support case and verify recovery separately from prevention. |
+| [debug](.claude/skills/debug/SKILL.md) | Reproduce the exact failure, test competing explanations and keep a regression test. |
+| [agent-browser](.claude/skills/agent-browser/SKILL.md) | Test real interactions and capture comparable before and after evidence. |
+| [optimize](.claude/skills/optimize/SKILL.md) | Compare one change at a time against a measured baseline. |
+| [postgres-tuning](.claude/skills/postgres-tuning/SKILL.md) | Rank findings from a read-only audit and verify fixes against real traffic. |
+| [prod-data](.claude/skills/prod-data/SKILL.md) | Review counts and samples, confirm the write and verify each batch. |
+
+## Review and ship
+
+| Skill | Use it to |
+| --- | --- |
+| [review](.claude/skills/review/SKILL.md) | Check callers, rollout and UI behaviour. Leave peer feedback in draft until asked to submit. |
+| [unslop](.claude/skills/unslop/SKILL.md) | Simplify code and tests, then inspect the cleanup separately from the feature. |
+| [unslop-design](.claude/skills/unslop-design/SKILL.md) | Polish a screen while preserving the product. Adapted from Damir Sokolovsky's unslop (CC BY 4.0). |
+| [summarize-pr](.claude/skills/summarize-pr/SKILL.md) | Explain decisions with short diffs, a flow chart and tests. Adapted from MeLlamoPablo’s summarize-pr. |
+| [land-pr](.claude/skills/land-pr/SKILL.md) | Take a PR or stack through checks, review fixes and the authorized release steps. |
+| [docs-pr](.claude/skills/docs-pr/SKILL.md) | Check claims against the implementation and propose corrections for the docs bot. |
+| [retro](.claude/skills/retro/SKILL.md) | Look for recurring mistakes across sessions. Invoke manually. |
+
+## Communicate and demonstrate
+
+| Skill | Use it to |
+| --- | --- |
+| [create-message](.claude/skills/create-message/SKILL.md) | Write a short, copyable draft with links and recommendations. |
+| [linear](.claude/skills/linear/SKILL.md) | Use team templates and keep internal comments out of synced customer threads. |
+| [product-video](.claude/skills/product-video/SKILL.md) | Render a 60 fps film with timed audio, captions and an interactive review page. |

@@ -80,7 +80,7 @@ fi
 merge_base=$(git merge-base "$base" HEAD 2> /dev/null) || bail "no merge base between $base and HEAD"
 
 git_diff() {
-  git -c core.quotePath=false diff --no-color --no-ext-diff -M \
+  GIT_INDEX_FILE="$tmp/index" git -c core.quotePath=false diff --no-color --no-ext-diff -M \
     --src-prefix=a/ --dst-prefix=b/ "$@" "$merge_base" --
 }
 
@@ -89,13 +89,26 @@ trap 'rm -rf "$tmp"' EXIT
 stream=$tmp/stream
 : > "$stream"
 
-# File-level records first: "#STATUS<TAB>A|D<TAB>path". A rename counts as an added new path.
+# Let Git pair unstaged moves with their old paths. Intent-to-add records the paths
+# without staging file contents or writing to the caller's index.
+index=$(git rev-parse --git-path index) || bail "cannot locate the index"
+if [ -f "$index" ]; then
+  cp "$index" "$tmp/index" || bail "cannot copy the index"
+fi
+GIT_INDEX_FILE="$tmp/index" git add --intent-to-add -- . || bail "cannot include untracked files"
+
+# File-level records first. Check both the old and new names of a rename.
 names=$tmp/names
 git_diff --name-status -z > "$names" || bail "cannot list changes against $merge_base"
 while IFS= read -r -d '' status; do
   IFS= read -r -d '' path || break
   case "$status" in
-    R* | C*)
+    R*)
+      old_path=$path
+      IFS= read -r -d '' path || break
+      printf '#STATUS\tR\t%s\t%s\n' "$old_path" "$path" >> "$stream"
+      ;;
+    C*)
       IFS= read -r -d '' path || break
       printf '#STATUS\tA\t%s\n' "$path" >> "$stream"
       ;;
@@ -104,25 +117,7 @@ while IFS= read -r -d '' status; do
   esac
 done < "$names"
 
-untracked=$tmp/untracked
-git ls-files --others --exclude-standard -z > "$untracked" || bail "cannot list untracked files"
-while IFS= read -r -d '' path; do
-  printf '#STATUS\tA\t%s\n' "$path" >> "$stream"
-done < "$untracked"
-
 git_diff --unified=0 >> "$stream" || bail "cannot diff against $merge_base"
-
-# Untracked files become synthetic all-added diffs. Binary files have no lines to check.
-while IFS= read -r -d '' path; do
-  [ -f "$path" ] || continue
-  if [ -s "$path" ] && ! grep -Iq . "$path"; then
-    continue
-  fi
-  awk -v f="$path" '
-    BEGIN { print "diff --git a/" f " b/" f; print "--- /dev/null"; print "+++ b/" f; print "@@ -0,0 +1 @@" }
-    { print "+" $0 }
-  ' "$path" >> "$stream"
-done < "$untracked"
 
 read -r -d '' rules << 'AWK'
 function rep(s, n,    r, i) { r = ""; for (i = 0; i < n; i++) r = r s; return r }
@@ -297,14 +292,19 @@ BEGIN {
 
 /^#STATUS\t/ {
   split($0, s, "\t")
+  if (s[2] == "R") {
+    if (secret_file(s[4])) flag("secret", s[4], 1)
+    if (is_test(s[3]) && !is_test(s[4])) flag("test-deleted", s[3], 1)
+  }
   if (s[2] == "A" && secret_file(s[3])) flag("secret", s[3], 1)
   if (s[2] == "D") { deleted[s[3]] = 1; if (is_test(s[3])) flag("test-deleted", s[3], 1) }
   next
 }
 /^diff --git / { in_hunk = 0; old = ""; cur = ""; next }
-!in_hunk && /^--- / { old = substr($0, 5); sub(/^a\//, "", old); next }
+!in_hunk && /^--- / { old = substr($0, 5); sub(/^a\//, "", old); sub(/\t$/, "", old); next }
 !in_hunk && /^\+\+\+ / {
   cur = substr($0, 5)
+  sub(/\t$/, "", cur)
   if (cur == "/dev/null") cur = old
   else sub(/^b\//, "", cur)
   next

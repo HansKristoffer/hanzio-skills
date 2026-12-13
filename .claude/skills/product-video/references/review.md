@@ -34,7 +34,7 @@ Judged on frames (`review-beats.png`, `review-seams.png`, `review-phone.png`):
 
 ## The critic loop
 
-After a full render and `check`, get an independent review. Spawn a fresh agent with `invoke_subagent` or `delegate_task` (or another model). Give it only the video path, the brief and the quality bar above. Never give it your reasoning or a list of what you think you fixed.
+After a full render and `check`, get an independent review. Use a fresh reviewer through the available delegation tool. If unavailable, run the checks yourself and clearly report that the independent review is outstanding. Give it only the video path, the brief and the quality bar above. Never give it your reasoning or a list of what you think you fixed.
 
 ```
 You are an independent, harsh critic of a short product video. You did not make it.

@@ -1,6 +1,6 @@
 ---
 name: product-video
-description: Produce 60 fps product videos from code-built motion graphics, live Chrome captures, ElevenLabs voice/music and SFX, verified by metrics and a critic. Use for launch films, promos, feature explainers, demos, walkthroughs or narrated screen recordings.
+description: Produce a launch film, promo, explainer, product demo or narrated walkthrough with motion graphics and real browser footage.
 ---
 
 # Product video
@@ -12,18 +12,18 @@ Every video is one or more **parts** joined in order:
 - **Composition**: an HTML page animated with GSAP on one timeline and rendered frame by frame, so every frame is exact. It can be music-led (a launch film) or timed to narration (an explainer), and it can embed real screenshots, recorded clips, the brand's own Lottie animations, and macro 3D optical display shots (`Film.stage3d`).
 - **Live**: a scripted Chrome session on the real product, recorded while the narration plays (`references/walkthrough.md`).
 
-`SKILL` below means the absolute path of the folder holding this file, for example `~/.claude/skills/product-video`. Every command is `bun $SKILL/video.ts <command>`.
+`SKILL` below means the absolute path of the folder holding this file, for example `~/.claude/skills/product-video`. Run `bun "$SKILL/video.ts" <command>`. See the [command reference](references/commands.md) for flags, input files and output paths.
 
 Read only the reference the current step needs:
 
 | Step | Read |
 | --- | --- |
-| Brand, logo, colors, fonts, real product imagery, a product from the internet | `references/assets.md` |
-| Story spine, clarity, storyboard and building a composition | `references/motion.md` |
-| Macro 3D optical display shots (subpixels, shallow DoF, glass sheen, focus racks) | `references/stage3d.md` |
-| Music, beat detection, sound effects, narration mix | `references/audio.md` |
-| The quality bar, the critic loop, delivering | `references/review.md` |
-| Recording the real product, demos, a chaptered written script, a silent clip for a pull request | `references/walkthrough.md` |
+| Brand, logo, colors, fonts, real product imagery, a product from the internet | [assets](references/assets.md) |
+| Story spine, clarity, storyboard and building a composition | [motion](references/motion.md) |
+| Macro 3D optical display shots (subpixels, shallow DoF, glass sheen, focus racks) | [stage3d](references/stage3d.md) |
+| Music, beat detection, sound effects, narration mix | [audio](references/audio.md) |
+| The quality bar, the critic loop, delivering | [review](references/review.md) |
+| Recording the real product, demos, a chaptered written script, a silent clip for a pull request | [walkthrough](references/walkthrough.md) |
 
 ## Choose the mix
 
@@ -78,17 +78,11 @@ You cannot watch the film or hear it. After every change, run the cheapest comma
 
 ## ElevenLabs key
 
-Narration and music use ElevenLabs, and so does a custom sound effect the kit lacks. The local sound-effect kit needs no key. The key comes from, in order: `ELEVENLABS_API_KEY`, agentgate's shared shell variables (`agentgate env get ELEVENLABS_API_KEY`, read directly because agent shells skip the `~/.bashrc` block that exports them), then `$SKILL/.env` (mode 600, gitignored). `doctor` reports whether a key was found.
+Use `doctor` to check for a key without displaying it. The CLI looks in `ELEVENLABS_API_KEY`, Agentgate’s shared variables and the skill’s private `.env`, in that order. The local effects kit needs no key.
 
-When a command exits with `NO_ELEVENLABS_KEY`, or ElevenLabs rejects the key, stop and ask the user in chat for their ElevenLabs API key. With agentgate installed, offer them `agentgate env set ELEVENLABS_API_KEY` in their own terminal, which keeps the key out of the chat. Otherwise store the key they paste without echoing it, then rerun:
+If a key is required and missing, use the harness’s secure secret input. In T3 Code, use `request_secret` with file delivery. Never request a key in chat or paste it into a command. Persist a key only with permission. `bun "$SKILL/video.ts" set-key < "$file"` shares it through Agentgate when available and otherwise stores it in the skill folder. For a single run, pass it through the command environment.
 
-```bash
-printf '%s' '<key>' | bun $SKILL/video.ts set-key
-```
-
-`set-key` saves to agentgate when it is installed, so every machine and later session finds the key and a skill sync cannot wipe it; it falls back to `$SKILL/.env`.
-
-Never repeat the key in a reply, write it into a repository or print it to a log. Without ElevenLabs, narration can use `narrate <part>.json --say`, and music can be a licensed track the user supplies.
+On a 401, check access to the requested feature. A key that allows narration may lack Music access. For local narration use `narrate <part>.json --say`, and for music use a licensed track the user supplies.
 
 ## Workflow
 
@@ -98,36 +92,10 @@ Never repeat the key in a reply, write it into a repository or print it to a log
 4. **Sound first for a launch film.** Write the effect kit with `sfx --kit <build>/sfx` and generate or supply the music (`references/audio.md`). `music` automatically writes `<file>.beats.json` (or run `beats <music-file>` on a supplied track) so `film.beat(n)` and `film.bar(n)` lock cuts to the real tempo. For narrated films, write `film.json` and run `narrate` to set scene timings.
 5. **Build** the composition one beat at a time: apply brand tokens, swap in real product imagery, and choreograph with the `Film.*` helpers (`reveal`, `iris`, `flood`, `blurSwap`, `focus`, `callout`, `captions`). Run `stills <part>.html --review` (with `--safe` for 9:16) after building and after each structural edit. A beat is done when `review-beats.png`, `review-seams.png` and `review-phone.png` match the storyboard and `lint` is clean. Optionally write `preview <part>.html` so the user can scrub it live before rendering.
 6. **Draft.** `render <part>.html --draft`, then `check`. Fix pacing holds over 2.5 s, judder and any cue the effects table calls buried or standing out, redrawing only touched beats (`--from`, `--to`). Done when `check` meets the quality bar in `references/review.md`.
-7. **Final render and critic loop.** Run a whole full-quality `render <part>.html` and `check`, then run the independent critic (`references/review.md`). Fix the largest defects and verify with a fresh critic until SHIP.
+7. **Final render and critic loop.** Run a whole full-quality `render <part>.html` and `check`, then run the independent critic (`references/review.md`). Fix the largest defects and recheck with a fresh reviewer. If independent review is unavailable, state that gap and report your own verification.
 8. **Human review with markers (optional).** Run `review <video.mp4|part.html>` to launch the local review studio so the user can watch the video and drop spatial + time markers directly on any frame. When the user asks to fix the markers, run `markers <target>` to inspect the annotated sheet, crops, coordinates and matched DOM elements, fix every marked issue, verify on stills or a re-render, and remove each fixed marker with `markers remove <target> <id...>` (which clears it live in the browser).
 9. **Join and deliver.** `concat` parts into `<repo>/<slug>.mp4` when there is more than one, run `check` once more, and report the path, duration, size, metrics, critic changes and that audio was verified by measurement rather than listening. A narrated film ships with its captions file: `<repo>/<slug>.vtt` from `concat`, or a copy of `<part>/captions.vtt` for a single part.
 
-## Commands
-
-| Command | Does |
-| --- | --- |
-| `init <slug> [--narrated] [--vertical] [--dark]` | Creates the git-excluded build folder from the clean launch or explainer template (optional 9:16 vertical and dark mode). |
-| `narrate <part>.json [--say]` | Voices each scene into `<part>/timing.json` with each word's time, writes `<part>/captions.vtt`, and reports words per minute. `--say` uses macOS `say` or Linux `espeak-ng`. Env: `SPEED`, `VOICE`, `MODEL`, `LANGUAGE`. |
-| `music <out.mp3> --seconds N --prompt "..."` | Generates a music bed with ElevenLabs Music, trims any quiet start, measures beats into `<out.mp3>.beats.json`, and prints loudness per second and BPM. |
-| `beats <audio-file> [--json]` | Measures BPM, beat grid, 4-beat bars and confidence of any audio file into `<file>.beats.json` so `film.beat(n)` and `film.bar(n)` snap to the track. |
-| `sfx --kit <dir>` | Synthesizes the local effect kit (`click`, `tick`, `pop`, `whoosh`, `swipe`, `hit`, `shimmer`): no key, deterministic, levelled to sit in the mix. |
-| `sfx <out.wav> "<description>" [--seconds 0.6]` | Generates one custom effect with ElevenLabs, trims silence, removes rumble and levels it like the kit. |
-| `site <url> [--out dir] [--headed]` | Reads a website or signed-in app: brand colors, type, logo, downloadable web fonts with `fonts.css`, `brand.json`, 2x section screenshots, and the Lottie animations the page loads in `lottie/`. |
-| `stills <part>.html\|<video>.mp4 [--review \| --every 0.5 \| --at 1,2.5 \| --around 2.3] [--safe tiktok\|reels\|shorts\|title]` | Captures labelled contact sheets in parallel (`--review` outputs beat, seam and 360 px phone sheets) plus `lint` on HTML compositions. |
-| `lint <part>.html [--safe tiktok\|reels\|shorts\|title]` | Checks layout, overlaps, readability, WCAG contrast, safe zones, overflow, broken media, holds, fighting tweens and slow filters without rendering frames. |
-| `preview <part>.html [--out path.html]` | Builds a self-contained 60 fps browser player beside the composition with scrubbing, frame stepping, section jumps and safe-zone overlays. |
-| `review <video.mp4\|part.html> [--port 4173] [--host 127.0.0.1] [--open] [--out file.html]` | Serves a local review website to watch the video (with Range seeking) or scrub a composition and drop time + image-region markers saved to `markers.json`. |
-| `markers <target> [--json] [--no-frames]` / `markers remove <target> <id...> [--all]` / `markers add ...` | Inspects open markers with annotated frames (`markers-sheet.png`), zoomed crops and DOM element matches, and removes markers once fixed. |
-| `render <part>.html [--draft] [--from s --to s] [--audio-only] [--fps 60] [--scale 2] [--workers N] [--preset fast] [--hw] [--no-beginframe]` | Renders frame by frame with parallel browsers, BeginFrame capture, static-frame reuse and parallel audio mixing to `<part>/video.mp4`. `--draft` is 30 fps 1x ultrafast; `--hw` enables a detected GPU encoder. A chunk where BeginFrame draws nothing is redrawn with screenshots, with a warning; `--no-beginframe` (or `PV_BEGINFRAME=0`) captures with screenshots from the start. A browser that finishes no frame for 60 s fails the render with the frame, chunk and capture mode. |
-| `browse [url]` | Opens Chrome with the video profile for one-time sign-in; saves sign-in state when closed. |
-| `walk <part>.walk.mjs [--rehearse] [--scale 3] [--headless] [--realtime]` | Runs a walkthrough script in Chrome and records `<part>/video.mp4` at 60 fps with marks in `<part>/video.marks.json`. |
-| `live <part>.json` | Reassembles a recorded part from its frames. |
-| `crop <part>.json <mark\|W:H:X:Y> <out.mp4> [--pad 8] [--at 1]` | Crops a recorded part to a mark or box with updated `.marks.json` and a preview PNG. |
-| `card <out.mp4> <title> [--eyebrow x] [--style <part>.html]` | Renders a chapter title card in the brand's style. |
-| `concat <out.mp4> <part.mp4>...` | Joins parts, embeds chapter markers from cards, prints YouTube chapters, and joins the parts' `captions.vtt` into `<out>.vtt`. |
-| `check <video.mp4>` | Runs contact sheet, hold scan, judder scan and EBU R128 loudness in parallel. `check <sound.wav>` measures one audio file. |
-| `doctor [--fix]` | Checks bun, ffmpeg, hardware encoder, browser codecs, fonts, display, key and sign-ins; `--fix` installs missing system packages. |
-
 ## Reuse
 
-Each part folder keeps its audio and chunks, so a tweak needs only that part (or `--from`/`--to` stretch) re-rendered, then `concat`. Delete `<repo>/.video-build/<slug>` when the video is final unless the user wants to iterate later.
+Each part folder keeps its audio and chunks, so a tweak needs only that part (or `--from`/`--to` stretch) re-rendered, then `concat`. Preserve the editable source, marker files and supplied assets. Clear only regenerable intermediates from this run once the delivery is verified.

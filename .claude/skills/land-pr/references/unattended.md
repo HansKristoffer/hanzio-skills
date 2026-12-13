@@ -8,7 +8,7 @@ Use this only when the user explicitly says "full send" or "full stop", or asks 
 ## What the request grants
 
 - Every step of the normal workflow without asking: commits and pushes to this task's branch, replies to review bots and human reviewers, approval of this PR's pending workflow runs. It answers the merge question: full send merges at the merge gate, full stop leaves the PR open. Shipping a release-please release is included only when the user said so.
-- The test methods the proof needs, even where a project file says to ask first or to leave testing to the user: browser automation, computer use, simulators and devices, running the app or a dev server, screenshots. Rules about how to test (the right command, fixture or check) still apply. The grant covers this task's tests only; production changes, data deletion and harness approval prompts stay outside it.
+- The test methods allowed by the project and the session, including browser automation, computer use, simulators and devices, running the app or a dev server, screenshots. Respect repository constraints on commands, fixtures and approvals. The grant covers this task's tests only; production changes, data deletion and harness approval prompts stay outside it.
 - Full stop never merges, enables auto-merge, enters a merge queue or pushes to the default branch. Before starting, turn off auto-merge if it is on (`gh pr merge "$PR" --repo "$REPO" --disable-auto`) and take the PR out of any merge queue; report both.
 
 ## Steps

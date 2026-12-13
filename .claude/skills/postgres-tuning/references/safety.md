@@ -20,7 +20,7 @@ An optimization that locks a hot table for two minutes is an outage. Read this b
 | Any migration, index, `VACUUM`, `ANALYZE`, `REINDEX`                  |                | Yes, through a reviewed migration |
 | `ALTER SYSTEM`, restarts, killing sessions (`pg_terminate_backend`)   |                | Yes, with a time window           |
 
-`EXPLAIN ANALYZE` executes the statement. On a write, the rows really change unless the transaction is rolled back, and triggers and foreign-key cascades fire.
+`EXPLAIN ANALYZE` executes the statement. Inspect even a SELECT for side effects before running it. Rollback cannot undo a sequence increment or an external action triggered by a function. Use isolated data for such plans.
 
 ## Read-only access
 
@@ -45,7 +45,7 @@ SET lock_timeout = '5s';
 SET statement_timeout = '15min'; -- long enough for the index build, not forever
 ```
 
-If it times out, nothing changed: find the long transaction (audit section 14) and retry.
+For `CREATE INDEX CONCURRENTLY`, set timeouts on the connection separately so the build remains a standalone statement. After a timeout, inspect migration state, blocking transactions and invalid indexes before retrying. Earlier statements may have committed.
 
 ## Schema changes that rewrite or scan the table
 

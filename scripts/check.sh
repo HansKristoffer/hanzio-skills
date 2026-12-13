@@ -20,8 +20,8 @@ fail() {
   failed=1
 }
 
-step "skill structure, links, em dashes, README rows"
-python3 -I scripts/check-skills.py || fail "check-skills.py"
+step "skill frontmatter, sync size, links, em dashes, README rows"
+bun scripts/check-skills.ts || fail "check-skills.ts"
 
 shell_files=()
 while IFS= read -r -d '' file; do

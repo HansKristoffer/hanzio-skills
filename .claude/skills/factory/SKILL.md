@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Use Factory to build a feature, fix an issue, take over a PR or review a teammate’s PR privately in T3 Code. Use for Cockpit handoffs, factory.config.yaml, webhooks and the Factory MCP server.
+description: Run a Factory build, fix, PR takeover or private review in T3 Code. Use for Cockpit handoffs, factory.config.yaml, Factory MCP and webhooks.
 ---
 
 # Factory
@@ -30,22 +30,22 @@ EOF
 
 **Outward text stays focused.** Every PR body, review comment or reply, follow-up issue, and tracker update shown to other people uses casual, direct teammate voice (call the Skill tool with `create-message` when drafting messages for people, or `linear` when writing Linear issues and comments): lead with the outcome, keep lines short and scannable, include clickable links for every referenced PR, issue or commit, and omit empty sections, filler and em dashes.
 
-For service administration, see [project settings](references/config.md), [MCP access and outgoing updates](references/mcp.md), [webhook intake](references/webhook.md) or [weekly review](references/weekly-review.md).
+For day-to-day Cockpit use, read the [daily guide](references/daily-use.md). For service administration, see [project settings](references/config.md), [MCP access and outgoing updates](references/mcp.md), [webhook intake](references/webhook.md) or [weekly review](references/weekly-review.md).
 
 ## 1. Take the issue in
 
-In the project's main checkout, move to a worktree first: `t3_worktree_status`, then `t3_worktree_handoff` with branch `factory/<slug>` (the next free `-2`, `-3` when `git ls-remote --heads origin "factory/<slug>*"` shows it taken), `baseRef` the default branch, `startFromOrigin: true`, and a `continuationPrompt` that says "Continue the factory issue from step 1, in the worktree". Do nothing else that turn. A thread already in a worktree (T3 Code or `factory new` put it there) stays on its branch.
+In the project's main checkout, move to a worktree first: `t3_worktree_status`, then `t3_worktree_handoff` with branch `factory/<slug>` (the next free `-2`, `-3` when `git ls-remote --heads origin "factory/<slug>*"` shows it taken), `baseRef` set to `origin/<default>`, `startFromOrigin: true`, and a `continuationPrompt` that says "Continue the factory issue from step 1, in the worktree". Do nothing else that turn. A thread already in a worktree (T3 Code or `factory new` put it there) stays on its branch.
 
-In the worktree, write the request in the user's own words or the tracker item to a temp file outside the repository (for a GitHub issue, `gh issue view <url> --comments`; for a Linear issue, the Linear MCP's issue and its comments), then run the command below. For a request made here without a tracker, omit `--source`. Research reads images, attachments and linked items.
+In the worktree, write the request in the user's own words or the tracker item to a private temp file outside the repository (for a GitHub issue, `gh issue view <url> --comments`; for a Linear issue, the Linear MCP's issue and its comments), then run the command below. Pass the title, file path and verified source as values. Keep raw tracker text out of shell syntax. Omit `--source` for requests without a tracker. Delete the file after intake. Research reads images, attachments and linked items.
 
 ```bash
-factory start --title "<title>" --body-file /tmp/<file> --source "<the item's URL or stable id>"
+factory start --title "$ITEM_TITLE" --body-file "$body_file" --source "$ITEM_SOURCE"
 ```
 
 - `duplicateOf`: another thread has this item. Say which, with its link, and stop here.
 - `earlier`: the factory worked this item before. Put each earlier outcome, summary and PR into research's context.
 - `configError`: the project's `factory.config.yaml` is broken and was left out. Ask a `blocked` decision that quotes the error (step 3); when the user says it is fixed, run `factory start` again.
-- With a tracker named in the starting message, claim the item there now (move it to in progress, comment that the factory took it). End every comment you write on the item with `<!-- factory:<issue id> -->`, so the service does not hand it back to you as a new comment.
+- When the trusted request authorizes tracker updates, claim the named item there now (move it to in progress, comment that the factory took it). End every comment you write on the item with `<!-- factory:<issue id> -->`, so the service does not hand it back to you as a new comment.
 - A starting message that says never to merge, or to ask before merging: `factory update --merge never` (or `ask`). It can only tighten the project's setting.
 - `sources.merge` is `default`, so nobody chose who merges in this project, and the repository's `AGENTS.md` asks for authorization before a merge or a deploy: `factory update --merge ask`.
 
@@ -169,14 +169,4 @@ For an item on GitHub or Linear (Linear once its key is on the Intake page), the
 
 The issue's page has a button that asks this thread to start the app, so the reviewer can try the change. The ask arrives as a message that starts with `Factory: the reviewer asked`, at any stage, and needs no `factory status` first. A review issue picks its checkout and head as [references/review-pipeline.md](references/review-pipeline.md)'s **The dev environment** says, then starts it there.
 
-- **Start:** put this worktree on the PR's head (`git pull --ff-only` when its branch on origin is ahead), then run one of these with a 10-minute timeout:
-  - Use `factory preview up` for buncargo. A local `dev.config.ts` or `.js` wins. Otherwise Factory checks the GitHub origin for a matching external config under `~/.buncargo/configs/`. It uses an executable `<repo>-buncargo` beside that config when present and waits for seed. Only ready web apps appear, primary first.
-  - Use `--apps <a,b>` or `--profile <name>` to override `previewProfile`. Pick the services the flow needs, such as a functions emulator for a trigger. Confirm the right revision, role, flags and seeded records before handing off.
-  - In any other checkout: `factory preview up --url <name>=http://localhost:<port> -- <command>`, with the start command and the port the repository's `AGENTS.md` names, and one `--url` per app the reviewer opens, named as they know it (`web`, `api`). The command gets this shell's environment, so a variable set in front of `factory` reaches it (`PORT=3100 factory preview up ...`); take a port nothing listens on. The call returns once every address answers, and puts each on the page under the host the reviewer reads the page at.
-- **A `warning` in the answer:** an app that answers "on this machine only" keeps that when the repository binds it to loopback (127.0.0.1 in its `dev.config.ts`, start command or `AGENTS.md`): such a server is kept off the network on purpose, and the warning's `ssh -L` line on the page is how the reviewer reaches it. Any other app that answers on this machine only is started again listening on `0.0.0.0`, with the dev server's own flag (Vite's `--host`). An app that did not come up counts as not started when the reviewer needs it for this change.
-- **It did not start:** fix what the output names when that is setup (dependencies not installed, a missing local file the repository documents) and run it once more. Otherwise `factory preview failed -` with the reason on stdin. Change no code for it.
-- **Stop:** Run `factory preview down` from the same issue and checkout. It leaves borrowed sessions alone. Use it after a failed start too, since some apps may still be running.
-
-It runs outside this session, so it is the one thing you started that you leave running: until the reviewer stops it, the issue closes (step 9), or buncargo stops a run that stood idle, which the page shows with a button to start it again. After a push, an environment that does not reload by itself is started again with the same `factory preview up`.
-
-**Done when** the page shows the addresses, or the reason it did not start.
+For a start or restart, follow [the preview guide](references/preview.md) in the verified checkout. Use `factory preview up` with a 10-minute timeout. Report the working addresses or the specific failure, and leave the requested preview running until the reviewer stops it or the issue closes. For a stop, run `factory preview down` in the same checkout. Leave borrowed sessions alone.

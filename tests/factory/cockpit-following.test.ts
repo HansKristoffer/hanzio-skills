@@ -850,7 +850,7 @@ describe('Following: on the page', () => {
 	})
 
 	describe('the push', () => {
-		let hook: { url: string; posts: Record<string, any>[]; stop: () => void } | null = null
+		let hook: { url: string; stop: () => void } | null = null
 		afterEach(() => {
 			hook?.stop()
 			hook = null
@@ -867,19 +867,26 @@ describe('Following: on the page', () => {
 					return new Response('ok')
 				}
 			})
-			hook = { url: `http://127.0.0.1:${server.port}/hook`, posts, stop: () => server.stop(true) }
+			hook = { url: `http://127.0.0.1:${server.port}/hook`, stop: () => server.stop(true) }
 			const set = await harness.tool('set_webhook', { url: hook.url, events: ['*'] })
 			expect(set.error).toBeUndefined()
-			return posts
+			// A synchronous refresh queues all notices before it returns. Wait only for real deliveries.
+			return async function followPosts() {
+				const until = Date.now() + 3000
+				for (;;) {
+					const { body } = await harness.call('GET', '/api/webhook')
+					const rows = body.recent.filter((row: { event: string }) => row.event === 'follow')
+					if (rows.every((row: { state: string }) => row.state === 'sent')) {
+						const delivered = posts.filter((post) => post.event === 'follow')
+						expect(delivered).toHaveLength(rows.length)
+						return delivered
+					}
+					if (Date.now() >= until) throw new Error('Pending follow deliveries: ' + JSON.stringify(rows))
+					await Bun.sleep(20)
+				}
+			}
 		}
-		const follows = (posts: Record<string, any>[]) => posts.filter((p) => p.event === 'follow')
-		/** Waits for the outbox to send what it holds; a post that never comes leaves the count as it was. */
-		async function settle(posts: Record<string, any>[], want: number) {
-			const until = Date.now() + 3000
-			while (follows(posts).length < want && Date.now() < until) await Bun.sleep(20)
-			await Bun.sleep(want === 0 ? 300 : 50)
-			return follows(posts)
-		}
+
 		const setPush = async (harness: Harness, push: string) =>
 			expect((await harness.call('PUT', '/api/cockpit/config', { following: { push } })).status).toBe(200)
 		/** The followed pull request with these comments after his own, and moved, so the next sync reads it in full. */
@@ -895,10 +902,10 @@ describe('Following: on the page', () => {
 				'cockpit-my-comments': myComments(1),
 				'cockpit-follow-details': details(movedPr(comment('c-old-tag', human('ana'), T0 + MIN, '@person-0 earlier')))
 			})
-			const posts = await listen(harness)
+			const followPosts = await listen(harness)
 			await setPush(harness, 'direct')
 			await refresh(harness)
-			expect(await settle(posts, 0)).toEqual([])
+			expect(await followPosts()).toEqual([])
 
 			const tagAt = Date.now() + 2 * 60 * MIN
 			harness.gh.replies({
@@ -912,7 +919,7 @@ describe('Following: on the page', () => {
 				)
 			})
 			await refresh(harness)
-			const sent = await settle(posts, 1)
+			const sent = await followPosts()
 			expect(sent).toHaveLength(1)
 			expect(sent[0]).toMatchObject({
 				event: 'follow',
@@ -926,7 +933,7 @@ describe('Following: on the page', () => {
 			expect(sent[0]!.issue).toBeUndefined()
 
 			await refresh(harness)
-			expect(await settle(posts, 2)).toHaveLength(1)
+			expect(await followPosts()).toHaveLength(1)
 			const recent = (await harness.call('GET', '/api/webhook')).body as { available: string[]; recent: { event: string; issue: string | null }[] }
 			expect(recent.available).toContain('follow')
 			expect(recent.recent.find((r) => r.event === 'follow')).toMatchObject({ issue: null })
@@ -934,7 +941,7 @@ describe('Following: on the page', () => {
 
 		test('the setting decides what posts: direct, all or off; two tags in one sync are one post', async () => {
 			const harness = start({ 'cockpit-my-comments': myComments(1), 'cockpit-follow-details': details(prThread(1)) })
-			const posts = await listen(harness)
+			const followPosts = await listen(harness)
 			await refresh(harness)
 			const at = (n: number) => Date.now() + n * 60 * MIN
 			const sync = async (...comments: unknown[]) => {
@@ -952,23 +959,23 @@ describe('Following: on the page', () => {
 			// direct: a plain comment is not addressed to him.
 			await setPush(harness, 'direct')
 			await sync(c1)
-			expect(await settle(posts, 0)).toEqual([])
+			expect(await followPosts()).toEqual([])
 
 			// all: a plain comment posts, and only the one that came after the last pass.
 			await setPush(harness, 'all')
 			await sync(c1, c2)
-			const all = await settle(posts, 1)
+			const all = await followPosts()
 			expect(all.map((p) => p.events.map((e: { id: string }) => e.id))).toEqual([['c-ambient-2']])
 
 			// off: not even a tag.
 			await setPush(harness, 'off')
 			await sync(c1, c2, c3)
-			expect(await settle(posts, 2)).toHaveLength(1)
+			expect(await followPosts()).toHaveLength(1)
 
 			// direct again: the tag from while it was off stays unposted; two new tags are one post.
 			await setPush(harness, 'direct')
 			await sync(c1, c2, c3, c4, c5)
-			const direct = await settle(posts, 2)
+			const direct = await followPosts()
 			expect(direct).toHaveLength(2)
 			expect(direct[1]!.events.map((e: { id: string }) => e.id)).toEqual(['c-tag-5', 'c-tag-4'])
 		})
@@ -979,12 +986,12 @@ describe('Following: on the page', () => {
 			const mergedAt = Date.now() - 10 * MIN
 			const merged = prThread(1, { prState: 'MERGED', merged: true, updatedAt: iso(mergedAt), prTimeline: { nodes: [{ __typename: 'MergedEvent', id: 'e-merged', createdAt: iso(mergedAt), actor: human('ana') }] } })
 			harness.gh.replies({ ...quietLists, 'cockpit-my-comments': myComments(1), 'cockpit-follow-details': details(merged) })
-			const posts = await listen(harness)
+			const followPosts = await listen(harness)
 			await setPush(harness, 'direct')
 			await refresh(harness)
 			expect((await cockpit(harness)).following[0]).toMatchObject({ headline: 'Merged by ana', direct: true })
 			expect((await harness.call('POST', '/api/cockpit/follow/seen', { aliases: ['pr:acme/decisions#1'] })).status).toBe(200)
-			const before = follows(await settle(posts, 1)).length
+			expect(await followPosts()).toHaveLength(1)
 
 			// A week and a day later.
 			const db = openDatabase(harness.home)
@@ -995,12 +1002,12 @@ describe('Following: on the page', () => {
 			const data = await cockpit(harness)
 			expect(data.following).toEqual([])
 			expect(data.inbox.filter((i) => i.prAlias === 'pr:acme/decisions#1')).toEqual([])
-			expect(await settle(posts, before + 1)).toHaveLength(before)
+			expect(await followPosts()).toHaveLength(1)
 		})
 
 		test('a tag behind six comments still reaches the Inbox and the push', async () => {
 			const harness = start({ 'cockpit-my-comments': myComments(1), 'cockpit-follow-details': details(prThread(1)) })
-			const posts = await listen(harness)
+			const followPosts = await listen(harness)
 			await setPush(harness, 'direct')
 			await refresh(harness)
 			const at = (n: number) => Date.now() + n * 60 * MIN
@@ -1011,7 +1018,7 @@ describe('Following: on the page', () => {
 			expect(data.following[0]).toMatchObject({ unseenCount: 7, direct: true })
 			expect(data.following[0]!.unseen.map((e) => e.id)).toContain('c-tag')
 			expect(data.inbox.filter((i) => i.kind === 'follow-mention').map((i) => i.id)).toEqual(['follow:c-tag'])
-			const sent = await settle(posts, 1)
+			const sent = await followPosts()
 			expect(sent).toHaveLength(1)
 			expect(sent[0]!.events.map((e: { id: string }) => e.id)).toEqual(['c-tag'])
 		})
@@ -1025,18 +1032,18 @@ describe('Following: on the page', () => {
 			).run({ head: 'a'.repeat(40) })
 			db.close()
 			harness.gh.replies({ ...quietLists, 'cockpit-follow-details': details(movedPr(comment('c-before', human('ana'), T0 + MIN, '@person-0 before'))) })
-			const posts = await listen(harness)
+			const followPosts = await listen(harness)
 			await setPush(harness, 'direct')
 			await refresh(harness)
 			expect((await cockpit(harness)).following[0]).toMatchObject({ direct: true, unseenCount: 1 })
-			expect(await settle(posts, 0)).toEqual([])
+			expect(await followPosts()).toEqual([])
 
 			harness.gh.replies({
 				...quietLists,
 				'cockpit-follow-details': details(movedPr(comment('c-before', human('ana'), T0 + MIN, '@person-0 before'), comment('c-after', human('ben'), Date.now() + 90 * MIN, '@person-0 after')))
 			})
 			await refresh(harness)
-			const sent = await settle(posts, 1)
+			const sent = await followPosts()
 			expect(sent.map((p) => p.events.map((e: { id: string }) => e.id))).toEqual([['c-after']])
 		})
 	})

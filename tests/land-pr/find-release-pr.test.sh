@@ -2,7 +2,7 @@
 # Tests find-release-pr.sh against a stub `gh` that serves fixture JSON.
 #
 # Usage:
-#   bash .claude/skills/land-pr/scripts/find-release-pr.test.sh
+#   bash tests/land-pr/find-release-pr.test.sh
 #
 # The script reads only the GitHub API (no local git), so the fixtures stand in
 # for the release PRs, compare results and workflow runs a real repository
@@ -11,7 +11,7 @@
 # PR between polls.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/find-release-pr.sh"
+script="$(cd "$(dirname "$0")/../../.claude/skills/land-pr/scripts" && pwd)/find-release-pr.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 

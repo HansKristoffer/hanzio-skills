@@ -3,8 +3,8 @@
 Usage:
     python3 -I paired-runs.py --control DIR --treatment DIR [--pairs 10] [--warmup 1] -- COMMAND
 
-COMMAND runs through `bash -c` with DIR as its working directory, so it can use the
-checkout's own scripts. Pairs alternate their order (control first, then treatment
+Pass a shell expression as one quoted string, or pass a program and its arguments
+separately. Pairs alternate their order (control first, then treatment
 first) so drift on the machine hits both arms equally. Pass the same DIR twice for an
 A/A run, which measures the noise floor.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import shlex
 import statistics
 import subprocess
 import sys
@@ -56,7 +57,8 @@ def main() -> int:
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
-    command = " ".join(args.command[1:] if args.command[:1] == ["--"] else args.command)
+    parts = args.command[1:] if args.command[:1] == ["--"] else args.command
+    command = parts[0] if len(parts) == 1 else shlex.join(parts)
     if not command or args.pairs < 1 or args.warmup < 0:
         parser.print_usage(sys.stderr)
         return 2
@@ -79,7 +81,8 @@ def main() -> int:
     print(describe("control", times["control"]))
     print(describe("treatment", times["treatment"]))
     print(f"paired diff median {statistics.median(diffs):+.0f} ms (treatment minus control)")
-    print(f"treatment faster in {wins} of {args.pairs} pairs, one-sided sign test p = {sign_test(wins, args.pairs):.3f}")
+    non_ties = sum(d != 0 for d in diffs)
+    print(f"treatment faster in {wins} of {args.pairs} pairs, one-sided sign test p = {sign_test(wins, non_ties):.3f}")
     return 0
 
 

@@ -547,12 +547,16 @@ export function withSections(body: string, sections: string) {
 	return `${body.trimEnd()}\n\n${sections}\n`
 }
 
-/** The overview link at the top of a PR's body, in the summarize-pr skill's own form, so its `gather.sh` leaves
- * the link out of the description it reads. */
+// Keep these in sync with summarize-pr's gather.sh. Only the opening stack list precedes the tip.
+const STACK_LIST = /^\*\*Stack \(\d+ of \d+[^\r\n]*\):\*\*\r?\n(?:\d+\. [^\r\n]+(?:\r?\n|$))+(?:\r?\n)*/
 const OVERVIEW_TIP = /^> \[!TIP\]\r?\n> Review \[the summary of this PR\]\([^)]*\)(\r?\n)*/
 
-/** Puts the overview link at the top of the body, replacing an earlier one. Without a URL the body stays as it is. */
+/** Older bodies can have the tip above the stack. Move it below the list on refresh. */
 export function withOverview(body: string, url: string | null) {
 	if (!url) return body
-	return `> [!TIP]\n> Review [the summary of this PR](${url})\n\n${body.replace(OVERVIEW_TIP, '')}`
+	const clean = body.replace(OVERVIEW_TIP, '')
+	const stack = clean.match(STACK_LIST)?.[0] ?? ''
+	const prefix = stack ? `${stack.trimEnd()}\n\n` : ''
+	const rest = clean.slice(stack.length).replace(OVERVIEW_TIP, '')
+	return `${prefix}> [!TIP]\n> Review [the summary of this PR](${url})\n\n${rest}`
 }

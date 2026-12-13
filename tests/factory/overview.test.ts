@@ -148,3 +148,14 @@ test('the overview link goes at the top of the body once, in the form gather.sh 
 	expect(withOverview(once, 'http://other:4440/overview/t1')).toBe('> [!TIP]\n> Review [the summary of this PR](http://other:4440/overview/t1)\n\nFixes #4')
 	expect(withOverview(once, null)).toBe(once)
 })
+
+test('a summary refresh keeps the GitHub stack first and moves an old tip below it', () => {
+	const stack = '**Stack (1 of 2, [stack #3](https://github.com/acme/app/stack/3)):**\n1. **#1 Schema** (this PR, base: `main`)\n2. #2 Worker (base: `#1`)\n\n'
+	const body = stack + 'Fixes #4'
+	const once = withOverview(body, 'https://example.com/overview')
+	expect(once).toBe(stack + '> [!TIP]\n> Review [the summary of this PR](https://example.com/overview)\n\nFixes #4')
+	const updated = withOverview(once, 'https://example.com/new')
+	expect(updated).toBe(once.replace('example.com/overview', 'example.com/new'))
+	const previous = '> [!TIP]\n> Review [the summary of this PR](https://example.com/old)\n\n' + body
+	expect(withOverview(previous, 'https://example.com/new')).toBe(updated)
+})
