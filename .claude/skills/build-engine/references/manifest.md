@@ -1,11 +1,11 @@
 # Manifest: the backend describes, the frontend renders
 
-Read this when the engine has a UI, or exposes its kinds to an AI tool. The goal: a new kind, field or operation reaches the screen without anyone touching the frontend, and a missing renderer is a compile error.
+Use a manifest when callers discover fields or capabilities at runtime. A fixed form can use shared contract types and a total renderer map directly. A new field of a known kind should render automatically. A new kind should make its missing renderer a compile error.
 
 ## The chain
 
-1. Routes declare `input` and `output` with the contract schemas.
-2. A manifest route projects the registry into JSON: kinds, fields, labels, parameters.
+1. Routes declare `input` and `output` with the public wire schemas. When a service supplies verified state or maps errors into a response, the public schemas describe that boundary.
+2. Project only public metadata into JSON. For [the starter](../assets/engine.ts), `typedEntries(edits).map(([kind, { label }]) => ({ kind, label }))` gives the picker its options. Keep schema instances and callbacks on the server.
 3. The router type is exported and the frontend infers its API types from it (`InferRouterInputs` / `InferRouterOutputs`): `useQuery((o) => o.catalog.manifest.queryOptions({ input: {} }))`. Engine types arrive with `import type` only.
 4. The UI renders the manifest through total maps keyed by kind.
 
@@ -24,7 +24,7 @@ Everything else is a **projection** of the handle: the manifest field, a file co
 
 ## Capabilities are derived, with a reason
 
-Add this when what a field supports varies by tenant, plan, permission or adapter. One pure function answers, per field and tenant: can it be filtered, edited, imported, exported, undone? Each answer is `{ supported: true } | { supported: false; reason: Label }`. Inputs are the declared facts, the adapter binding, what the pinned external API supports, the tenant's configuration and granted permissions, and plan limits. The manifest, the planner and the executor call the same function, so the UI and the server can't disagree. The UI shows an unsupported control disabled with its reason.
+Add this when what a field supports varies by tenant, plan, permission or adapter. One pure function answers, per field and tenant: can it be filtered, edited, imported, exported, undone? Each answer is `{ supported: true } | { supported: false; reason: Label }`. Inputs are the declared facts, the adapter binding, what the pinned external API supports, the tenant's configuration and granted permissions, and plan limits. Use the same function for the manifest, planner and executor. Recheck permissions on the server because the manifest can be stale. The UI shows an unsupported control disabled with its reason.
 
 ## Building the manifest
 

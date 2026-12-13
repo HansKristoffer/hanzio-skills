@@ -11,7 +11,7 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | [scope-new-project](.claude/skills/scope-new-project/SKILL.md) | Turn client material into a priced scope, technical plan and draft reply. |
 | [grill](.claude/skills/grill/SKILL.md) | Settle the decisions that need your judgment, one round at a time. |
 | [plan](.claude/skills/plan/SKILL.md) | Write a buildable spec with acceptance criteria and an independent review. |
-| [build-engine](.claude/skills/build-engine/SKILL.md) | Derive types, routes, tests and UI from one registry. |
+| [build-engine](.claude/skills/build-engine/SKILL.md) | Build and test typed commands, metrics, workflow actions, sync feeds and state transitions. |
 | [our-libs](.claude/skills/our-libs/SKILL.md) | Find local code our packages can replace and check compatibility. |
 
 ## Build and automate

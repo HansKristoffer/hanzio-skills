@@ -5,11 +5,11 @@ Review a plan or a diff against this list first. It ranks the mistakes that recu
 1. **Wrong facts about the external system** (the largest class by far): scopes a read needs, pagination caps (a list field silently truncated at 250), nullability, enum values, what "success" returns, which identity belongs to whom. Types can't catch these. Habit: every adapter starts by probing the real API and lists each assumption with expected, observed and verdict; the reviewer checks the adapter against the probe log, not against the docs.
 2. **Value states conflated**: missing, null, empty, unchanged and clear collapsed into one (`undefined`, `''`, "no change"). An unreadable value read as empty; a blank cell read as a clear. Habit: name the states once in contracts, carry them end to end, and give every acceptance item touching values one case per state.
 3. **Vacuous type tests**: a `@ts-expect-error` that fails for an unrelated reason, or a negative case with no positive twin. Habit: mutation-test them ([proof.md](proof.md)); a test that stays green under mutation is deleted or fixed.
-4. **Interfaces invented or missing**: a builder patched around a contract that couldn't express its case. Habit: stop and raise a contract change ([process.md](process.md)).
+4. **Interfaces invented or missing**: a builder patched around a contract that couldn't express its case. Update the contract and check its consumers. Coordinate [shared contracts](process.md) during parallel work.
 5. **Missing runtime check for what types can't prove**: multiplicity, uniqueness, every kind having an engine, tuple-valued kinds. Habit: each such rule is a startup check with a failing fixture.
 6. **Correlation leaks**: two things matched by value instead of identity, so a swap passed; a union-typed argument slipped through bivariance. Habit: match payloads to commands by identity (ID or input index), bind closures per kind, and add a swap case to the type tests.
-7. **Kind hotspots missed**: a new kind compiled but broke per-kind maps that live outside the registry. Habit: the rulebook lists them under "Adding a kind touches" and each is a total map ([types.md](types.md)).
-8. **Persisted data unversioned, or a parser with a default.** Habit: every stored JSON shape is a versioned envelope from its first commit.
+7. **Kind hotspots missed**: a new kind compiled but broke per-kind maps that live outside the registry. Check each projection with a total map ([types.md](types.md)).
+8. **Persisted data unversioned, or a parser with a default.** Use a versioned envelope for records that must survive schema changes.
 9. **Concurrency and crash ordering**: concurrent first writes losing keys, an event arriving before initial discovery. Habit: every write path gets a "two at once" and a "crash between steps" case.
 10. **Flaky DB and queue tests** from timing-based waits. Habit: wait on an observable state, never on a sleep; a flake is a bug.
 

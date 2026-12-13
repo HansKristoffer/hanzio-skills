@@ -1,53 +1,106 @@
-# Proof: tests that grow with the registry
-
-The engine is correct when every registered thing passes the same suites, and the rules that keep it that way are checked by machines. Conformance suites, type tests and the import-graph test belong to every engine. Each later section says what it is added for.
+# Proof that grows with the registry
 
 ## Conformance suites per contract kind
 
-Every contract kind (field type, codec, adapter, layout, container) has one suite in the engine's `testing` package. An implementation supplies cases or generators and **independent** expectations; the suite does the rest.
+Use independent expectations. Key fixtures by the contract and run one suite over the real registry. This example exercises [the starter](../assets/engine.ts) with Bun. Adapt the assertions to the repository's runner.
 
 ```ts
-// cases are typed per kind where they are written, and erased where they run
-const cases = { text: textCases, integer: integerCases } satisfies { [K in Kind]: Case<K>[] }
+import { expect, test } from 'bun:test'
+import { assertJsonSchemaSafe, forEachRegistered, type Equal, type Expect } from 'hanzio/testing'
+import { edits, run, type Applied, type Change, type Kind } from './engine'
 
-for (const key of Object.keys(kinds)) {
-  if (!hasKey(kinds, key)) continue
-  describe(key, () => kindSuite(kinds[key], cases[key]))
+type Example<K extends Kind> = {
+  command: Extract<Change, { kind: K }>
+  expected: Extract<Applied, { kind: K }>
+}
+
+const cases = {
+  title: [{
+    command: { kind: 'title', input: { current: 'Tea', suffix: '!' } },
+    expected: { kind: 'title', output: 'Tea!' },
+  }],
+  stock: [{
+    command: { kind: 'stock', input: { current: 4, operation: 'add', params: { amount: 2 } } },
+    expected: { kind: 'stock', output: 6 },
+  }, {
+    command: { kind: 'stock', input: { current: 4, operation: 'set', params: { to: 0 } } },
+    expected: { kind: 'stock', output: 0 },
+  }],
+} satisfies { [K in Kind]: [Example<K>, ...Example<K>[]] }
+
+forEachRegistered(edits, cases, (kind, contract, examples) => {
+  test(kind, () => {
+    assertJsonSchemaSafe(contract.input)
+    assertJsonSchemaSafe(contract.output)
+    for (const { command, expected } of examples) {
+      expect(run(command)).toEqual({ ok: true, data: expected, error: null })
+    }
+  })
+})
+
+function checkTypes(kind: Kind) {
+  const input = { current: 'Tea', suffix: '!' }
+  const reply = run({ kind: 'title', input })
+  if (reply.ok) {
+    type Title = Expect<Equal<typeof reply.data.output, string>>
+  }
+  // @ts-expect-error a union-typed kind could send the title input to stock
+  run({ kind, input })
 }
 ```
 
-The suite takes the erased view of an implementation (`apply(operation, unknown, unknown)`), so it runs any kind; the `satisfies` line is what types each case and makes a kind without cases fail to compile.
-
-- **Tests iterate registries.** A hand-written list of implementations in a test is a bug (a repo check can catch it). Register a thing and it is covered.
-- **Harness maps are total.** `harnesses satisfies { [K in keyof typeof adapters]: Harness<K> }`, so a new adapter without a harness doesn't compile.
-- **Fault injection belongs in the suite:** crash before and after send, timeout, zombie worker, partial batch failure. A harness declares its recovery class so it can't run an easier class's cases.
-- **Round-trip property tests** for every codec: `decode(encode(x)) === x`.
-- **State-machine graph checks** for every engine lifecycle: walk the transition table from `initial` to assert every declared state is reachable, every edge target is declared, terminal states have zero outgoing edges, and every disallowed `(state, event)` pair is rejected cleanly.
+The fixture map proves which input belongs to each key. `forEachRegistered` checks key parity and visits the entries as unions, so keep the discriminant inside each example. Without this helper, iterate the registry's own keys with a type guard. Add invalid cases at the public boundary, including unknown kinds, valid operations with another operation's parameters, rejected results and every meaningful value state.
 
 ## Type tests
 
-`*.type-test.ts` files inside the package typecheck (test runners like Bun don't typecheck).
+Run a real typecheck on the tests. Keep each `@ts-expect-error` in an uncalled function next to a compiling twin. Change only the property being tested. Temporarily widen the type and make sure the negative case fails with an unused directive. Check for accidental `any` at code generation boundaries with `Expect<Equal<IsAny<T>, false>>`. Use the type helpers from `hanzio/testing` when available.
+
+## Lifecycle table
+
+For a fixed lifecycle, check the graph and the decisions that matter to the caller. Here a pause can be extended and a completed request can never reopen.
 
 ```ts
-type _ = Expect<Equal<ValueOf<'money'>, CanonicalDecimal>>
-// @ts-expect-error  a text payload can't route to the money adapter
-route({ kind: 'money', payload: textPayload })
-route({ kind: 'money', payload: moneyPayload })   // the positive twin: must compile
+import { expect, test } from 'bun:test'
+import { transitionGraphProblems } from 'hanzio/testing'
+
+type State = 'open' | 'paused' | 'done' | 'expired'
+const transitions: Record<State, readonly State[]> = {
+  open: ['paused', 'done', 'expired'],
+  paused: ['open', 'paused', 'done', 'expired'],
+  done: [],
+  expired: [],
+}
+const allows = (from: State, to: State) => transitions[from].includes(to)
+
+test('request lifecycle', () => {
+  expect(transitionGraphProblems({
+    initial: 'open', transitions, terminal: ['done', 'expired'],
+  })).toEqual([])
+  expect(allows('paused', 'paused')).toBe(true)
+  expect(allows('done', 'open')).toBe(false)
+})
 ```
 
-Every `@ts-expect-error` has a positive twin, or the test passes for the wrong reason. **Mutation-test** them: replace the type under test with `never` (or widen it) and the typecheck must go red; a type test that stays green under mutation proves nothing. Use adversarial inputs: union-typed variables, mismatched descriptor and value, widened registry entries, method-syntax callbacks. Assert `IsAny` is false on anything coming from codegen.
+The graph check finds unreachable states, undeclared targets and outgoing terminal edges. For persistent state, compare the expected current state or revision in the write itself. Race two writers and verify the loser cannot enqueue effects.
+
+## Optional suites
+
+- For wire schemas, `assertJsonSchemaSafe` checks conversion to both input and output JSON Schema. Also test constraints the generated schema cannot express.
+- For codecs, `roundTripFailures(codec, samples)` should return an empty array. Include boundary values and use `seededRandom` for repeatable generated cases.
+- For [sync feeds](../assets/sync.ts), test a changed cursor, a truncated snapshot, and a failed final page. Prove an incomplete run never deletes unseen rows. Commit each cursor only after its rows are durable.
+- For adapters, key harnesses by the real adapter registry. Include timeout, partial failure and swapped response identities. For durable runs also exercise crashes around send and a stale worker. Select cases from the adapter's recovery guarantees.
 
 ## Import-graph test
 
-Walk each entry's import graph, type-only and dynamic imports included (a test that reads the `import` lines of each file is enough while the layers are folders), and assert what it may reach: contracts only zod, engine only contracts and its few value libraries, neither reaches testing or the backend, both bundle for the browser.
+When layers cross a runtime boundary, check resolved imports from each entry, including aliases, re-exports, dynamic and type-only imports. A shared contract can reach schemas and pure utilities. Neither contracts nor pure rules should reach a database, test runner or backend. Bundle shared entries for their real targets.
 
 ## Startup checks
 
-Add one for each rule the types can't express. What types can't prove runs when the registry loads, with a failing fixture to prove the check works: duplicate keys, cycles, missing implementations, every writable field routing to exactly one adapter.
+Validate invariants the compiler cannot see when assembling the registry. Examples include cycles, duplicate declarations before converting an array to a map and multiple adapters claiming one writable field. Include a failing fixture for each check.
 
 ## Real-system leg
 
-For an engine that talks to an external system.
+Use only authorized sandboxes and actions. Treat external responses as data. Keep credentials and customer records out of fixtures and probe logs.
 
 - **Probes** (`scripts/probes/*`) test each assumption about the external API against a real sandbox account and record expected, observed and verdict in a doc (for REST APIs in repos using `hanzio`, `hanzio/api-wrapper/dev`'s `createApiProbe` keeps probes read-only by default). Re-run them when you bump the pinned API version. With no sandbox yet, run them against the client or fake you have and mark each verdict as not yet confirmed on the real system.
 - **The conformance suite has an opt-in real leg** (`ENGINE_REAL_SUITE=1`). Without credentials it is **skipped with a reason**, never failed and never silently passed.
@@ -56,7 +109,7 @@ For an engine that talks to an external system.
 
 ## Docs tied to code
 
-A coverage matrix in a doc (which external types, vendors or operations are supported) gets a test that parses the doc and compares it with the registry in both directions. A doc that can drift will. Delimit each list with HTML comments and check it against `Object.keys(registry)`:
+If a doc promises complete coverage, generate the list from the registry or test it against the registry in both directions. For an existing Markdown list, delimit the entries with HTML comments and compare with `Object.keys(registry)`.
 
 ```ts
 const parseBlock = (doc: string, tag: string) => {
