@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ninja"
+  short_description: "Investigate and fix a support ticket safely"
+  default_prompt: "Use $ninja to investigate this support ticket, reproduce the problem, and verify the smallest safe fix."
