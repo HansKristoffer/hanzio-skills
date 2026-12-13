@@ -57,11 +57,19 @@ Name the closest case that an overly broad fix would break. Turn the reproductio
 
 Trace sibling paths and other callers before touching shared code. Choose the simplest change that restores the rule for all affected paths and preserves the protected case. Reuse an existing implementation or revert the offending change when that preserves later work. Keep a local exception local. Leave unrelated cleanup out. If a second workaround seems necessary, revisit the cause.
 
-## 5. Verify and hand back
+## 5. Verify and review the fix
+
+If this issue required no code changes, skip to step 6.
 
 After a change, rerun the failing check, the protected case and the original full journey. Inspect the final state and side effects. If automation cannot reach the failure, give repeatable manual steps, before and after evidence and the remaining gap. Distinguish a simulated result from one seen on a device.
 
-Run the affected suites and repository checks. Compare failures with the unchanged revision and fix any regressions. Review the diff for changes outside the intended rule and remove temporary probes. If the symptom persists, return to the reproduction.
+Run the affected suites and repository checks. Compare failures with the unchanged revision and fix any regressions. Remove temporary probes. If the symptom persists, return to the reproduction.
+
+Call the Skill tool with `review` in **local code mode** on this issue's changes, including new files. Supply the sanitised report, reproduction and behaviour that must stay unchanged. Complete the review before preparing a PR or handing back.
+
+Fix confirmed findings in scope. After any review edits or cleanup, rerun the reproduction, the protected case and affected checks on the final code. If review is unavailable or a blocker remains, report the gap and leave the fix open.
+
+## 6. Hand back
 
 Report the outcome first, with the cause, key evidence, change, checks and any unverified risk. Distinguish locally verified, in review, merged, deployed and confirmed for the affected case. Identify outstanding releases, migrations or repairs and who verifies them.
 
