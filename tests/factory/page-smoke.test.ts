@@ -33,6 +33,7 @@ test.each([
 	['#/kanban', 'React now'],
 	['#/reviews', 'Reviews'],
 	['#/standup', 'Standup'],
+	['#/ninja', 'Ninja shift'],
 	['#/following', 'Following'],
 	['#/dashboard', 'Delivery & code pace'],
 	['#/dashboard/reviews', 'Inline comment outcomes'],

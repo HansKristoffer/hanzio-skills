@@ -6,6 +6,8 @@ What the thread did is the **head start**: it stands in for every stage before t
 
 ## 1. Take it in
 
+Before moving work or joining any stage, run `factory status` and follow **Ticket ownership** in `SKILL.md` for the registered source, even when the thread already has a PR.
+
 1. **Find the PR.** The work has one when `factory status` shows `issue.prUrl`, or this checkout's branch has an open PR (`gh pr view --json url,state`).
 2. **Make the work travel.** With `git status --porcelain` empty, skip this.
    - With a PR: commit what is uncommitted and push it to the PR's branch, with any commits not pushed yet, so the PR carries all of it.

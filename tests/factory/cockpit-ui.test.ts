@@ -23,6 +23,42 @@ function loadCockpitUi(opts: { hash?: string; embed?: boolean } = {}) {
 }
 
 describe('page.html Cockpit pure helpers and routing', () => {
+	test('Ninja keeps an incident visible, finds held actions and links to the existing decision and thread', () => {
+		const { ctx } = loadCockpitUi({ hash: '#/ninja' })
+		const ticket = { title: 'Payment <img src=x>', actor: 'Support', next: 'Verify recovery', changed: true, sinceRead: ['Reply'],
+			source: 'https://linear.app/kanpla/issue/NINJ-1', factory: 'https://factory.example/1',
+			thread: '[Ticket](t3-thread://v2/environment/owner)', changes: [], waits: [], questions: [] }
+		const root: FakeElement = ctx.ninjaView({
+			capacity: { used: 0, limit: 3 }, health: [{ name: 'linear', stale: true }],
+			rows: [
+				{ ...ticket, key: 'NINJ-1', title: 'NINJ-1 · Payment <img src=x>', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
+				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?' }
+			]
+		})
+		const list = root.querySelector('.nj-list')!
+		expect(list.className).toContain('card')
+		expect(root.querySelector('.nj-tabs')!.className).toContain('seg')
+		expect(root.textContent).toContain('Linear unavailable')
+		expect(list.querySelector('.ck-title')!.textContent).toBe('Payment <img src=x>')
+		expect(list.textContent).toContain('Verify recovery')
+		expect(list.textContent).toContain('Hold escalation')
+		expect(list.textContent).not.toContain('Publish draft?')
+		expect(list.querySelector('img')).toBeNull()
+		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([ticket.factory, ticket.source, 't3-thread://v2/environment/owner'])
+		const yourCallBtn = root.querySelector('[data-nj-tab="decide"]')!
+		yourCallBtn.click()
+		// Filter buttons stay mounted so keyboard focus does not reset to the first tab.
+		expect(root.querySelector('[data-nj-tab="decide"]')).toBe(yourCallBtn)
+		expect(yourCallBtn.getAttribute('aria-pressed')).toBe('true')
+		expect(list.textContent).toContain('Publish draft?')
+		expect(list.textContent).not.toContain('Hold escalation')
+		const search = root.querySelector('input')!
+		search.value = 'escalation'
+		search.dispatchEvent(new FakeEvent('input'))
+		expect(list.textContent).toContain('NINJ-1')
+		expect(list.textContent).not.toContain('NINJ-2')
+	})
+
 	test('cockpitRoute maps hash routes cleanly to Cockpit lenses, Factory board, and Dashboard', () => {
 		const { ctx } = loadCockpitUi()
 		expect(ctx.cockpitRoute('')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
@@ -864,7 +900,7 @@ describe('Cockpit Kanban overview lens', () => {
 		expect(queried.columns[0].work[0].key).toBe('pr:acme/api#102')
 	})
 
-	test('Now view toggle switches between List and Kanban, keeps five top lenses, and persists across reloads', () => {
+	test('Now view toggle switches between List and Kanban, keeps the same top lenses, and persists across reloads', () => {
 		const { ctx, page } = loadCockpitUi({ hash: '#/' })
 		const cockpitState = page.run('cockpitState')
 		cockpitState.data = makeKanbanFixture()
@@ -874,9 +910,9 @@ describe('Cockpit Kanban overview lens', () => {
 		const main = page.document.getElementById('main')!
 		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
 		expect(main.classList.contains('ck-wide')).toBe(false)
-		// Top lens bar stays at the 5 lenses (no separate Kanban lens tab).
+		// Kanban stays a view within Now.
 		const lensBtns = main.querySelectorAll('[data-ck-lens-btn]').map((b: any) => b.getAttribute('data-ck-lens-btn'))
-		expect(lensBtns).toEqual(['now', 'reviews', 'following', 'standup', 'factory'])
+		expect(lensBtns).toEqual(['now', 'reviews', 'following', 'standup', 'ninja', 'factory'])
 
 		// Toggle from List -> Kanban inside Now.
 		main.querySelector('[data-ck-view-btn="kanban"]')!.click()
@@ -926,5 +962,107 @@ describe('Cockpit Kanban overview lens', () => {
 		expect(page.window.localStorage.getItem('factory-cockpit-now-view')).toBe('list')
 		expect(main.classList.contains('ck-wide')).toBe(false)
 		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
+	})
+})
+
+describe('Cockpit overview clarity and PA bridge', () => {
+	test('stripInlineMarkdown cleans comment excerpts and actionableStackPr picks the failing or commented PR', () => {
+		const { ctx } = loadCockpitUi()
+		expect(ctx.stripInlineMarkdown('**issue (non-blocking):** This sends TanStack\'s `routeId` via [docs](https://example.com)')).toBe(
+			"issue (non-blocking): This sends TanStack's routeId via docs"
+		)
+		const prs = [
+			{ number: 11079, state: 'approved', size: { additions: 4000, deletions: 200, changedFiles: 50 } },
+			{ number: 11080, state: 'review', size: { additions: 45, deletions: 12, changedFiles: 3 } }
+		]
+		expect(ctx.actionableStackPr({ openComment: { prNumber: 11080 } }, prs)!.number).toBe(11080)
+		expect(ctx.actionableStackPr({}, [{ number: 1, state: 'review', size: { additions: 10, deletions: 2, changedFiles: 1 } }])).toBeNull()
+	})
+
+	test('renderWorkItemRow shows inline decision strip, Urgent badge, cleaned comment, and opens quick-answer sheet', async () => {
+		const { ctx, page } = loadCockpitUi()
+		const sent: unknown[] = []
+		ctx.api = async (method: string, path: string, body: unknown) => { sent.push({ method, path, body }); return { ok: true } }
+		const item = {
+			key: 'linear:NINJ-420', bucket: 'react', tone: 'warn', urgent: true, title: 'POS terminals stuck', nextStep: 'Escalate?',
+			reasons: ['factory-decision', 'unresolved-comments'], repo: 'acme/pos', updatedAt: Date.now() - 60_000,
+			prs: [
+				{ number: 1259, state: 'approved', url: 'https://github.com/acme/pos/pull/1259', size: { additions: 900, deletions: 50, changedFiles: 12 } },
+				{ number: 1260, state: 'review', url: 'https://github.com/acme/pos/pull/1260', size: { additions: 30, deletions: 5, changedFiles: 2 } }
+			],
+			threads: [], linear: { identifier: 'NINJ-420', url: 'https://linear.app/acme/issue/NINJ-420' },
+			openComment: { prNumber: 1260, who: 'Frederik', excerpt: '**Check** `routeId` first', url: 'https://github.com/acme/pos/pull/1260#r1' },
+			waitingOn: null, unreadUpdates: [], snooze: null, missingLinear: null, note: null,
+			factoryIssueId: 'f-420', factoryStage: 'resolve', factoryActionLabel: 'Open case',
+			factoryDecisions: [{ id: 'd-420', kind: 'question', question: 'Escalate to vendor?', recommendation: 'Escalate now', options: ['Escalate now', 'Wait'], provisional: false }]
+		}
+		const row = ctx.renderWorkItemRow(item) as FakeElement
+		expect(row.querySelector('.ck-title-alerts')!.textContent).toContain('Urgent')
+		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Escalate to vendor?')
+		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Rec: Escalate now')
+		expect(row.textContent).toContain('Check routeId first')
+		// Shows focused PR #1260 diff (+30 -5 / #1260 · 2f) rather than summed 930 lines.
+		expect(row.querySelector('.ck-size-nums')!.textContent).toBe('+30-5')
+		expect(row.querySelector('.ck-size-sub')!.textContent).toBe('#1260 · 2f')
+
+		// Clicking primary Answer button opens quick-answer sheet and submits straight to /api/issues/f-420/answers.
+		row.querySelector('[data-dec-answer]')!.click()
+		const dialog = page.document.body.querySelector('dialog')!
+		expect(dialog.open).toBe(true)
+		dialog.querySelectorAll('.ck-dec-opts button').find((b) => b.textContent === 'Escalate now')!.click()
+		dialog.querySelectorAll('button').find((b) => b.textContent === 'Send answer')!.click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(sent).toEqual([{ method: 'POST', path: '/api/issues/f-420/answers', body: { answers: [{ decision: 'd-420', answer: 'Escalate now' }] } }])
+	})
+
+	test('Now splits older/parked React rows behind a toggle and Ask PA pins + sends brief to coordinator thread', async () => {
+		const page = loadPage({ hash: '#/' })
+		const ctx = page.window
+		const calls: unknown[] = []
+		ctx.api = async (method: string, path: string, body: unknown) => { calls.push({ method, path, body }); return { ok: true } }
+		const now = Date.now()
+		const mkWork = (overrides: Record<string, unknown>) => ({
+			key: 'work:1', aliases: ['work:1'], kind: 'work', repo: 'acme/app', title: 'Item', bucket: 'react', tone: 'warn',
+			reasons: ['ci-failing'], nextStep: 'Fix CI', waitingOn: null, missingLinear: null, needsWrapUp: null, snooze: null,
+			wokeFromSnooze: null, unreadUpdates: [], openComment: null, mergeReadyPr: null, updateBranchPr: null, rebasePr: null,
+			linear: null, prs: [], threads: [], factoryIssueId: null, factoryStage: null, factoryActionLabel: null, note: null,
+			stackedOn: null, splitRows: [], updatedAt: now - 60_000, ...overrides
+		})
+		const fixture = {
+			scope: { kind: 'all' }, generatedAt: now, cold: false, refreshing: false,
+			counts: { react: 2, motion: 0, waiting: 0, pickup: 0, wrapup: 0, snoozed: 0, unreadInbox: 0, missingLinear: 0, directReviews: 0, ownTeamReviews: 0, crossTeamReviews: 0, untaggedReviews: 0, teamReviews: 0, following: 0, followingDirect: 0 },
+			buckets: {
+				react: [
+					mkWork({ key: 'fresh-1', title: 'Fresh urgent ticket', urgent: true }),
+					mkWork({ key: 'old-1', title: '7d old conflict stack', staleReact: true, updatedAt: now - 7 * 24 * 3600_000 })
+				],
+				motion: [], waiting: [], pickup: [], wrapup: []
+			},
+			snoozed: [], inbox: [], reviewQueue: [], following: [], unconfiguredReviewRepos: [], mentions: [], workspaces: [],
+			coordinator: { threadId: 'th-pa', title: 'PA', link: 't3-thread://local/th-pa', running: false, configured: false },
+			localThreads: [{ threadId: 'th-pa', title: 'PA', link: 't3-thread://local/th-pa' }],
+			sources: { github: { ok: true, fetchedAt: now }, linear: { ok: true, connected: true, fetchedAt: now }, t3: { ok: true, fetchedAt: now, environments: [] } }
+		}
+		page.run('cockpitState').data = fixture
+		ctx.drawCockpit()
+		const main = page.document.getElementById('main')!
+		expect(main.textContent).toContain('Fresh urgent ticket')
+		expect(main.textContent).not.toContain('7d old conflict stack')
+		const olderBtn = main.querySelector('.ck-older-toggle')!
+		expect(olderBtn.textContent).toContain('Older / parked')
+		olderBtn.click()
+		expect(main.textContent).toContain('7d old conflict stack')
+
+		// Header Ask PA button opens modal, saves coordinatorThreadId and sends the formatted brief.
+		main.querySelector('[data-ck-pa]')!.click()
+		const dialog = page.document.body.querySelector('dialog')!
+		expect(dialog.open).toBe(true)
+		expect(dialog.querySelector('textarea')!.value).toContain('[URGENT] Fresh urgent ticket')
+		dialog.querySelectorAll('button').find((b) => b.textContent === 'Send brief')!.click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(calls).toEqual([
+			{ method: 'PUT', path: '/api/cockpit/config', body: { coordinatorThreadId: 'th-pa' } },
+			{ method: 'POST', path: '/api/cockpit/thread/send', body: { threadId: 'th-pa', message: expect.stringContaining('[URGENT] Fresh urgent ticket') } }
+		])
 	})
 })

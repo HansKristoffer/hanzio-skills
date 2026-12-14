@@ -131,7 +131,14 @@ test('new --resolve launches a ticket that can report, wait, resume and finish w
 	}
 	const until = new Date(Date.now() + 3_600_000).toISOString()
 	expect(run(['wait', '--on', 'reply', '--until', until, '--note', 'Support to verify access']).waiting.on).toBe('reply')
+	const facts = { revision: 0, symptom: 'OPS-42 · Missing permission', finding: 'Reproduced', actor: 'Support', next: 'Verify access' }
+	expect(run(['situation', '-'], JSON.stringify(facts)).revision).toBe(1)
+	const receipt = run(['receipt', '--source', 'slack:1', '--mirror', 'copy', '--approval', 'decision-1', '--result', 'present', '-'], 'Please retry.')
+	expect(receipt.digest).toHaveLength(64)
+	expect(receipt.approval).toBe('decision-1')
 	run(['report', '-'], 'Support confirmed access.')
+	expect(run(['status']).waiting.on).toBe('reply')
+	run(['wait', '--clear', '--on', 'reply'])
 	expect(run(['status']).waiting).toBeNull()
 	run(['close', '--outcome', 'resolved', '-'], 'Verified access restored.')
 	expect(run(['status']).issue.outcome).toBe('resolved')
@@ -302,6 +309,19 @@ test('board prints limited and failing so factory-intake sees limits and outages
 	const board = JSON.parse(res.out) as { limited: unknown[]; failing: { issues: number; runs: number; reasons: string[] } }
 	expect(Array.isArray(board.limited)).toBe(true)
 	expect(board.failing).toMatchObject({ issues: expect.any(Number), runs: expect.any(Number), reasons: expect.any(Array) })
+})
+
+test('Ninja CLI reads and acknowledges separate monitor and user snapshots', () => {
+	const run = (...args: string[]) => JSON.parse(cli(['ninja', ...args]).out)
+	const { token } = run('--cached', '--view', 'monitor')
+	expect(run('--checked', token).ok).toBe(true)
+	expect(run('--cached', '--view', 'changes').lastSeen).toBeNull()
+	expect(run('--seen', token).ok).toBe(true)
+	expect(run('--cached', '--view', 'handover').draft).toContain('## Watch')
+	expect(run('--pause').ok).toBe(true)
+	expect(run('--cached').capacity.paused).toBe(true)
+	expect(run('--resume').ok).toBe(true)
+	expect(cli(['ninja', '--cached', '--ticket', 'NINJ-22']).err).toContain('No such ticket')
 })
 
 test('follow, unfollow and following talk to the Cockpit, and say what is wrong with a link', () => {

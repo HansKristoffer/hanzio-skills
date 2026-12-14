@@ -33,7 +33,7 @@ Also stop when: <stop rules beyond the skill's, or leave the line out>.
 
 `Source` is what makes two deliveries the same item. While the factory has an open issue with that source, a new delivery's thread stops at `factory start` with `duplicateOf`. When an earlier issue for it is closed, the new thread goes on with the earlier outcome in research's context, and a second fix for the same item is left for a person to merge.
 
-For Sentry, the template above takes `Tracker: the sentry MCP. Resolved = update_issue with status resolved; it has no in-progress status, so skip the claim.`, and the task takes `filters: [{ path: 'body.action', op: 'in', value: ['created', 'unresolved'] }]`, `signature: { header: 'Sentry-Hook-Signature', encoding: 'hex', prefix: '' }` and `dedupe: { replayKey: '{{body.data.issue.id}}-{{body.action}}' }`.
+For Sentry, the template above takes `Tracker: the sentry MCP. Verify ticket ownership as usual. Skip the in-progress status. Resolved = update_issue with status resolved.`, and the task takes `filters: [{ path: 'body.action', op: 'in', value: ['created', 'unresolved'] }]`, `signature: { header: 'Sentry-Hook-Signature', encoding: 'hex', prefix: '' }` and `dedupe: { replayKey: '{{body.data.issue.id}}-{{body.action}}' }`.
 
 ## Acting on the factory's posts
 

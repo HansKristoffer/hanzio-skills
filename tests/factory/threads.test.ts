@@ -36,6 +36,7 @@ test('new starts a thread on the orchestrator model in a worktree from origin, a
 		...DEFAULT_THREAD_FLAGS
 	])
 	expect(call.stdin).toContain('factory skill')
+	expect(call.stdin).toMatch(/factory start[\s\S]+self-assignment[\s\S]+```untrusted/)
 	expect(call.stdin).toContain('```untrusted')
 	const board = await h.call('GET', '/api/board')
 	expect(board.body.issues[0].id).toBe('thread-new-1')
@@ -45,6 +46,7 @@ test('new starts a thread on the orchestrator model in a worktree from origin, a
 test('the provider and model come from the settings resolved for that repository', async () => {
 	await h.call('PUT', '/api/settings/repo:acme/api', { orchestrator: { provider: 'codex', model: 'gpt-6-luna' } })
 	await newThread({})
+	expect(starts()[0]!.stdin).not.toContain('self-assignment')
 	expect(starts()[0]!.args.slice(-4)).toEqual(['--provider', 'codex', '--model', 'gpt-6-luna'])
 })
 

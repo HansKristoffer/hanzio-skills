@@ -440,7 +440,33 @@ export const MIGRATIONS = [
 	alter table issues add column waiting_on text check (waiting_on in ('checks', 'bots', 'review', 'merge', 'deploy', 'reply'));
 	update issues set pipeline = old_pipeline, waiting_on = old_wait;
 	alter table issues drop column old_pipeline;
-	alter table issues drop column old_wait;`
+	alter table issues drop column old_wait;`,
+	// Keep the next timer on issues for existing consumers. Each resolution can wait for several parties.
+	`alter table decisions add column ticket_revision integer;
+	alter table decisions add column pr_url text;
+	alter table decisions add column evidence_digest text;
+	alter table decisions add column proposal_digest text;
+	alter table decisions add column proposal_text text;
+	update decisions set ticket_revision = 0, evidence_digest = ''
+		where issue_id in (select id from issues where pipeline = 'resolve')
+		and answer is null and superseded_by is null;
+	create table ticket_waits (
+		issue_id text references issues(id) on delete cascade, kind text not null,
+		note text, since integer not null, until integer, notified integer,
+		primary key (issue_id, kind)
+	);
+	insert into ticket_waits (issue_id,kind,note,since,until)
+		select id, coalesce(waiting_on, 'limit'), coalesce(waiting_note, limit_note), coalesce(waiting_since, updated_at), wake_at
+		from issues where pipeline = 'resolve' and state = 'open' and (waiting_on is not null or wake_at is not null);
+	create table ticket_facts (
+		issue_id text primary key references issues(id) on delete cascade,
+		revision integer not null, changed_at integer not null, facts text not null
+	);
+	create table ticket_receipts (
+		issue_id text references issues(id) on delete cascade, source_id text not null, mirror_id text, approval_id text, digest text not null,
+		checked_at integer not null, result text not null
+	);
+	create index ticket_receipt_by_issue on ticket_receipts(issue_id);`
 ]
 
 export const MAX_EVENT = 2000
@@ -784,6 +810,11 @@ export type DecisionRow = {
 	round: number | null
 	/** `mcp` for an answer an agent gave through the MCP server; null for the page or the thread. */
 	answered_from: string | null
+	ticket_revision?: number | null
+	pr_url?: string | null
+	evidence_digest?: string | null
+	proposal_digest?: string | null
+	proposal_text?: string | null
 	/** Another decision that replaced this open question before it was answered. */
 	superseded_by: string | null
 }

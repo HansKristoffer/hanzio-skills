@@ -3938,10 +3938,11 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 	})
 
 	test('multi-repo and saved-list Dashboard stats immediately reuse a warm superset snapshot without a cold backfill', async () => {
+		const now = Date.now()
 		const ghServer = startFakeGitHubSearchServer([
-			makeGhPrNode({ repo: 'acme/app', number: 11, author: 'alice', createdAt: NOW - 2 * DAY }),
-			makeGhPrNode({ repo: 'acme/api', number: 12, author: 'bob', createdAt: NOW - 3 * DAY }),
-			makeGhPrNode({ repo: 'acme/other', number: 13, author: 'carol', createdAt: NOW - 2 * DAY })
+			makeGhPrNode({ repo: 'acme/app', number: 11, author: 'alice', createdAt: now - 2 * DAY }),
+			makeGhPrNode({ repo: 'acme/api', number: 12, author: 'bob', createdAt: now - 3 * DAY }),
+			makeGhPrNode({ repo: 'acme/other', number: 13, author: 'carol', createdAt: now - 2 * DAY })
 		])
 		const prevApiUrl = process.env.FACTORY_GH_API_URL
 		const prevToken = process.env.GH_TOKEN

@@ -127,6 +127,7 @@ test('new with a PR reads its title, starts the thread on a pr branch, and tells
 	const start = h.calls().find((c) => c.args[1] === 'start')!
 	expect(start.args).toContain('Add CSV export')
 	expect(start.stdin).toContain(`factory start --pr ${PR}`)
+	expect(start.stdin).not.toContain('self-assignment')
 	expect((await h.call('POST', '/api/threads', { repo: 'acme/api', pr: PR })).body.duplicateOf.id).toBe(res.body.issue)
 
 	h.gh.replies({ view: { out: { title: 'Old', state: 'MERGED' } } })
@@ -146,6 +147,7 @@ test('new --review starts a review thread on the review orchestrator, and refuse
 	expect(start.args.slice(-DEFAULT_THREAD_FLAGS.length)).toEqual(DEFAULT_THREAD_FLAGS)
 	expect(start.stdin).toContain(`factory start --pr ${PR} --review`)
 	expect(start.stdin).toContain('references/review-pipeline.md')
+	expect(start.stdin).not.toContain('self-assignment')
 	const status = (await h.as(res.json.issue)('POST', '/api/issue/status', {})).body
 	expect(status.issue.pipeline).toBe('review')
 	expect(status.merge).toBe('never')

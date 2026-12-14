@@ -85,6 +85,8 @@ Fix confirmed findings in scope. After any review edits or cleanup, rerun the re
 
 ## 6. Hand back
 
+Inside a Factory resolution, update the structured ticket facts after each material change and before handing back. Keep the next actor, real service cutoff, unresolved obligations, holds and delivery evidence current. Call the Skill tool with `factory` for its ticket record format.
+
 Report the outcome first, with the cause, key evidence, checks and any unverified risk. For a manual change, say what was proposed, approved, executed and verified. Identify outstanding releases, migrations or repairs and who verifies them.
 
 For code, distinguish local verification, review, merge, deployment and confirmation for the affected case. Before calling a fix live, check that the affected environment is running the fix in each required component, including separately deployed workers. If a closure note conflicts with the evidence, report the last proven stage and the missing check. For scheduled work, verify the result of the first affected run or name who will check it and when.

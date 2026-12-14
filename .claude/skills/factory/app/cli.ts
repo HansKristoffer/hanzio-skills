@@ -13,6 +13,7 @@ import { answers, buncargoDown, buncargoFor, buncargoUp, devSelection, ownAlive,
 import { withOverview, withSections } from './pr.ts'
 import { pushTaken, takeIn } from './takein.ts'
 import { UNIT, install, uninstall, unitInstalled } from './service.ts'
+import { messageDigest } from './tickets.ts'
 import { t3Binary } from './t3.ts'
 
 class UsageError extends Error {}
@@ -353,6 +354,20 @@ const SECTIONS: Section[] = [
 				}
 			},
 			{
+				usage: ['situation -'],
+				about: ['patch ticket facts from a JSON object with the revision from factory status'],
+				run: async (_, args) => post('/api/issue/situation', JSON.parse(await textOf(args)))
+			},
+			{
+				usage: ['receipt --source <id> [--mirror <id>] [--approval <id>] --result present|missing|changed -'],
+				about: ['record a message readback using the original approved body on stdin, storing only its digest'],
+				run: async (v, args) => {
+					const original = await textOf(args)
+					if (!original.trim()) throw new UsageError('Give the approved message on stdin')
+					return post('/api/issue/receipt', { ...v, digest: messageDigest(original) })
+				}
+			},
+			{
 				usage: ['report [--run <id>] [--done [--result-file <path>] | --failed] <text | ->'],
 				about: ['- reads the text from stdin. A stage\'s --done needs its result, checked against the brief\'s shape.'],
 				run: async (v, positionals) => {
@@ -587,9 +602,9 @@ const SECTIONS: Section[] = [
 			{ usage: ['gate'], about: ['sync, then print the merge gate'], run: async () => (await sync()).gate },
 			{ usage: ['risk --head <sha> --none | --rule <text>'], run: (v) => post('/api/issue/risk', v) },
 			{
-				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear', 'wait --on reply --until <ISO time> --note <text>', 'wait --on limit --until <ISO time> [--note <text>]'],
+				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear [--on <kind>]', 'wait --on reply --until <ISO time> --note <text>', 'wait --on limit --until <ISO time> [--note <text>]'],
 				about: [
-					'--until: the service wakes this thread then to check again, unless it has reported since. A stage',
+					'--until: the service wakes this thread then. Ticket waits survive reports until cleared by kind. A stage',
 					'stopped by its provider\'s usage limit waits on limit: the service wakes this thread once the limit resets.'
 				],
 				run: (v) => post('/api/issue/wait', v)
@@ -837,6 +852,16 @@ const SECTIONS: Section[] = [
 						threadLink
 					}))
 					return { open: board.open, needsYou: board.needsYou, limited: board.limited, failing: board.failing, issues }
+				}
+			},
+			{
+				usage: ['ninja [--view brief|changes|monitor|handover|all] [--ticket <ID>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
+				about: ['read the Ninja shift or change pickup and read markers explicitly'],
+				run: (v) => {
+					const actions = ['pause', 'resume', 'seen', 'checked'].filter((key) => v[key] !== undefined)
+					if (!actions.length) return post('/api/ninja/read', { view: v.view, ticket: v.ticket, sync: v.cached ? false : undefined })
+					if (actions.length !== 1 || v.view || v.ticket || v.cached) throw new UsageError('Use one Ninja control at a time')
+					return post('/api/ninja/control', { action: actions[0], token: v.seen ?? v.checked })
 				}
 			},
 			{

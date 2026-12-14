@@ -117,6 +117,8 @@ export type CockpitLinearIssue = {
 	stateName: string
 	stateType: LinearStateType
 	priority: string | null
+	slaBreachesAt?: number | null
+	dueDate?: string | null
 	project: string | null
 	labels: string[]
 	assigneeName: string | null
@@ -1643,7 +1645,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // 5,227. Keep every query here well under the limit: the fake Linear in tests/factory/fixtures/ refuses one that
 // is over it.
 const LINEAR_ISSUE_CORE = `
-	id identifier title url updatedAt completedAt priorityLabel
+	id identifier title url updatedAt completedAt priorityLabel slaBreachesAt dueDate
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
@@ -1776,6 +1778,8 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 	return {
 		...base,
 		priority: node.priorityLabel ? String(node.priorityLabel) : null,
+		slaBreachesAt: parseMs(node.slaBreachesAt) || null,
+		dueDate: node.dueDate || null,
 		project: node.project?.name ? String(node.project.name) : null,
 		labels: (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? '')).filter(Boolean),
 		assigneeName,
@@ -2055,7 +2059,7 @@ export type FetchLinearOptions = {
  * `or`, Linear matches either field (seen on 2026-12-03, where a lookup of one issue returned others of its team),
  * so readers also keep only the identifiers they asked for.
  */
-const issueFilterFor = (identifiers: string[]) => ({
+export const issueFilterFor = (identifiers: string[]) => ({
 	or: identifiers.flatMap((id) => {
 		const m = id.match(LINEAR_ID_RE)
 		return m ? [{ and: [{ team: { key: { eq: m[1] } } }, { number: { eq: Number(m[2]) } }] }] : []
@@ -2176,6 +2180,8 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		const teamKeys = teams.map((t) => t.key)
 		const wanted = new Set<string>(urlsByIssue.keys())
 		for (const txt of options.prAndThreadTexts) {
+			const urlId = txt.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
+			if (urlId) wanted.add(urlId)
 			for (const id of extractLinearIds(txt, teamKeys)) wanted.add(id)
 		}
 		const missing = [...wanted].filter((id) => !byId.has(id))
@@ -2318,7 +2324,7 @@ async function ensureLinearTeamsAndViewer(
 	}
 }
 
-async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
+export async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
 	const m = identifier.trim().toUpperCase().match(LINEAR_ID_RE)
 	if (!m) return null
 	const res = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(1), { filter: issueFilterFor([`${m[1]}-${m[2]}`]) })

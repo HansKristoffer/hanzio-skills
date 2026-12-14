@@ -92,6 +92,12 @@ describe('workspaces pure validation and scope helpers', () => {
 		expect(updated.maxThreadReadsPerPass).toBe(20)
 		expect(updated.digest).toEqual({ enabled: true, model: 'claude-haiku-5-5', morningAuto: false, maxItemsPerPass: 10 })
 
+		const withCoord = validateCockpitConfigPatch({ coordinatorThreadId: 'th-pa-1' }, DEFAULT_COCKPIT_CONFIG)
+		expect(withCoord.coordinatorThreadId).toBe('th-pa-1')
+		expect(validateCockpitConfigPatch({ coordinatorThreadId: null }, withCoord).coordinatorThreadId).toBeNull()
+		expect(() => validateCockpitConfigPatch({ coordinatorThreadId: 'has spaces' }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+		expect(() => validateCockpitConfigPatch({ coordinatorThreadId: 123 }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
+
 		expect(() => validateCockpitConfigPatch({ maxThreadReadsPerPass: 51 }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
 		expect(() => validateCockpitConfigPatch({ agentgateUrl: 'http://127.0.0.1:7878' }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)
 		expect(() => validateCockpitConfigPatch({ digest: { cmd: '/bin/sh' } }, DEFAULT_COCKPIT_CONFIG)).toThrow(WorkspaceValidationError)

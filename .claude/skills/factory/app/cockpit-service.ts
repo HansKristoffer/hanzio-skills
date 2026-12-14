@@ -9,6 +9,7 @@ import {
 	createLinearIssueWithPrLinks,
 	fetchGitHubCockpitSnapshot,
 	fetchLinearCockpitSnapshot,
+	fetchLinearIssueByIdentifier,
 	linkLinearIssueToPrs,
 	markLinearNotificationRead,
 	parseFollowLink,
@@ -234,6 +235,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		t3: T3CockpitSnapshot | null
 		agentgate: AgentgateHealth | null
 	} = { github: null, linear: null, t3: null, agentgate: null }
+	const lastSynced: { github: number | null; linear: number | null; t3: number | null } = { github: null, linear: null, t3: null }
 	const previousPrs = new Map<string, CockpitPr>()
 	/** A sync that started before a review submission or PR closure may still list the old request. */
 	const reviewRemovedAt = new Map<string, number>()
@@ -353,10 +355,15 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const parsed = JSON.parse(row.payload_json)
 			if (row.source === 'github') {
 				cache.github = parsed as GitHubCockpitSnapshot
+				if (cache.github?.ok) lastSynced.github = cache.github.fetchedAt || row.fetched_at
 				updatePreviousPrs()
-			} else if (row.source === 'linear') cache.linear = parsed as LinearCockpitSnapshot
-			else if (row.source === 't3') cache.t3 = parsed as T3CockpitSnapshot
-			else if (row.source === 'agentgate') cache.agentgate = parsed as AgentgateHealth
+			} else if (row.source === 'linear') {
+				cache.linear = parsed as LinearCockpitSnapshot
+				if (cache.linear?.ok) lastSynced.linear = cache.linear.fetchedAt || row.fetched_at
+			} else if (row.source === 't3') {
+				cache.t3 = parsed as T3CockpitSnapshot
+				if (cache.t3?.ok) lastSynced.t3 = cache.t3.fetchedAt || row.fetched_at
+			} else if (row.source === 'agentgate') cache.agentgate = parsed as AgentgateHealth
 			else if (row.source.startsWith(DASHBOARD_CACHE_PREFIX)) {
 				const scopeKey = row.source.slice(DASHBOARD_CACHE_PREFIX.length)
 				if (parsed && typeof parsed === 'object' && parsed.github && parsed.linear && parsed.t3) {
@@ -1794,6 +1801,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		emitCockpit()
 	}
 
+	/** A missing cache entry must not turn a tracked build into standalone work or lose its duplicate key. */
+	async function factoryTicketUrl(identifier: string | null) {
+		if (!identifier) return undefined
+		const cached = cache.linear?.issues.find((i) => i.identifier.toUpperCase() === identifier)
+		if (cached?.url) return cached.url
+		const key = linearKey()
+		const live = key ? await fetchLinearIssueByIdentifier(key, identifier, cache.linear?.viewer ?? null) : null
+		if (!live?.url) fail(409, `Could not verify the Linear source for ${identifier}. Start Factory with the ticket URL.`)
+		return live.url
+	}
+
 	/** Hands a local T3 thread the user explored in to the factory, at the stage its work has reached. */
 	async function threadFactory(b: Record<string, unknown>) {
 		const threadId = (text(b.threadId, 'threadId', { required: true, max: 200 }) ?? '').trim()
@@ -1806,13 +1824,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		// A thread the T3 list no longer shows can still own an open issue: its repo answers a repeat hand-over.
 		const repo = (thread?.repo ?? deps.getIssue(threadId)?.repo ?? text(b.repo, 'repo') ?? '').trim().toLowerCase()
 		if (!repoNameRe.test(repo)) fail(400, 'repo must be owner/name')
-		const linearIdentifier = typeof b.linearIdentifier === 'string' && LINEAR_ID_RE.test(b.linearIdentifier.trim().toUpperCase()) ? b.linearIdentifier.trim().toUpperCase() : null
+		const linearIdentifier = text(b.linearIdentifier, 'linearIdentifier')?.trim().toUpperCase() || null
+		if (linearIdentifier && !LINEAR_ID_RE.test(linearIdentifier)) fail(400, 'linearIdentifier must look like TEAM-123')
 		const prUrl = typeof b.prUrl === 'string' && b.prUrl.trim() ? b.prUrl.trim() : null
 		let title = (text(b.title, 'title', { max: 300 }) ?? thread?.title ?? '').trim()
 		if (!title) fail(400, 'title is required')
 		// The Cockpit ties a factory issue to its Linear row by the identifier in its title.
 		if (linearIdentifier && !title.toUpperCase().includes(linearIdentifier)) title = `${linearIdentifier}: ${title}`.slice(0, 300)
-		const linearUrl = linearIdentifier ? cache.linear?.issues.find((i) => i.identifier.toUpperCase() === linearIdentifier)?.url : undefined
 		const res = await deps.adoptThread({
 			threadId,
 			repo,
@@ -1821,7 +1839,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			link: thread?.link ?? null,
 			...(guidance && { guidance }),
 			context: itemContext(title, linearIdentifier, prUrl),
-			...(linearUrl && { source: linearUrl }),
+			source: await factoryTicketUrl(linearIdentifier),
 			...(prUrl && { pr: prUrl })
 		})
 		if ('duplicateOf' in res) {
@@ -1847,7 +1865,6 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const stackOnPrNumber = typeof b.stackOnPrNumber === 'number' && Number.isInteger(b.stackOnPrNumber) && b.stackOnPrNumber > 0 ? b.stackOnPrNumber : null
 		const reuseExisting = b.reuseExisting === true
 
-		const linearIssue = linearIdentifier ? cache.linear?.issues.find((i) => i.identifier.toUpperCase() === linearIdentifier) ?? null : null
 		const cachedPr = prUrl ? cache.github?.openPrs.find((p) => p.url.toLowerCase() === prUrl.toLowerCase()) ?? null : null
 		const cachedReviewHit = !cachedPr && prUrl ? cache.github?.reviewHits.find((p) => p.url.toLowerCase() === prUrl.toLowerCase()) ?? null : null
 		let effectiveTargetBranch = rawTargetBranch ?? (cachedPr?.headRef || cachedReviewHit?.headRef || null)
@@ -1891,6 +1908,26 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					reused: true
 				}
 			}
+			// A closed resolution still awaiting Linear follow-up keeps its original case rather than launching a second thread.
+			if (linearIdentifier) {
+				const re = new RegExp(`(?:^|/)issue/${linearIdentifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[/?#]|$)`, 'i')
+				const existingCases = db
+					.query(`select id, source, thread_link from issues where pipeline = 'resolve' and source is not null order by state = 'open' desc, created_at desc`)
+					.all() as { id: string; source: string; thread_link: string | null }[]
+				const hit = existingCases.find((row) => re.test(row.source))
+				if (hit) {
+					return {
+						threadId: hit.id,
+						threadLink: hit.thread_link ?? null,
+						factoryIssueId: hit.id,
+						branch: null,
+						baseRef: null,
+						strategy: 'existing-thread' as const,
+						sourceBranch: null,
+						reused: true
+					}
+				}
+			}
 		}
 
 		const untrustedHeader =
@@ -1905,7 +1942,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					title,
 					body: fullMessage,
 					...(prUrl ? { pr: prUrl } : {}),
-					...(linearIssue?.url ? { source: linearIssue.url } : {})
+					source: await factoryTicketUrl(linearIdentifier)
 				},
 				false
 			)) as { issue?: string; threadLink?: string | null; duplicateOf?: { id?: string; threadLink?: string | null } }
@@ -2262,8 +2299,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	}
 
 	function viewCached(rawScope: string | null): CachedPayload<CockpitResponse> {
-		return cachedPayload(`cockpit\0${rawScope?.trim() ?? ''}`, revKey(cockpitRev), (now) =>
-			joinWorkItems({
+		return cachedPayload(`cockpit\0${rawScope?.trim() ?? ''}`, revKey(cockpitRev), (now) => {
+			const config = loadCockpitConfig()
+			return joinWorkItems({
 				scope: parseScope(rawScope),
 				workspaces: loadWorkspaces(),
 				github: cache.github,
@@ -2280,12 +2318,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				notes: loadNotes(),
 				follows: loadFollows(),
 				agentgate: cache.agentgate,
-				digestEnabled: loadCockpitConfig().digest.enabled,
+				digestEnabled: config.digest.enabled,
+				coordinatorThreadId: config.coordinatorThreadId,
 				cold: isCold(),
 				refreshing: inflight.has('refresh'),
 				now
 			})
-		)
+		})
 	}
 
 	function view(rawScope: string | null): CockpitResponse {
@@ -2553,6 +2592,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					if (stopped) return
 					if (snap.ok) {
 						cache.github = withoutRequestsRemovedSince(snap, readStartedAt)
+						lastSynced.github = snap.fetchedAt
 						saveCache('github', snap.fetchedAt, cache.github)
 						// Only a Following read that worked is written (a failed one carries no candidates).
 						if (snap.followCandidates) {
@@ -2599,7 +2639,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 					} else {
 						cache.t3 = snap
 					}
-					if (snap.ok) saveCache('t3', cache.t3.fetchedAt, cache.t3)
+					if (snap.ok) {
+						lastSynced.t3 = cache.t3.fetchedAt
+						saveCache('t3', cache.t3.fetchedAt, cache.t3)
+					}
 					const doneAt = Date.now()
 					lastLocalT3RefreshAt = doneAt
 					if (!localOnly) lastSourceRefreshAt.set('t3', doneAt)
@@ -2616,6 +2659,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const allPrs = [...(cache.github?.openPrs ?? []), ...(cache.github?.mergedPrs ?? [])]
 			const prUrls = allPrs.map((p) => p.url)
 			const texts = collectPrAndThreadTexts(allPrs, cache.t3?.threads ?? [])
+			// A reassignment or >72h completion drops a ticket from assignedIssues. Look up open and retained closed resolutions.
+			const resolving = db.query(`select source from issues where pipeline = 'resolve' and source is not null
+				and (state = 'open' or closed_at > ?)`).all(Date.now() - 14 * 24 * 60 * 60_000) as { source: string }[]
+			for (const { source } of resolving) if (source.startsWith('https://linear.app/')) texts.push(source)
 			const snap = await fetchLinearCockpitSnapshot({
 				apiKey,
 				prUrls,
@@ -2627,6 +2674,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			if (stopped) return
 			if (snap.ok) {
 				cache.linear = snap
+				lastSynced.linear = snap.fetchedAt
 				saveCache('linear', snap.fetchedAt, snap)
 				// Only a read that happened is written: not with Linear unconnected, and not when the Following read failed.
 				if (snap.connected && snap.followCandidates) {
@@ -2851,6 +2899,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	return {
 		view,
 		viewCached,
+		shiftSources: () => ({ linear: cache.linear, github: cache.github, t3: cache.t3, lastSynced: { ...lastSynced } }),
 		standupView,
 		standupViewCached,
 		dashboardStats,
