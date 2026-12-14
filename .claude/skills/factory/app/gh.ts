@@ -69,6 +69,28 @@ const loginInflight = new Map<string, Promise<string>>()
 const reviewNodeIds = new Map<string, string>()
 const prFilesCache = new Map<string, PrFilesEntry>()
 
+// GraphQL can return HTTP 200 with a RATE_LIMIT error and no data. Its own response headers
+// still give the reset time. Parallel responses can arrive out of order, and even report
+// different active windows for one login. Respect the lowest remaining count until its reset.
+type GraphQlBudget = { token: string; remaining: number; resetAt: number }
+const graphQlBudgets = new Map<string, GraphQlBudget>()
+
+function recordGraphQlBudget(host: string, token: string, headers: Headers) {
+	const resetAt = Number(headers.get('x-ratelimit-reset')) * 1000
+	const remaining = Number(headers.get('x-ratelimit-remaining'))
+	if (!headers.has('x-ratelimit-remaining') || !Number.isFinite(remaining) || !(resetAt > Date.now())) return
+	const key = apiBase(host)
+	const last = graphQlBudgets.get(key)
+	if (last?.token === token && last.resetAt > Date.now() && last.remaining <= remaining) return
+	setBounded(graphQlBudgets, key, { token, remaining, resetAt }, 16)
+}
+
+export function graphQlPause(reserve: number, host = 'github.com', token = cachedTokenSync(host)): string | null {
+	const budget = graphQlBudgets.get(apiBase(host))
+	if (!budget || budget.token !== token || budget.remaining > reserve || Date.now() >= budget.resetAt) return null
+	return `GitHub GraphQL has ${budget.remaining} points left. Reads paused until ${new Date(budget.resetAt).toISOString()}.`
+}
+
 const prKey = (pr: string) => `${apiBase(prHost(pr))} ${pr.toLowerCase()}`
 const reviewNodeKey = (pr: string, reviewId: number) => `${prKey(pr)}#${reviewId}`
 
@@ -137,7 +159,7 @@ const hostFlags = (host: string) => (host && host !== 'github.com' ? ['--hostnam
 
 /** `error` says why when `ok` is false. `status` is 0 when `gh` failed without naming an HTTP status. */
 type ApiResponse = { ok: boolean; status: number; text: string; etag: string | null; error: string }
-type ApiInit = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> }
+type ApiInit = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string>; reserve?: number }
 
 /** One GitHub API call. `path` is a REST path, or `graphql` with `{ query, variables }` as the body. */
 async function request(host: string, path: string, init: ApiInit = {}): Promise<ApiResponse> {
@@ -148,6 +170,10 @@ async function request(host: string, path: string, init: ApiInit = {}): Promise<
 		const url = graphql ? graphqlUrl(host) : `${apiBase(host)}/${path.replace(/^\/+/, '')}`
 		const payload = init.body === undefined ? undefined : JSON.stringify(init.body)
 		const send = async (tok: string): Promise<ApiResponse> => {
+			if (graphql && init.reserve !== undefined) {
+				const pause = graphQlPause(init.reserve, host, tok)
+				if (pause) throw new Error(pause)
+			}
 			const res = await fetch(url, {
 				method,
 				headers: {
@@ -161,6 +187,7 @@ async function request(host: string, path: string, init: ApiInit = {}): Promise<
 				...(payload !== undefined && { body: payload }),
 				signal: AbortSignal.timeout(API_TIMEOUT_MS)
 			})
+			if (graphql) recordGraphQlBudget(host, tok, res.headers)
 			const text = res.status === 204 || res.status === 304 ? '' : await res.text()
 			const emptyGraphQl = graphql && res.ok && !text.trim()
 			return {
@@ -239,11 +266,15 @@ export async function ghRest(path: string, init: ApiInit & { host?: string } = {
 export async function ghGraphQl<T = Record<string, any>>(
 	query: string,
 	variables: Record<string, unknown> = {},
-	opts: { host?: string; partial?: boolean; retry?: boolean | ((message: string) => boolean) } = {}
+	opts: { host?: string; partial?: boolean; retry?: boolean | ((message: string) => boolean); reserve?: number } = {}
 ): Promise<T> {
 	const vars = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== null && v !== undefined))
+	const mutation = /^\s*mutation\b/.test(query)
 	const call = async () => {
-		const res = await request(opts.host ?? 'github.com', 'graphql', { body: { query, variables: vars } })
+		const res = await request(opts.host ?? 'github.com', 'graphql', {
+			body: { query, variables: vars },
+			reserve: mutation ? undefined : opts.reserve ?? 0
+		})
 		let parsed: { data?: T | null; errors?: { type?: string; message?: string }[] } | null = null
 		try {
 			parsed = res.text ? JSON.parse(res.text) : null
@@ -255,7 +286,7 @@ export async function ghGraphQl<T = Record<string, any>>(
 		if (parsed?.data && (!errors.length || ignorable)) return parsed.data
 		throw new Error(errors.length ? errors.map((e) => e.message || e.type || 'GraphQL error').join('; ') : res.error || 'GitHub answered with no data')
 	}
-	if (/^\s*mutation\b/.test(query) || opts.retry === false) return call()
+	if (mutation || opts.retry === false) return call()
 	return withRetry(call, typeof opts.retry === 'function' ? opts.retry : undefined)
 }
 

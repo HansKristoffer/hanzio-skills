@@ -2984,6 +2984,48 @@ function makeGhPrNode(opts: {
 }
 
 describe('Dashboard full lookback and incremental sync regressions', () => {
+	test('a result-capped history stays partial and uses deltas after a failed refresh until the daily backfill', async () => {
+		const previousUrl = process.env.FACTORY_GH_API_URL
+		const previousToken = process.env.GH_TOKEN
+		const count = 4100
+		const server = startFakeGitHubSearchServer(Array.from({ length: count }, (_, i) =>
+			makeGhPrNode({ number: i + 1, author: 'alice', createdAt: NOW - 89 * DAY + Math.floor(i * 88 * DAY / count) })
+		))
+		try {
+			process.env.FACTORY_GH_API_URL = server.url
+			process.env.GH_TOKEN = 'fake-dashboard-token'
+			const options = { scope: { kind: 'repo', repo: 'acme/app' } as const, workspaces: [WS_ACME], knownTeamKeys: [], viewerLogin: 'dev-user', teamMode: true }
+			const sample = await fetchGitHubDashboardSnapshot({ ...options, now: () => NOW })
+			expect(sample.ok).toBe(true)
+			expect(sample.authoredTruncated).toBe(true)
+			expect(sample.authoredPrs.length).toBeLessThan(count)
+			expect(sample.exactCounts?.['90']?.created).toBe(count)
+			const fullSearches = server.queries.length
+			server.queries.length = 0
+			server.prs.push(makeGhPrNode({ number: 9100, author: 'alice', createdAt: NOW + HOUR, mergedAt: null }))
+			const afterFailure = { ...sample, ok: false, error: 'API rate limit exceeded' }
+			const warm = await fetchGitHubDashboardSnapshot({ ...options, previous: afterFailure, now: () => NOW + 2 * HOUR })
+			expect(warm.ok).toBe(true)
+			expect(warm.authoredTruncated).toBe(true)
+			expect(warm.reviewsTruncated).toBe(true)
+			expect(warm.authoredPrs.some((p) => p.number === 9100)).toBe(true)
+			expect(warm.exactCounts?.['90']?.created).toBe(count + 1)
+			expect(fullSearches).toBeGreaterThan(80)
+			expect(server.queries).toHaveLength(1)
+			expect(server.queries[0]!.q).toContain('updated:>=')
+			server.prs.splice(0, count)
+			const next = await fetchGitHubDashboardSnapshot({ ...options, previous: warm, now: () => NOW + DAY })
+			expect(next.authoredTruncated).toBe(false)
+			expect(next.authoredPrs).toHaveLength(1)
+		} finally {
+			server.stop()
+			if (previousUrl === undefined) delete process.env.FACTORY_GH_API_URL
+			else process.env.FACTORY_GH_API_URL = previousUrl
+			if (previousToken === undefined) delete process.env.GH_TOKEN
+			else process.env.GH_TOKEN = previousToken
+		}
+	})
+
 	test('team mode fetches all PRs across 90 days past GitHub 1,000-result cap and uses incremental delta sync on warm refresh', async () => {
 		const totalPrs = 1250
 		const nodes: Record<string, any>[] = []
@@ -3338,7 +3380,7 @@ describe('Dashboard full lookback and incremental sync regressions', () => {
 		delete process.env.FACTORY_GH
 
 		const burstServer = startFakeGitHubSearchServer(burstNodes, 4500)
-		const lowRateServer = startFakeGitHubSearchServer(burstNodes, 100) // Below RATE_LIMIT_FLOOR (250)
+		const lowRateServer = startFakeGitHubSearchServer(burstNodes, 100)
 		try {
 			process.env.FACTORY_GH_API_URL = burstServer.url
 			const fullSnap = await fetchGitHubDashboardSnapshot({

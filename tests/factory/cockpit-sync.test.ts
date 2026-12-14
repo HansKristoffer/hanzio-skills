@@ -97,6 +97,31 @@ describe('the Cockpit reads GitHub', () => {
 		expect(idsPerCall.sort()).toEqual([10, 2].sort())
 	})
 
+	test('batches only unresolved current threads and keeps just the affected PR stale when comments are missing', async () => {
+		const threads = [{ id: 'thread_1' }, { id: 'thread_2', isResolved: true }, { id: 'thread_3', isOutdated: true }]
+		const open = (title: string) => openReply([prNode(101, { reviewThreads: { nodes: threads } }), prNode(102, { title })])
+		const reply = { author: { login: 'person-1', __typename: 'User' }, createdAt: '2026-12-02T09:00:00Z', body: 'Please fix' }
+		replies({
+			'cockpit-open': open('before'),
+			'thread-comments': { out: { data: { rateLimit: { remaining: 4200 }, nodes: [{ id: 'thread_1', comments: { nodes: [reply] } }] } } }
+		})
+		const first = await sync()
+		expect(first.rateRemaining).toBe(4200)
+		expect(first.openPrs[0]?.unresolvedHumanThreads).toBe(1)
+		expect(first.openPrs[0]?.latestOpenThread?.excerpt).toBe('Please fix')
+		const calls = detailCalls()
+		expect(calls).toHaveLength(2)
+		expect(calls[0]).not.toContain('comments(last: 1)')
+		expect(calls[1]).toContain('nodes(ids: ["thread_1"])')
+		expect(calls[1]).toContain('comments(last: 1)')
+
+		replies({ 'cockpit-open': open('after'), 'thread-comments': { out: { data: { nodes: [null] } } } })
+		const next = await sync({ previous: first })
+		expect(next.error).toContain('GitHub omitted review comments')
+		expect(next.openPrs[0]).toMatchObject({ stale: true, unresolvedHumanThreads: 1 })
+		expect(next.openPrs[1]?.title).toBe('after')
+	})
+
 	test('starts the details from the last sync and drops a pull request that closed since', async () => {
 		replies({ 'cockpit-open': openReply([prNode(101), prNode(102)]) })
 		const first = await sync()

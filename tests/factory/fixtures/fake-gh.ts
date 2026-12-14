@@ -42,6 +42,7 @@ const keys: [string, boolean][] = [
 	['cockpit-follow-resolve', query.includes('issueOrPullRequest(')],
 	['cockpit-my-comments', query.includes('issueComments(')],
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
+	['thread-comments', !!detailIds && query.includes('on PullRequestReviewThread')],
 	['review-nodes', !!detailIds && query.includes('on PullRequestReview')],
 	['cockpit-pr-details', !!detailIds],
 	['intake-issues', query.includes('issues(states: OPEN')],

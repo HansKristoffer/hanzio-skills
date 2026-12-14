@@ -428,12 +428,7 @@ const OPEN_PR_FIELDS = `
 	reviews(last: 50) {
 		nodes { id state body url submittedAt author { login __typename } comments { totalCount } }
 	}
-	reviewThreads(last: 50) {
-		nodes {
-			isResolved isOutdated
-			comments(last: 1) { nodes { author { login __typename } body createdAt url } }
-		}
-	}
+	reviewThreads(last: 50) { nodes { id isResolved isOutdated } }
 	comments(last: 20) { nodes { id url createdAt body author { login __typename } } }
 	commits(last: 1) {
 		nodes {
@@ -467,6 +462,40 @@ const openPrDetailsQuery = (ids: string[]) => `query {
 		... on PullRequest { ${OPEN_PR_FIELDS} }
 	}
 }`
+
+// Nesting comments under reviewThreads charges for 40 or 50 threads per PR, even on PRs without
+// a review. Batch the actual thread IDs. Cockpit needs only the last reply on still-open threads.
+export async function readReviewThreadComments(
+	prs: Record<string, any>[],
+	view: 'cockpit' | 'dashboard',
+	run: (query: string) => Promise<Record<string, any>>
+) {
+	const threads = new Map<string, Record<string, any>>()
+	for (const pr of prs) {
+		for (const thread of pr?.reviewThreads?.nodes ?? []) {
+			if (!thread || (view === 'cockpit' && (thread.isResolved || thread.isOutdated))) continue
+			if (thread.comments) continue
+			if (!NODE_ID_RE.test(thread.id ?? '')) throw new Error('Invalid GitHub review thread id')
+			threads.set(thread.id, thread)
+		}
+	}
+	const comments = view === 'cockpit'
+		? 'comments(last: 1) { nodes { author { login __typename } body createdAt url } }'
+		: 'comments(first: 6) { nodes { author { login __typename } body createdAt pullRequestReview { state } } }'
+	for (const ids of chunked([...threads.keys()], 100)) {
+		const data = await run(`query {
+			rateLimit { remaining }
+			nodes(ids: ${JSON.stringify(ids)}) {
+				... on PullRequestReviewThread { id isResolved isOutdated ${comments} }
+			}
+		}`)
+		for (const node of data.nodes ?? []) {
+			const thread = threads.get(node?.id)
+			if (thread && node.comments) Object.assign(thread, node)
+		}
+		if (ids.some((id) => !threads.get(id)?.comments)) throw new Error('GitHub omitted review comments')
+	}
+}
 
 const MERGED_PRS_QUERY = `query($q: String!, $cursor: String) {
 	rateLimit { remaining }
@@ -1375,11 +1404,22 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					try {
 						const data = await runGraphQl(openPrDetailsQuery(chunk), {}, call)
 						const missing = new Set(chunk)
-						for (const node of Array.isArray(data.nodes) ? data.nodes : []) {
+						const nodes = Array.isArray(data.nodes) ? data.nodes : []
+						try {
+							await readReviewThreadComments(nodes, 'cockpit', (query) => runGraphQl(query, {}, call))
+						} catch (error) {
+							// Only PRs still missing a reply below need the last sync's row.
+							keptBecause ??= errorText(error)
+						}
+						for (const node of nodes) {
 							if (!node || typeof node !== 'object' || !node.number || !node.id) continue
 							missing.delete(String(node.id))
 							// One that closed or merged since it was listed is no longer open work.
 							if (String(node.state ?? 'OPEN').toUpperCase() !== 'OPEN') continue
+							if (node.reviewThreads?.nodes?.some((t: any) => t && !t.isResolved && !t.isOutdated && !t.comments)) {
+								failed.add(String(node.id))
+								continue
+							}
 							read.set(String(node.id), parseOpenPrNode(node, viewer, options.knownTeamKeys))
 						}
 						for (const id of missing) failed.add(id)

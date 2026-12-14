@@ -75,7 +75,7 @@ import {
 	type WorkItemDigest,
 	type WorkItemNote
 } from './cockpit.ts'
-import { fetchDashboardSnapshot } from './dashboard-sources.ts'
+import { DASHBOARD_RESERVE, fetchDashboardSnapshot } from './dashboard-sources.ts'
 import {
 	computeDashboardStats,
 	DASHBOARD_SNAPSHOT_VERSION,
@@ -90,7 +90,7 @@ import {
 	type DashboardStatsResponse
 } from './dashboard-stats.ts'
 import { MAX_EVENT, randomId, type IssueRow } from './db.ts'
-import { gh, ghGraphQl, login } from './gh.ts'
+import { gh, ghGraphQl, graphQlPause, login } from './gh.ts'
 import { isSafeBranchName, rebaseStackOnto, resolveWorktreeBranch, type StackLayer } from './git.ts'
 import { HttpError } from './http-error.ts'
 import { isLongLivedBranch } from './source-helpers.ts'
@@ -104,6 +104,9 @@ export type CockpitSourceName = 'github' | 'linear' | 't3' | 'agentgate'
 
 /** How often GitHub and Linear are read again, by the server's own clock and by an open Cockpit page alike. */
 export const COCKPIT_POLL_MS = 2 * 60_000
+// The page and the server tick every 30s. Allow for drift so a source doesn't wait another tick.
+const COCKPIT_DUE_MS = COCKPIT_POLL_MS - 2_000
+const COCKPIT_RESERVE = 500
 
 /** How old a saved Dashboard snapshot gets before the server's own clock syncs it, with no page or MCP client asking. */
 export const DASHBOARD_SYNC_MS = 30 * 60_000
@@ -2660,13 +2663,30 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}).catch(() => {})
 	}
 
+	/** Keep the last rows visible and say why they weren't refreshed. */
+	function githubPaused() {
+		const pause = graphQlPause(COCKPIT_RESERVE)
+		if (pause && cache.github && cache.github.error !== pause) {
+			cache.github = { ...cache.github, ok: false, error: pause }
+			emitCockpit()
+		}
+		return !!pause
+	}
+
 	async function refresh(opts: { sources?: CockpitSourceName[]; async?: boolean; auto?: boolean; force?: boolean; localOnly?: boolean } = {}) {
 		if (stopped) return { ok: true, refreshing: false, sources: sourcesSummary() }
-		const sources: CockpitSourceName[] = opts.sources?.length ? opts.sources : [...COCKPIT_SOURCES]
+		let sources = opts.sources?.length ? opts.sources : [...COCKPIT_SOURCES]
 		const localOnly = opts.localOnly === true
 		const now = Date.now()
-		const rateLow = cache.github?.rateRemaining !== null && cache.github?.rateRemaining !== undefined && cache.github.rateRemaining < 500
-		const autoCooldown = (deps.options.autoCooldownMs ?? 30_000) * (rateLow ? 2 : 1)
+		// A stale Linear or T3 read can trigger a full page refresh between the server's GitHub polls.
+		if (opts.auto && !opts.force && sources.includes('github')) {
+			const last = Math.max(lastSourceRefreshAt.get('github') ?? 0, cache.github?.fetchedAt ?? 0)
+			if (now - last < (deps.options.autoCooldownMs ?? COCKPIT_DUE_MS) || githubPaused()) {
+				sources = sources.filter((s) => s !== 'github')
+				if (!sources.length) return { ok: true, refreshing: false, throttled: true, sources: sourcesSummary() }
+			}
+		}
+		const autoCooldown = deps.options.autoCooldownMs ?? 30_000
 		const manualCooldown = deps.options.manualCooldownMs ?? 10_000
 		const baseCooldown = opts.force ? 0 : opts.auto ? autoCooldown : manualCooldown
 		const isLocalT3Only = localOnly && sources.length === 1 && sources[0] === 't3'
@@ -2739,12 +2759,10 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	 * or failed attempt, is `COCKPIT_POLL_MS` old. Returns the sources it refreshed. */
 	async function pollSources(now = Date.now()): Promise<CockpitSourceName[]> {
 		if (stopped || inflight.has('refresh') || (!cache.github && !cache.linear)) return []
-		// The page and this clock both tick every 30s; the slack keeps a source from waiting a whole extra tick.
-		const dueAt = COCKPIT_POLL_MS - 2_000
 		const due = (['github', 'linear'] as const).filter((source) => {
 			if (source === 'linear' && !linearKey()) return false
 			const last = Math.max(lastSourceRefreshAt.get(source) ?? 0, cache[source]?.fetchedAt ?? 0)
-			return now - last >= dueAt
+			return now - last >= COCKPIT_DUE_MS && (source !== 'github' || !githubPaused())
 		})
 		if (!due.length) return []
 		const out = await refresh({ sources: due, auto: true })
@@ -2758,8 +2776,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	 * synced, as `scope` (empty for all) and whether it was the team snapshot.
 	 */
 	async function syncDashboards(now = Date.now()): Promise<{ scope: string; team: boolean }[]> {
-		const rate = cache.github?.rateRemaining
-		if (stopped || syncingDashboards || (typeof rate === 'number' && rate < 500)) return []
+		if (stopped || syncingDashboards || graphQlPause(DASHBOARD_RESERVE)) return []
 		const due = [false, true].flatMap((team) =>
 			[...(team ? dashboardTeamSnapshots : dashboardSnapshots)]
 				.filter(([scope, snap]) => {
@@ -2770,15 +2787,17 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				.map(([scope]) => ({ scope, team }))
 		)
 		syncingDashboards = true
+		const attempted = []
 		try {
 			for (const { scope, team } of due) {
-				if (stopped) break
+				if (stopped || graphQlPause(DASHBOARD_RESERVE)) break
+				attempted.push({ scope, team })
 				await refreshDashboard({ scope, team, auto: true }).catch(() => {})
 			}
 		} finally {
 			syncingDashboards = false
 		}
-		return due
+		return attempted
 	}
 
 	function onThreadSettled(threadId: string | null | undefined, hasClients: boolean) {
