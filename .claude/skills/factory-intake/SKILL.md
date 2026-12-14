@@ -5,6 +5,8 @@ description: Set up or run scheduled Factory intake from issue trackers, errors 
 
 # Factory intake
 
+For a Kanpla Ninja schedule, call the Skill tool with `ninja` and follow Scheduled check. It counts active investigations separately from waiting cases and keeps the monitor cursor separate. Stop here for that schedule.
+
 A scheduled run finds new items and hands each one to a thread of its own. It fixes nothing and writes to no tracker: the thread it starts does that, with the `factory` skill. Every thread costs tokens and a person's attention, so it starts few, and only items worth building.
 
 Read the repository's `AGENTS.md` / `CLAUDE.md` first. Its rules override these defaults. The trusted schedule names the systems, selection rules, allowed repositories and caps.

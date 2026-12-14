@@ -2616,6 +2616,9 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const allPrs = [...(cache.github?.openPrs ?? []), ...(cache.github?.mergedPrs ?? [])]
 			const prUrls = allPrs.map((p) => p.url)
 			const texts = collectPrAndThreadTexts(allPrs, cache.t3?.threads ?? [])
+			// A reassignment drops a ticket from assignedIssues. Still read the new owner of open resolutions.
+			const resolving = db.query("select source from issues where pipeline = 'resolve' and state = 'open' and source is not null").all() as { source: string }[]
+			for (const { source } of resolving) if (source.startsWith('https://linear.app/')) texts.push(source)
 			const snap = await fetchLinearCockpitSnapshot({
 				apiKey,
 				prUrls,
@@ -2851,6 +2854,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	return {
 		view,
 		viewCached,
+		shiftSources: () => ({ linear: cache.linear, github: cache.github, t3: cache.t3 }),
 		standupView,
 		standupViewCached,
 		dashboardStats,

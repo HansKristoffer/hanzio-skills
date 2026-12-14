@@ -39,7 +39,7 @@ test('MCP starts one isolated ticket, with its own model, trusted guide and fenc
 	expect(starts()).toHaveLength(1)
 	expect((await post('start', { resolve: true })).body.pipeline).toBe('resolve')
 	expect((await post('status')).body).toMatchObject({ stage: 'resolve', merge: 'never', autoShip: false, runs: [], gate: null })
-	expect((await h.tool('list_issues', { stage: 'resolve' })).issues[0]).toMatchObject({ pipeline: 'resolve', status: 'Resolving ticket' })
+	expect((await h.tool('list_issues', { stage: 'resolve' })).issues[0]).toMatchObject({ pipeline: 'resolve', status: 'Worker status unknown' })
 	expect((await h.call('GET', '/api/board')).body.issues[0].derived.stages).toEqual([])
 })
 

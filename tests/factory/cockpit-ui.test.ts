@@ -23,6 +23,35 @@ function loadCockpitUi(opts: { hash?: string; embed?: boolean } = {}) {
 }
 
 describe('page.html Cockpit pure helpers and routing', () => {
+	test('Ninja keeps an incident visible, finds held actions and links to the existing decision and thread', () => {
+		const { ctx } = loadCockpitUi({ hash: '#/ninja' })
+		const ticket = { title: 'Payment <img src=x>', actor: 'Support', next: 'Verify recovery', changed: true, sinceRead: ['Reply'],
+			source: 'https://linear.app/kanpla/issue/NINJ-1', factory: 'https://factory.example/1',
+			thread: '[Ticket](t3-thread://v2/environment/owner)', changes: [], waits: [], questions: [] }
+		const root: FakeElement = ctx.ninjaView({
+			capacity: { used: 0, limit: 3 }, health: [{ name: 'linear', stale: true }],
+			rows: [
+				{ ...ticket, key: 'NINJ-1', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
+				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?' }
+			]
+		})
+		const list = root.querySelector('.nj-list')!
+		expect(root.textContent).toContain('Linear unavailable')
+		expect(list.textContent).toContain('Verify recovery')
+		expect(list.textContent).toContain('Hold escalation')
+		expect(list.textContent).not.toContain('Publish draft?')
+		expect(list.querySelector('img')).toBeNull()
+		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([ticket.factory, ticket.source, 't3-thread://v2/environment/owner'])
+		root.querySelectorAll('button').find((b) => b.textContent.startsWith('Your call'))!.click()
+		expect(list.textContent).toContain('Publish draft?')
+		expect(list.textContent).not.toContain('Hold escalation')
+		const search = root.querySelector('input')!
+		search.value = 'escalation'
+		search.dispatchEvent(new FakeEvent('input'))
+		expect(list.textContent).toContain('NINJ-1')
+		expect(list.textContent).not.toContain('NINJ-2')
+	})
+
 	test('cockpitRoute maps hash routes cleanly to Cockpit lenses, Factory board, and Dashboard', () => {
 		const { ctx } = loadCockpitUi()
 		expect(ctx.cockpitRoute('')).toEqual({ page: 'cockpit', id: null, tab: 'overview', lens: 'now' })
@@ -864,7 +893,7 @@ describe('Cockpit Kanban overview lens', () => {
 		expect(queried.columns[0].work[0].key).toBe('pr:acme/api#102')
 	})
 
-	test('Now view toggle switches between List and Kanban, keeps five top lenses, and persists across reloads', () => {
+	test('Now view toggle switches between List and Kanban, keeps the same top lenses, and persists across reloads', () => {
 		const { ctx, page } = loadCockpitUi({ hash: '#/' })
 		const cockpitState = page.run('cockpitState')
 		cockpitState.data = makeKanbanFixture()
@@ -874,9 +903,9 @@ describe('Cockpit Kanban overview lens', () => {
 		const main = page.document.getElementById('main')!
 		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
 		expect(main.classList.contains('ck-wide')).toBe(false)
-		// Top lens bar stays at the 5 lenses (no separate Kanban lens tab).
+		// Kanban stays a view within Now.
 		const lensBtns = main.querySelectorAll('[data-ck-lens-btn]').map((b: any) => b.getAttribute('data-ck-lens-btn'))
-		expect(lensBtns).toEqual(['now', 'reviews', 'following', 'standup', 'factory'])
+		expect(lensBtns).toEqual(['now', 'reviews', 'following', 'standup', 'ninja', 'factory'])
 
 		// Toggle from List -> Kanban inside Now.
 		main.querySelector('[data-ck-view-btn="kanban"]')!.click()

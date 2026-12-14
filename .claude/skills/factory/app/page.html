@@ -26,7 +26,7 @@
 		var tz = 'UTC';
 		try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) {}
 		tz = encodeURIComponent(tz);
-		if (initHead === 'cockpit' || initHead === 'kanban' || initHead === 'reviews' || initHead === 'standup' || initHead === 'following') {
+		if (initHead === 'cockpit' || initHead === 'kanban' || initHead === 'reviews' || initHead === 'standup' || initHead === 'ninja' || initHead === 'following') {
 			get('/api/cockpit?scope=' + scope + '&tz=' + tz);
 			if (initHead === 'standup') get('/api/cockpit/standup?scope=' + scope + '&window=auto&tz=' + tz);
 		} else if (initHead === 'dashboard') {
@@ -2470,6 +2470,35 @@
 	.ws-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); cursor: pointer; }
 
 	/* Cockpit UI */
+	.nj-tools, .nj-tabs, .nj-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.nj-tools { margin: 18px 0; }
+	.nj-tools input { flex: 1 1 180px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: var(--radius-ctrl); }
+	.nj-tabs { gap: 4px 18px; border-bottom: 1px solid var(--border); }
+	.nj-tabs button { padding: 6px 0 9px; font-size: 13px; color: var(--fg-muted); border-bottom: 2px solid transparent; }
+	.nj-tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+	.nj-tabs span, .nj-meta, .nj-tag, .nj-id { font-size: 12px; color: var(--fg-subtle); }
+	.nj-list { margin-bottom: 16px; }
+	.nj-list > p { padding: 24px 0; }
+	.nj-row { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+	.nj-row summary { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; gap: 12px; padding: 14px 0; cursor: pointer; align-items: baseline; }
+	.nj-row summary::-webkit-details-marker { display:none; }
+	.nj-row summary:hover .nj-main strong { color: var(--accent-text); }
+	.nj-id { font-family: var(--mono); }
+	.nj-unread { margin-left: 5px; font-size: 9px; color: var(--accent); }
+	.nj-main strong { display: block; font-size: 14px; margin-bottom: 3px; }
+	.nj-main span, .nj-detail { font-size: 13px; color: var(--fg-muted); line-height: 1.55; }
+	.nj-tag.risk { color: var(--t3-warning-fg); }
+	.nj-tag.incident { color: var(--t3-error-fg); font-weight: 600; }
+	.nj-detail { display: grid; gap: 6px; background: var(--panel); padding: 16px; margin-bottom: 14px; border-radius: var(--radius-ctrl); }
+	.nj-detail strong { color: var(--fg); margin-right: 4px; }
+	.nj-detail a { color: var(--accent-text); }
+	.nj-links { gap: 16px; margin-top: 6px; }
+	@media (max-width: 620px) {
+		.nj-row summary { grid-template-columns: auto 1fr; gap: 5px; }
+		.nj-main { grid-column: 1 / -1; grid-row: 2; }
+		.nj-tag { text-align: right; }
+		.nj-tabs { column-gap: 12px; }
+	}
 	.ck-head-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 	/* Five lenses do not fit a phone: the switcher takes a line of its own, with tighter buttons, and scrolls sideways
 	   itself rather than the page if a count still pushes it past the edge. */
@@ -4231,6 +4260,7 @@ function cockpitRoute(rawHash) {
 	if (!head || head === 'cockpit') return { page: 'cockpit', id: null, tab: 'overview', lens: 'now' }
 	if (head === 'kanban') return { page: 'cockpit', id: null, tab: 'overview', lens: 'kanban' }
 	if (head === 'reviews') return { page: 'cockpit', id: null, tab: 'overview', lens: 'reviews' }
+	if (head === 'ninja') return { page: 'cockpit', id: null, tab: 'overview', lens: 'ninja' }
 	if (head === 'standup') return { page: 'cockpit', id: null, tab: 'overview', lens: 'standup' }
 	if (head === 'following') return { page: 'cockpit', id: null, tab: 'overview', lens: 'following' }
 	if (head === 'board') return { page: 'board', id: null, tab: 'overview', lens: 'factory' }
@@ -5022,7 +5052,7 @@ function drawSidebar() {
 	const n = hasCk ? cockpitState.data.counts.react : scopedNeeds
 	const r = route()
 	const { page } = r
-	const label = page === 'cockpit' ? (r.lens === 'reviews' ? 'Reviews' : r.lens === 'standup' ? 'Standup' : r.lens === 'following' ? 'Following' : 'Cockpit') : page === 'dashboard' ? 'Dashboard' : page === 'intake' ? 'Intake' : page === 'done' ? 'Done' : page === 'settings' ? 'Settings' : page === 'new' ? 'New issue' : page === 'issue' ? (currentIssueData?.issue?.title || 'Issue') : 'Board'
+	const label = page === 'cockpit' ? (r.lens === 'reviews' ? 'Reviews' : r.lens === 'ninja' ? 'Ninja shift' : r.lens === 'standup' ? 'Standup' : r.lens === 'following' ? 'Following' : 'Cockpit') : page === 'dashboard' ? 'Dashboard' : page === 'intake' ? 'Intake' : page === 'done' ? 'Done' : page === 'settings' ? 'Settings' : page === 'new' ? 'New issue' : page === 'issue' ? (currentIssueData?.issue?.title || 'Issue') : 'Board'
 	document.title = `${n ? `(${n}) ` : ''}${label} · Factory`
 	drawEmbedWorkspaceBar()
 	if (EMBED) return
@@ -10003,6 +10033,7 @@ function cockpitLensSwitcher(active) {
 		btn('reviews', 'Reviews', '#/reviews', ck ? cockpitReviewCount(ck) : null),
 		btn('following', 'Following', '#/following', ck ? (ck.counts.following ?? 0) : null),
 		btn('standup', 'Standup', '#/standup', null),
+		btn('ninja', 'Ninja', '#/ninja', null),
 		btn('factory', 'Factory', '#/board', factoryCount)
 	)
 }
@@ -10157,7 +10188,7 @@ async function loadCockpit({ force = false, live = false } = {}) {
 		void triggerCockpitRefresh({ auto: true })
 	}
 	if (route().page === 'cockpit') {
-		if (changed) drawCockpit({ live })
+		if (changed || route().lens === 'ninja') drawCockpit({ live })
 		else syncCockpitSnapshotTimes(data)
 	}
 	if (changed) drawSidebar()
@@ -15191,6 +15222,110 @@ function mountCockpitLens(node) {
 	}
 }
 
+const ninja = { tab: 'watch', search: '', open: new Set(), request: 0, signature: '' }
+const ninjaTime = (at) => at ? new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
+const ninjaTabs = [['watch', 'Watch'], ['decide', 'Your call'], ['working', 'Working'], ['changed', 'Changes'], ['waiting', 'Waiting'], ['done', 'Done'], ['all', 'All']]
+
+function ninjaRow(r) {
+	const facts = r.facts
+	const time = Math.min(r.deadline || Infinity, r.checkAt || Infinity)
+	const label = [r.incident ? 'Incident' : '', r.stalled ? 'Stalled' : '', facts.held ? 'Held' : '',
+		r.calendar ? 'Due ' + r.calendar : '', Number.isFinite(time) ? (r.checkAt === time ? 'Check ' : 'Due ') + ninjaTime(time) : r.linear].filter(Boolean).join(' · ')
+	const item = (name, value) => value ? h('div', {}, h('strong', {}, name), ' ', value) : null
+	const meta = [r.owner || 'Owner unverified', r.linear, r.closed ? 'Factory closed' : r.factory ? 'Factory open' : 'Linear only',
+		r.worker, r.verifiedAt ? 'Updated ' + ninjaTime(r.verifiedAt) : 'Awaiting case summary'].filter(Boolean).join(' · ')
+	const details = h('details', { class: 'nj-row', open: ninja.open.has(r.key), 'data-ticket': r.key },
+		h('summary', {},
+			h('span', { class: 'nj-id' }, r.key, r.changed ? h('span', { class: 'nj-unread', 'aria-label': 'Changed' }, '●') : null),
+			h('span', { class: 'nj-main' }, h('strong', {}, r.title),
+				h('span', {}, [r.actor, r.next].filter(Boolean).join(' · ')),
+				ninja.tab === 'changed' && r.changed ? h('div', { class: 'nj-meta' }, r.sinceRead.join(' · ')) : null),
+			h('span', { class: 'nj-tag' + (r.incident ? ' incident' : r.group === 'watch' ? ' risk' : '') }, label)
+		),
+		h('div', { class: 'nj-detail' },
+			h('div', { class: 'nj-meta' }, meta),
+			r.changed ? item('Changed', r.sinceRead.join(' · ')) : null,
+			r.discrepancy ? h('strong', { class: 'notice bad' }, 'Delivery evidence changed. Verify the original before sending anything.') : null,
+			...(r.readbacks || []).map((m) => item('Message ' + m.source, [m.result, ninjaTime(m.checkedAt),
+				m.mirror ? 'Mirror ' + m.mirror : '', m.approval ? 'Approval reference ' + m.approval : ''].filter(Boolean).join(' · '))),
+			item('Picked up', facts.reason), item('Impact', facts.impact), item('Coverage', facts.coverage),
+			item('Finding', facts.finding), item('Working on', facts.workingOn), item('Recovery', facts.recovery),
+			item('Prevention', facts.prevention), item('Follow-up', facts.followUp), item('Held', facts.held),
+			item('Approved, pending verification', facts.approvedPending), item('Related', facts.related),
+			item('Service cutoff', ninjaTime(facts.cutoff)), item('SLA', ninjaTime(r.sla)), item('Due', r.dueDate),
+			...r.waits.map((w) => item('Waiting on ' + w.kind, ['since ' + ninjaTime(w.since), w.note,
+				w.notified ? 'Check requested' : w.until ? 'Check ' + ninjaTime(w.until) : ''].filter(Boolean).join(' · '))),
+			...r.questions.map((q) => item(q.stale ? 'Outdated proposal' : 'Question', q.question + ' · ' + q.recommendation)),
+			item('Decision', facts.decision), item('Recommendation', facts.recommendation), item('Risk', facts.risk),
+			...r.changes.map((p) => h('div', {}, extLink(p.url, {}, 'PR #' + p.url.split('/').pop()),
+				' · ' + [p.draft ? 'draft' : p.state, p.checks, p.approvals.length + ' approvals', p.feedback ? p.feedback + ' open threads' : '',
+					p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '))),
+			h('div', { class: 'nj-links' }, r.factory ? extLink(r.factory, {}, 'Open case') : null, extLink(r.source, {}, 'Linear'), threadLink(r.thread?.match(/^\[.*\]\(([^)]+)\)$/)?.[1] || r.thread, {}, 'T3 thread'))
+		)
+	)
+	details.addEventListener('toggle', () => details.open ? ninja.open.add(r.key) : ninja.open.delete(r.key))
+	return details
+}
+
+function ninjaView(data) {
+	const { capacity, rows, health } = data
+	const control = async (action) => {
+		try {
+			await api('POST', '/api/ninja/control', { action, token: data.token })
+		} catch (e) { toast(e.message) }
+		await loadNinja()
+	}
+	const header = h('div', { class: 'page-head ck-page-head' },
+		h('div', {}, h('h1', {}, 'Ninja shift'), h('p', { class: 'sub' }, [
+			'Kanpla · All repositories', rows.length + ' tickets', capacity.backlog ? capacity.backlog + ' in Linear only' : '', capacity.used + '/' + capacity.limit + ' routine investigations',
+			rows.filter((r) => r.running).length + ' threads running', capacity.paused ? 'Pickups paused' : ''
+		].filter(Boolean).join(' · '))),
+		h('div', { class: 'ck-head-r' }, cockpitLensSwitcher('ninja'), renderCockpitRefreshBtn(cockpitState.data)))
+	const tabs = h('div', { class: 'nj-tabs', 'aria-label': 'Filter tickets' })
+	const list = h('div', { class: 'nj-list' })
+	const search = h('input', { type: 'search', placeholder: 'Find any ticket', 'aria-label': 'Find any ticket', value: ninja.search,
+		oninput: (e) => { ninja.search = e.target.value; paint() } })
+	function paint() {
+		const q = ninja.search.trim().toLowerCase()
+		const active = q ? 'all' : ninja.tab
+		const matches = (r, tab) => tab === 'all' || (tab === 'decide' ? r.decide : tab === 'changed' ? r.changed : tab === 'working' ? r.running || r.active : r.group === tab)
+		tabs.replaceChildren(...ninjaTabs.map(([key, title]) => h('button', { type: 'button', 'aria-pressed': String(key === active),
+			onclick: () => { ninja.tab = key; ninja.search = ''; search.value = ''; paint() }
+		}, title, ' ', h('span', {}, String(rows.filter((r) => matches(r, key)).length)))))
+		const visible = rows.filter((r) => matches(r, active) && (!q || [r.key, r.title, r.next, r.actor, r.linear, ...Object.values(r.facts), ...r.changes.map((p) => p.url)].join(' ').toLowerCase().includes(q)))
+		list.replaceChildren(...(visible.length ? visible.map(ninjaRow) : [h('p', { class: 'sub' }, q ? 'No matching tickets.' :
+			!rows.length ? 'No Ninja tickets found. Check the Linear connection and the assigned queue.' : 'No tickets here. Select All to see the shift.')]))
+	}
+	paint()
+	const stale = health.filter((s) => s.stale).map((s) => cap(s.name) + (s.lastSync ? ' last synced ' + ago(s.lastSync) : ' unavailable'))
+	return h('div', { class: 'page-enter', 'data-ck-lens': 'ninja' }, header,
+		stale.length ? h('div', { class: 'notice warn' }, 'Check source freshness · ' + stale.join(' · ')) : null,
+		capacity.limitedUntil ? h('div', { class: 'notice warn' }, 'Provider limit until ' + ninjaTime(capacity.limitedUntil)) : null,
+		h('div', { class: 'nj-tools' }, search,
+			h('button', { class: 'btn sm', type: 'button', onclick: () => control(capacity.paused ? 'resume' : 'pause') }, capacity.paused ? 'Resume pickups' : 'Pause pickups'),
+			h('button', { class: 'btn sm', type: 'button', disabled: !rows.some((r) => r.changed), onclick: () => control('seen') }, 'Mark shift read')
+		), tabs, list, h('p', { class: 'sub' }, [data.lastSeen ? 'Last read ' + ago(data.lastSeen) : 'No read marker',
+			data.lastCheck ? 'Monitor checked ' + ago(data.lastCheck) : 'No monitor check recorded'].join(' · ')))
+}
+
+async function loadNinja() {
+	const request = ++ninja.request
+	const current = () => request === ninja.request && route().lens === 'ninja'
+	try {
+		const data = await api('GET', '/api/ninja')
+		if (!current()) return
+		const signature = JSON.stringify(data)
+		if (signature === ninja.signature && main.firstElementChild?.getAttribute('data-ck-lens') === 'ninja') return
+		ninja.signature = signature
+		const focus = document.activeElement?.getAttribute('aria-label') === 'Find any ticket'
+		const view = ninjaView(data)
+		mountCockpitLens(view)
+		if (focus) view.querySelector('input').focus({ preventScroll: true })
+	} catch (e) {
+		if (current()) render(h('div', { class: 'notice bad' }, e.message, ' ', h('button', { class: 'btn sm', onclick: loadNinja }, 'Retry')))
+	}
+}
+
 function drawCockpit({ live = false } = {}) {
 	const r = route()
 	const lens = r.lens || 'now'
@@ -15220,6 +15355,7 @@ function drawCockpit({ live = false } = {}) {
 		mountCockpitLens(root)
 		return
 	}
+	if (lens === 'ninja') return void loadNinja()
 	if (lens === 'standup') return drawCockpitStandup()
 	if (lens === 'following') return renderFollowingView()
 	if (activeCockpitNowView(lens) === 'kanban') {
@@ -19595,6 +19731,7 @@ function openCmdPalette(initialQuery = '') {
 			{ ic: 'layers', label: 'Cockpit · Now (List)', meta: 'g b', run: runAndClose(() => setCockpitNowView('list')) },
 			{ ic: 'kanban', label: 'Cockpit · Now (Kanban)', meta: '', run: runAndClose(() => setCockpitNowView('kanban')) },
 			{ ic: 'pr', label: 'Cockpit · Reviews', meta: '', run: runAndClose(() => { location.hash = '#/reviews' }) },
+			{ ic: 'doc', label: 'Cockpit · Ninja', meta: '', run: runAndClose(() => { location.hash = '#/ninja' }) },
 			{ ic: 'doc', label: 'Cockpit · Standup', meta: '', run: runAndClose(() => { location.hash = '#/standup' }) },
 			{ ic: 'pr', label: 'Cockpit · Following', meta: '', run: runAndClose(() => { location.hash = '#/following' }) },
 			...GO_TO.slice(1).map((g) => ({ ic: g.icon, label: `Go to ${g.label}`, meta: `g ${g.key}`, run: runAndClose(() => { location.hash = g.hash }) }))

@@ -10,6 +10,18 @@ const migrationsBefore = (needle: string) => {
 	return MIGRATIONS.slice(0, idx)
 }
 
+test('independent ticket waits keep the original reply age and wake time when upgrading', () => {
+	const home = tempDir()
+	const old = openDatabase(home, migrationsBefore('create table ticket_waits'))
+	old.run(`insert into issues (id, title, repo, root, settings, pipeline, waiting_on, waiting_note, waiting_since, wake_at, created_at, updated_at)
+		values ('t', 'Test', 'acme/api', '/x', '{}', 'resolve', 'reply', 'Support', 123, 987, 10, 125)`)
+	old.close()
+	const db = openDatabase(home)
+	expect(db.query('select issue_id, kind, note, since, until, notified from ticket_waits').values()).toEqual([['t', 'reply', 'Support', 123, 987, null]])
+	db.close()
+	rmSync(home, { recursive: true, force: true })
+})
+
 test('adding resolve preserves existing pipelines, waits and related rows', () => {
 	const home = tempDir()
 	const old = openDatabase(home, migrationsBefore('rename column pipeline'))

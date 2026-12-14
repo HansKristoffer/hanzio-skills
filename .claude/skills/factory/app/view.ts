@@ -157,6 +157,7 @@ export type DeriveStatusInput = {
 	outcome: string | null
 	stage: Stage | 'resolve'
 	threadGone: boolean
+	worker?: { running: boolean; status: string }
 	undelivered: boolean
 	stuck: boolean
 	decisions: DecisionRow[]
@@ -348,10 +349,10 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		until = waiting.until
 		alarm = waiting.safetyNet !== 'on' ? `Safety net ${waiting.safetyNet}` : null
 	} else if (stage === 'resolve') {
-		group = 'working'
-		tone = 'live'
-		running = true
-		label = 'Resolving ticket'
+		running = input.worker?.running ?? false
+		group = running ? 'working' : 'paused'
+		tone = running ? 'live' : input.worker?.status === 'failed' ? 'bad' : 'idle'
+		label = running ? 'Resolving ticket' : input.worker ? 'Last turn ' + input.worker.status : 'Worker status unknown'
 	} else if (activeRun) {
 		group = 'working'
 		tone = 'live'

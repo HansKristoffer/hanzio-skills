@@ -117,6 +117,8 @@ export type CockpitLinearIssue = {
 	stateName: string
 	stateType: LinearStateType
 	priority: string | null
+	slaBreachesAt?: number | null
+	dueDate?: string | null
 	project: string | null
 	labels: string[]
 	assigneeName: string | null
@@ -1643,7 +1645,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 // 5,227. Keep every query here well under the limit: the fake Linear in tests/factory/fixtures/ refuses one that
 // is over it.
 const LINEAR_ISSUE_CORE = `
-	id identifier title url updatedAt completedAt priorityLabel
+	id identifier title url updatedAt completedAt priorityLabel slaBreachesAt dueDate
 	state { name type }
 	team { key }
 	labels(first: 10) { nodes { name } }
@@ -1776,6 +1778,8 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 	return {
 		...base,
 		priority: node.priorityLabel ? String(node.priorityLabel) : null,
+		slaBreachesAt: parseMs(node.slaBreachesAt) || null,
+		dueDate: node.dueDate || null,
 		project: node.project?.name ? String(node.project.name) : null,
 		labels: (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? '')).filter(Boolean),
 		assigneeName,
@@ -2055,7 +2059,7 @@ export type FetchLinearOptions = {
  * `or`, Linear matches either field (seen on 2026-12-03, where a lookup of one issue returned others of its team),
  * so readers also keep only the identifiers they asked for.
  */
-const issueFilterFor = (identifiers: string[]) => ({
+export const issueFilterFor = (identifiers: string[]) => ({
 	or: identifiers.flatMap((id) => {
 		const m = id.match(LINEAR_ID_RE)
 		return m ? [{ and: [{ team: { key: { eq: m[1] } } }, { number: { eq: Number(m[2]) } }] }] : []

@@ -340,6 +340,7 @@ export type CockpitFactoryIssue = {
 	needsYou: boolean
 	running: boolean
 	actionLabel: string | null
+	ticketDecision?: boolean
 	waitingOn?: WorkItem['waitingOn']
 	openDecisionIds: string[]
 	pendingReviewRoundIds: string[]
@@ -2032,6 +2033,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (!queued && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
 			if (c.factory?.waitingOn) {
 				waitingOn = c.factory.waitingOn
+			} else if (c.linear?.stateName.toLowerCase() === 'waiting for reply') {
+				waitingOn = { who: [], since: null, overdue: false, reason: 'Waiting for reply · Check the latest conversation' }
 			} else if (waitingPr?.stale) {
 				waitingOn = { who: [], since: null, overdue: false, reason: 'GitHub data out of date' }
 			} else if (partialPr) {
@@ -2106,6 +2109,15 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			tone = 'live'
 			priorityScore = 500
 			nextStep = `${runningStep} · ${nextStep}`
+		}
+
+		if (c.factory?.pipeline === 'resolve' && c.factory.actionLabel && c.factory.ticketDecision && !top) {
+			bucket = 'react'
+			priorityScore = REASONS['factory-decision'].priority
+			reasons.push('factory-decision')
+			tone = 'warn'
+			nextStep = c.factory.actionLabel
+			waitingOn = null
 		}
 
 		const title = (c.splitFrom && openPrs[0]?.title) || c.linear?.title || openPrs[0]?.title || mergedPrs[0]?.title || c.factory?.title || c.threads[0]?.title || c.key

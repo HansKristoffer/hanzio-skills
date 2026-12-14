@@ -262,7 +262,7 @@ type LinearIssue = {
 	creator?: { name: string } | null
 	project?: { name: string } | null
 	description?: string | null
-	comments?: { nodes: { body: string; createdAt: string; user?: { name: string } | null }[] }
+	comments?: { nodes: { id?: string; body: string; createdAt: string; user?: { name: string; isMe?: boolean } | null }[] }
 	/** Relations whose target is this issue: for `blocks`, `issue` blocks this one. */
 	inverseRelations?: { nodes: { type: string; issue?: { identifier: string; state?: { type: string } | null } | null }[] }
 }
@@ -386,7 +386,7 @@ export async function linearTeams(key: string) {
 // ---- Both ----
 
 /** A comment on an item, as the service reads it again while the factory works the item. */
-export type ItemComment = { who: string; at: string; body: string }
+export type ItemComment = { id?: string; own?: boolean; who: string; at: string; body: string }
 
 export const GH_ISSUE_URL = /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i
 export const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#].*)?$/i
@@ -404,11 +404,11 @@ export async function itemComments(source: string, linearKey: string | null): Pr
 	if (!key || !linearKey) return null
 	const data = await linearRequest<{ issue: Pick<LinearIssue, 'comments'> | null }>(
 		linearKey,
-		`query($id: String!) { issue(id: $id) { comments(last: ${COMMENTS_MAX}) { nodes { body createdAt user { name } } } } }`,
+		`query($id: String!) { issue(id: $id) { comments(last: ${COMMENTS_MAX}) { nodes { id body createdAt user { name isMe } } } } }`,
 		{ id: key }
 	)
 	return (data.issue?.comments?.nodes ?? [])
-		.map((c) => ({ who: c.user?.name ?? 'someone', at: c.createdAt, body: c.body }))
+		.map((c) => ({ id: c.id, own: c.user?.isMe, who: c.user?.name ?? 'someone', at: c.createdAt, body: c.body }))
 		.sort((a, b) => time(a.at) - time(b.at))
 }
 

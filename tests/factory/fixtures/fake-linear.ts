@@ -15,6 +15,8 @@ export type FakeLinearIssue = {
 	url: string
 	stateName: string
 	stateType: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
+	slaBreachesAt?: string | null
+	dueDate?: string | null
 	priorityLabel?: string | null
 	project?: string | null
 	labels?: (string | { name: string; color?: string | null; group?: string | null })[]
@@ -213,6 +215,8 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		startedAt: i.startedAt ?? null,
 		completedAt: i.completedAt !== undefined ? i.completedAt : i.stateType === 'completed' ? (i.updatedAt ?? '2026-12-02T09:00:00Z') : null,
 		canceledAt: i.canceledAt ?? null,
+		slaBreachesAt: i.slaBreachesAt,
+		dueDate: i.dueDate,
 		priorityLabel: i.priorityLabel ?? 'Medium',
 		state: { name: i.stateName, type: i.stateType },
 		team: { key: i.teamKey },
@@ -371,6 +375,11 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				const notif = notifications.find((n) => n.id === id)
 				if (notif && typeof input.readAt === 'string') notif.readAt = input.readAt
 				return Response.json({ data: { notificationUpdate: { success: true } } })
+			}
+
+			if (query.includes('issue(id: $id)') && query.includes('comments(last:')) {
+				const issue = issues.find((i) => i.identifier === variables.id)
+				return Response.json({ data: { issue: issue ? toGraphIssue(issue) : null } })
 			}
 
 			if (query.includes('notifications(')) {

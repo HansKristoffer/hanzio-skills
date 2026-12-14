@@ -21,6 +21,7 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | [build-tasks](.claude/skills/build-tasks/SKILL.md) | Split one plan by file ownership and integrate the work in phases. |
 | [across-repos](.claude/skills/across-repos/SKILL.md) | Pilot a change in one repo, then track the remaining PRs together. |
 | [factory](.claude/skills/factory/SKILL.md) | Run a build, [support ticket](.claude/skills/factory/references/resolve-issue.md) or private PR review in T3 Code. See the [daily guide](.claude/skills/factory/references/daily-use.md) for Cockpit and decisions. |
+| [ninja](.claude/skills/ninja/SKILL.md) | Run a Kanpla Ninja shift, review changes, focus on one case, pause pickups or draft a handover. |
 | [factory-intake](.claude/skills/factory-intake/SKILL.md) | Check capacity and duplicates before starting Factory threads. |
 | [dispatched-run](.claude/skills/dispatched-run/SKILL.md) | Handle one unattended error or request and report back to its tracker. |
 | [scheduled-agents](.claude/skills/scheduled-agents/SKILL.md) | Define what a run can write, replay past windows and measure useful results. |
