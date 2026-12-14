@@ -31,18 +31,25 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		const root: FakeElement = ctx.ninjaView({
 			capacity: { used: 0, limit: 3 }, health: [{ name: 'linear', stale: true }],
 			rows: [
-				{ ...ticket, key: 'NINJ-1', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
+				{ ...ticket, key: 'NINJ-1', title: 'NINJ-1 · Payment <img src=x>', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
 				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?' }
 			]
 		})
 		const list = root.querySelector('.nj-list')!
+		expect(list.className).toContain('card')
+		expect(root.querySelector('.nj-tabs')!.className).toContain('seg')
 		expect(root.textContent).toContain('Linear unavailable')
+		expect(list.querySelector('.ck-title')!.textContent).toBe('Payment <img src=x>')
 		expect(list.textContent).toContain('Verify recovery')
 		expect(list.textContent).toContain('Hold escalation')
 		expect(list.textContent).not.toContain('Publish draft?')
 		expect(list.querySelector('img')).toBeNull()
 		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([ticket.factory, ticket.source, 't3-thread://v2/environment/owner'])
-		root.querySelectorAll('button').find((b) => b.textContent.startsWith('Your call'))!.click()
+		const yourCallBtn = root.querySelector('[data-nj-tab="decide"]')!
+		yourCallBtn.click()
+		// Filter buttons stay mounted so keyboard focus does not reset to the first tab.
+		expect(root.querySelector('[data-nj-tab="decide"]')).toBe(yourCallBtn)
+		expect(yourCallBtn.getAttribute('aria-pressed')).toBe('true')
 		expect(list.textContent).toContain('Publish draft?')
 		expect(list.textContent).not.toContain('Hold escalation')
 		const search = root.querySelector('input')!

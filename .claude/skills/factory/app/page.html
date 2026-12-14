@@ -2470,34 +2470,53 @@
 	.ws-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); cursor: pointer; }
 
 	/* Cockpit UI */
-	.nj-tools, .nj-tabs, .nj-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-	.nj-tools { margin: 18px 0; }
-	.nj-tools input { flex: 1 1 180px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: var(--radius-ctrl); }
-	.nj-tabs { gap: 4px 18px; border-bottom: 1px solid var(--border); }
-	.nj-tabs button { padding: 6px 0 9px; font-size: 13px; color: var(--fg-muted); border-bottom: 2px solid transparent; }
-	.nj-tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--fg); font-weight: 600; }
-	.nj-tabs span, .nj-meta, .nj-tag, .nj-id { font-size: 12px; color: var(--fg-subtle); }
-	.nj-list { margin-bottom: 16px; }
-	.nj-list > p { padding: 24px 0; }
+	.nj-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+	.nj-tabs::-webkit-scrollbar { display: none; }
+	.nj-tabs button:focus-visible { outline-offset: -2px; }
+	.ck-src.pending i { background: var(--fg-subtle); }
+	.nj-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+	.nj-list { overflow: hidden; }
+	.nj-empty { padding: 28px 16px; text-align: center; font-size: var(--text-sm); color: var(--fg-muted); }
 	.nj-row { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-	.nj-row summary { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; gap: 12px; padding: 14px 0; cursor: pointer; align-items: baseline; }
-	.nj-row summary::-webkit-details-marker { display:none; }
-	.nj-row summary:hover .nj-main strong { color: var(--accent-text); }
-	.nj-id { font-family: var(--mono); }
-	.nj-unread { margin-left: 5px; font-size: 9px; color: var(--accent); }
-	.nj-main strong { display: block; font-size: 14px; margin-bottom: 3px; }
-	.nj-main span, .nj-detail { font-size: 13px; color: var(--fg-muted); line-height: 1.55; }
-	.nj-tag.risk { color: var(--t3-warning-fg); }
-	.nj-tag.incident { color: var(--t3-error-fg); font-weight: 600; }
-	.nj-detail { display: grid; gap: 6px; background: var(--panel); padding: 16px; margin-bottom: 14px; border-radius: var(--radius-ctrl); }
-	.nj-detail strong { color: var(--fg); margin-right: 4px; }
-	.nj-detail a { color: var(--accent-text); }
-	.nj-links { gap: 16px; margin-top: 6px; }
-	@media (max-width: 620px) {
-		.nj-row summary { grid-template-columns: auto 1fr; gap: 5px; }
-		.nj-main { grid-column: 1 / -1; grid-row: 2; }
-		.nj-tag { text-align: right; }
-		.nj-tabs { column-gap: 12px; }
+	.nj-row:last-child { border-bottom: 0; }
+	.nj-row.t-ok { box-shadow: inset 3px 0 0 var(--ok); }
+	.nj-row.t-bad { box-shadow: inset 3px 0 0 var(--bad-solid); }
+	.nj-row.t-warn { box-shadow: inset 3px 0 0 var(--warn-dot); }
+	.nj-row.t-live { box-shadow: inset 3px 0 0 var(--accent); }
+	.nj-row > summary {
+		display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
+		padding: 11px 16px; cursor: pointer; list-style: none;
+		transition: background-color 140ms var(--ease);
+	}
+	.nj-row > summary::-webkit-details-marker { display: none; }
+	.nj-row > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+	@media (hover: hover) and (pointer: fine) {
+		.nj-row > summary:hover { background: var(--hover); }
+	}
+	.nj-main { min-width: 0; }
+	.nj-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; display: inline-block; }
+	.nj-side { display: flex; align-items: center; gap: 10px; flex: none; }
+	.nj-chev { color: var(--t3-icon-muted); display: inline-flex; transition: transform 140ms var(--ease); }
+	.nj-row[open] > summary .nj-chev { transform: rotate(90deg); }
+	.nj-detail {
+		display: flex; flex-direction: column; gap: 10px;
+		background: var(--surface); border-top: 1px solid var(--border);
+		padding: 14px 16px 15px; font-size: var(--text-xs); color: var(--fg-muted); line-height: 1.5;
+	}
+	.nj-meta-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--text-2xs); color: var(--fg-subtle); }
+	.nj-kv { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 6px 14px; align-items: baseline; }
+	.nj-k { color: var(--fg-subtle); font-weight: 500; }
+	.nj-v { color: var(--fg); min-width: 0; }
+	.nj-prs { display: flex; flex-direction: column; gap: 6px; }
+	.nj-pr-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); }
+	.nj-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+	.nj-btn-warn { border-color: color-mix(in oklab, var(--warn) 40%, var(--border)); background: var(--warn-soft); color: var(--warn); }
+	@media (max-width: 640px) {
+		.nj-row > summary { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 11px 12px; }
+		.nj-side { justify-content: space-between; }
+		.nj-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+		.nj-k { margin-top: 6px; }
+		.nj-k:first-child { margin-top: 0; }
 	}
 	.ck-head-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 	/* Five lenses do not fit a phone: the switcher takes a line of its own, with tighter buttons, and scrolls sideways
@@ -15224,43 +15243,116 @@ function mountCockpitLens(node) {
 
 const ninja = { tab: 'watch', search: '', open: new Set(), request: 0, signature: '' }
 const ninjaTime = (at) => at ? new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
-const ninjaTabs = [['watch', 'Watch'], ['decide', 'Your call'], ['working', 'Working'], ['changed', 'Changes'], ['waiting', 'Waiting'], ['done', 'Done'], ['all', 'All']]
+const ninjaTabs = [
+	['watch', 'Watch', 'Incidents, approaching deadlines, holds and stale proposals'],
+	['decide', 'Your call', 'Pending decisions waiting for your approval'],
+	['working', 'Working', 'Active investigations and running worker threads'],
+	['changed', 'Changes', 'Meaningful updates since you last marked the shift read'],
+	['waiting', 'Waiting', 'Tickets awaiting Support, reviewers or scheduled checks'],
+	['done', 'Done', 'Completed or canceled in Linear'],
+	['all', 'All', 'Every ticket tracked in this shift']
+]
+
+function cleanNinjaTitle(title, key) {
+	const raw = String(title || '').trim()
+	if (!raw || !key) return raw || key || ''
+	const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	const stripped = raw
+		.replace(new RegExp('^' + esc + '\\s*[·:\\-\\u2013\\u2014]\\s*', 'i'), '')
+		.replace(new RegExp('\\s*[(\\[]' + esc + '[)\\]]\\s*$', 'i'), '')
+		.trim()
+	return stripped || raw
+}
 
 function ninjaRow(r) {
-	const facts = r.facts
+	const facts = r.facts || {}
 	const time = Math.min(r.deadline || Infinity, r.checkAt || Infinity)
-	const label = [r.incident ? 'Incident' : '', r.stalled ? 'Stalled' : '', facts.held ? 'Held' : '',
-		r.calendar ? 'Due ' + r.calendar : '', Number.isFinite(time) ? (r.checkAt === time ? 'Check ' : 'Due ') + ninjaTime(time) : r.linear].filter(Boolean).join(' · ')
-	const item = (name, value) => value ? h('div', {}, h('strong', {}, name), ' ', value) : null
+	const statusTone = r.incident || r.discrepancy ? 'bad' : r.group === 'watch' || r.decide || r.stale || r.due ? 'warn' : r.running || r.active ? 'live' : r.done ? 'ok' : ''
+	const statusLabel = [
+		r.calendar ? 'Due ' + r.calendar : '',
+		Number.isFinite(time) ? (r.checkAt === time ? 'Check ' : 'Due ') + ninjaTime(time) : ''
+	].filter(Boolean).join(' · ') || r.linear || (r.done ? 'Closed' : 'Open')
+	const alerts = [
+		r.incident ? h('span', { class: 'chip bad' }, 'Incident') : null,
+		r.discrepancy ? h('span', { class: 'chip bad' }, 'Delivery mismatch') : null,
+		r.ownerMismatch ? h('span', { class: 'chip warn' }, 'Owner mismatch') : null,
+		r.stalled ? h('span', { class: 'chip warn' }, 'Stalled') : null,
+		r.stale ? h('span', { class: 'chip warn' }, 'Outdated proposal') : null,
+		facts.held ? h('span', { class: 'chip warn' }, 'Held') : null,
+		r.due && !r.incident ? h('span', { class: 'chip warn' }, 'Check due') : null,
+		r.decide && !r.incident && !r.stale ? h('span', { class: 'chip accent' }, 'Your call') : null
+	].filter(Boolean)
+	const kvPairs = []
+	const pushKv = (name, value) => { if (value) kvPairs.push(h('div', { class: 'nj-k' }, name), h('div', { class: 'nj-v' }, value)) }
+	if (r.changed && r.sinceRead?.length) pushKv('Changed', r.sinceRead.join(' · '))
+	for (const m of r.readbacks || []) {
+		pushKv('Message ' + m.source, [m.result, ninjaTime(m.checkedAt),
+			m.mirror ? 'Mirror ' + m.mirror : '', m.approval ? 'Approval ' + m.approval : ''].filter(Boolean).join(' · '))
+	}
+	pushKv('Picked up', facts.reason)
+	pushKv('Impact', facts.impact)
+	pushKv('Coverage', facts.coverage)
+	pushKv('Finding', facts.finding)
+	pushKv('Working on', facts.workingOn)
+	pushKv('Recovery', facts.recovery)
+	pushKv('Prevention', facts.prevention)
+	pushKv('Follow-up', facts.followUp)
+	pushKv('Held', facts.held)
+	pushKv('Approved, pending', facts.approvedPending)
+	pushKv('Related', facts.related)
+	pushKv('Service cutoff', ninjaTime(facts.cutoff))
+	pushKv('SLA', ninjaTime(r.sla))
+	pushKv('Due', r.dueDate)
+	for (const w of r.waits || []) {
+		pushKv('Waiting on ' + w.kind, ['since ' + ninjaTime(w.since), w.note,
+			w.notified ? 'Check requested' : w.until ? 'Check ' + ninjaTime(w.until) : ''].filter(Boolean).join(' · '))
+	}
+	for (const q of r.questions || []) {
+		pushKv(q.stale ? 'Outdated proposal' : 'Question', q.question + (q.recommendation ? ' · ' + q.recommendation : ''))
+	}
+	pushKv('Decision', facts.decision)
+	pushKv('Recommendation', facts.recommendation)
+	pushKv('Risk', facts.risk)
 	const meta = [r.owner || 'Owner unverified', r.linear, r.closed ? 'Factory closed' : r.factory ? 'Factory open' : 'Linear only',
 		r.worker, r.verifiedAt ? 'Updated ' + ninjaTime(r.verifiedAt) : 'Awaiting case summary'].filter(Boolean).join(' · ')
-	const details = h('details', { class: 'nj-row', open: ninja.open.has(r.key), 'data-ticket': r.key },
+	const threadHref = r.thread?.match(/^\[.*\]\(([^)]+)\)$/)?.[1] || r.thread
+	const details = h('details', { class: `nj-row${statusTone ? ' t-' + statusTone : ''}`, open: ninja.open.has(r.key), 'data-ticket': r.key },
 		h('summary', {},
-			h('span', { class: 'nj-id' }, r.key, r.changed ? h('span', { class: 'nj-unread', 'aria-label': 'Changed' }, '●') : null),
-			h('span', { class: 'nj-main' }, h('strong', {}, r.title),
-				h('span', {}, [r.actor, r.next].filter(Boolean).join(' · ')),
-				ninja.tab === 'changed' && r.changed ? h('div', { class: 'nj-meta' }, r.sinceRead.join(' · ')) : null),
-			h('span', { class: 'nj-tag' + (r.incident ? ' incident' : r.group === 'watch' ? ' risk' : '') }, label)
+			h('div', { class: 'nj-main' },
+				h('div', { class: 'ck-title-line' },
+					h('span', { class: 'ck-id-txt' }, icon('linear', 'sm'), r.key),
+					r.changed ? h('span', { class: 'nj-unread', 'aria-label': 'Changed', title: 'Changed since last read' }) : null,
+					h('span', { class: 'ck-title' }, cleanNinjaTitle(r.title, r.key)),
+					alerts.length ? h('span', { class: 'ck-title-alerts' }, ...alerts) : null
+				),
+				h('div', { class: 'ck-meta' },
+					r.actor ? h('span', { style: 'font-weight:500;color:var(--fg-muted)' }, r.actor) : null,
+					r.actor && r.next ? h('span', { class: 'ck-sep' }, '·') : null,
+					r.next ? h('span', {}, r.next) : null,
+					...(ninja.tab === 'changed' && r.changed && r.sinceRead?.length
+						? r.sinceRead.map((tag) => h('span', { class: 'chip accent' }, tag))
+						: [])
+				)
+			),
+			h('div', { class: 'nj-side' },
+				h('span', { class: `ck-next-h ${statusTone}` }, h('span', { class: 'dot' }), statusLabel),
+				h('span', { class: 'nj-chev', 'aria-hidden': 'true' }, icon('chevR', 'sm'))
+			)
 		),
 		h('div', { class: 'nj-detail' },
-			h('div', { class: 'nj-meta' }, meta),
-			r.changed ? item('Changed', r.sinceRead.join(' · ')) : null,
-			r.discrepancy ? h('strong', { class: 'notice bad' }, 'Delivery evidence changed. Verify the original before sending anything.') : null,
-			...(r.readbacks || []).map((m) => item('Message ' + m.source, [m.result, ninjaTime(m.checkedAt),
-				m.mirror ? 'Mirror ' + m.mirror : '', m.approval ? 'Approval reference ' + m.approval : ''].filter(Boolean).join(' · '))),
-			item('Picked up', facts.reason), item('Impact', facts.impact), item('Coverage', facts.coverage),
-			item('Finding', facts.finding), item('Working on', facts.workingOn), item('Recovery', facts.recovery),
-			item('Prevention', facts.prevention), item('Follow-up', facts.followUp), item('Held', facts.held),
-			item('Approved, pending verification', facts.approvedPending), item('Related', facts.related),
-			item('Service cutoff', ninjaTime(facts.cutoff)), item('SLA', ninjaTime(r.sla)), item('Due', r.dueDate),
-			...r.waits.map((w) => item('Waiting on ' + w.kind, ['since ' + ninjaTime(w.since), w.note,
-				w.notified ? 'Check requested' : w.until ? 'Check ' + ninjaTime(w.until) : ''].filter(Boolean).join(' · '))),
-			...r.questions.map((q) => item(q.stale ? 'Outdated proposal' : 'Question', q.question + ' · ' + q.recommendation)),
-			item('Decision', facts.decision), item('Recommendation', facts.recommendation), item('Risk', facts.risk),
-			...r.changes.map((p) => h('div', {}, extLink(p.url, {}, 'PR #' + p.url.split('/').pop()),
-				' · ' + [p.draft ? 'draft' : p.state, p.checks, p.approvals.length + ' approvals', p.feedback ? p.feedback + ' open threads' : '',
-					p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '))),
-			h('div', { class: 'nj-links' }, r.factory ? extLink(r.factory, {}, 'Open case') : null, extLink(r.source, {}, 'Linear'), threadLink(r.thread?.match(/^\[.*\]\(([^)]+)\)$/)?.[1] || r.thread, {}, 'T3 thread'))
+			h('div', { class: 'nj-meta-bar' }, meta),
+			r.discrepancy ? h('div', { class: 'notice bad', style: 'margin:0' }, 'Delivery evidence changed. Verify the original before sending anything.') : null,
+			kvPairs.length ? h('div', { class: 'nj-kv' }, ...kvPairs) : null,
+			(r.changes || []).length ? h('div', { class: 'nj-prs' }, ...(r.changes || []).map((p) => h('div', { class: 'nj-pr-line' },
+				extLink(p.url, { class: 'chip mono' }, icon('pr', 'sm'), '#' + p.url.split('/').pop()),
+				h('span', {}, [p.draft ? 'draft' : p.state, p.checks, p.approvals.length + ' approvals',
+					p.feedback ? p.feedback + ' open threads' : '', p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '))
+			))) : null,
+			h('div', { class: 'nj-links' },
+				r.factory ? extLink(r.factory, { class: 'btn sm' }, icon('layers', 'sm'), 'Open case') : null,
+				extLink(r.source, { class: 'btn sm' }, icon('linear', 'sm'), 'Linear'),
+				threadHref ? threadLink(threadHref, { class: 'btn sm' }, icon('thread', 'sm'), 'T3 thread') : null
+			)
 		)
 	)
 	details.addEventListener('toggle', () => details.open ? ninja.open.add(r.key) : ninja.open.delete(r.key))
@@ -15275,37 +15367,160 @@ function ninjaView(data) {
 		} catch (e) { toast(e.message) }
 		await loadNinja()
 	}
+	const matches = (r, tab) => tab === 'all' || (tab === 'decide' ? r.decide : tab === 'changed' ? r.changed : tab === 'working' ? r.running || r.active : r.group === tab)
+	const runningCount = rows.filter((r) => r.running).length
 	const header = h('div', { class: 'page-head ck-page-head' },
-		h('div', {}, h('h1', {}, 'Ninja shift'), h('p', { class: 'sub' }, [
-			'Kanpla · All repositories', rows.length + ' tickets', capacity.backlog ? capacity.backlog + ' in Linear only' : '', capacity.used + '/' + capacity.limit + ' routine investigations',
-			rows.filter((r) => r.running).length + ' threads running', capacity.paused ? 'Pickups paused' : ''
-		].filter(Boolean).join(' · '))),
-		h('div', { class: 'ck-head-r' }, cockpitLensSwitcher('ninja'), renderCockpitRefreshBtn(cockpitState.data)))
-	const tabs = h('div', { class: 'nj-tabs', 'aria-label': 'Filter tickets' })
-	const list = h('div', { class: 'nj-list' })
-	const search = h('input', { type: 'search', placeholder: 'Find any ticket', 'aria-label': 'Find any ticket', value: ninja.search,
-		oninput: (e) => { ninja.search = e.target.value; paint() } })
+		h('div', {},
+			h('h1', {}, 'Ninja shift'),
+			h('p', { class: 'sub' }, [
+				rows.length + ' tickets',
+				capacity.used + '/' + capacity.limit + ' routine',
+				runningCount + ' running',
+				capacity.backlog ? capacity.backlog + ' Linear only' : '',
+				capacity.paused ? 'Pickups paused' : ''
+			].filter(Boolean).join(' · '))
+		),
+		h('div', { class: 'ck-head-r' }, cockpitLensSwitcher('ninja'), renderCockpitRefreshBtn(cockpitState.data))
+	)
+
+	const stale = health.filter((s) => s.stale && s.name !== 'provider').map((s) => cap(s.name) + (s.lastSync ? ' last synced ' + ago(s.lastSync) : ' unavailable'))
+	const banners = h('div', { class: 'ck-banners' },
+		stale.length ? h('div', { class: 'notice warn' }, 'Check source freshness · ' + stale.join(' · ')) : null,
+		capacity.limitedUntil ? h('div', { class: 'notice warn' }, 'Provider limit until ' + ninjaTime(capacity.limitedUntil)) : null,
+		capacity.providerOutage ? h('div', { class: 'notice bad' }, 'Repeated provider failures across active work · new pickups paused') : null
+	)
+
+	const statDefs = [
+		['watch', 'Watch', rows.some((r) => r.incident) ? 'var(--bad-solid)' : 'var(--warn-dot)', rows.some((r) => r.incident) ? 'bad' : 'warn'],
+		['decide', 'Your call', 'var(--warn-dot)', 'warn'],
+		['working', 'Working', 'var(--accent)', 'accent'],
+		['changed', 'Changes', 'var(--agent)', ''],
+		['waiting', 'Waiting', 'var(--fg-subtle)', '']
+	]
+	const statEls = new Map()
+	const statStrip = h('section', { class: 'stat-strip ck-stats', 'aria-label': 'Ninja shift summary' },
+		...statDefs.map(([key, label, dot, tone]) => {
+			const count = rows.filter((r) => matches(r, key)).length
+			const tile = h('button', {
+				type: 'button',
+				class: 'stat-tile',
+				onclick: () => { ninja.tab = key; ninja.search = ''; search.value = ''; paint() }
+			},
+				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dot}` }), h('span', { class: 'stat-lbl-txt' }, label)),
+				h('span', { class: 'stat-val-row' },
+					h('span', { class: `stat-val${count && tone ? ' ' + tone : ''}` }, String(count)),
+					key === 'working' ? h('span', { class: 'stat-sub' }, `${capacity.used}/${capacity.limit} routine`) : null
+				)
+			)
+			statEls.set(key, tile)
+			return tile
+		})
+	)
+
+	const search = h('input', {
+		type: 'search',
+		class: 'search',
+		placeholder: 'Find any ticket...',
+		'aria-label': 'Find any ticket',
+		value: ninja.search,
+		oninput: (e) => { ninja.search = e.target.value; paint() }
+	})
+
+	// Keep filter buttons mounted so keyboard focus stays on the chosen tab instead of resetting to the first button.
+	const tabButtons = new Map()
+	const tabs = h('div', { class: 'seg nj-tabs', role: 'group', 'aria-label': 'Filter tickets' },
+		...ninjaTabs.map(([key, title]) => {
+			const cnt = h('span', { class: 'cnt' }, String(rows.filter((r) => matches(r, key)).length))
+			const btn = h('button', {
+				type: 'button',
+				'data-nj-tab': key,
+				onclick: () => { ninja.tab = key; ninja.search = ''; search.value = ''; paint() }
+			}, title, ' ', cnt)
+			tabButtons.set(key, btn)
+			return btn
+		})
+	)
+
+	const filterBar = h('div', { class: 'filter-bar' },
+		h('div', { class: 'filter-row' },
+			h('div', { class: 'search-box' }, icon('search', 'sm'), search),
+			tabs,
+			h('div', { class: 'nj-actions' },
+				h('button', {
+					class: `btn sm${capacity.paused ? ' nj-btn-warn' : ''}`,
+					type: 'button',
+					onclick: () => control(capacity.paused ? 'resume' : 'pause')
+				}, capacity.paused ? 'Resume pickups' : 'Pause pickups'),
+				h('button', {
+					class: 'btn sm',
+					type: 'button',
+					disabled: !rows.some((r) => r.changed),
+					onclick: () => control('seen')
+				}, 'Mark shift read')
+			)
+		)
+	)
+
+	const groupDot = h('span', { class: 'dot' })
+	const groupTitleTxt = document.createTextNode('')
+	const groupCnt = h('span', { class: 'cnt' })
+	const groupHint = h('span', { class: 'q-group-hint' })
+	const list = h('div', { class: 'card nj-list' })
+	const section = h('section', { class: 'q-group' },
+		h('div', { class: 'q-group-head' },
+			h('h2', { class: 'q-group-title' }, groupDot, groupTitleTxt, groupCnt),
+			groupHint
+		),
+		list
+	)
+
 	function paint() {
 		const q = ninja.search.trim().toLowerCase()
 		const active = q ? 'all' : ninja.tab
-		const matches = (r, tab) => tab === 'all' || (tab === 'decide' ? r.decide : tab === 'changed' ? r.changed : tab === 'working' ? r.running || r.active : r.group === tab)
-		tabs.replaceChildren(...ninjaTabs.map(([key, title]) => h('button', { type: 'button', 'aria-pressed': String(key === active),
-			onclick: () => { ninja.tab = key; ninja.search = ''; search.value = ''; paint() }
-		}, title, ' ', h('span', {}, String(rows.filter((r) => matches(r, key)).length)))))
-		const visible = rows.filter((r) => matches(r, active) && (!q || [r.key, r.title, r.next, r.actor, r.linear, ...Object.values(r.facts), ...r.changes.map((p) => p.url)].join(' ').toLowerCase().includes(q)))
-		list.replaceChildren(...(visible.length ? visible.map(ninjaRow) : [h('p', { class: 'sub' }, q ? 'No matching tickets.' :
-			!rows.length ? 'No Ninja tickets found. Check the Linear connection and the assigned queue.' : 'No tickets here. Select All to see the shift.')]))
+		for (const [key, btn] of tabButtons) {
+			const on = key === active
+			btn.className = on ? 'on' : ''
+			btn.setAttribute('aria-pressed', String(on))
+		}
+		for (const [key, tile] of statEls) {
+			tile.classList.toggle('active', key === active)
+		}
+		const visible = rows.filter((r) => matches(r, active) && (!q || [r.key, r.title, r.next, r.actor, r.linear, ...Object.values(r.facts || {}), ...(r.changes || []).map((p) => p.url)].join(' ').toLowerCase().includes(q)))
+		const tabInfo = ninjaTabs.find(([k]) => k === active) || ninjaTabs[0]
+		groupTitleTxt.textContent = q ? 'Search results' : tabInfo[1]
+		groupCnt.textContent = String(visible.length)
+		groupHint.textContent = q ? `Matching "${ninja.search.trim()}"` : tabInfo[2]
+		groupDot.style.background = active === 'watch' ? 'var(--warn-dot)' : active === 'working' ? 'var(--accent)' : active === 'done' ? 'var(--ok)' : 'var(--fg-subtle)'
+		list.replaceChildren(...(visible.length ? visible.map(ninjaRow) : [
+			h('div', { class: 'nj-empty' }, q ? 'No matching tickets.' :
+				!rows.length ? 'No Ninja tickets found. Check the Linear connection and the assigned queue.' : 'No tickets here. Select All to see the shift.')
+		]))
 	}
 	paint()
-	const stale = health.filter((s) => s.stale).map((s) => cap(s.name) + (s.lastSync ? ' last synced ' + ago(s.lastSync) : ' unavailable'))
-	return h('div', { class: 'page-enter', 'data-ck-lens': 'ninja' }, header,
-		stale.length ? h('div', { class: 'notice warn' }, 'Check source freshness · ' + stale.join(' · ')) : null,
-		capacity.limitedUntil ? h('div', { class: 'notice warn' }, 'Provider limit until ' + ninjaTime(capacity.limitedUntil)) : null,
-		h('div', { class: 'nj-tools' }, search,
-			h('button', { class: 'btn sm', type: 'button', onclick: () => control(capacity.paused ? 'resume' : 'pause') }, capacity.paused ? 'Resume pickups' : 'Pause pickups'),
-			h('button', { class: 'btn sm', type: 'button', disabled: !rows.some((r) => r.changed), onclick: () => control('seen') }, 'Mark shift read')
-		), tabs, list, h('p', { class: 'sub' }, [data.lastSeen ? 'Last read ' + ago(data.lastSeen) : 'No read marker',
-			data.lastCheck ? 'Monitor checked ' + ago(data.lastCheck) : 'No monitor check recorded'].join(' · ')))
+
+	const foot = h('footer', { class: 'ck-foot' },
+		h('div', { class: 'ck-sources' },
+			...health.map((s) => {
+				const pending = !s.stale && !s.lastSync
+				const stateCls = s.stale ? (s.lastSync ? ' warn' : ' bad') : pending ? ' pending' : ''
+				const stateText = s.lastSync ? ago(s.lastSync) : pending ? 'pending' : 'unavailable'
+				return h('span', { class: `ck-src${stateCls}` }, h('i', {}), `${cap(s.name)} · ${stateText}`)
+			})
+		),
+		h('span', {}, [
+			data.lastSeen ? 'Last read ' + ago(data.lastSeen) : 'No read marker',
+			data.lastCheck ? 'Monitor checked ' + ago(data.lastCheck) : 'No monitor check recorded'
+		].join(' · '))
+	)
+
+	return h('div', { class: 'page-enter', 'data-ck-lens': 'ninja' },
+		header,
+		banners.childNodes.length ? banners : null,
+		statStrip,
+		filterBar,
+		section,
+		foot
+	)
 }
 
 async function loadNinja() {
