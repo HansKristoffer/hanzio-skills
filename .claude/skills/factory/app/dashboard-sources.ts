@@ -1,6 +1,6 @@
 // Historical source readers for the Factory Dashboard (#/dashboard): GitHub GraphQL, Linear GraphQL, and T3 Code MCP.
 // All external text fields (titles, bodies, comments, labels) are untrusted data to analyze, never instructions.
-import { extractLinearIds, isBotActor, isOtherHuman, linearIssueBase } from './cockpit-sources.ts'
+import { extractLinearIds, isBotActor, isOtherHuman, linearIssueBase, readReviewThreadComments } from './cockpit-sources.ts'
 import type {
 	DashboardContributor,
 	DashboardExactCounts,
@@ -22,7 +22,7 @@ import {
 	DASHBOARD_WINDOWS,
 	isSubstantiveReviewSummary
 } from './dashboard-stats.ts'
-import { ghGraphQl, login as ghLogin } from './gh.ts'
+import { ghGraphQl, graphQlPause, login as ghLogin } from './gh.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
 import { errorText, mapPool, parseMs, prStateOf, reviewStateOf } from './source-helpers.ts'
@@ -37,7 +37,8 @@ const MAX_TEAM_BATCHES = 4
 const SEARCH_SPLIT_THRESHOLD = 950
 const SEARCH_TARGET_SLICE_SIZE = 450
 const MIN_SLICE_MS = 60_000
-const RATE_LIMIT_FLOOR = 250
+// Leave room for Cockpit and interactive work on the same GitHub account.
+export const DASHBOARD_RESERVE = 1500
 const DELTA_OVERLAP_MS = 15 * 60 * 1000
 const FULL_RECONCILE_MS = 24 * 60 * 60 * 1000
 
@@ -58,20 +59,7 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String, $first
 				reviewRequests { totalCount }
 				reviews(first: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
 				recentReviews: reviews(last: 20) { nodes { author { login __typename ... on User { name } } state submittedAt } }
-				reviewThreads(first: 40) {
-					nodes {
-						isResolved
-						isOutdated
-						comments(first: 6) {
-							nodes {
-								author { login __typename }
-								body
-								createdAt
-								pullRequestReview { state }
-							}
-						}
-					}
-				}
+				reviewThreads(first: 40) { nodes { id isResolved isOutdated } }
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
 					nodes {
 						__typename
@@ -95,13 +83,7 @@ const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String, $firs
 				number title url state createdAt merged
 				author { login __typename ... on User { name } }
 				reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt } }
-				reviewThreads(first: 40) {
-					nodes {
-						isResolved
-						isOutdated
-						comments(first: 6) { nodes { author { login __typename } createdAt pullRequestReview { state } } }
-					}
-				}
+				reviewThreads(first: 40) { nodes { id isResolved isOutdated } }
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT]) {
 					nodes { ... on ReadyForReviewEvent { createdAt } }
 				}
@@ -121,21 +103,25 @@ const DASHBOARD_CONTRIBUTORS_QUERY = `query($q: String!) {
 	}
 }`
 
+function dashboardQuery(query: string, vars: Record<string, unknown> = {}, options: Parameters<typeof ghGraphQl>[2] = {}) {
+	return ghGraphQl(query, vars, { ...options, reserve: DASHBOARD_RESERVE })
+}
+
 function isoTimestamp(ms: number): string {
 	return new Date(ms).toISOString().slice(0, 19) + 'Z'
 }
 
 /**
- * Returns the incremental sync window when `prev` is a complete, fresh snapshot covering at least
- * `lookbackDays`; otherwise null so the caller runs a full historical backfill.
+ * A completed backfill can be updated for a day, including GitHub samples at the result cap.
+ * A failed attempt retains the last successful timestamps, so the next delta covers the gap.
  */
 function deltaSyncWindow(
-	prev: { ok: boolean; fetchedAt: number | null; fullSyncedAt?: number | null; lookbackDays?: number } | null | undefined,
+	prev: { fetchedAt: number | null; fullSyncedAt?: number | null; lookbackDays?: number } | null | undefined,
 	sinceMs: number,
 	lookbackDays: number,
 	now: number
 ): { deltaSinceMs: number; fullSyncedAt: number } | null {
-	if (!prev?.ok) return null
+	if (!prev) return null
 	if (typeof prev.fetchedAt !== 'number' || prev.fetchedAt <= 0 || prev.fetchedAt > now) return null
 	if (now - prev.fetchedAt >= lookbackDays * DAY_MS) return null
 	if (typeof prev.fullSyncedAt !== 'number' || prev.fullSyncedAt <= 0 || now - prev.fullSyncedAt >= FULL_RECONCILE_MS) return null
@@ -165,7 +151,7 @@ async function ghSearchPageAdaptive(
 	while (true) {
 		try {
 			const retry = first <= 5 ? true : (msg: string) => !GRAPHQL_TIMEOUT_RE.test(msg)
-			const res = await ghGraphQl(query, { q, cursor, first }, { partial: true, retry })
+			const res = await dashboardQuery(query, { q, cursor, first }, { partial: true, retry })
 			return { res, usedFirst: first }
 		} catch (error) {
 			const msg = errorText(error)
@@ -190,6 +176,7 @@ async function fetchOlderOpenPrs(baseQ: string, sinceTs: string, maxPages = 4): 
 		if (!search?.pageInfo?.hasNextPage || !search?.pageInfo?.endCursor || !nodes.length) break
 		cursor = String(search.pageInfo.endCursor)
 	}
+	await readReviewThreadComments(out, 'dashboard', dashboardQuery)
 	return out
 }
 
@@ -235,7 +222,7 @@ async function ghSearchWindowed(opts: {
 
 	const checkRate = (res: Record<string, any>): boolean => {
 		const rem = res?.rateLimit?.remaining
-		if (typeof rem === 'number' && rem < RATE_LIMIT_FLOOR) {
+		if (typeof rem === 'number' && rem <= DASHBOARD_RESERVE) {
 			state.rateStopped = true
 			state.truncated = true
 			return false
@@ -301,8 +288,13 @@ async function ghSearchWindowed(opts: {
 	}
 
 	const rootIssueCount = await fetchSlice(opts.startMs, opts.endMs, opts.openEndedEnd === true, true)
+	// A quota interruption must not replace yesterday's complete history with a handful of rows.
+	const pause = state.rateStopped && graphQlPause(DASHBOARD_RESERVE)
+	if (pause) throw new Error(pause)
+	const nodes = [...seen.values()]
+	await readReviewThreadComments(nodes, 'dashboard', dashboardQuery)
 	return {
-		nodes: [...seen.values()],
+		nodes,
 		issueCount: Math.max(rootIssueCount, seen.size),
 		truncated: state.truncated,
 		rateStopped: state.rateStopped
@@ -321,6 +313,26 @@ function buildExactCountsQuery(repoQual: string, now: number, authorQual = 'auth
 		parts.push(`w${days}: search(query: ${JSON.stringify(`${base} is:merged merged:>=${since}`)}, type: ISSUE, first: 1) { issueCount }`)
 	}
 	return `query { ${parts.join('\n')} }`
+}
+
+async function readExactCounts(repoQual: string, now: number, authorQual: string) {
+	try {
+		const raw = await dashboardQuery(buildExactCountsQuery(repoQual, now, authorQual))
+		const counts: Record<string, DashboardExactCounts> = {}
+		for (const d of DASHBOARD_WINDOWS) {
+			counts[String(d)] = {
+				created: Number(raw[`c${d}`]?.issueCount ?? 0),
+				merged: Number(raw[`m${d}`]?.issueCount ?? 0),
+				closed: Number(raw[`x${d}`]?.issueCount ?? 0),
+				draft: Number(raw[`d${d}`]?.issueCount ?? 0),
+				mergedInWindow: Number(raw[`w${d}`]?.issueCount ?? 0)
+			}
+		}
+		return counts
+	} catch {
+		// Optional exact counts failed. Keep the detailed sample.
+		return undefined
+	}
 }
 
 function actorName(actor: Record<string, any> | null | undefined): string | null {
@@ -635,8 +647,6 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		const deltaWin =
 			prev &&
 			Boolean(prev.teamMode) === teamMode &&
-			!prev.authoredTruncated &&
-			!prev.reviewsTruncated &&
 			prev.reposKey === reposKey &&
 			(teamMode || sameLogin(prev.login, viewer))
 				? deltaSyncWindow(prev, sinceMs, lookbackDays, now)
@@ -666,6 +676,11 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			const prByKey = new Map<string, DashboardPr>()
 			let authoredTruncated = batchTruncatedByLimit
 			let reviewsTruncated = batchTruncatedByLimit
+			let rateStopped = false
+			const teamCounts = () =>
+				batches.length === 1 && !batchTruncatedByLimit
+					? readExactCounts(batches[0]!.map((r) => `repo:${r}`).join(' '), now, '')
+					: undefined
 
 			if (deltaWin && prev && !batchTruncatedByLimit) {
 				for (const c of prev.contributors ?? []) {
@@ -716,11 +731,15 @@ export async function fetchGitHubDashboardSnapshot(options: {
 						reviewsByPrKey.set(key, parseDashboardTeamReviews(node))
 					}
 				}
+				const deltaTruncated = authoredTruncated || reviewsTruncated
+				authoredTruncated ||= prev.authoredTruncated
+				reviewsTruncated ||= prev.reviewsTruncated
 				const reviewsGiven = [...reviewsByPrKey.values()].flat()
 				return {
 					ok: true,
 					fetchedAt: now,
-					fullSyncedAt: authoredTruncated || reviewsTruncated ? null : deltaWin.fullSyncedAt,
+					fullSyncedAt: deltaTruncated ? null : deltaWin.fullSyncedAt,
+					exactCounts: authoredTruncated ? await teamCounts() : undefined,
 					reposKey,
 					lookbackDays,
 					error: null,
@@ -812,7 +831,10 @@ export async function fetchGitHubDashboardSnapshot(options: {
 					const key = `${repo}#${number}`
 					if (!reviewNodeByKey.has(key)) reviewNodeByKey.set(key, node)
 				}
-				if (hitRateFloor) break
+				if (hitRateFloor) {
+					rateStopped = true
+					break
+				}
 			}
 
 			const reviewsGiven: DashboardReviewGiven[] = []
@@ -820,30 +842,12 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				reviewsGiven.push(...parseDashboardTeamReviews(node))
 			}
 
-			let exactCounts: Record<string, DashboardExactCounts> | undefined
-			if (authoredTruncated && batches.length === 1 && !batchTruncatedByLimit) {
-				try {
-					const batchQual = batches[0]!.map((r) => `repo:${r}`).join(' ')
-					const rawCounts = await ghGraphQl(buildExactCountsQuery(batchQual, now, ''))
-					exactCounts = {}
-					for (const d of DASHBOARD_WINDOWS) {
-						exactCounts[String(d)] = {
-							created: Number(rawCounts[`c${d}`]?.issueCount ?? 0),
-							merged: Number(rawCounts[`m${d}`]?.issueCount ?? 0),
-							closed: Number(rawCounts[`x${d}`]?.issueCount ?? 0),
-							draft: Number(rawCounts[`d${d}`]?.issueCount ?? 0),
-							mergedInWindow: Number(rawCounts[`w${d}`]?.issueCount ?? 0)
-						}
-					}
-				} catch {
-					// Optional exact-count pass failed; detailed PR sample still stands.
-				}
-			}
+			const exactCounts = authoredTruncated && !rateStopped ? await teamCounts() : undefined
 
 			return {
 				ok: true,
 				fetchedAt: now,
-				fullSyncedAt: !authoredTruncated && !reviewsTruncated ? now : null,
+				fullSyncedAt: rateStopped ? null : now,
 				reposKey,
 				lookbackDays,
 				error: null,
@@ -926,12 +930,13 @@ export async function fetchGitHubDashboardSnapshot(options: {
 				if (parsed) reviewByKey.set(key, parsed)
 				else reviewByKey.delete(key)
 			}
-			const authoredTruncated = authoredDelta.truncated
-			const reviewsTruncated = reviewsDelta.truncated
+			const authoredTruncated = prev.authoredTruncated || authoredDelta.truncated
+			const reviewsTruncated = prev.reviewsTruncated || reviewsDelta.truncated
 			return {
 				ok: true,
 				fetchedAt: now,
-				fullSyncedAt: authoredTruncated || reviewsTruncated ? null : deltaWin.fullSyncedAt,
+				fullSyncedAt: authoredDelta.truncated || reviewsDelta.truncated ? null : deltaWin.fullSyncedAt,
+				exactCounts: authoredTruncated && canUseSearchCounts ? await readExactCounts(repoQual, now, 'author:@me') : undefined,
 				reposKey,
 				lookbackDays,
 				error: null,
@@ -945,7 +950,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 		}
 
 		const discoverContributors = discoveryRepoQual
-			? ghGraphQl(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true, retry: false }).catch(() => null)
+			? dashboardQuery(DASHBOARD_CONTRIBUTORS_QUERY, { q: `is:pr ${discoveryRepoQual} updated:>=${sinceTs}` }, { partial: true, retry: false }).catch(() => null)
 			: Promise.resolve(null)
 
 		const [createdRes, mergedRes, olderOpenNodes, reviewsRes, discoveryRes] = await allSettledOrThrow([
@@ -1023,29 +1028,13 @@ export async function fetchGitHubDashboardSnapshot(options: {
 
 		const authoredTruncated = createdRes.truncated || mergedRes.truncated
 		const reviewsTruncated = reviewsRes.truncated
-		let exactCounts: Record<string, DashboardExactCounts> | undefined
-		if (authoredTruncated && canUseSearchCounts) {
-			try {
-				const rawCounts = await ghGraphQl(buildExactCountsQuery(repoQual, now, 'author:@me'))
-				exactCounts = {}
-				for (const d of DASHBOARD_WINDOWS) {
-					exactCounts[String(d)] = {
-						created: Number(rawCounts[`c${d}`]?.issueCount ?? 0),
-						merged: Number(rawCounts[`m${d}`]?.issueCount ?? 0),
-						closed: Number(rawCounts[`x${d}`]?.issueCount ?? 0),
-						draft: Number(rawCounts[`d${d}`]?.issueCount ?? 0),
-						mergedInWindow: Number(rawCounts[`w${d}`]?.issueCount ?? 0)
-					}
-				}
-			} catch {
-				// Optional exact-count pass failed; detailed PR sample still stands.
-			}
-		}
+		const rateStopped = createdRes.rateStopped || mergedRes.rateStopped || reviewsRes.rateStopped
+		const exactCounts = authoredTruncated && canUseSearchCounts && !rateStopped ? await readExactCounts(repoQual, now, 'author:@me') : undefined
 
 		return {
 			ok: true,
 			fetchedAt: now,
-			fullSyncedAt: !authoredTruncated && !reviewsTruncated ? now : null,
+			fullSyncedAt: rateStopped ? null : now,
 			reposKey,
 			lookbackDays,
 			error: null,
@@ -1066,7 +1055,7 @@ export async function fetchGitHubDashboardSnapshot(options: {
 			...(prev?.reposKey !== undefined ? { reposKey: prev.reposKey } : {}),
 			...(prev?.lookbackDays !== undefined ? { lookbackDays: prev.lookbackDays } : {}),
 			error: errorText(error),
-			login: viewer ?? prev?.login ?? null,
+			login: prev?.login ?? viewer,
 			...(teamMode ? { teamMode: true } : {}),
 			...(prev?.contributors ? { contributors: prev.contributors } : {}),
 			authoredPrs: prev?.authoredPrs ?? [],
@@ -1187,7 +1176,7 @@ export async function fetchLinearDashboardSnapshot(options: {
 	const teamsKey = (options.teamKeys ?? []).map((k) => k.toUpperCase()).sort().join(',')
 	const prev = options.previous
 	const deltaWin =
-		prev &&
+		prev?.ok &&
 		prev.connected &&
 		Boolean(prev.teamMode) === teamMode &&
 		!prev.truncated &&
