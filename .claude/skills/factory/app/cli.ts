@@ -44,13 +44,14 @@ const threadId = process.env.T3CODE_THREAD_ID
 
 // ---- talking to the service ----
 
-async function call(method: string, path: string, body?: unknown) {
+async function call(method: string, path: string, body?: unknown, { allowMissing = false } = {}) {
 	const res = await fetch(base + path, {
 		method,
 		headers: { 'content-type': 'application/json', ...(threadId && { 'x-factory-thread': threadId }) },
 		...(body !== undefined && { body: JSON.stringify(body) })
 	})
 	const json = (await res.json().catch(() => ({ error: `HTTP ${res.status}` }))) as Record<string, any>
+	if (allowMissing && res.status === 404) return {}
 	if (!res.ok) throw new Error(String(json.error ?? `HTTP ${res.status}`))
 	return json
 }
@@ -90,12 +91,14 @@ function logTail() {
 }
 
 /** Starts the server when it is not answering, and replaces one that runs other code. */
-async function ensureServer() {
+async function ensureServer(resolve = false) {
 	const version = appVersion()
 	const isCurrent = async () => (await health())?.version === version
 	const running = await health()
 	if (running?.version === version) return
 	if (running?.appDir && running.appDir !== APP_DIR) {
+		// An older service would silently ignore --resolve and start a build.
+		if (resolve) throw new Error('The running Factory service is a different version. Sync Factory before resolving a ticket.')
 		// Another checkout of the skill (a development copy, a thread's worktree of hanzio-skills) never
 		// replaces the machine's server: it uses it, and says so.
 		console.error(
@@ -180,6 +183,12 @@ const head = () => git1('rev-parse', 'HEAD')
 const checkoutTop = () => git1('rev-parse', '--show-toplevel') ?? process.cwd()
 
 // ---- what several commands share ----
+
+/** A new PR thread or a build's child can have no issue yet. Check before changing Git in either case. */
+async function checkPrCheckout() {
+	const status = await call('POST', '/api/issue/status', {}, { allowMissing: true })
+	if (status.issue?.pipeline === 'resolve') throw new UsageError('Use resolve-issue for the authorised PR handoff')
+}
 
 /** Reads the PR as this thread's login and hands it to the service, which answers with the sync result. */
 const sync = async () => post('/api/issue/pr/snapshot', { raw: await gh.readPr(await prUrl()) })
@@ -307,6 +316,7 @@ const SECTIONS: Section[] = [
 			{
 				usage: [
 					'start --title <t> [--body-file <path>] [--source <id>]',
+					'start --resolve [--title <t>] [--body-file <path>] [--source <id>]',
 					'start --pr <url> [--title <t>] [--body-file <path>] [--source <id>]',
 					'start --pr <url> --review'
 				],
@@ -318,8 +328,9 @@ const SECTIONS: Section[] = [
 				run: async (v) => {
 					if (v.review && !v.pr) throw new UsageError('start --review: give the PR to review with --pr <url>')
 					const body = readFile(v['body-file'], '--body-file')
+					if (v.pr) await checkPrCheckout()
 					const taken = v.pr ? await takeIn(v.pr, process.cwd()).catch((error) => { throw new UsageError(`start --pr: ${error.message}`) }) : undefined
-					return post('/api/issue/start', { cwd: process.cwd(), title: v.title, body, source: v.source, taken, review: v.review })
+					return post('/api/issue/start', { cwd: process.cwd(), title: v.title, body, source: v.source, taken, review: v.review, resolve: v.resolve })
 				}
 			},
 			{ usage: ['status [--full]'], run: (v) => post('/api/issue/status', { full: v.full }) },
@@ -402,7 +413,7 @@ const SECTIONS: Section[] = [
 			},
 			{
 				usage: [
-					'close --outcome shipped|reviewed|not-a-bug|duplicate|already-fixed|dropped [--deploy verified|unverified|none]',
+					'close --outcome shipped|reviewed|resolved|handed-off|not-a-bug|duplicate|already-fixed|dropped [--deploy verified|unverified|none]',
 					'      [--report-file <path>] <summary | ->'
 				],
 				run: async (v, positionals) =>
@@ -511,6 +522,7 @@ const SECTIONS: Section[] = [
 				usage: ['pr push'],
 				about: ['push HEAD to the branch of a PR the issue took in (start --pr)'],
 				run: async () => {
+					await checkPrCheckout()
 					let pushed: ReturnType<typeof pushTaken>
 					try {
 						pushed = pushTaken(process.cwd())
@@ -575,7 +587,7 @@ const SECTIONS: Section[] = [
 			{ usage: ['gate'], about: ['sync, then print the merge gate'], run: async () => (await sync()).gate },
 			{ usage: ['risk --head <sha> --none | --rule <text>'], run: (v) => post('/api/issue/risk', v) },
 			{
-				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear', 'wait --on limit --until <ISO time> [--note <text>]'],
+				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear', 'wait --on reply --until <ISO time> --note <text>', 'wait --on limit --until <ISO time> [--note <text>]'],
 				about: [
 					'--until: the service wakes this thread then to check again, unless it has reported since. A stage',
 					'stopped by its provider\'s usage limit waits on limit: the service wakes this thread once the limit resets.'
@@ -785,18 +797,20 @@ const SECTIONS: Section[] = [
 			{
 				usage: [
 					'new --title <t> | --pr <url> [--body-file <path>] [--source <id>] [--merge ask|never] [--again]',
+					'new --resolve --source <ticket> | --title <t> [--body-file <path>] [--again]',
 					'new --pr <url> --review [--stack] [--source <id>]'
 				],
 				about: [
 					'Starts a thread. With --review it reviews someone else\'s open, ready PR in rounds, on',
 					'reviewPipeline.orchestrator; --stack resolves the full stack chained from that PR and tracks all',
-					'ready PRs in one thread.'
+					'ready PRs in one thread. With --resolve the thread works a support ticket using resolve-issue.',
+					'Give its stable URL, or a title and sanitised report. A person merges any fix.'
 				],
 				run: async (v) => {
 					if (v.review && !v.pr) throw new UsageError('new --review: give the PR to review with --pr <url>')
 					if (v.stack && !v.review) throw new UsageError('new --stack: --stack goes with --review --pr <url>')
 					const body = readFile(v['body-file'], '--body-file')
-					return post('/api/threads', { cwd: process.cwd(), title: v.title, body, source: v.source, merge: v.merge, again: v.again, pr: v.pr, review: v.review, stack: v.stack })
+					return post('/api/threads', { cwd: process.cwd(), title: v.title, body, source: v.source, merge: v.merge, again: v.again, pr: v.pr, review: v.review, stack: v.stack, resolve: v.resolve })
 				}
 			},
 			{
@@ -817,7 +831,7 @@ const SECTIONS: Section[] = [
 						title,
 						repo,
 						stage,
-						...(pipeline === 'review' && { pipeline }),
+						...(pipeline !== 'build' && { pipeline }),
 						source,
 						needsYou,
 						threadLink
@@ -1119,7 +1133,9 @@ async function main(argv: string[]) {
 	} catch (error) {
 		throw new UsageError((error as Error).message)
 	}
-	if (!command.local) await ensureServer()
+	const v = parsed.values
+	if (v.resolve && (v.pr || v.review || v.stack)) throw new UsageError('--resolve cannot be combined with --pr, --review or --stack')
+	if (!command.local) await ensureServer(v.resolve)
 	const out = await command.run(parsed.values, parsed.positionals)
 	if (out !== undefined) console.log(JSON.stringify(out, null, 2))
 }

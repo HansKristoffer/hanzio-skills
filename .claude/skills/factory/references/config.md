@@ -99,6 +99,15 @@ reviewPipeline:
 
 A list replaces the list of the layer below it.
 
+## Support tickets
+
+`resolvePipeline.orchestrator` selects the model and options for [ticket resolution](resolve-issue.md). It inherits the project orchestrator when omitted. `resolvePipeline.note` gives the thread project-specific guidance, such as where to find the support guide and escalation procedure. Keep private links in machine settings. Resolution always leaves merges to a person.
+
+```yaml
+resolvePipeline:
+  note: Check the support runbook and current incident policy.
+```
+
 ## Workspaces and Cockpit (machine-only)
 
 Workspaces (repositories, Linear teams, PR rules and a Standup time each) and the Cockpit's preferences are kept on this machine and edited on the page's Settings, never in this file. `following.push` among them picks the news on followed threads posted to the updates webhook ([mcp.md](mcp.md)).

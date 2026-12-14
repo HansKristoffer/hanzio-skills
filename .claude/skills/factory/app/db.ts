@@ -432,7 +432,15 @@ export const MIGRATIONS = [
 	// separate from wake delivery, including close messages sent by older versions.
 	`alter table pr_reviews add column closed_as text check (closed_as in ('merged', 'closed'));
 	alter table pr_reviews add column followup_handled_at integer;
-	update pr_reviews set closed_as = substr(woke_for, 7) where woke_for in ('close:merged', 'close:closed');`
+	update pr_reviews set closed_as = substr(woke_for, 7) where woke_for in ('close:merged', 'close:closed');`,
+	// Widen the two checks in place. Replacing the issues table would cascade to runs, decisions and reviews.
+	`alter table issues rename column pipeline to old_pipeline;
+	alter table issues rename column waiting_on to old_wait;
+	alter table issues add column pipeline text not null default 'build' check (pipeline in ('build', 'review', 'resolve'));
+	alter table issues add column waiting_on text check (waiting_on in ('checks', 'bots', 'review', 'merge', 'deploy', 'reply'));
+	update issues set pipeline = old_pipeline, waiting_on = old_wait;
+	alter table issues drop column old_pipeline;
+	alter table issues drop column old_wait;`
 ]
 
 export const MAX_EVENT = 2000
@@ -516,7 +524,7 @@ export type IssueRow = {
 	pr_pokes: number
 	pr_poked_at: number | null
 	pr_end_known: 'merged' | 'closed' | null
-	waiting_on: 'checks' | 'bots' | 'review' | 'merge' | 'deploy' | null
+	waiting_on: 'checks' | 'bots' | 'review' | 'merge' | 'deploy' | 'reply' | null
 	waiting_note: string | null
 	waiting_since: number | null
 	thread_missing: number
@@ -557,7 +565,7 @@ export type StackEntry = {
 	state: 'open' | 'merged' | 'closed'
 }
 
-export type Pipeline = 'build' | 'review'
+export type Pipeline = 'build' | 'review' | 'resolve'
 
 type Recommend = 'approve' | 'request-changes' | 'comment'
 type ReviewState = 'pending' | 'submitted' | 'discarded' | 'chat'
@@ -845,5 +853,6 @@ export function parseResolved(issue: IssueRow): Resolved {
 	const settings = { ...base, ...storedSettings } as Settings
 	settings.stages = { ...base.stages, ...storedSettings.stages }
 	settings.reviewPipeline = { ...base.reviewPipeline, ...storedSettings.reviewPipeline }
+	settings.resolvePipeline = { orchestrator: settings.orchestrator, ...storedSettings.resolvePipeline }
 	return { settings, sources: stored.sources ?? {} }
 }

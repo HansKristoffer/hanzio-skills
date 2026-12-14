@@ -388,7 +388,7 @@ export async function linearTeams(key: string) {
 /** A comment on an item, as the service reads it again while the factory works the item. */
 export type ItemComment = { who: string; at: string; body: string }
 
-const GH_ISSUE_URL = /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i
+export const GH_ISSUE_URL = /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i
 export const LINEAR_ISSUE_URL = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#].*)?$/i
 
 /** The comments on the item an issue came from, oldest first, or null for a source the service cannot read: a

@@ -35,6 +35,7 @@ export type Settings = {
 	/** The pipeline that reviews other people's PRs. `intake` describes the user's own review requests, so only
 	 * the page's settings for one repository hold it. */
 	reviewPipeline: { orchestrator: Target; note?: string; intake?: ReviewIntake }
+	resolvePipeline: { orchestrator: Target; note?: string }
 	stages: Record<DelegatedStage, StageSettings> & { land: { note?: string } }
 	planApproval: 'auto' | 'always' | 'never'
 	reviewRounds: number
@@ -67,6 +68,7 @@ export type PartialSettings = {
 	orchestrator?: Target
 	stages?: { [S in Stage]?: Settings['stages'][S] }
 	reviewPipeline?: { orchestrator?: Target; note?: string; intake?: Partial<ReviewIntake> }
+	resolvePipeline?: { orchestrator?: Target; note?: string }
 } & Partial<Pick<Settings, (typeof LISTS)[number] | (typeof SCALARS)[number] | (typeof CHECKOUT)[number]>>
 
 export type Source = 'default' | 'global' | 'file' | 'repo'
@@ -84,6 +86,7 @@ export const defaults: Settings = {
 		land: {}
 	},
 	reviewPipeline: { orchestrator: { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } } },
+	resolvePipeline: { orchestrator: {} },
 	planApproval: 'auto',
 	reviewRounds: 2,
 	rulings: '',
@@ -143,14 +146,14 @@ function checkTarget(value: Record<string, unknown>, path: string, extra: string
 	}
 }
 
-function checkReviewPipeline(value: unknown, layer: Layer | undefined) {
-	if (!isObject(value)) throw new Error('reviewPipeline: must be a mapping')
-	checkKeys(value, ['orchestrator', 'note', 'intake'], 'reviewPipeline.')
+function checkPipeline(key: 'reviewPipeline' | 'resolvePipeline', value: unknown, layer: Layer | undefined) {
+	if (!isObject(value)) throw new Error(`${key}: must be a mapping`)
+	checkKeys(value, key === 'reviewPipeline' ? ['orchestrator', 'note', 'intake'] : ['orchestrator', 'note'], `${key}.`)
 	if (value.orchestrator !== undefined) {
-		if (!isObject(value.orchestrator)) throw new Error('reviewPipeline.orchestrator: must be a mapping')
-		checkTarget(value.orchestrator, 'reviewPipeline.orchestrator')
+		if (!isObject(value.orchestrator)) throw new Error(`${key}.orchestrator: must be a mapping`)
+		checkTarget(value.orchestrator, `${key}.orchestrator`)
 	}
-	if (value.note !== undefined) checkString(value.note, 'reviewPipeline.note')
+	if (value.note !== undefined) checkString(value.note, `${key}.note`)
 
 	const intake = value.intake
 	if (intake === undefined) return
@@ -185,8 +188,9 @@ function checkReviewPipeline(value: unknown, layer: Layer | undefined) {
 export function validate(value: unknown, where = 'settings', layer?: Layer): PartialSettings {
 	if (value === null || value === undefined) return {}
 	if (!isObject(value)) throw new Error(`${where}: must be a mapping`)
-	checkKeys(value, ['orchestrator', 'stages', 'reviewPipeline', ...LISTS, ...SCALARS, ...CHECKOUT], '')
-	if (value.reviewPipeline !== undefined) checkReviewPipeline(value.reviewPipeline, layer)
+	checkKeys(value, ['orchestrator', 'stages', 'reviewPipeline', 'resolvePipeline', ...LISTS, ...SCALARS, ...CHECKOUT], '')
+	if (value.reviewPipeline !== undefined) checkPipeline('reviewPipeline', value.reviewPipeline, layer)
+	if (value.resolvePipeline !== undefined) checkPipeline('resolvePipeline', value.resolvePipeline, layer)
 	if (value.orchestrator !== undefined) {
 		if (!isObject(value.orchestrator)) throw new Error('orchestrator: must be a mapping')
 		checkTarget(value.orchestrator, 'orchestrator')
@@ -287,6 +291,7 @@ export function resolve(layers: Layers): Resolved {
 		mark(`stages.${stage}.note`, 'default')
 	}
 	for (const key of ['orchestrator', 'note', 'intake']) mark(`reviewPipeline.${key}`, 'default')
+	mark('resolvePipeline.note', 'default')
 	for (const key of [...SCALARS, ...LISTS, ...CHECKOUT]) mark(key, 'default')
 
 	const ordered: [Source, PartialSettings | null | undefined][] = [
@@ -325,15 +330,18 @@ export function resolve(layers: Layers): Resolved {
 				mark(`stages.${stage}.note`, source)
 			}
 		}
+		for (const key of ['reviewPipeline', 'resolvePipeline'] as const) {
+			const pipeline = layer[key]
+			if (pipeline?.orchestrator?.model) {
+				settings[key].orchestrator = targetOf(pipeline.orchestrator)
+				mark(`${key}.orchestrator`, source)
+			}
+			if (pipeline?.note !== undefined) {
+				settings[key].note = pipeline.note
+				mark(`${key}.note`, source)
+			}
+		}
 		const review = layer.reviewPipeline
-		if (review?.orchestrator?.model) {
-			settings.reviewPipeline.orchestrator = targetOf(review.orchestrator)
-			mark('reviewPipeline.orchestrator', source)
-		}
-		if (review?.note !== undefined) {
-			settings.reviewPipeline.note = review.note
-			mark('reviewPipeline.note', source)
-		}
 		if (review?.intake) {
 			settings.reviewPipeline.intake = { ...structuredClone(INTAKE_DEFAULTS), ...review.intake }
 			mark('reviewPipeline.intake', source)
@@ -347,6 +355,10 @@ export function resolve(layers: Layers): Resolved {
 	}
 
 	// A stage with no target of its own runs on the orchestrator's model.
+	if (!settings.resolvePipeline.orchestrator.model) {
+		settings.resolvePipeline.orchestrator = targetOf(settings.orchestrator)
+		mark('resolvePipeline.orchestrator', sources.orchestrator!)
+	}
 	for (const stage of DELEGATED) {
 		if (!settings.stages[stage].model) {
 			const { note, fallback } = settings.stages[stage]

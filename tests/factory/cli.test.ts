@@ -111,7 +111,30 @@ test('a CLI from another folder uses the running server and warns, never replaci
 	expect(res.code).toBe(0)
 	expect(res.err).toContain('runs version v2')
 	expect(res.err).toContain('this CLI is version v3')
+	const mismatch = cli(['new', '--resolve', '--source', 'OPS-42'], { FACTORY_VERSION: 'v3' }, { path: join(copy, 'app', 'cli.ts') })
+	expect(mismatch.code).toBe(1)
+	expect(mismatch.err).toContain('Sync Factory')
 	expect((await health())?.version).toBe('v2')
+}, 15_000)
+
+test('new --resolve launches a ticket that can report, wait, resume and finish without a build', () => {
+	const env = { FACTORY_VERSION: 'v2', T3CODE_THREAD_ID: '' }
+	const source = 'https://linear.app/acme/issue/OPS-42'
+	const { issue, pipeline } = JSON.parse(cli(['new', '--resolve', '--source', source], env).out)
+	expect(pipeline).toBe('resolve')
+	env.T3CODE_THREAD_ID = issue
+	const run = (args: string[], stdin?: string) => JSON.parse(cli(args, env, { stdin }).out)
+	expect(run(['start', '--resolve']).pipeline).toBe('resolve')
+	expect(run(['board']).issues.find((i: { id: string }) => i.id === issue).pipeline).toBe('resolve')
+	for (const command of [['start', '--pr', 'https://github.com/acme/api/pull/7'], ['pr', 'ready'], ['pr', 'push'], ['evidence', 'publish']]) {
+		expect(cli(command, env).err).toContain('Use resolve-issue')
+	}
+	const until = new Date(Date.now() + 3_600_000).toISOString()
+	expect(run(['wait', '--on', 'reply', '--until', until, '--note', 'Support to verify access']).waiting.on).toBe('reply')
+	run(['report', '-'], 'Support confirmed access.')
+	expect(run(['status']).waiting).toBeNull()
+	run(['close', '--outcome', 'resolved', '-'], 'Verified access restored.')
+	expect(run(['status']).issue.outcome).toBe('resolved')
 }, 15_000)
 
 test('note reads, replaces from stdin and clears the note of the thread\'s issue', () => {
