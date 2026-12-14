@@ -263,10 +263,10 @@ test('a review brief names its reviewers by size, the ask from stored results, a
 	await as('/api/issue/preview', { state: 'up', urls: [{ name: 'web', url: 'http://localhost:3100' }], head: 'abc1234' })
 	const runM = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
 	const brief = runM.brief as string
-	expect(runM.target.model).toBe('gpt-6-astra')
+	expect(runM.target.model).toBe('claude-opus-5-5')
 	expect(brief).toContain('Size M: two-model blind review.')
-	expect(brief).toContain('Reviewer 1 (you, in this worktree): `gpt-6-astra` on `codex`')
-	expect(brief).toContain('- `claude-opus-5-5` on `claudeAgent`')
+	expect(brief).toContain('Reviewer 1 (you, in this worktree): `claude-opus-5-5` on `claudeAgent`')
+	expect(brief).toContain('- `gpt-6-astra` on `codex`')
 	expect(brief).toContain('- Base branch: main')
 	expect(brief).toContain('"asked": "Exports of large accounts time out"')
 	expect(brief).toContain('App: web http://localhost:3100, running abc1234.')
@@ -275,13 +275,13 @@ test('a review brief names its reviewers by size, the ask from stored results, a
 	// Size S runs as a single-model blind review on the child itself, with no duplicate grandchild reviewer.
 	await runWith('research', done({ ...research, size: 'S' }))
 	const runS = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
-	expect(runS.target.model).toBe('gpt-6-astra')
+	expect(runS.target.model).toBe('claude-opus-5-5')
 	expect(runS.brief).toContain('Size S: single-model blind review.')
 	expect(runS.brief).toContain('start no subagent reviewer')
 
 	const { res } = await runWith(
 		'review',
-		done(review([], { reviewers: [{ provider: 'claudeAgent', model: 'claude-opus-5-5', stoodInFor: 'gpt-6-astra' }], ask: [{ requirement: 'Exports finish', status: 'met' }], notChecked: ['Browser: no app was running'] })),
+		done(review([], { reviewers: [{ provider: 'codex', model: 'gpt-6-astra', stoodInFor: 'claude-opus-5-5' }], ask: [{ requirement: 'Exports finish', status: 'met' }], notChecked: ['Browser: no app was running'] })),
 		{ head: 'abc1234' }
 	)
 	expect(res.status).toBe(200)
@@ -356,7 +356,7 @@ test('the orchestrator records its own outcome for a finding', async () => {
 
 test('the issue warns when review and implement run on one provider', async () => {
 	expect((await as('/api/issue/status')).body.warnings).toEqual([])
-	await h.call('PUT', '/api/settings/global', { stages: { review: { provider: 'claudeAgent', model: 'claude-opus-5-5' } } })
+	await h.call('PUT', '/api/settings/global', { stages: { implement: defaults.stages.plan, review: defaults.stages.plan } })
 	await as('/api/issue/start', {})
 	expect((await as('/api/issue/status')).body.warnings[0]).toContain('both run on claudeAgent')
 })

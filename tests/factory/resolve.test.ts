@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { DEFAULT_THREAD_FLAGS, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { rawPr } from './fixtures/pr-builder.ts'
 
 let h: Harness
@@ -45,6 +45,7 @@ test('MCP starts one isolated ticket, with its own model, trusted guide and fenc
 
 test('a report stays in resolve across decisions and restart, then closes without shipping a PR', async () => {
 	await h.call('POST', '/api/threads', { cwd, source, resolve: true })
+	expect(starts()[0]!.args.slice(-DEFAULT_THREAD_FLAGS.length)).toEqual(DEFAULT_THREAD_FLAGS)
 	const text = 'Reproduced with the export permission disabled.'
 	await post('report', { text })
 	const { decision } = (await post('ask', { kind: 'question', question: 'Send the explanation to support?', recommend: 'Keep the draft private' })).body

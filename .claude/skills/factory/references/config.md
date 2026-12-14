@@ -20,9 +20,9 @@ Every key is optional:
 
 ```yaml
 orchestrator:
-  provider: claudeAgent
-  model: claude-fable-5-2
-  options: { effort: medium }
+  provider: codex
+  model: gpt-6.3-astra
+  options: { reasoningEffort: high }
 stages:
   research:
     note: Start the API with `docker compose up` before you reproduce.
@@ -60,7 +60,8 @@ merge: never
 ignore: [copilot-pull-request-reviewer]
 ```
 
-- `orchestrator` is the model of the issue's own thread. `stages.research`, `plan`, `implement` and `review` each run on their own target; a stage without one runs on the orchestrator's. The review target also reviews plans.
+- Factory uses `orchestrator` for builds and for plain threads started from Cockpit or MCP. The built-in default is Codex `gpt-6.3-astra` with `reasoningEffort: high` from the first turn.
+- Each delegated stage (`research`, `plan`, `implement` and `review`) uses its own target when set and otherwise inherits the orchestrator's. The review target also reviews plans.
 - A target is `provider` and `model` together, as T3 Code's `orchestrator_capabilities` lists them, with optional `options` (Claude's `effort`, Codex's `reasoningEffort`). A layer that sets a target replaces the whole target below it.
 - `fallback` is a target, or an ordered list of targets (a fallback chain), that a stage runs on when its own provider refuses the run (a usage limit, a sign-in, a model that is gone); step 4 of `SKILL.md` says how a thread steps through it. A layer can set it with or without the stage's own target. For review, start the chain on a provider other than the implementer's (Codex first, then Claude and Gemini), so a usage limit never stalls a review.
 - The review target, its fallback chain, and the plan target when the chain covers one provider only, are also the candidates the service picks a PR's reviewers from (a second, independent reviewer on size M or L).
@@ -86,11 +87,11 @@ The review pipeline, which reviews other people's PRs (see `review-pipeline.md`)
 
 ```yaml
 reviewPipeline:
-  orchestrator: { provider: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
+  orchestrator: { provider: codex, model: gpt-6.3-astra, options: { reasoningEffort: high } }
   note: Read the linked ticket first; the ADRs live in docs/adr.
 ```
 
-- `reviewPipeline.orchestrator`: the target a review issue's thread runs on. Default `claudeAgent` / `claude-opus-5-5` with `effort: high`.
+- `reviewPipeline.orchestrator` selects the review thread's model independently. It has the same built-in default as `orchestrator`.
 - `reviewPipeline.note`: added to the review thread's brief, like a stage's `note`. Put project-specific review checks, ADR or domain-doc paths, write-schema locations, feature-flag conventions, and read-only data inspection commands here so reviewers ground data-shape checks instead of guessing.
 - `reviewPipeline.intake`: which review requests the project reads. It describes the user's own requests, so it is **machine-only**: this file and the page's settings for all projects refuse it, and the page's Settings edits it per project even when the project's store is the file, where it still applies. A project without it is never polled, though `factory new --pr <url> --review` works there. The service polls each T3 Code project that checks out a repository and sets it, every 10 minutes, and the Intake page lists the open PRs that ask the user or a listed team, whatever `auto` says.
   - `auto`: `off` (the default) only lists them; `direct` also starts a review thread by itself for each request that names the user; `all` adds requests to a listed team. Direct requests start first, then the oldest. A Skip on the Intake page holds a PR back from auto-start until it gets a newer review request.

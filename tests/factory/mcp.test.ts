@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { freePort, git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { DEFAULT_THREAD_FLAGS, freePort, git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { SIGNATURE_HEADER, sign } from '../../.claude/skills/factory/app/webhook.ts'
 
 let h: Harness
@@ -208,10 +208,10 @@ describe("T3 Code's projects", () => {
 			threadLink: 'https://app.t3.codes/threads/env/thread-new-1',
 			project: { id: 'p-lib', repo: 'acme/tiny-lib', path: lib },
 			workspace: { worktree: true, base: 'origin/main', branch: 't3/bump-bun-to-1-3' },
-			model: { provider: 'codex', model: 'gpt-6-luna' }
+			model: { provider: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } }
 		})
 		const call = starts()[0]!
-		expect(call.args).toEqual(['thread', 'start', 'p-lib', '-', '--worktree', 'origin/main', '--branch', 't3/bump-bun-to-1-3', '--json'])
+		expect(call.args).toEqual(['thread', 'start', 'p-lib', '-', '--worktree', 'origin/main', '--branch', 't3/bump-bun-to-1-3', '--json', ...DEFAULT_THREAD_FLAGS])
 		expect(call.stdin).toBe('Bump Bun to 1.3\n\nThen run the tests.')
 		// The worktree starts from origin as it is now, not the local main behind it.
 		expect(git(lib, 'rev-parse', 'origin/main')).toBe(git(other, 'rev-parse', 'HEAD'))
@@ -231,11 +231,13 @@ describe("T3 Code's projects", () => {
 
 	test('worktree: false, and a project that is no git checkout, work in the folder itself', async () => {
 		const { notes } = projects()
+		const orchestrator = { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'medium', fast: false } }
+		await h.call('PUT', '/api/settings/repo:acme/api', { orchestrator })
 		expect((await tool('start_thread', { project: 'p-api', message: 'Look around', worktree: false })).workspace).toEqual({ worktree: false, path: work })
 		expect((await tool('start_thread', { project: notes, message: 'Tidy up' })).workspace).toEqual({ worktree: false, path: notes })
 		expect(starts().map((c) => c.args)).toEqual([
-			['thread', 'start', 'p-api', '-', '--json'],
-			['thread', 'start', 'p-notes', '-', '--json']
+			['thread', 'start', 'p-api', '-', '--json', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--option', 'effort=medium', '--option', 'fast=false'],
+			['thread', 'start', 'p-notes', '-', '--json', ...DEFAULT_THREAD_FLAGS]
 		])
 		expect((await tool('start_thread', { project: 'notes', message: 'x', worktree: true })).error).toContain('not a git repository')
 	})

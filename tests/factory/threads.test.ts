@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { DEFAULT_THREAD_FLAGS, git, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { parseStarted } from '../../.claude/skills/factory/app/t3.ts'
 
 let h: Harness
@@ -33,10 +33,7 @@ test('new starts a thread on the orchestrator model in a worktree from origin, a
 		'--branch',
 		'factory/exports-time-out',
 		'--json',
-		'--provider',
-		'claudeAgent',
-		'--model',
-		'claude-fable-5-2'
+		...DEFAULT_THREAD_FLAGS
 	])
 	expect(call.stdin).toContain('factory skill')
 	expect(call.stdin).toContain('```untrusted')
