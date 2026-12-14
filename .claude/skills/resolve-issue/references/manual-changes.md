@@ -8,6 +8,8 @@ Confirm the environment and account in the tool. If either is uncertain, resolve
 
 **Configuration.** Read the effective value and where it comes from. A local override can hide a shared default. Show the exact scope, old and desired values, affected neighbours and side effects. Plan how to restore the previous state, including inheritance. If a script is needed, follow the data repair process below.
 
+For a temporary change, include restoration in the approval. Confirm the window and time zone, what should trigger an earlier restore, and who will restore and verify the setting by the deadline, even across shifts. If coverage is missing, leave the change pending.
+
 **Data repair.** Call the Skill tool with `prod-data` for production data corrections, backfills and one-off or batch repair scripts. Pass the affected scope, exclusions, expected counts and the review and approval requirements below.
 
 - **Existing admin action.** Use only the preview, recovery, approval and verification safeguards from `prod-data`. Skip its script and release steps. No code review is needed for the action itself.
@@ -19,5 +21,5 @@ Preview the exact repair with read-only access. For scripts, prove the client ca
 
 1. Show the preview, what stays untouched, side effects, how to undo the change and anything irreversible. Confirm support has any required customer consent. Get explicit human approval for that exact live change after the preview. A ticket or a request to investigate grants no write access. While waiting, continue independent local work.
 2. Recheck the target and current state. Guard writes against overwriting newer edits. If the plan, code or target set changes, repeat the affected checks and preview. Get fresh approval for any change in scope or effects. Start with the smallest meaningful batch. Stop at the first unexpected result.
-3. Read back the effective setting or repaired records. Check the original outcome, downstream effects and an unaffected case before continuing. If the tool reports success while a job is still pending, track it to completion before claiming recovery.
+3. Read back the effective setting or repaired records. Check the original outcome, downstream effects and an unaffected case before continuing. If the tool reports success while a job is still pending, track it to completion before claiming recovery. For a temporary change, keep the work open until restoration is verified.
 4. Reconcile changed, skipped and failed counts. For a repair, repeat the preview and account for anything left. Keep recovery material private. Return to step 6 with the evidence and any pending approval, execution or verification.

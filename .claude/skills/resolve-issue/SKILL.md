@@ -17,7 +17,7 @@ Check severity and current impact immediately. For a live incident (such as P0 o
 
 If asked to pick work, use the tracker and latest handover. Prioritise incidents, deadlines at risk, whole batches, oldest ready work, then waiting tickets with a new answer. Leave active intake and investigations to their owners.
 
-For tracked work, open the exact ticket. Read all comments, attachments, relations, handover notes and the full linked conversation. Check the latest reply for corrections or a resolution. Check ownership and existing fixes before claiming. When authorised, assign to the user and mark in progress. For a batch, read every member. Check whether they actually share a cause and keep a verdict per ticket.
+For tracked work, open the exact ticket. Read all comments, attachments, relations, handover notes and the full linked conversation. Before claiming, check the latest reply for corrections or a resolution, who is already working on it and any existing fix. Reconcile each inherited action with what changed since the handover. When authorised, assign to the user and mark in progress. For a batch, read every member. Check whether they actually share a cause and keep a verdict per ticket.
 
 **Pin down the claim.** Which role took what action, on which version and setup, when and in which time zone? What happened, what should have happened, and who is affected? Separate observations from the reporter's and automation's theories.
 
@@ -27,7 +27,7 @@ For tracked work, open the exact ticket. Read all comments, attachments, relatio
 - Trace a real example from input through each repository, service or job to the observed result. Distinguish the version serving the event, the version live now and the current default branch. If the event version is unknown, say so. For a repeat, compare the event time with the earlier fix's rollout to that environment.
 - Compare a failing example with a working one. Check the effective configuration, permissions, flags and stored state the code reads. Correlate by time and request ID using approved, narrowly scoped read-only tools. Distinguish missing access or expired logs from evidence that nothing happened.
 
-**Choose a route from the evidence.** For investigation only, report findings and proposed next steps without making changes. If a product decision or larger project is needed, prepare a handoff with the evidence, workaround and open decision. If you only need expertise, keep ownership.
+**Choose a route from the evidence.** If one report contains independent problems, choose a route for each. Keep their approvals and outcomes separate. For investigation only, report findings and proposed next steps without making changes. If a product decision or larger project is needed, prepare a handoff with the evidence, workaround and open decision. If you only need expertise, keep ownership.
 
 | What the case needs | Next step |
 | --- | --- |
@@ -79,10 +79,12 @@ Fix confirmed findings in scope. After any review edits or cleanup, rerun the re
 
 ## 6. Hand back
 
-Report the outcome first, with the cause, key evidence, checks and any unverified risk. For a manual change, say what was proposed, approved, executed and verified. For code, distinguish locally verified, in review, merged, deployed and confirmed for the affected case. Identify outstanding releases, migrations or repairs and who verifies them.
+Report the outcome first, with the cause, key evidence, checks and any unverified risk. For a manual change, say what was proposed, approved, executed and verified. Identify outstanding releases, migrations or repairs and who verifies them.
+
+For code, distinguish local verification, review, merge, deployment and confirmation for the affected case. Before calling a fix live, check that the affected environment is running the fix in each required component, including separately deployed workers. If a closure note conflicts with the evidence, report the last proven stage and the missing check. For scheduled work, verify the result of the first affected run or name who will check it and when.
 
 - **For review**, link the issue and change both ways when authorised. Give the code owner and other required reviewers the reproduction, before and after results, and what must stay unchanged.
-- **For open work**, leave the next owner a precise next action, blocker and deadline. Include what you ruled out and any safe workaround.
+- **For open work**, say who owes what, since when, the deadline and what the next owner should do for each likely answer. Include what you ruled out and any safe workaround.
 - **For closure or cancellation**, use the team's template as a new top-level issue comment, separate from the synced conversation. Include the reason, affected scope, evidence or duplicate link, recurrence risk and documentation gaps.
 
 Give support a plain-language answer to the original questions, including what is live, what can recur and what to check next. Recheck the latest replies and ownership before any authorised update.
