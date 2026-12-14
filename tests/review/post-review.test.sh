@@ -104,7 +104,10 @@ case "$*" in
     ;;
   "api repos/o/r/pulls/7") printf '{"head":{"sha":"%s"}}\n' "$(cat "$STUB/head")" ;;
   "api --paginate repos/o/r/pulls/7/reviews") cat "$STUB/reviews" ;;
-  "api --paginate repos/o/r/pulls/7/files") cat "$STUB/files.json" ;;
+  "api --paginate repos/o/r/pulls/7/files")
+    if [ -f "$STUB/push" ]; then cp "$STUB/push" "$STUB/head"; fi
+    cat "$STUB/files.json"
+    ;;
   "api --method POST repos/o/r/pulls/7/reviews --input "*)
     cp "${!#}" "$STUB/posted.json"
     if grep -q '"event"' "$STUB/posted.json"; then
@@ -254,6 +257,15 @@ printf '%s' "$base" > "$STUB/head"
 run
 expect_exit 3
 [ ! -e "$STUB/posted.json" ] || fail "posted against a moved head"
+
+for action in draft approval; do
+  start "a push during pagination stops the $action even with an abbreviated input SHA"
+  printf '{"pr":7,"head":"%.8s","body":"Summary."}\n' "$head" > "$review"
+  printf '%.8s%032d' "$head" 0 > "$STUB/push"
+  if [ "$action" = draft ]; then run --json; else run --submit approve; fi
+  expect_exit 3
+  [ ! -e "$STUB/posted.json" ] || fail "sent $action after a push during pagination"
+done
 
 start "an existing pending review is left alone"
 write_review '[{"path": "src/keep.ts", "line": 3, "body": "one"}]'
