@@ -4,7 +4,7 @@ import { shiftControl, shiftView } from '../../.claude/skills/factory/app/ninja.
 import { messageDigest } from '../../.claude/skills/factory/app/tickets.ts'
 import { fakeLinearServer, type FakeLinearIssue } from './fixtures/fake-linear.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
-import { rawPr } from './fixtures/pr-builder.ts'
+import { bot, comment, rawPr, thread as prThread } from './fixtures/pr-builder.ts'
 
 let h: Harness
 let lin: ReturnType<typeof fakeLinearServer>
@@ -118,23 +118,25 @@ test('a Slack mirror and an own reply never wake the worker, a real answer wakes
 	await start(1)
 	const sample = { source: 'slack:123.45', mirror: 'copy', digest: messageDigest('Original question') }
 	await post('receipt', { ...sample, result: 'present' })
+	await post('receipt', { source: 'slack:999.00', digest: messageDigest('Unlinked copy'), result: 'present' })
 	const createdAt = new Date(Date.now() + 1_000).toISOString()
-	lin.issues[0]!.comments = [{ id: 'copy', createdAt, body: 'Formatted mirror' }, { id: 'other', createdAt, body: 'Original  question' },
+	lin.issues[0]!.comments = [{ id: 'copy', createdAt, body: 'Formatted mirror' }, { id: 'unlinked', createdAt, body: 'Unlinked  copy' },
 		{ id: 'self', createdAt, body: 'By the viewer', byMe: true }, { id: 'bot', createdAt, body: 'Routine notice', bot: true },
 		{ id: 'app', createdAt, body: 'Routine notice', app: true }]
 	await h.server.checkSources()
 	const sends = () => h.calls().filter((c) => c.args[1] === 'send')
 	expect(sends()).toHaveLength(0)
-	lin.issues[0]!.comments.push({ id: 'answer', createdAt, body: 'Reply contents', externalName: 'Support', bot: true })
+	// A distinct human reply with the same text as an already-mirrored message must still wake the worker.
+	lin.issues[0]!.comments.push({ id: 'human-same', createdAt, body: 'Original question', externalName: 'Support', bot: true })
 	await h.server.checkSources()
 	await h.server.checkSources()
 	expect(sends()).toHaveLength(1)
-	expect(sends()[0]!.stdin).not.toContain('Reply contents')
+	expect(sends()[0]!.stdin).not.toContain('Original question')
 	await control('seen', (await shift()).token)
 	await post('receipt', { ...sample, result: 'present' })
 	expect((await shift('changes')).rows).toEqual([])
 	await post('receipt', { ...sample, result: 'missing' })
-	expect((await post('status', {})).body.ticket.receipts.map((r: any) => r.result)).toEqual(['missing', 'present', 'present'])
+	expect((await post('status', {})).body.ticket.receipts.map((r: any) => r.result)).toEqual(['missing', 'present', 'present', 'present'])
 	expect((await shift()).rows[0]).toMatchObject({ key: 'NINJ-1', discrepancy: true, group: 'watch' })
 })
 
@@ -208,4 +210,228 @@ test('a draft waiting on review is a user decision, and changing its head invali
 	await snapshot('b'.repeat(40))
 	expect((await post('answer', { decision: ask.body.decision, text: 'Ready' })).status).toBe(409)
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').questions[0].stale).toBe(true)
+})
+
+test('Merged state keeps active incident, recovery wait, handover row and verification wake, while Duplicate is terminal', async () => {
+	lin.issues[0]!.priorityLabel = 'Urgent'
+	await sync()
+	await start(1)
+	await start(2)
+	const until = Date.now() + 60_000
+	await post('wait', { on: 'reply', until: String(until), note: 'Verify production recovery' })
+	await post('close', { outcome: 'duplicate', summary: 'Duplicate ticket' }, 'thread-new-2')
+	lin.issues[0]!.stateName = 'Merged'
+	lin.issues[0]!.stateType = 'completed'
+	lin.issues[1]!.stateName = 'Duplicate'
+	lin.issues[1]!.stateType = 'canceled'
+	await sync()
+	const view = await shift()
+	expect(view.rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ done: false, incident: true, group: 'watch', ownerMismatch: false })
+	expect(view.rows.find((r: any) => r.key === 'NINJ-1').waits).toHaveLength(1)
+	expect(view.rows.find((r: any) => r.key === 'NINJ-2')).toMatchObject({ done: true, group: 'done' })
+	expect((await shift('handover')).draft).toContain('| NINJ-1 |')
+	expect((await shift('handover')).draft).not.toContain('| NINJ-2 |')
+	await h.server.checkQuiet(until + 1)
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
+})
+
+test('independent PR and Support questions stay answerable, relinking PR or changing evidence invalidates stale approvals', async () => {
+	await start(1)
+	await post('update', { pr: 'https://github.com/acme/api/pull/7' })
+	const head = 'a'.repeat(40)
+	await post('pr/snapshot', { raw: rawPr({ view: { url: 'https://github.com/acme/api/pull/7', isDraft: true, headRefOid: head } }) })
+	await post('situation', { ...facts, decision: 'Publish PR 7?' })
+	const qPr = await post('ask', { kind: 'question', head, question: 'Publish PR 7?', recommend: 'Publish' })
+	await post('situation', { revision: 1, decision: 'Tell Support about workaround?' })
+	const qSup = await post('ask', { kind: 'question', question: 'Tell Support about workaround?', recommend: 'Send' })
+	// Both questions remain fresh and can be answered independently through MCP without holding behind the other.
+	const rowBefore = (await shift()).rows.find((r: any) => r.key === 'NINJ-1')
+	expect(rowBefore.questions.map((q: any) => q.stale)).toEqual([false, false])
+	const supAns = await h.call('POST', '/api/issues/thread-new-1/answers', { answers: [{ decision: qSup.body.decision, answer: 'Send' }] })
+	expect(supAns.status).toBe(200)
+	expect(supAns.body.delivered).toBe(1)
+	// Relinking to PR 9 invalidates the PR 7 question on both shift view and answer path.
+	await post('update', { pr: 'https://github.com/acme/api/pull/9' })
+	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').questions[0].stale).toBe(true)
+	expect((await h.call('POST', '/api/issues/thread-new-1/answers', { answers: [{ decision: qPr.body.decision, answer: 'Publish' }] })).status).toBe(409)
+})
+
+test('changing evidence while an answer is held discards the stale queued approval in deliver', async () => {
+	await start(1)
+	await post('situation', { ...facts })
+	const q1 = await post('ask', { kind: 'question', question: 'Tell Support the fix worked?', recommend: 'Send' })
+	const q2 = await post('ask', { kind: 'blocked', question: 'Confirm rollout window?', recommend: 'Morning' })
+	// Answering q1 while a blocking decision is open holds q1.
+	const held = await h.call('POST', '/api/issues/thread-new-1/answers', { answers: [{ decision: q1.body.decision, answer: 'Send' }] })
+	expect(held.status).toBe(200)
+	expect(held.body.held).toBe(true)
+	// Changing finding invalidates the queued q1 answer; superseding and answering q2 must NOT deliver q1.
+	await post('situation', { revision: 1, finding: 'Simulation only, not verified in production' })
+	const q3 = await post('ask', { kind: 'blocked', replaces: [q2.body.decision], question: 'Wait for live proof?', recommend: 'Wait' })
+	const res = await h.call('POST', '/api/issues/thread-new-1/answers', { answers: [{ decision: q3.body.decision, answer: 'Wait' }] })
+	expect(res.status).toBe(200)
+	const sent = h.calls().filter((c) => c.args[1] === 'send').map((c) => c.stdin).join('\n')
+	expect(sent).toContain(q3.body.decision)
+	expect(sent).not.toContain(q1.body.decision)
+})
+
+test('reassignment conflict stays visible, verified priority updates slots, holds keep slots, and board limits block pickup', async () => {
+	// Reassignment race on NINJ-1 stays visible even without a Factory case and after Linear refresh.
+	lin.issues[0]!.assignedToMe = false
+	lin.issues[0]!.assigneeName = 'Alex'
+	expect((await start(1)).error).toContain('eligible')
+	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ ownerMismatch: true, owner: 'Alex', group: 'watch' })
+	await sync()
+	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ ownerMismatch: true, owner: 'Alex', group: 'watch' })
+
+	// Cached Urgent changed to live Medium before pickup counts immediately against the 3-slot routine limit.
+	lin.issues[1]!.priorityLabel = 'Urgent'
+	await sync()
+	lin.issues[1]!.priorityLabel = 'Medium'
+	await start(2)
+	// Holding outbound messages leaves the investigation counted.
+	await post('situation', { ...facts, held: 'Hold outbound messages' }, 'thread-new-1')
+	await start(3)
+	await start(4)
+	expect((await start(5)).error).toContain('capacity')
+
+	// A shared provider limit on a normal build issue blocks Ninja pickups too.
+	await post('wait', { on: 'review' }, 'thread-new-1')
+	const build = await h.tool('create_issue', { repo: 'acme/api', title: 'Normal build' })
+	await post('wait', { on: 'limit', until: new Date(Date.now() + 3_600_000).toISOString(), note: 'Provider quota' }, build.issue)
+	expect((await shift()).capacity).toMatchObject({ available: 0 })
+	expect((await shift()).capacity.limitedUntil).toBeGreaterThan(Date.now())
+	expect((await start(5)).error).toContain('provider limit')
+}, 15000)
+
+test('closed resolution observes Support replies, allows situation updates, opens original case in Now, and hides aged-out closures from handover', async () => {
+	await start(1)
+	await post('situation', facts)
+	await post('close', { outcome: 'resolved', summary: facts.finding })
+	lin.issues[0]!.stateName = 'Waiting for reply'
+	await sync()
+
+	// Owner can update service cutoff on the closed case without 409.
+	const cutoff = new Date(Date.now() + 3_600_000).toISOString()
+	expect((await post('situation', { revision: 1, cutoff })).status).toBe(200)
+
+	// Cockpit Now links the closed case with a short label instead of offering Start T3.
+	const ck = (await h.call('GET', '/api/cockpit')).body
+	const waitRow = ck.buckets.waiting.find((r: any) => r.linear?.identifier === 'NINJ-1')
+	expect(waitRow).toMatchObject({ factoryIssueId: 'thread-new-1', factoryActionLabel: 'Open case' })
+
+	// Genuine Support reply on the closed case updates source_seen and surfaces in monitor without waking the closed worker.
+	await control('checked', (await shift()).token)
+	lin.issues[0]!.comments = [{ id: 'c1', createdAt: new Date(Date.now() + 2_000).toISOString(), body: 'Parent confirmed', externalName: 'Support', bot: true }]
+	await h.server.checkSources()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(0)
+	expect((await shift('monitor')).rows).toMatchObject([{ key: 'NINJ-1', changeSummary: expect.arrayContaining(['Reply']) }])
+
+	// A canceled ticket removed from Linear does not reappear in open handover.
+	await start(2)
+	await post('close', { outcome: 'dropped', summary: 'Canceled' }, 'thread-new-2')
+	lin.issues.splice(1, 1)
+	await sync()
+	expect((await shift('handover')).draft).not.toContain('| NINJ-2 |')
+})
+
+test('Linear outage keeps last-known facts without false reassignments, second due wait fires, and PR feedback null/0 stays quiet', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Approve hotfix?' })
+	const t1 = Date.now() + 60_000
+	const t2 = Date.now() + 120_000
+	await post('wait', { on: 'reply', until: String(t1), note: 'First check' })
+	await post('wait', { on: 'review', until: String(t2), note: 'Second check' })
+	await control('checked', (await shift()).token)
+
+	// Linear outage does NOT flip ownerMismatch or hide the pending decision.
+	const db = openDatabase(h.home)
+	try {
+		const goodLinear = {
+			ok: true, connected: true, fetchedAt: Date.now(), error: null, notificationsError: null,
+			viewerId: 'v1', viewer: 'Me', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }],
+			issues: [{ id: 'item-1', identifier: 'NINJ-1', teamKey: 'NINJ', title: 'Test case 1', url: issue(1).url,
+				stateName: 'In Progress', stateType: 'started' as const, priority: null, project: null, labels: [],
+				assigneeName: 'Me', assignedToMe: true, updatedAt: Date.now(), completedAt: null, linkedPrUrls: [], blockedBy: [] }],
+			notifications: []
+		}
+		const base = shiftView(db, { linear: goodLinear, github: null, t3: null }, () => '', Date.now())
+		shiftControl(db, base, 'checked', base.token)
+		const failedLinear = { ...goodLinear, ok: false, error: 'HTTP 502' }
+		const duringOutage = shiftView(db, { linear: failedLinear, github: null, t3: null }, () => '', Date.now())
+		expect(duringOutage.rows[0]).toMatchObject({ ownerMismatch: false, decide: true, sinceCheck: [] })
+		expect(duringOutage.alerts).toMatchObject([{ name: 'linear', stale: true }])
+
+		// Failed first T3 read reports lastSync: null, never 0s ago.
+		const failedT3 = { ok: false, fetchedAt: Date.now(), error: 'disconnected', environments: [], threads: [] }
+		const withFailedT3 = shiftView(db, { linear: goodLinear, github: null, t3: failedT3 }, () => '', Date.now())
+		expect(withFailedT3.health.find((s) => s.name === 't3')).toMatchObject({ lastSync: null, stale: true })
+
+		// Second wait transitioning to due still notifies monitor after first was acknowledged.
+		const atT1 = shiftView(db, { linear: goodLinear, github: null, t3: null }, () => '', t1 + 1_000)
+		expect(atT1.rows[0]!.sinceCheck).toContain('Waits')
+		shiftControl(db, atT1, 'checked', atT1.token)
+		const atT2 = shiftView(db, { linear: goodLinear, github: null, t3: null }, () => '', t2 + 1_000)
+		expect(atT2.rows[0]!.sinceCheck).toContain('Waits')
+
+		// Canonical PR URL matching catches newer head across Acme/acme capitalization and keeps feedback 0 vs null quiet.
+		await post('update', { pr: 'https://github.com/acme/api/pull/7' })
+		const headA = 'a'.repeat(40)
+		await post('pr/snapshot', { raw: rawPr({ view: { url: 'https://github.com/acme/api/pull/7', isDraft: true, headRefOid: headA } }) })
+		const qCap = await post('ask', { kind: 'question', head: headA, question: 'Publish?', recommend: 'Yes' })
+		const nowMs = Date.now() + 5_000
+		const ghSameHead = {
+			ok: true, fetchedAt: nowMs, error: null, login: 'me', rateRemaining: 1000, reviewsTruncated: false,
+			openPrs: [{ repo: 'Acme/api', number: 7, title: 'Fix', url: 'https://github.com/Acme/api/pull/7', state: 'open' as const,
+				isDraft: true, headOid: headA, headRef: 'fix', baseRef: 'main', checksState: 'passing' as const, failingChecks: [],
+				approvedBy: [], requestedReviewers: [], reviewDecision: null, unresolvedHumanThreads: 0, linearIds: ['NINJ-1'],
+				updatedAt: nowMs, createdAt: nowMs, author: 'me', hasConflict: false, mergeStateStatus: 'CLEAN', mergeReadiness: 'blocked' as const,
+				mergeBlockedReason: null, isInMergeQueue: false, dismissedApprovals: [], latestOpenThread: null, size: null, stale: false }],
+			mergedPrs: [], reviewHits: []
+		}
+		const s1 = shiftView(db, { linear: goodLinear, github: ghSameHead as any, t3: null }, () => '', nowMs)
+		shiftControl(db, s1, 'checked', s1.token)
+		// Worker syncs the same head later (no unresolvedHumanThreads field in PrState) -> zero false PR change.
+		await post('pr/snapshot', { raw: rawPr({ view: { url: 'https://github.com/acme/api/pull/7', isDraft: true, headRefOid: headA } }) })
+		const s2 = shiftView(db, { linear: goodLinear, github: ghSameHead as any, t3: null }, () => '', Date.now() + 10_000)
+		expect(s2.rows[0]!.sinceCheck).not.toContain('PR')
+		// Newer head on Acme/api (different capitalization) invalidates the question on acme/api.
+		const ghNewerHead = { ...ghSameHead, fetchedAt: Date.now() + 20_000, openPrs: [{ ...ghSameHead.openPrs[0]!, headOid: 'b'.repeat(40) }] }
+		const s3 = shiftView(db, { linear: goodLinear, github: ghNewerHead as any, t3: null }, () => '', Date.now() + 20_000)
+		expect(s3.rows[0]!.questions.find((q: any) => q.id === qCap.body.decision)?.stale).toBe(true)
+	} finally { db.close() }
+})
+
+test('unchanged bot review thread and already-seen failing check do not repeatedly wake a worker waiting on Support', async () => {
+	await start(1)
+	const prUrl = 'https://github.com/acme/api/pull/7'
+	await post('update', { pr: prUrl })
+	const head = 'c'.repeat(40)
+	const passingWithBot = rawPr({
+		view: { url: prUrl, headRefOid: head },
+		threads: [prThread([comment(bot('coderabbitai'), 'Bot nit', 5)])]
+	})
+	h.gh.pr(passingWithBot)
+	h.replies({ show: { out: JSON.stringify({ thread: { status: 'completed' } }) } })
+	await post('wait', { on: 'reply', until: String(Date.now() + 3_600_000), note: 'Support to confirm' })
+	// Passing PR with an unchanged bot thread while waiting only on Support causes zero wakes.
+	await h.server.reconcile()
+	await h.server.reconcile()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(0)
+	// Failing check wakes once, then after worker syncs and reports, repeated reconciles stay quiet.
+	const failingPr = rawPr({
+		required: [{ name: 'tests', bucket: 'fail' }],
+		view: { url: prUrl, headRefOid: head, statusCheckRollup: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }] },
+		threads: [prThread([comment(bot('coderabbitai'), 'Bot nit', 5)])]
+	})
+	h.gh.pr(failingPr)
+	await h.server.reconcile()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
+	await post('pr/snapshot', { raw: failingPr })
+	await post('report', { text: 'Checked CI, still waiting on Support' })
+	await h.server.reconcile()
+	await h.server.reconcile()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
+	// Wait on Support remains intact.
+	expect((await post('status', {})).body.ticket.waits).toMatchObject([{ kind: 'reply', note: 'Support to confirm' }])
 })

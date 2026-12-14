@@ -2180,6 +2180,8 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 		const teamKeys = teams.map((t) => t.key)
 		const wanted = new Set<string>(urlsByIssue.keys())
 		for (const txt of options.prAndThreadTexts) {
+			const urlId = txt.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
+			if (urlId) wanted.add(urlId)
 			for (const id of extractLinearIds(txt, teamKeys)) wanted.add(id)
 		}
 		const missing = [...wanted].filter((id) => !byId.has(id))

@@ -443,6 +443,13 @@ export const MIGRATIONS = [
 	alter table issues drop column old_wait;`,
 	// Keep the next timer on issues for existing consumers. Each resolution can wait for several parties.
 	`alter table decisions add column ticket_revision integer;
+	alter table decisions add column pr_url text;
+	alter table decisions add column evidence_digest text;
+	alter table decisions add column proposal_digest text;
+	alter table decisions add column proposal_text text;
+	update decisions set ticket_revision = 0, evidence_digest = ''
+		where issue_id in (select id from issues where pipeline = 'resolve')
+		and answer is null and superseded_by is null;
 	create table ticket_waits (
 		issue_id text references issues(id) on delete cascade, kind text not null,
 		note text, since integer not null, until integer, notified integer,
@@ -804,6 +811,10 @@ export type DecisionRow = {
 	/** `mcp` for an answer an agent gave through the MCP server; null for the page or the thread. */
 	answered_from: string | null
 	ticket_revision?: number | null
+	pr_url?: string | null
+	evidence_digest?: string | null
+	proposal_digest?: string | null
+	proposal_text?: string | null
 	/** Another decision that replaced this open question before it was answered. */
 	superseded_by: string | null
 }

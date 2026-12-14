@@ -115,8 +115,33 @@ export function receipt(db: Database, id: string, data: Record<string, unknown>)
 	return receipts(db, id)[0]!
 }
 
+const evidenceFields = ['finding', 'impact', 'coverage', 'recovery', 'held', 'incident', 'incidentStatus', 'cutoff'] as const
+const proposalFields = ['decision', 'recommendation', 'risk'] as const
+
+export function evidenceDigest(facts: TicketFacts) {
+	const values = evidenceFields.map((k) => facts[k] ?? '')
+	if (values.every((v) => !v)) return ''
+	return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24)
+}
+
+export function proposalDigest(facts: TicketFacts) {
+	const values = proposalFields.map((k) => facts[k] ?? '')
+	if (values.every((v) => !v)) return ''
+	return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24)
+}
+
+const COPY_WINDOW_MS = 10 * 60_000
+
 export function isNewReply(comment: ItemComment, history: Receipt[]) {
 	if (comment.own || /\[bot\]$/i.test(comment.who)) return false
 	const digest = messageDigest(comment.body)
-	return !history.some((r) => (comment.id && (comment.id === r.mirror || comment.id === r.source)) || r.digest === digest)
+	const commentAt = Date.parse(comment.at)
+	return !history.some((r) => {
+		if (comment.id && (comment.id === r.mirror || comment.id === r.source)) return true
+		// Only fall back to digest matching when identity is missing and timing matches a plausible mirror copy.
+		if (!comment.id || !r.mirror) {
+			if (r.digest === digest && (!Number.isFinite(commentAt) || Math.abs(commentAt - r.checkedAt) <= COPY_WINDOW_MS)) return true
+		}
+		return false
+	})
 }

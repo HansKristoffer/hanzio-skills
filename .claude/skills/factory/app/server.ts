@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { buildBrief, buildOverviewBrief, fenced, stageFile } from './brief.ts'
-import { checkedTicket, clearTicketWait, isNewReply, receipt, receipts, saveSituation, setTicketWait, situation, ticketWaits } from './tickets.ts'
-import { ninjaKey, readNinjaReplies, shiftControl, shiftSlice, shiftView, verifyNinjaOwner } from './ninja.ts'
+import { checkedTicket, clearTicketWait, evidenceDigest, isNewReply, proposalDigest, receipt, receipts, saveSituation, setTicketWait, situation, ticketWaits } from './tickets.ts'
+import { canonicalPrUrl, isResolveDecisionFresh, ninjaKey, readNinjaReplies, shiftControl, shiftSlice, shiftView, verifyNinjaOwner } from './ninja.ts'
 import { fail, HttpError } from './http-error.ts'
 import {
 	normalizeCockpitConfig,
@@ -639,7 +639,13 @@ export function startServer(options: ServerOptions) {
 	const blockingOpen = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional)
 	/** Answers go to the thread together once no open question, plan or block is left. An open merge decision holds
 	 * none: it waits for the user, not for the thread, and the thread needs the answers before the head is merged. */
-	const holdsAnswers = (id: string) => decisionsOf(id).some((d) => isOpenDecision(d) && !d.provisional && d.kind !== 'merge')
+	const holdsAnswers = (id: string) => {
+		const issue = getIssue(id)
+		const open = decisionsOf(id).filter((d) => isOpenDecision(d) && !d.provisional && d.kind !== 'merge')
+		// On support resolutions, independent questions (e.g. PR vs Support) are answered and delivered independently.
+		if (issue?.pipeline === 'resolve') return open.some((d) => d.kind !== 'question')
+		return open.length > 0
+	}
 
 	const base = () => `http://${tailnet?.name ?? tailnet?.ip ?? '127.0.0.1'}:${options.port}`
 	const pageUrl = (id: string) => `${base()}/#/issue/${id}`
@@ -1331,7 +1337,7 @@ export function startServer(options: ServerOptions) {
 			const issue = getIssue(issueId)
 			const ticket = issue?.pipeline === 'resolve' && ninjaKey(issue.source)
 			if (ticket) {
-				await verifyNinjaOwner(linearKey(), ticket, 'resume')
+				await verifyNinjaOwner(db, linearKey(), ticket, 'resume')
 				openOnly(issueOr404(issueId))
 			}
 		}
@@ -1396,10 +1402,30 @@ export function startServer(options: ServerOptions) {
 
 	async function deliver(issueId: string) {
 		if (holdsAnswers(issueId)) return { delivered: 0, held: true }
-		const ready = decisionsOf(issueId).filter(
+		const queued = decisionsOf(issueId).filter(
 			(d) => d.answered_via === 'page' && (d.delivery === 'held' || d.delivery === 'failed')
 		)
-		if (!ready.length) return { delivered: 0, held: false }
+		if (!queued.length) return { delivered: 0, held: false }
+		const issue = getIssue(issueId)
+		let ready = queued
+		const invalidated: string[] = []
+		if (issue?.pipeline === 'resolve') {
+			const currentSit = situation(db, issue.id)
+			const openDecs = decisionsOf(issue.id).filter(isOpenDecision)
+			const github = cockpit.shiftSources().github
+			const now = Date.now()
+			ready = []
+			for (const d of queued) {
+				if (isResolveDecisionFresh(d, issue, currentSit, openDecs, github, now)) {
+					ready.push(d)
+				} else {
+					db.query('update decisions set answer = null, answered_via = null, answered_from = null, delivery = null, answered_at = null where id = $id').run({ id: d.id })
+					invalidated.push(d.id)
+					addEvent(issueId, 'answer', `Discarded outdated queued answer for ${d.id} because the ticket facts or PR changed before delivery`)
+				}
+			}
+			if (!ready.length) return { delivered: 0, held: false, invalidated }
+		}
 		const ids = ready.map((d) => d.id)
 		const mark = (delivery: string) => {
 			for (const id of ids) db.query('update decisions set delivery = $delivery where id = $id').run({ delivery, id })
@@ -2115,9 +2141,14 @@ export function startServer(options: ServerOptions) {
 		const replaces = [...new Set(rawReplaces as string[])]
 		for (const oldId of replaces) decisionOf(oldId, issue.id)
 		let head: string | null = null
+		let decisionPrUrl: string | null = null
 		if (issue.pipeline === 'resolve' && body.head) {
 			head = text(body.head, 'head', { required: true, max: 64 })!
-			if (prOf(issue)?.head !== head) fail(409, 'Sync the proposed PR revision before asking')
+			const syncedPr = prOf(issue)
+			decisionPrUrl = canonicalPrUrl(issue.pr_url)
+			if (!decisionPrUrl || !syncedPr || syncedPr.state !== 'open' || syncedPr.head !== head || canonicalPrUrl(syncedPr.url) !== decisionPrUrl) {
+				fail(409, 'Sync the proposed PR revision before asking')
+			}
 		}
 		let round: number | null = null
 		let accepts = ''
@@ -2163,7 +2194,14 @@ export function startServer(options: ServerOptions) {
 			})
 			if (issue.pipeline === 'resolve') {
 				const ticket = situation(db, issue.id)
-				if (ticket.facts.decision) db.query('update decisions set ticket_revision = ? where id = ?').run(ticket.revision, id)
+				db.query('update decisions set ticket_revision = ?, pr_url = ?, evidence_digest = ?, proposal_digest = ?, proposal_text = ? where id = ?').run(
+					ticket.revision,
+					decisionPrUrl,
+					evidenceDigest(ticket.facts),
+					proposalDigest(ticket.facts),
+					ticket.facts.decision ?? null,
+					id
+				)
 			}
 			for (const oldId of replaces) {
 				db.query('update decisions set superseded_by = $id where id = $oldId').run({ id, oldId })
@@ -2192,18 +2230,17 @@ export function startServer(options: ServerOptions) {
 	type Answering = { issueId: string; via: 'page' | 'thread'; from: 'mcp' | null; now: number; entries: string[] }
 
 	function answerDecision(how: Answering, decision: DecisionRow, answer: string, entry?: string) {
-		if (decision.ticket_revision != null && situation(db, decision.issue_id).revision !== decision.ticket_revision) {
-			fail(409, 'The ticket facts changed. Refresh and supersede the question.')
-		}
-		if ((decision.kind === 'question' || decision.kind === 'blocked') && decision.head) {
-			const issue = issueOr404(decision.issue_id)
-			const github = cockpit.shiftSources().github
-			const current = [...(github?.openPrs ?? []), ...(github?.mergedPrs ?? [])].find((p) => p.url === issue.pr_url)
-			const pr = prOf(issue)
-			if (issue.pipeline === 'resolve' && (issue.pr_read_error || pr?.head !== decision.head || pr.state !== 'open' ||
-				(current && (github?.fetchedAt ?? 0) >= pr.syncedAt && (current.stale || current.headOid !== decision.head || current.state !== 'open')))) {
-				fail(409, 'The proposal no longer matches the synced PR. Refresh and supersede the question.')
+		const issue = issueOr404(decision.issue_id)
+		if (issue.pipeline === 'resolve') {
+			const currentSit = situation(db, decision.issue_id)
+			const openDecs = decisionsOf(decision.issue_id).filter(isOpenDecision)
+			if (!isResolveDecisionFresh(decision, issue, currentSit, openDecs, cockpit.shiftSources().github, how.now)) {
+				fail(409, decision.head
+					? 'The proposal no longer matches the synced PR or current ticket facts. Refresh and supersede the question.'
+					: 'The ticket facts changed. Refresh and supersede the question.')
 			}
+		} else if (decision.ticket_revision != null && situation(db, decision.issue_id).revision !== decision.ticket_revision) {
+			fail(409, 'The ticket facts changed. Refresh and supersede the question.')
 		}
 		db.query(
 			'update decisions set answer = $answer, answered_via = $via, answered_from = $from, delivery = $delivery, answered_at = $now where id = $id'
@@ -2795,7 +2832,8 @@ export function startServer(options: ServerOptions) {
 	function collectFactoryCockpitIssues(): CockpitFactoryIssue[] {
 		const open = loadIssues(`state = 'open'`).sort((a, b) => b.issue.updated_at - a.issue.updated_at)
 		const builds = open.filter((d) => d.issue.pipeline === 'build' && (d.issue.pr_url || d.issue.pr_stack))
-		return open.map((d) => {
+		const openSources = new Set(open.map((d) => d.issue.source?.toLowerCase()).filter(Boolean))
+		const openRows: CockpitFactoryIssue[] = open.map((d) => {
 			const { issue, runs, decisions } = d
 			const openDecs = decisions.filter(isOpenDecision)
 			const prStack = trackedPrs(issue)
@@ -2827,8 +2865,8 @@ export function startServer(options: ServerOptions) {
 				needsYou: needsYouOf(d),
 				running: issue.pipeline === 'resolve' ? derived.running : runs.some((r) => r.state === 'running') || issue.round_started_at !== null,
 				...(waiting && { waitingOn: { who: waiting.who, since: waiting.since, overdue: waiting.overdue, reason: [derived.label, waiting.note].filter(Boolean).join(' · ') } }),
-				actionLabel: reviewAlert || ticketDecision || ticket?.next || derived.label || null,
-				...(ticketDecision && { ticketDecision: true }),
+				actionLabel: issue.pipeline === 'resolve' ? (reviewAlert ? 'View review' : 'Open case') : (reviewAlert || derived.label || null),
+				...(ticketDecision && { ticketDecision }),
 				...(reviewAlert && { reviewAlert }),
 				...(pending.length && { pendingHeads: pending.map((r) => ({ url: r.pr_url || prUrl!, head: r.head, createdAt: r.created_at })) }),
 				openDecisionIds: openDecs.map((x) => x.id),
@@ -2843,6 +2881,36 @@ export function startServer(options: ServerOptions) {
 				...(planned ? { planned } : {})
 			}
 		})
+		// Carry closed resolution links so Linear follow-ups open the original case instead of offering Start T3.
+		const closedResolutions = db.query(`select id, repo, title, source, pr_url, updated_at from issues
+			where pipeline = 'resolve' and state != 'open' and source is not null and closed_at > ?
+			order by created_at desc`).all(Date.now() - 14 * DAY_MS) as Pick<IssueRow, 'id' | 'repo' | 'title' | 'source' | 'pr_url' | 'updated_at'>[]
+		const seenClosed = new Set<string>()
+		for (const issue of closedResolutions) {
+			const srcKey = issue.source!.toLowerCase()
+			if (openSources.has(srcKey) || seenClosed.has(srcKey)) continue
+			seenClosed.add(srcKey)
+			openRows.push({
+				id: issue.id,
+				repo: issue.repo.toLowerCase(),
+				title: issue.title,
+				source: issue.source,
+				pipeline: 'resolve',
+				stage: 'resolve',
+				prUrl: issue.pr_url,
+				prStackUrls: [],
+				needsYou: false,
+				running: false,
+				closed: true,
+				actionLabel: 'Open case',
+				openDecisionIds: [],
+				pendingReviewRoundIds: [],
+				hasMergeDecision: false,
+				mergeGateHeld: false,
+				updatedAt: issue.updated_at
+			})
+		}
+		return openRows
 	}
 
 	/** Collects Factory DB build/review issues (open + last 180d) and Factory-assisted reviewed PR URLs for Dashboard statistics. */
@@ -3097,16 +3165,19 @@ export function startServer(options: ServerOptions) {
 	const reservedPickups = new Set<string>()
 
 	async function checkNinjaPickup(key: string) {
-		const pickup = await verifyNinjaOwner(linearKey(), key, 'pickup')
+		const pickup = await verifyNinjaOwner(db, linearKey(), key, 'pickup')
 		const { capacity } = ninjaShift()
 		if (capacity.paused) fail(409, 'Ninja pickups are paused. Keep reporting incidents.')
 		if (capacity.limitedUntil) fail(409, 'Factory is waiting for the provider limit to reset')
+		if (capacity.providerOutage) fail(409, 'Factory sees repeated provider failures across active work')
 		if (!pickup.urgent && capacity.available <= reservedPickups.size) fail(409, 'Routine Ninja investigations are at capacity')
 		return pickup
 	}
 
 	async function readNinja(input: Record<string, unknown>) {
-		const { syncError } = await prepareCockpitMcp(null, input.sync === false ? false : input.sync === true ? true : undefined)
+		const syncMode = input.sync === false ? false : input.sync === true ? true : undefined
+		const { syncError } = await prepareCockpitMcp(null, syncMode)
+		if (syncMode === true) await checkSources()
 		return { ...shiftSlice(ninjaShift(), input.view, input.ticket), ...(syncError && { syncError }) }
 	}
 
@@ -4180,6 +4251,7 @@ export function startServer(options: ServerOptions) {
 					for (const { kind } of ticketWaits(db, issue.id)) {
 						if ((kind === 'checks' && checksDone(pr)) || (kind === 'bots' && pr.bots.every((b) => b.reviewedHead))) clearTicketWait(db, issue.id, kind)
 					}
+					writeJsonSetting(db, 'ninja:pr-seen:' + issue.id, resolvePrWakeDigest(issue, pr))
 				} else if (over) clearWaiting(issue.id)
 			}
 			// Decision 11: a round opens when a person's request first needs action, and counts its head changes.
@@ -5433,7 +5505,8 @@ export function startServer(options: ServerOptions) {
 				const fresh = getIssue(issue.id)
 				if (!fresh || fresh.state !== 'open') continue
 				const reasons = wakeReasons(fresh, pr)
-				if (fresh.pipeline === 'resolve' && !reasons.length) continue
+				const resolveDigest = fresh.pipeline === 'resolve' ? resolvePrWakeDigest(fresh, pr) : null
+				if (fresh.pipeline === 'resolve' && (!reasons.length || readJsonSetting<string>(db, 'ninja:pr-seen:' + fresh.id) === resolveDigest)) continue
 				const show = await threadShow(issue.id)
 				if (getIssue(issue.id)?.state !== 'open') continue
 				if (!show) {
@@ -5460,6 +5533,7 @@ export function startServer(options: ServerOptions) {
 					continue
 				}
 				const pokes = fresh.pr_pokes + 1
+				if (resolveDigest) writeJsonSetting(db, 'ninja:pr-seen:' + fresh.id, resolveDigest)
 				db.query('update issues set pr_pokes = $pokes, pr_poked_at = $now where id = $id').run({ pokes, now, id: issue.id })
 				if (pokes >= MAX_POKES) {
 					notify('stuck', issue.id, `Asked the thread to sync its PR ${pokes} times with no sync: open it in T3 Code`, { reason: 'pr-sync' })
@@ -5482,8 +5556,40 @@ export function startServer(options: ServerOptions) {
 		if (sourcesInflight) return sourcesInflight
 		sourcesInflight = (async () => {
 			const open = db.query(`select * from issues where state = 'open' and source is not null`).all() as IssueRow[]
-			const ids = open.flatMap((i) => i.pipeline === 'resolve' && ninjaKey(i.source) && !gone(i) ? [ninjaKey(i.source)!] : [])
+			const closedFollowups = db.query(`select * from issues where pipeline = 'resolve' and state != 'open'
+				and source like 'https://linear.app/kanpla/issue/NINJ-%' and closed_at > ?
+				order by created_at desc`).all(now - 14 * DAY_MS) as IssueRow[]
+			const openKeys = new Set(open.map((i) => ninjaKey(i.source)).filter(Boolean))
+			const trackedClosed: IssueRow[] = []
+			const seenClosedKeys = new Set<string>()
+			for (const c of closedFollowups) {
+				const k = ninjaKey(c.source)
+				if (!k || openKeys.has(k) || seenClosedKeys.has(k)) continue
+				seenClosedKeys.add(k)
+				trackedClosed.push(c)
+			}
+			const ids = [...new Set([
+				...open.flatMap((i) => i.pipeline === 'resolve' && ninjaKey(i.source) && !gone(i) ? [ninjaKey(i.source)!] : []),
+				...trackedClosed.map((i) => ninjaKey(i.source)!)
+			])]
 			const replies = await readNinjaReplies(db, linearKey(), ids, now)
+			for (const issue of trackedClosed) {
+				const key = ninjaKey(issue.source)
+				const comments = key ? replies.get(key) ?? null : null
+				if (!comments) continue
+				const current = getIssue(issue.id)
+				if (!current || current.state === 'open') continue
+				const seen = current.source_seen ?? current.closed_at ?? current.created_at
+				const history = receipts(db, issue.id)
+				const fresh = comments.filter((c) => Date.parse(c.at) > seen && !c.body.includes(OWN_COMMENT) && isNewReply(c, history))
+				if (!fresh.length) continue
+				const newest = Math.max(...fresh.map((c) => Date.parse(c.at)))
+				const count = fresh.length === 1 ? 'a new comment' : `${fresh.length} new comments`
+				db.query('update issues set source_seen = $newest where id = $id').run({ newest, id: issue.id })
+				serviceEvent(issue.id, 'source', `${count} on the closed support ticket follow-up`, now)
+				emit(issue.id)
+				emitCockpit()
+			}
 			for (const issue of open) {
 				if (gone(issue)) continue
 				let comments: ItemComment[] | null
@@ -5532,6 +5638,26 @@ export function startServer(options: ServerOptions) {
 		return sourcesInflight
 	}
 
+	function resolvePrWakeDigest(issue: IssueRow, pr: PrState) {
+		const waiting = new Set(ticketWaits(db, issue.id).map((w) => w.kind))
+		const acting = loadItems(issue.id)
+			.filter(({ item, handling }) => needsAction(item, handling) && (fromPerson(item) || (waiting.has('bots') && item.kind === 'thread')))
+			.map(({ item }) => [item.id, item.comments.length, item.comments.at(-1)?.editedAt ?? item.comments.at(-1)?.createdAt ?? item.createdAt])
+			.sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+		return createHash('sha256')
+			.update(JSON.stringify([
+				pr.state,
+				pr.head,
+				pr.checks.state,
+				[...pr.checks.failing].sort(),
+				acting,
+				waiting.has('checks') && checksDone(pr),
+				waiting.has('bots') && pr.bots.every((b) => b.reviewedHead)
+			]))
+			.digest('hex')
+			.slice(0, 24)
+	}
+
 	function wakeReasons(issue: IssueRow, pr: PrState) {
 		// Told until the thread syncs the PR in that state, then never again: it knows, as it does while it waits on a deploy.
 		if (pr.state !== 'open') return issue.pr_end_known === pr.state || issue.waiting_on === 'deploy' ? [] : [`the PR was ${pr.state}`]
@@ -5541,7 +5667,7 @@ export function startServer(options: ServerOptions) {
 		if (!waiting.size || waiting.has('limit')) return []
 		const reasons: string[] = []
 		const acting = loadItems(issue.id).filter(({ item, handling }) => needsAction(item, handling) &&
-			(issue.pipeline !== 'resolve' || fromPerson(item) || item.kind === 'thread'))
+			(issue.pipeline !== 'resolve' || fromPerson(item) || (waiting.has('bots') && item.kind === 'thread')))
 		if (acting.length) reasons.push(`${acting.length} review item(s) need action`)
 		if (pr.checks.state === 'failing') reasons.push(`checks failed: ${pr.checks.failing.join(', ')}`)
 		if (waiting.has('checks') && checksDone(pr)) reasons.push(pr.checks.state === 'absent' ? 'the repository runs no checks' : 'the checks pass')
@@ -6529,14 +6655,16 @@ export function startServer(options: ServerOptions) {
 			if (issue.pipeline !== 'resolve') fail(409, 'Only resolution threads can update ticket facts')
 			const next = saveSituation(db, issue.id, input)
 			if (next.revision !== input.revision) addEvent(issue.id, 'situation', next.facts.finding!)
+			emit(issue.id)
+			emitCockpit()
 			return next
-		}),
+		}, 'any'),
 		'POST /api/issue/receipt': cli((issue, input) => {
 			if (issue.pipeline !== 'resolve') fail(409, 'Only resolution threads can record a readback')
 			const saved = receipt(db, issue.id, input)
 			emit(issue.id)
 			return saved
-		}),
+		}, 'any'),
 		'POST /api/issue/report': cli((issue, input) => {
 			if (input.done || input.failed) fail(400, '--done and --failed need --run')
 			if (issue.pipeline === 'resolve') markDelivered(issue.id)
@@ -6545,7 +6673,12 @@ export function startServer(options: ServerOptions) {
 			return { ok: true }
 		}),
 		'POST /api/issue/finding': cli(issueFinding),
-		'POST /api/issue/wait': cli(issueWait),
+		'POST /api/issue/wait': cli((issue, input) => {
+			if (issue.state !== 'open' && !(issue.pipeline === 'resolve' && (input.clear || input.on === 'reply'))) {
+				openOnly(issue)
+			}
+			return issueWait(issue, input)
+		}, 'any'),
 		'POST /api/issue/risk': cli(issueRisk),
 		'POST /api/issue/ask': cli(issueAsk),
 		'POST /api/issue/answer': cli(issueAnswer),

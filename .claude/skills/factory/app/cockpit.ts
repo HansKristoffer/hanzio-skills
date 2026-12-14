@@ -78,7 +78,7 @@ const REASONS: Record<
 		needsYou: true,
 		next: ({ mergeReadyPr: pr }) => `Merge #${pr!.number}`
 	},
-	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
+	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.ticketDecision || c.factory?.actionLabel || 'Answer Factory decision' },
 	'factory-review-submit': { priority: 900, tone: 'warn', needsYou: true, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
 	'needs-rebase': { priority: 870, tone: 'warn', next: (c) => `Rebase #${c.rebasePr!.number} onto ${c.rebasePr!.onto}` },
 	'changes-requested': {
@@ -339,8 +339,9 @@ export type CockpitFactoryIssue = {
 	prStackUrls: string[]
 	needsYou: boolean
 	running: boolean
+	closed?: boolean
 	actionLabel: string | null
-	ticketDecision?: boolean
+	ticketDecision?: string | null
 	waitingOn?: WorkItem['waitingOn']
 	openDecisionIds: string[]
 	pendingReviewRoundIds: string[]
@@ -1580,7 +1581,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let c: Cluster | undefined
 		if (fi.prUrl) c = clusterByPrUrl.get(prUrlKey(fi.prUrl))
 		if (!c) {
-			const ids = extractLinearIds(`${fi.source ?? ''} ${fi.title}`, teamKeys)
+			const urlId = fi.source?.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
+			const ids = urlId ? [urlId] : extractLinearIds(`${fi.source ?? ''} ${fi.title}`, teamKeys)
 			if (ids[0]) c = clusters.get(`linear:${ids[0]}`)
 		}
 		if (!c) {
@@ -1596,12 +1598,15 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			if (byThread) c = byThread
 		}
 		if (!c) {
+			if (fi.closed) continue
 			const k = `factory:${fi.id}`
 			c = { key: k, repo: fi.repo, linear: null, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
 			clusters.set(k, c)
 		} else {
 			if (!c.factory) {
 				c.factory = fi
+			} else if (fi.closed && !c.factory.closed) {
+				// Keep an open Factory issue over a closed follow-up case on the same cluster.
 			} else {
 				// Preserve urgent signals (open decisions, merge gate hold, running) when multiple Factory issues share a cluster.
 				const prev = c.factory
@@ -2111,12 +2116,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			nextStep = `${runningStep} · ${nextStep}`
 		}
 
-		if (c.factory?.pipeline === 'resolve' && c.factory.actionLabel && c.factory.ticketDecision && !top) {
+		if (c.factory?.pipeline === 'resolve' && !c.factory.closed && c.factory.ticketDecision && !top) {
 			bucket = 'react'
 			priorityScore = REASONS['factory-decision'].priority
 			reasons.push('factory-decision')
 			tone = 'warn'
-			nextStep = c.factory.actionLabel
+			nextStep = c.factory.ticketDecision
 			waitingOn = null
 		}
 
