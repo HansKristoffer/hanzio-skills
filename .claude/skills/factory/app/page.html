@@ -2678,6 +2678,29 @@
 		border: 1px solid color-mix(in oklab, var(--ok) 26%, var(--border));
 		display: flex; align-items: center; justify-content: space-between; gap: 8px;
 	}
+	.ck-note.ck-dec-strip {
+		background: color-mix(in oklab, var(--warn-soft) 60%, var(--surface));
+		border-color: color-mix(in oklab, var(--warn) 32%, var(--border));
+	}
+	.ck-dec-rec { color: var(--fg-muted); font-weight: 400; }
+	.ck-dec-card {
+		padding: 12px 14px; border-radius: var(--radius-ctrl); border: 1px solid var(--border);
+		background: var(--surface); display: flex; flex-direction: column; gap: 8px;
+	}
+	.ck-dec-q { font-size: var(--text-sm); font-weight: 600; color: var(--fg); line-height: 1.4; }
+	.ck-dec-meta { font-size: var(--text-xs); color: var(--fg-muted); }
+	.ck-dec-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+	.ck-older-toggle {
+		display: flex; align-items: center; justify-content: space-between; width: 100%;
+		padding: 8px 16px; border: 0; border-bottom: 1px solid var(--border);
+		background: var(--surface); color: var(--fg-muted); cursor: pointer;
+		font: 500 var(--text-xs)/1.3 var(--sans); text-align: left;
+		transition: background-color 120ms var(--ease), color 120ms var(--ease);
+	}
+	.ck-older-toggle:last-child { border-bottom: 0; border-bottom-left-radius: calc(var(--radius-box) - 1px); border-bottom-right-radius: calc(var(--radius-box) - 1px); }
+	.ck-older-toggle:hover { background: var(--hover); color: var(--fg); }
+	.ck-row.calm { opacity: 0.85; }
+	.ck-row.calm:hover { opacity: 1; }
 	.ck-note-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	/* The user's own note on a piece of work. Shown whole, since a note is at most 280 characters. */
 	.ck-own-note {
@@ -3543,7 +3566,7 @@ const cockpitState = {
 	nowView: (() => {
 		try { return localStorage.getItem('factory-cockpit-now-view') === 'kanban' ? 'kanban' : 'list' } catch { return 'list' }
 	})(),
-	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, rev: 0
+	collapsed: new Map(), expandedStacks: new Set(), wrapupExpanded: false, olderReactExpanded: false, rev: 0
 }
 const cockpitBusyKeys = new Set()
 const cockpitFilter = { bucket: '', quick: '', query: '' }
@@ -11138,6 +11161,11 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	}
 	const openable = cockpitOpenableThreads(item)
 	for (const t of openable.slice(0, 3)) more.push({ label: `Open T3: ${shortThreadTitle(t, 24)}`, href: t.link })
+	const paName = shortCoordinatorLabel(cockpitState.data?.coordinator?.title)
+	more.push({
+		label: paName ? `Discuss in ${paName}` : 'Discuss in PA...',
+		onclick: () => openCockpitPaModal(cockpitState.data, item)
+	})
 	more.push({
 		label: openable.length ? 'Start a new T3 thread...' : 'Start T3 / Factory with options...',
 		onclick: () => openCockpitLaunchModal(item)
@@ -12029,6 +12057,204 @@ function openCockpitFactoryModal(item) {
 	}, { centered: true })
 }
 
+function stripInlineMarkdown(text) {
+	if (!text) return ''
+	return String(text)
+		.replace(/```[\s\S]*?```/g, ' ')
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+		.replace(/`([^`]+)`/g, '$1')
+		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/__([^_]+)__/g, '$1')
+		.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1$2')
+		.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, '$1$2')
+		.replace(/^\s*(?:>+|#{1,6})\s*/gm, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+}
+
+function actionableStackPr(item, prs) {
+	if (!Array.isArray(prs) || prs.length <= 1) return null
+	const byNum = (n) => (n ? prs.find((p) => p.number === n && p.size) || null : null)
+	return (
+		byNum(item.mergeReadyPr?.number) ||
+		byNum(item.rebasePr?.number) ||
+		byNum(item.updateBranchPr?.number) ||
+		byNum(item.openComment?.prNumber) ||
+		prs.find((p) => p.size && (p.state === 'fix' || p.checksState === 'failing' || p.hasConflict)) ||
+		null
+	)
+}
+
+function shortCoordinatorLabel(title) {
+	const raw = String(title || '').trim()
+	if (!raw) return ''
+	return raw.length <= 16 ? raw : raw.slice(0, 15).trimEnd() + '…'
+}
+
+function formatPaBrief(data, item) {
+	if (item) {
+		const id = item.linear?.identifier ? `${item.linear.identifier} ` : ''
+		const title = cleanCockpitTitle(item.title, item.linear?.identifier)
+		const prs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed').map((p) => `#${p.number} (${p.url})`)
+		const dec = item.factoryDecisions?.[0]
+		const lines = [
+			`Let's look at ${id}${title}`,
+			`Status: ${item.nextStep || item.bucket}`,
+			prs.length ? `PRs: ${prs.slice(0, 4).join(', ')}${prs.length > 4 ? ` (+${prs.length - 4} more)` : ''}` : null,
+			item.linear?.url ? `Linear: ${item.linear.url}` : null,
+			dec ? `Open decision: ${dec.question} (Rec: ${dec.recommendation})` : null,
+			item.openComment ? `Comment from ${item.openComment.who} on #${item.openComment.prNumber}: "${stripInlineMarkdown(item.openComment.excerpt)}"` : null,
+			'',
+			'What is the best next step or plan here?'
+		].filter((x) => x !== null)
+		return lines.join('\n')
+	}
+	const react = (data?.buckets?.react || []).filter((it) => !it.staleReact)
+	const older = (data?.buckets?.react || []).filter((it) => !!it.staleReact)
+	const lines = ['Cockpit status check:']
+	if (!react.length && !older.length) {
+		lines.push('- React now is clear.')
+	} else {
+		for (const it of react.slice(0, 10)) {
+			const id = it.linear?.identifier ? `${it.linear.identifier} ` : ''
+			const tag = it.urgent ? '[URGENT] ' : ''
+			const dec = it.factoryDecisions?.[0]
+			const detail = dec ? `Decision: ${dec.question} (Rec: ${dec.recommendation})` : it.nextStep
+			lines.push(`- ${tag}${id}${cleanCockpitTitle(it.title, it.linear?.identifier)}: ${detail}`)
+		}
+		if (older.length) lines.push(`- Plus ${older.length} older/parked stack(s) untouched for >48h.`)
+	}
+	lines.push('', 'Give me a prioritized plan for what to handle first.')
+	return lines.join('\n')
+}
+
+function openCockpitDecisionSheet(item) {
+	const decisions = item.factoryDecisions || []
+	if (!item.factoryIssueId || !decisions.length) {
+		if (item.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(item.factoryIssueId)}`)
+		return
+	}
+	const values = new Map()
+	for (const d of decisions) values.set(d.id, '')
+	const heading = item.linear?.identifier
+		? `${item.linear.identifier} · ${cleanCockpitTitle(item.title, item.linear.identifier)}`
+		: item.title
+
+	openCockpitDialog('Answer decision', heading, ({ close, redraw, form, run, fail }) => {
+		const submit = async () => {
+			const answers = decisions
+				.filter((d) => !d.stale && (values.get(d.id) || '').trim())
+				.map((d) => ({ decision: d.id, answer: values.get(d.id).trim() }))
+			if (!answers.length) return fail('Choose an option or enter an answer first')
+			await run(async () => {
+				await api('POST', `/api/issues/${encodeURIComponent(item.factoryIssueId)}/answers`, { answers })
+				markIssueDirty(item.factoryIssueId)
+				scheduleCockpitRefetch(50)
+				return answers.length === 1 ? 'Decision answered · waking thread' : `Answered ${answers.length} decisions · waking thread`
+			})
+		}
+
+		return [
+			h('div', { style: 'display:flex;justify-content:flex-end;margin-top:-6px;margin-bottom:4px' },
+				h('a', { href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, style: 'font-size:12px;color:var(--accent-text)', onclick: close }, 'Open full case →')
+			),
+			...decisions.map((d) => {
+				const opts = [...new Set([...(d.options || []), ...(d.recommendation ? [d.recommendation] : [])])]
+				const cur = values.get(d.id) || ''
+				return h('div', { class: 'ck-dec-card' },
+					h('div', { class: 'ck-dec-q' }, d.question),
+					h('div', { class: 'ck-dec-meta' }, `Recommended: ${d.recommendation}`),
+					d.stale ? h('div', { class: 'notice warn', style: 'margin:0' }, 'Outdated proposal: the ticket facts or PR head changed. Open the case to refresh.') : null,
+					!d.stale && opts.length ? h('div', { class: 'ck-dec-opts' }, ...opts.map((opt) =>
+						h('button', {
+							type: 'button',
+							class: `btn sm${cur === opt ? ' primary' : ''}`,
+							onclick: () => { values.set(d.id, opt); redraw() }
+						}, opt === d.recommendation && !(d.options || []).includes(opt) ? `Accept: ${opt}` : opt)
+					)) : null,
+					!d.stale ? h('input', {
+						type: 'text',
+						class: 'input',
+						value: cur,
+						placeholder: 'Or type your own answer...',
+						oninput: (e) => { values.set(d.id, e.target.value) }
+					}) : null
+				)
+			}),
+			...dialogFoot({ close, form }, { label: decisions.length === 1 ? 'Send answer' : 'Send answers', busyLabel: 'Sending...', onclick: submit })
+		]
+	})
+}
+
+function openCockpitPaModal(data, item = null) {
+	const d = data || cockpitState.data
+	const seen = new Set()
+	const choices = []
+	if (d?.coordinator) {
+		seen.add(d.coordinator.threadId)
+		choices.push({ threadId: d.coordinator.threadId, title: d.coordinator.title, link: d.coordinator.link })
+	}
+	for (const t of d?.localThreads || []) {
+		if (seen.has(t.threadId)) continue
+		seen.add(t.threadId)
+		choices.push(t)
+	}
+	let threadId = d?.coordinator?.threadId || choices[0]?.threadId || ''
+	let pinAsDefault = !d?.coordinator?.configured
+	let message = formatPaBrief(d, item)
+
+	openCockpitDialog(item ? 'Discuss in coordinator thread' : 'Brief coordinator thread', item ? cleanCockpitTitle(item.title, item.linear?.identifier) : 'Send your active Cockpit status to plan next steps', ({ close, form, run, fail }) => {
+		const submit = async () => {
+			if (!threadId) return fail('Choose a local T3 thread first')
+			if (!message.trim()) return fail('Enter a message to send')
+			await run(async () => {
+				if (pinAsDefault && threadId !== d?.coordinator?.threadId || (pinAsDefault && !d?.coordinator?.configured)) {
+					await api('PUT', '/api/cockpit/config', { coordinatorThreadId: threadId })
+				}
+				await api('POST', '/api/cockpit/thread/send', { threadId, message: message.trim() })
+				const chosen = choices.find((c) => c.threadId === threadId)
+				return `Sent to ${chosen?.title || 'coordinator thread'}`
+			})
+		}
+
+		const chosen = choices.find((c) => c.threadId === threadId)
+		return [
+			choices.length
+				? h('label', { class: 'field' },
+					h('span', { class: 'lbl' }, 'Coordinator thread (e.g. PA)'),
+					h('select', { class: 'input', value: threadId, onchange: (e) => { threadId = e.target.value } },
+						...choices.map((t) => h('option', { value: t.threadId, selected: t.threadId === threadId }, t.title || t.threadId))
+					)
+				)
+				: h('div', { class: 'notice warn' }, 'No active local T3 threads found yet. Sync T3 Code or open your PA thread first.'),
+			choices.length ? h('label', { class: 'ws-check' },
+				h('input', { type: 'checkbox', checked: pinAsDefault, onchange: (e) => { pinAsDefault = e.target.checked } }),
+				'Pin as default coordinator (keeps it off individual work rows)'
+			) : null,
+			h('label', { class: 'field' },
+				h('span', { class: 'lbl' }, 'Brief'),
+				h('textarea', { class: 'input', rows: 7, value: message, oninput: (e) => { message = e.target.value } })
+			),
+			chosen?.link && isThreadUrl(chosen.link) ? h('div', { style: 'display:flex;justify-content:flex-end' },
+				newTabLink(chosen.link, { style: 'font-size:12px;color:var(--accent-text)' }, `Open ${shortCoordinatorLabel(chosen.title) || 'thread'} in T3 →`)
+			) : null,
+			...dialogFoot({ close, form }, { label: 'Send brief', busyLabel: 'Sending...', onclick: submit })
+		]
+	})
+}
+
+function renderCockpitPaControl(data) {
+	const name = shortCoordinatorLabel(data?.coordinator?.title)
+	return h('button', {
+		type: 'button',
+		class: 'btn sm',
+		'data-ck-pa': '1',
+		title: data?.coordinator ? `Send Cockpit status to ${data.coordinator.title}` : 'Pin your PA thread and send a Cockpit brief',
+		onclick: () => openCockpitPaModal(cockpitState.data || data, null)
+	}, icon('thread', 'sm'), name ? `Ask ${name}` : 'Ask PA')
+}
+
 function openCockpitSteerModal(item) {
 	const localThreads = (item.threads || []).filter((t) => t.isLocal)
 	if (!localThreads.length) return
@@ -12083,7 +12309,7 @@ function renderLinearId(identifier, url) {
 }
 
 // Right-aligned diff size column so rows scan vertically by size (and Quick reviews stand out).
-function renderSizeCol(size, { showQuick = false, ageNode = null } = {}) {
+function renderSizeCol(size, { showQuick = false, ageNode = null, prNumber = null, stackTip = null } = {}) {
 	if (!size) {
 		return h('div', { class: 'ck-size' }, ageNode ? h('div', { class: 'ck-size-sub' }, ageNode) : null)
 	}
@@ -12091,7 +12317,9 @@ function renderSizeCol(size, { showQuick = false, ageNode = null } = {}) {
 	const quick = showQuick && total < 100
 	const files = size.changedFiles
 	const subNodes = []
-	if (quick) {
+	if (prNumber != null) {
+		subNodes.push(files != null ? `#${prNumber} · ${files}f` : `#${prNumber}`)
+	} else if (quick) {
 		subNodes.push(files != null ? `${files}f · Quick` : 'Quick')
 	} else if (ageNode) {
 		if (files != null) subNodes.push(`${files}f · `)
@@ -12099,7 +12327,7 @@ function renderSizeCol(size, { showQuick = false, ageNode = null } = {}) {
 	} else if (files != null) {
 		subNodes.push(`${files} ${files === 1 ? 'file' : 'files'}`)
 	}
-	return h('div', { class: 'ck-size' },
+	return h('div', { class: 'ck-size', ...(stackTip ? { title: stackTip } : {}) },
 		h('div', { class: 'ck-size-nums' },
 			h('span', { class: 'a' }, `+${size.additions}`),
 			h('span', { class: 'd' }, `-${size.deletions}`)
@@ -12722,10 +12950,14 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	// The open review comment behind "Reply to review comments": no Mark read here, only a reply or resolve on GitHub clears it.
 	const openComment = item.reasons.includes('unresolved-comments') ? item.openComment : null
+	const decisions = item.factoryDecisions || []
+	const firstDecision = decisions[0] || null
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
 			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
-			: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
+			: decisions.length
+				? h('button', { type: 'button', class: 'btn primary sm', 'data-dec-answer': '1', onclick: () => openCockpitDecisionSheet(item) }, decisions.length === 1 ? 'Answer' : `Answer ${decisions.length}`)
+				: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
 	const actions = buildCockpitRowActions(item, openIssueBtn)
@@ -12772,12 +13004,22 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
 	const unresolved = item.mergeReadyPr?.unresolvedThreads || 0
 
+	const focusedPr = actionableStackPr(item, shownPrs)
+	const totalStackSize = sumPrSizes(shownPrs)
+	const sizeEl = focusedPr
+		? renderSizeCol(focusedPr.size, {
+			prNumber: focusedPr.number,
+			stackTip: totalStackSize ? `Actionable PR #${focusedPr.number} · Full stack (${shownPrs.length} PRs): +${totalStackSize.additions} -${totalStackSize.deletions} (${totalStackSize.changedFiles} files)` : null
+		})
+		: renderSizeCol(totalStackSize)
+
 	return cockpitRow({
 		cls: `ck-row ${toneClass(item.tone)}${calm ? ' calm' : ''}${cockpitState.openMenuKey === stackKey ? ' menu-open' : ''}`,
 		attrs: { 'data-work-key': item.key },
 		id: renderLinearId(item.linear?.identifier, item.linear?.url),
 		title: rowTitle(item.title, cleanCockpitTitle(item.title, item.linear?.identifier)),
 		alerts: [
+			item.urgent ? chip('Urgent', 'bad') : null,
 			renderStackedOnChip(item),
 			baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 			item.reasons.includes('changes-requested') ? chip('Changes requested', 'bad') : null,
@@ -12790,16 +13032,25 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 		],
 		body: [
 			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(prEl, workspaceFixed), buildCockpitNoteChip(item)),
+			firstDecision ? h('div', { class: 'ck-note ck-dec-strip' },
+				h('span', { class: 'ck-note-txt', style: 'cursor:pointer', onclick: () => openCockpitDecisionSheet(item) },
+					firstDecision.stale ? h('strong', {}, 'Outdated: ') : null,
+					h('strong', {}, firstDecision.question),
+					firstDecision.recommendation ? h('span', { class: 'ck-dec-rec' }, ` · Rec: ${firstDecision.recommendation}`) : null,
+					decisions.length > 1 ? h('span', { class: 'ck-dec-rec' }, ` (+${decisions.length - 1} more)`) : null
+				),
+				h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Case')
+			) : null,
 			approvalNote ? h('div', { class: 'ck-note' },
-				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${approvalNote.excerpt}"`),
+				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${stripInlineMarkdown(approvalNote.excerpt)}"`),
 				h('button', { type: 'button', class: 'btn sm', onclick: () => ackCockpitInbox([approvalNote]) }, 'Mark read')
 			) : openComment ? h('div', { class: 'ck-note' },
-				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${openComment.who} on #${openComment.prNumber}: `), `"${openComment.excerpt}"`),
+				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${openComment.who} on #${openComment.prNumber}: `), `"${stripInlineMarkdown(openComment.excerpt)}"`),
 				extLink(openComment.url, { class: 'btn sm', title: 'Reply or resolve it on GitHub to clear this' }, 'Open')
 			) : null,
 			renderOwnNote(item)
 		],
-		size: renderSizeCol(sumPrSizes(shownPrs)),
+		size: sizeEl,
 		status: { tone: item.tone, text: statusText, sub, subTitle: useWaitingReason ? waitingReason : `${subLead ? `${subLead} · ` : ''}${ago(item.updatedAt)}` },
 		actions,
 		drawer: stackCount > 1 && isStackOpen(stackKey) ? renderStackLayers(item) : null,
@@ -13159,6 +13410,11 @@ function patchCockpitHeaderControls(shell, data) {
 		const wrap = shell.inboxSlot.firstElementChild
 		if (wrap) wrap._inboxData = data
 	}
+	const paSig = data.coordinator ? `${data.coordinator.threadId}:${data.coordinator.title}` : 'none'
+	if (shell.paSlot && shell._paSig !== paSig) {
+		shell._paSig = paSig
+		fill(shell.paSlot, renderCockpitPaControl(data))
+	}
 	syncCockpitLensCounts()
 	syncCockpitRefreshButtons()
 }
@@ -13191,6 +13447,7 @@ function ensureCockpitNowShell() {
 	const scopePill = h('span', { class: 'count-pill', hidden: true })
 	const subEl = h('p', { class: 'sub' })
 	const agSlot = h('span', { style: 'display:contents' })
+	const paSlot = h('span', { style: 'display:contents' })
 	const inboxSlot = h('span', { style: 'display:contents' })
 	const switcherEl = cockpitLensSwitcher('now')
 	const refreshBtn = renderCockpitRefreshBtn(cockpitState.data)
@@ -13200,7 +13457,7 @@ function ensureCockpitNowShell() {
 			h('h1', {}, 'Cockpit', scopePill),
 			subEl
 		),
-		h('div', { class: 'ck-head-r' }, agSlot, inboxSlot, switcherEl, refreshBtn)
+		h('div', { class: 'ck-head-r' }, agSlot, paSlot, inboxSlot, switcherEl, refreshBtn)
 	)
 
 	const coldCard = h('section', { class: 'card', style: 'padding:28px;text-align:center', hidden: true },
@@ -13312,11 +13569,11 @@ function ensureCockpitNowShell() {
 	})
 
 	cockpitNowShell = {
-		root, scopePill, subEl, agSlot, inboxSlot, coldCard, warmWrap,
+		root, scopePill, subEl, agSlot, paSlot, inboxSlot, coldCard, warmWrap,
 		bannersEl, tiles, searchInput, searchKbd, tpillsEl, resultsEl, footSlot,
 		pickupSplitEl, teamCntEl, teamCardEl, teamFootEl, teamFootStats, teamFootLink, pickupCntEl, pickupCardEl,
 		wrapupFooterBtn, emptyFilterEl, emptyFilterDesc, emptyFilterSearchBtn, emptyFilterSearchTxt,
-		sections: new Map(), _agSig: null, _inboxSig: null, _footSig: null, _bannersSig: null, _pillsSig: null, _lastPatchKey: ''
+		sections: new Map(), _agSig: null, _paSig: null, _inboxSig: null, _footSig: null, _bannersSig: null, _pillsSig: null, _lastPatchKey: ''
 	}
 	return cockpitNowShell
 }
@@ -13420,14 +13677,42 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		render: () => renderWorkItemRow(it, { calm, showRepo })
 	})
 
-	const reactWorkSpecs = reactItems.map((it) => workSpec(it, false))
+	const freshReactItems = reactItems.filter((it) => !it.staleReact)
+	const olderReactItems = reactItems.filter((it) => !!it.staleReact)
+	const splitOlderReact = freshReactItems.length > 0 && olderReactItems.length > 0 && !hasActiveFilters
+	const reactWorkSpecs = splitOlderReact
+		? [
+			...freshReactItems.map((it) => workSpec(it, false)),
+			{
+				key: 'subhead:react-older',
+				sig: `older:${olderReactItems.length}:${cockpitState.olderReactExpanded ? 1 : 0}`,
+				render: () => h('button', {
+					type: 'button',
+					class: 'ck-older-toggle',
+					'aria-expanded': String(cockpitState.olderReactExpanded),
+					onclick: () => {
+						cockpitState.olderReactExpanded = !cockpitState.olderReactExpanded
+						if (cockpitState.data) patchCockpitNowResults(cockpitState.data, { live: false })
+					}
+				},
+					h('span', { class: 'ck-subhead-title' },
+						h('span', { class: 'dot', style: 'background:var(--fg-subtle)' }),
+						'Older / parked (>48h untouched)',
+						h('span', { class: 'cnt' }, String(olderReactItems.length))
+					),
+					h('span', {}, cockpitState.olderReactExpanded ? 'Hide' : `Show ${olderReactItems.length}`)
+				)
+			},
+			...(cockpitState.olderReactExpanded ? olderReactItems.map((it) => workSpec(it, true)) : [])
+		]
+		: reactItems.map((it) => workSpec(it, !!it.staleReact))
 	const reactDirectSpecs = directReviewSpecs(false)
-	const reactCount = reactWorkSpecs.length + reactDirectSpecs.length
+	const reactCount = reactItems.length + reactDirectSpecs.length
 	const reactSpecs = []
 	if (reactWorkSpecs.length && reactDirectSpecs.length) {
 		const allMergeReady = reactItems.every((it) => !!it.mergeReadyPr)
 		reactSpecs.push(
-			cockpitSubheadSpec('react-work', { label: allMergeReady ? 'Ready to merge' : 'Your work', dotColor: allMergeReady ? 'var(--ok)' : 'var(--warn-dot)', count: reactWorkSpecs.length, statusLabel: 'Status' }),
+			cockpitSubheadSpec('react-work', { label: allMergeReady ? 'Ready to merge' : 'Your work', dotColor: allMergeReady ? 'var(--ok)' : 'var(--warn-dot)', count: reactItems.length, statusLabel: 'Status' }),
 			...reactWorkSpecs,
 			cockpitSubheadSpec('react-direct', { label: 'Reviews', dotColor: 'var(--agent)', count: reactDirectSpecs.length, showCols: false }),
 			...reactDirectSpecs
@@ -13523,7 +13808,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		if (showBucket('react') && (reactCount || (!q && !cockpitFilter.quick))) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'now:react', {
 				title: 'React now', dotColor: 'var(--warn-dot)', countVal: reactCount,
-				hint: 'Ready-to-merge PRs pinned first',
+				hint: 'Incidents, ready-to-merge PRs and active decisions first',
 				specs: reactSpecs,
 				empty: 'Nothing needs you right now. A PR ready to merge, a failing check, a review comment and a review asked of you land here.',
 				hasActiveFilters, live
@@ -14004,6 +14289,7 @@ function ensureCockpitKanbanShell() {
 	const scopePill = h('span', { class: 'count-pill', hidden: true })
 	const subEl = h('p', { class: 'sub' })
 	const agSlot = h('span', { style: 'display:contents' })
+	const paSlot = h('span', { style: 'display:contents' })
 	const inboxSlot = h('span', { style: 'display:contents' })
 	const switcherEl = cockpitLensSwitcher('now')
 	const refreshBtn = renderCockpitRefreshBtn(cockpitState.data)
@@ -14013,7 +14299,7 @@ function ensureCockpitKanbanShell() {
 			h('h1', {}, 'Cockpit', scopePill),
 			subEl
 		),
-		h('div', { class: 'ck-head-r' }, agSlot, inboxSlot, switcherEl, refreshBtn)
+		h('div', { class: 'ck-head-r' }, agSlot, paSlot, inboxSlot, switcherEl, refreshBtn)
 	)
 
 	const coldCard = h('section', { class: 'card', style: 'padding:28px;text-align:center', hidden: true },

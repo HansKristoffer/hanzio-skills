@@ -2324,7 +2324,7 @@ async function ensureLinearTeamsAndViewer(
 	}
 }
 
-async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
+export async function fetchLinearIssueByIdentifier(apiKey: string, identifier: string, viewerName: string | null): Promise<CockpitLinearIssue | null> {
 	const m = identifier.trim().toUpperCase().match(LINEAR_ID_RE)
 	if (!m) return null
 	const res = await linearRequest<Record<string, any>>(apiKey, linearIssuesQuery(1), { filter: issueFilterFor([`${m[1]}-${m[2]}`]) })

@@ -13,8 +13,10 @@ The starting message names the PR (a link, or a `PR:` line), and its text, if an
    factory start --pr <url> [--body-file /tmp/<file>]
    ```
 
-   It puts this worktree's branch on the PR's head, points the branch's upstream at the PR's branch, and registers the PR with its title and its URL as the source. It refuses a PR that is not open, a checkout with uncommitted changes, and a branch with commits the PR lacks. `factory status` shows the PR under `issue.takenPr`: its author, its branch, `canPush` (whether this login can push to it) and `mine` (whether this login opened it). A PR someone else opened sets merge to `ask`.
-3. Go on from step 2 of `SKILL.md`.
+   When the user also asked to work a ticket, include its URL as `--source` unless already registered. Otherwise the PR URL is the default source.
+
+   This puts the worktree's branch on the PR's head and points its upstream at the PR's branch. It refuses a PR that is not open, a checkout with uncommitted changes, and a branch with commits the PR lacks. `factory status` shows the PR under `issue.takenPr`: its author, its branch, `canPush` (whether this login can push to it) and `mine` (whether this login opened it). A PR someone else opened sets merge to `ask`.
+3. Stop on `duplicateOf`. If the build also has a source ticket, verify **Ticket ownership** in `SKILL.md` before continuing. Go on from step 2 of `SKILL.md`.
 
 **Done when** `factory start` answered with the issue id, and `git rev-parse HEAD` is the PR's head.
 

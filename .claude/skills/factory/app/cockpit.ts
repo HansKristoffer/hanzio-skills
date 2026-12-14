@@ -328,6 +328,24 @@ export type WorkItemDigest = {
 	updatedAt: number
 }
 
+export type CockpitDecisionPreview = {
+	id: string
+	kind: string
+	question: string
+	recommendation: string
+	options: string[]
+	provisional: boolean
+	stale?: boolean
+}
+
+export type CockpitCoordinatorThread = {
+	threadId: string
+	title: string
+	link: string
+	running: boolean
+	configured: boolean
+}
+
 export type CockpitFactoryIssue = {
 	id: string
 	repo: string
@@ -340,10 +358,12 @@ export type CockpitFactoryIssue = {
 	needsYou: boolean
 	running: boolean
 	closed?: boolean
+	urgent?: boolean
 	actionLabel: string | null
 	ticketDecision?: string | null
 	waitingOn?: WorkItem['waitingOn']
 	openDecisionIds: string[]
+	openDecisions?: CockpitDecisionPreview[]
 	pendingReviewRoundIds: string[]
 	pendingHeads?: { url: string; head: string; createdAt: number }[]
 	reviewAlert?: string
@@ -416,6 +436,9 @@ export type WorkItem = {
 	factoryPipeline: Pipeline | null
 	factoryStage: string | null
 	factoryActionLabel: string | null
+	factoryDecisions?: CockpitDecisionPreview[]
+	urgent?: boolean
+	staleReact?: boolean
 	factoryBuilt?: string | null
 	factoryPlanned?: string | null
 	digest: WorkItemDigest | null
@@ -528,6 +551,8 @@ export type CockpitResponse = {
 	sources: SourceStatus
 	workspaces: Workspace[]
 	digestEnabled: boolean
+	coordinator?: CockpitCoordinatorThread | null
+	localThreads?: { threadId: string; title: string; link: string }[]
 }
 
 export type StoredFollowRecord = {
@@ -1306,6 +1331,7 @@ export type JoinWorkItemsInput = {
 	follows: StoredFollowRecord[]
 	agentgate: AgentgateHealth | null
 	digestEnabled: boolean
+	coordinatorThreadId?: string | null
 	cold: boolean
 	refreshing: boolean
 	now: number
@@ -1613,6 +1639,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				const primary =
 					(fi.needsYou && !prev.needsYou) ||
 					(fi.openDecisionIds.length > prev.openDecisionIds.length) ||
+					(fi.urgent && !prev.urgent && !prev.needsYou) ||
 					(fi.running && !prev.running && !prev.needsYou)
 						? fi
 						: prev
@@ -1621,6 +1648,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 					...primary,
 					needsYou: primary.needsYou || secondary.needsYou,
 					running: primary.running || secondary.running,
+					urgent: Boolean(primary.urgent || secondary.urgent),
 					openDecisionIds: [...new Set([...primary.openDecisionIds, ...secondary.openDecisionIds])],
 					pendingReviewRoundIds: [...new Set([...primary.pendingReviewRoundIds, ...secondary.pendingReviewRoundIds])],
 					hasMergeDecision: primary.hasMergeDecision || secondary.hasMergeDecision,
@@ -1649,8 +1677,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 
 	// Attach T3 Code threads conservatively: attach to matching clusters without merging unrelated clusters.
+	// Exclude configured coordinator threads (e.g. PA) and meta threads that reference 3+ unrelated clusters.
 	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !scopeReposSet || (t.repo && scopeReposSet.has(t.repo)))
+	const autoCoordinatorIds = new Set<string>()
+	const explicitCoordinatorId = input.coordinatorThreadId ?? null
 	for (const thread of scopedThreads) {
+		if (explicitCoordinatorId && thread.threadId === explicitCoordinatorId) continue
 		const targets = new Set<Cluster>()
 		const byFi = clusterByThreadId.get(thread.threadId)
 		if (thread.isLocal && reviewThreads.has(thread.threadId) && !thread.pendingRequestCount) {
@@ -1673,6 +1705,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (titleIds[0]) {
 			const hit = clusters.get(`linear:${titleIds[0]}`)
 			if (hit) targets.add(hit)
+		}
+		if (!byFi && targets.size >= 3) {
+			autoCoordinatorIds.add(thread.threadId)
+			continue
 		}
 		if (targets.size) {
 			for (const c of targets) {
@@ -2134,6 +2170,27 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			...c.threads.map((t) => t.updatedAt)
 		)
 		const movedSinceMs = updatedAt > 0 ? Math.max(0, now - updatedAt) : 0
+		const urgent =
+			!!c.factory?.urgent ||
+			/^(urgent|p[01])$/i.test(c.linear?.priority ?? '') ||
+			(c.linear?.labels ?? []).some((l) => /^p[01]\b/i.test(l))
+		const factoryDecisions = factory && !factory.closed ? (factory.openDecisions ?? []) : []
+		const STALE_REACT_MS = 48 * 60 * 60 * 1000
+		const hasRecentHumanComment = !!openComment && now - openComment.at <= STALE_REACT_MS
+		const hasOpenDecision = factoryDecisions.length > 0 || reasons.includes('factory-decision') || reasons.includes('factory-review-submit')
+		const staleReact =
+			bucket === 'react' &&
+			!urgent &&
+			!mergeReadyPr &&
+			!hasOpenDecision &&
+			!hasRecentHumanComment &&
+			!hasPendingThreadInput &&
+			movedSinceMs > STALE_REACT_MS
+		if (bucket === 'react') {
+			if (urgent) priorityScore += 250
+			else if (hasRecentHumanComment && !mergeReadyPr) priorityScore = Math.max(priorityScore, 880)
+			if (staleReact) priorityScore -= 300
+		}
 
 		const digest = uniqueAliases.map((a) => input.digests.get(a)).find(Boolean) ?? null
 
@@ -2199,6 +2256,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			factoryPipeline: factory?.pipeline ?? null,
 			factoryStage: factory?.stage ?? null,
 			factoryActionLabel: factory?.reviewAlert ? 'View review' : factory?.actionLabel ?? null,
+			...(factoryDecisions.length ? { factoryDecisions } : {}),
+			...(urgent ? { urgent: true } : {}),
+			...(staleReact ? { staleReact: true } : {}),
 			...(factory?.built ? { factoryBuilt: factory.built } : {}),
 			...(factory?.planned ? { factoryPlanned: factory.planned } : {}),
 			digest,
@@ -2299,6 +2359,24 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	inbox.push(...followItems)
 	inbox.sort((a, b) => b.at - a.at)
 
+	const allLocalThreads = (input.t3?.threads ?? [])
+		.filter((t) => t.isLocal && !t.settled && !t.snoozed && !clusterByThreadId.has(t.threadId))
+		.sort((a, b) => b.updatedAt - a.updatedAt)
+	const explicitThread = explicitCoordinatorId
+		? (input.t3?.threads ?? []).find((t) => t.isLocal && t.threadId === explicitCoordinatorId) ?? null
+		: null
+	const suggestedThread =
+		!explicitThread
+			? (input.t3?.threads ?? [])
+					.filter((t) => t.isLocal && !clusterByThreadId.has(t.threadId) && (autoCoordinatorIds.has(t.threadId) || /\bpa\b|personal assistant/i.test(t.title)))
+					.sort((a, b) => Number(/\bpa\b|personal assistant/i.test(b.title)) - Number(/\bpa\b|personal assistant/i.test(a.title)) || b.updatedAt - a.updatedAt)[0] ?? null
+			: null
+	const pickedCoord = explicitThread ?? suggestedThread
+	const coordinator: CockpitCoordinatorThread | null = pickedCoord
+		? { threadId: pickedCoord.threadId, title: pickedCoord.title, link: pickedCoord.link, running: pickedCoord.running, configured: !!explicitThread }
+		: null
+	const localThreads = allLocalThreads.slice(0, 20).map((t) => ({ threadId: t.threadId, title: t.title, link: t.link }))
+
 	return {
 		scope: input.scope,
 		generatedAt: now,
@@ -2331,7 +2409,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		following,
 		sources: buildSourceStatus(input),
 		workspaces: input.workspaces,
-		digestEnabled: input.digestEnabled
+		digestEnabled: input.digestEnabled,
+		coordinator,
+		localThreads
 	}
 }
 

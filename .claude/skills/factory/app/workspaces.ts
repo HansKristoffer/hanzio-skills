@@ -45,6 +45,7 @@ export type CockpitFollowingConfig = {
 export type CockpitConfig = {
 	includeLinkedMachines: boolean
 	maxThreadReadsPerPass: number
+	coordinatorThreadId: string | null
 	digest: CockpitDigestConfig
 	following: CockpitFollowingConfig
 }
@@ -69,6 +70,7 @@ const DIGEST_MODEL_RE = /^[a-z0-9][a-z0-9._:/-]{0,79}$/i
 export const DEFAULT_COCKPIT_CONFIG: CockpitConfig = {
 	includeLinkedMachines: true,
 	maxThreadReadsPerPass: 15,
+	coordinatorThreadId: null,
 	digest: {
 		enabled: false,
 		model: 'claude-haiku-5-5',
@@ -439,6 +441,14 @@ export function normalizeWorkspaces(raw: unknown): Workspace[] {
 const COCKPIT_FIELDS: Fields<CockpitConfig> = {
 	includeLinkedMachines: bool,
 	maxThreadReadsPerPass: int(0, 50),
+	coordinatorThreadId: (raw, label) => {
+		if (raw === null || raw === '') return null
+		if (typeof raw !== 'string') bad(`${label} must be a thread id or null`)
+		const clean = raw.trim()
+		if (!clean) return null
+		if (clean.length > 120 || /\s/.test(clean)) bad(`${label} must be a valid thread id`)
+		return clean
+	},
 	digest: nested<CockpitDigestConfig>({
 		enabled: bool,
 		model: (raw, label) =>

@@ -964,3 +964,105 @@ describe('Cockpit Kanban overview lens', () => {
 		expect(main.querySelector('[data-ck-lens="now"]')).toBeTruthy()
 	})
 })
+
+describe('Cockpit overview clarity and PA bridge', () => {
+	test('stripInlineMarkdown cleans comment excerpts and actionableStackPr picks the failing or commented PR', () => {
+		const { ctx } = loadCockpitUi()
+		expect(ctx.stripInlineMarkdown('**issue (non-blocking):** This sends TanStack\'s `routeId` via [docs](https://example.com)')).toBe(
+			"issue (non-blocking): This sends TanStack's routeId via docs"
+		)
+		const prs = [
+			{ number: 11079, state: 'approved', size: { additions: 4000, deletions: 200, changedFiles: 50 } },
+			{ number: 11080, state: 'review', size: { additions: 45, deletions: 12, changedFiles: 3 } }
+		]
+		expect(ctx.actionableStackPr({ openComment: { prNumber: 11080 } }, prs)!.number).toBe(11080)
+		expect(ctx.actionableStackPr({}, [{ number: 1, state: 'review', size: { additions: 10, deletions: 2, changedFiles: 1 } }])).toBeNull()
+	})
+
+	test('renderWorkItemRow shows inline decision strip, Urgent badge, cleaned comment, and opens quick-answer sheet', async () => {
+		const { ctx, page } = loadCockpitUi()
+		const sent: unknown[] = []
+		ctx.api = async (method: string, path: string, body: unknown) => { sent.push({ method, path, body }); return { ok: true } }
+		const item = {
+			key: 'linear:NINJ-420', bucket: 'react', tone: 'warn', urgent: true, title: 'POS terminals stuck', nextStep: 'Escalate?',
+			reasons: ['factory-decision', 'unresolved-comments'], repo: 'acme/pos', updatedAt: Date.now() - 60_000,
+			prs: [
+				{ number: 1259, state: 'approved', url: 'https://github.com/acme/pos/pull/1259', size: { additions: 900, deletions: 50, changedFiles: 12 } },
+				{ number: 1260, state: 'review', url: 'https://github.com/acme/pos/pull/1260', size: { additions: 30, deletions: 5, changedFiles: 2 } }
+			],
+			threads: [], linear: { identifier: 'NINJ-420', url: 'https://linear.app/acme/issue/NINJ-420' },
+			openComment: { prNumber: 1260, who: 'Frederik', excerpt: '**Check** `routeId` first', url: 'https://github.com/acme/pos/pull/1260#r1' },
+			waitingOn: null, unreadUpdates: [], snooze: null, missingLinear: null, note: null,
+			factoryIssueId: 'f-420', factoryStage: 'resolve', factoryActionLabel: 'Open case',
+			factoryDecisions: [{ id: 'd-420', kind: 'question', question: 'Escalate to vendor?', recommendation: 'Escalate now', options: ['Escalate now', 'Wait'], provisional: false }]
+		}
+		const row = ctx.renderWorkItemRow(item) as FakeElement
+		expect(row.querySelector('.ck-title-alerts')!.textContent).toContain('Urgent')
+		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Escalate to vendor?')
+		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Rec: Escalate now')
+		expect(row.textContent).toContain('Check routeId first')
+		// Shows focused PR #1260 diff (+30 -5 / #1260 · 2f) rather than summed 930 lines.
+		expect(row.querySelector('.ck-size-nums')!.textContent).toBe('+30-5')
+		expect(row.querySelector('.ck-size-sub')!.textContent).toBe('#1260 · 2f')
+
+		// Clicking primary Answer button opens quick-answer sheet and submits straight to /api/issues/f-420/answers.
+		row.querySelector('[data-dec-answer]')!.click()
+		const dialog = page.document.body.querySelector('dialog')!
+		expect(dialog.open).toBe(true)
+		dialog.querySelectorAll('.ck-dec-opts button').find((b) => b.textContent === 'Escalate now')!.click()
+		dialog.querySelectorAll('button').find((b) => b.textContent === 'Send answer')!.click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(sent).toEqual([{ method: 'POST', path: '/api/issues/f-420/answers', body: { answers: [{ decision: 'd-420', answer: 'Escalate now' }] } }])
+	})
+
+	test('Now splits older/parked React rows behind a toggle and Ask PA pins + sends brief to coordinator thread', async () => {
+		const page = loadPage({ hash: '#/' })
+		const ctx = page.window
+		const calls: unknown[] = []
+		ctx.api = async (method: string, path: string, body: unknown) => { calls.push({ method, path, body }); return { ok: true } }
+		const now = Date.now()
+		const mkWork = (overrides: Record<string, unknown>) => ({
+			key: 'work:1', aliases: ['work:1'], kind: 'work', repo: 'acme/app', title: 'Item', bucket: 'react', tone: 'warn',
+			reasons: ['ci-failing'], nextStep: 'Fix CI', waitingOn: null, missingLinear: null, needsWrapUp: null, snooze: null,
+			wokeFromSnooze: null, unreadUpdates: [], openComment: null, mergeReadyPr: null, updateBranchPr: null, rebasePr: null,
+			linear: null, prs: [], threads: [], factoryIssueId: null, factoryStage: null, factoryActionLabel: null, note: null,
+			stackedOn: null, splitRows: [], updatedAt: now - 60_000, ...overrides
+		})
+		const fixture = {
+			scope: { kind: 'all' }, generatedAt: now, cold: false, refreshing: false,
+			counts: { react: 2, motion: 0, waiting: 0, pickup: 0, wrapup: 0, snoozed: 0, unreadInbox: 0, missingLinear: 0, directReviews: 0, ownTeamReviews: 0, crossTeamReviews: 0, untaggedReviews: 0, teamReviews: 0, following: 0, followingDirect: 0 },
+			buckets: {
+				react: [
+					mkWork({ key: 'fresh-1', title: 'Fresh urgent ticket', urgent: true }),
+					mkWork({ key: 'old-1', title: '7d old conflict stack', staleReact: true, updatedAt: now - 7 * 24 * 3600_000 })
+				],
+				motion: [], waiting: [], pickup: [], wrapup: []
+			},
+			snoozed: [], inbox: [], reviewQueue: [], following: [], unconfiguredReviewRepos: [], mentions: [], workspaces: [],
+			coordinator: { threadId: 'th-pa', title: 'PA', link: 't3-thread://local/th-pa', running: false, configured: false },
+			localThreads: [{ threadId: 'th-pa', title: 'PA', link: 't3-thread://local/th-pa' }],
+			sources: { github: { ok: true, fetchedAt: now }, linear: { ok: true, connected: true, fetchedAt: now }, t3: { ok: true, fetchedAt: now, environments: [] } }
+		}
+		page.run('cockpitState').data = fixture
+		ctx.drawCockpit()
+		const main = page.document.getElementById('main')!
+		expect(main.textContent).toContain('Fresh urgent ticket')
+		expect(main.textContent).not.toContain('7d old conflict stack')
+		const olderBtn = main.querySelector('.ck-older-toggle')!
+		expect(olderBtn.textContent).toContain('Older / parked')
+		olderBtn.click()
+		expect(main.textContent).toContain('7d old conflict stack')
+
+		// Header Ask PA button opens modal, saves coordinatorThreadId and sends the formatted brief.
+		main.querySelector('[data-ck-pa]')!.click()
+		const dialog = page.document.body.querySelector('dialog')!
+		expect(dialog.open).toBe(true)
+		expect(dialog.querySelector('textarea')!.value).toContain('[URGENT] Fresh urgent ticket')
+		dialog.querySelectorAll('button').find((b) => b.textContent === 'Send brief')!.click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(calls).toEqual([
+			{ method: 'PUT', path: '/api/cockpit/config', body: { coordinatorThreadId: 'th-pa' } },
+			{ method: 'POST', path: '/api/cockpit/thread/send', body: { threadId: 'th-pa', message: expect.stringContaining('[URGENT] Fresh urgent ticket') } }
+		])
+	})
+})

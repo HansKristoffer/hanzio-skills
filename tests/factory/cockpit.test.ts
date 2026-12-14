@@ -798,6 +798,69 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(res.buckets.pickup.map((w) => w.threads[0]?.threadId).sort()).toEqual(['active-old', 'snoozed', 'snoozed-on-draft'])
 		expect(res.buckets.pickup.find((w) => w.key === prAliasOf('acme/app', 106))!.threads.map((t) => t.threadId)).toEqual(['snoozed-on-draft'])
 	})
+
+	test('coordinator threads stay off work rows, urgent incidents sort first, and >48h CI conflicts mark staleReact', () => {
+		const prA = makePr({ number: 201, title: 'Old conflict stack', hasConflict: true, updatedAt: NOW - 5 * 24 * 3600_000 })
+		const prB = makePr({
+			number: 202,
+			title: 'Fresh review comment',
+			unresolvedHumanThreads: 1,
+			latestOpenThread: { who: 'frederik', at: NOW - 120_000, excerpt: 'Fix routeId', url: 'https://github.com/acme/app/pull/202#r1' },
+			updatedAt: NOW - 120_000
+		})
+		const prC = makePr({ number: 203, title: 'Other PR', updatedAt: NOW - 3600_000 })
+		const p1Linear = {
+			id: 'l-p1', identifier: 'NINJ-420', teamKey: 'NINJ', title: 'Incident: POS terminals stuck',
+			url: 'https://linear.app/acme/issue/NINJ-420', stateName: 'In Progress', stateType: 'started' as const,
+			priority: 'Urgent', project: null, labels: ['P1'], assigneeName: 'You', assignedToMe: true,
+			updatedAt: NOW - 3600_000, completedAt: null, linkedPrUrls: [], blockedBy: []
+		}
+		const gh = { ok: true, fetchedAt: NOW, error: null, login: 'me', rateRemaining: 1000, reviewsTruncated: false, openPrs: [prA, prB, prC], mergedPrs: [], reviewHits: [] }
+		const paThread = {
+			environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-pa', title: 'PA',
+			repo: 'acme/app', branch: null, link: 't3-thread://local/th-pa', status: 'idle', running: false,
+			settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+			pullRequests: [
+				{ repository: 'acme/app', number: 201, url: prA.url, state: 'open', watching: false },
+				{ repository: 'acme/app', number: 202, url: prB.url, state: 'open', watching: false },
+				{ repository: 'acme/app', number: 203, url: prC.url, state: 'open', watching: false }
+			],
+			updatedAt: NOW - 60_000
+		}
+		const res = joinCockpit({
+			scope: { kind: 'all' },
+			workspaces: [],
+			github: gh,
+			linear: { ok: true, connected: true, fetchedAt: NOW, error: null, notificationsError: null, viewerId: 'v', viewer: 'You', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }], issues: [p1Linear], notifications: [] },
+			t3: { ok: true, fetchedAt: NOW, error: null, environments: [{ id: 'local', label: 'Local', local: true, reachable: true, error: null }], threads: [paThread] },
+			factoryIssues: [{
+				id: 'f-420', repo: 'acme/app', title: 'Incident: POS terminals stuck', source: p1Linear.url, pipeline: 'resolve', stage: 'resolve',
+				prUrl: null, prStackUrls: [], needsYou: true, running: false, urgent: true, actionLabel: 'Open case',
+				ticketDecision: 'Escalate to payment vendor?', openDecisionIds: ['d-1'],
+				openDecisions: [{ id: 'd-1', kind: 'question', question: 'Escalate to payment vendor?', recommendation: 'Escalate now', options: ['Escalate now', 'Wait'], provisional: false }],
+				pendingReviewRoundIds: [], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW - 3600_000
+			}],
+			reviewSkips: new Set(),
+			unconfiguredReviewRepos: [],
+			ackedIds: new Set(),
+			snoozes: [],
+			agentgate: null,
+			digestEnabled: false,
+			cold: false,
+			refreshing: false,
+			now: NOW
+		})
+		// PA thread referenced 3+ clusters, so it is auto-detected as coordinator and excluded from work rows.
+		expect(res.coordinator).toMatchObject({ threadId: 'th-pa', title: 'PA', configured: false })
+		for (const item of [...res.buckets.react, ...res.buckets.waiting, ...res.buckets.pickup]) {
+			expect(item.threads.some((t) => t.threadId === 'th-pa')).toBe(false)
+		}
+		// React order: P1 incident first, fresh human review comment second, 5-day-old conflict last (and marked staleReact).
+		expect(res.buckets.react.map((w) => w.key)).toEqual(['linear:NINJ-420', prAliasOf('acme/app', 202), prAliasOf('acme/app', 201)])
+		expect(res.buckets.react[0]).toMatchObject({ urgent: true, factoryDecisions: [{ id: 'd-1', recommendation: 'Escalate now' }] })
+		expect(res.buckets.react[1]!.staleReact).toBeUndefined()
+		expect(res.buckets.react[2]!.staleReact).toBe(true)
+	})
 })
 
 describe('a tag on my own open PR', () => {

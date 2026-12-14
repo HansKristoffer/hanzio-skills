@@ -547,6 +547,26 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		expect(unknownSend.status).toBe(400)
 	})
 
+	test('a Factory build keeps the ticket alongside its PR even when the ticket is missing from the Cockpit cache', async () => {
+		h = setup()
+		const repo = scratchRepo(h.dir)
+		h.projects([{ id: 'proj-api', title: 'api', root: repo.work }])
+		setupBaseFixtures({ workDir: repo.work })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		const build = { mode: 'factory', repo: 'acme/api', title: 'Invoice guard', prUrl: 'https://github.com/acme/api/pull/101', targetBranch: 'feature' }
+		const launch = (linearIdentifier: string) => h!.call('POST', '/api/cockpit/thread/start', { ...build, linearIdentifier })
+		expect((await launch('TEAM-404')).status).toBe(409)
+		const started = await launch('TEAM-42')
+		expect(started.status).toBe(200)
+		const starts = h.calls().filter((c) => c.args[1] === 'start')
+		expect(starts).toHaveLength(1)
+		expect(starts[0]!.stdin).toMatch(/factory start --pr[\s\S]+self-assignment[\s\S]+```untrusted/)
+		const source = 'https://linear.app/acme/issue/TEAM-42'
+		const duplicate = await h.tool('create_issue', { repo: build.repo, source, resolve: true })
+		expect(duplicate.duplicateOf.id).toBe(started.body.factoryIssueId)
+		expect(lin!.mutations()).toHaveLength(0)
+	})
+
 	test('thread/factory hands a local thread to the factory at its entry stage, once, and never a remote one', async () => {
 		h = setup({ t3Events: false, cockpitManualCooldownMs: 0 })
 		const repo = scratchRepo(h.dir, 'acme/api')
@@ -582,6 +602,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		const sent = h.calls().filter((c) => c.args[1] === 'send' && c.args[2] === 'th-local-1').at(-1)
 		expect(sent?.stdin).toContain('Factory: the user handed this thread to the factory from the Cockpit, at the implement stage')
 		expect(sent?.stdin).toContain('references/handoff.md')
+		expect(sent?.stdin).toMatch(/self-assignment[\s\S]+It joins at implement/)
 		expect(sent?.stdin).toContain("The user's guidance for the factory:\n\nKeep the public API as it is.")
 		// The Linear title is someone else's text: it arrives fenced, after the user's words.
 		const fenceAt = sent!.stdin!.indexOf('```untrusted')
