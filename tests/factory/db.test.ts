@@ -10,6 +10,22 @@ const migrationsBefore = (needle: string) => {
 	return MIGRATIONS.slice(0, idx)
 }
 
+test('adding resolve preserves existing pipelines, waits and related rows', () => {
+	const home = tempDir()
+	const old = openDatabase(home, migrationsBefore('rename column pipeline'))
+	old.run(`insert into issues (id, title, repo, root, settings, pipeline, waiting_on, created_at, updated_at) values
+		('b', 'Build', 'acme/api', '/x', '{}', 'build', 'checks', 1, 1),
+		('r', 'Review', 'acme/api', '/x', '{}', 'review', null, 2, 2);
+		insert into events (issue_id, at, kind, text) values ('r', 2, 'report', 'review saved');`)
+	old.close()
+	const db = openDatabase(home)
+	expect(db.query('select pipeline, waiting_on from issues order by id').values()).toEqual([['build', 'checks'], ['review', null]])
+	expect(db.query('select text from events').values()).toEqual([['review saved']])
+	expect(db.query('pragma foreign_key_check').all()).toEqual([])
+	db.close()
+	rmSync(home, { recursive: true, force: true })
+})
+
 test('an issue from before the review pipeline migrates as a build issue, and pruning it drops its review rounds', () => {
 	const home = tempDir()
 	const now = Date.now()

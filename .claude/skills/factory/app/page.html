@@ -3242,7 +3242,7 @@
 <div class="toast" id="toast" popover="manual" role="status" aria-live="polite"></div>
 
 <script>
-const STAGES = ['research', 'plan', 'implement', 'review', 'land']
+const STAGES = ['research', 'plan', 'implement', 'review', 'land', 'resolve']
 const STAGE_SHORT = { research: 'Res', plan: 'Plan', implement: 'Impl', review: 'Rev', land: 'Land' }
 const STAGE_COLOR = { research: 'var(--series-5)', plan: 'var(--series-4)', implement: 'var(--series-2)', review: 'var(--series-1)', land: 'var(--series-3)' }
 
@@ -3539,6 +3539,8 @@ const doneFilter = { outcome: '', sort: 'recent', query: '' }
 let newMode = 'issue'
 // A pasted PR is reviewed unless the user opened it: most PRs pasted here are someone else's to review.
 const newDraft = { repo: '', title: '', pr: '', source: '', body: '', merge: '', review: true, stack: true }
+// Tracker text fetched for a build can contain personal details. Keep it out of the ticket form.
+const ticketDraft = { title: '', source: '', body: '' }
 
 // ---- DOM & formatting helpers ----
 
@@ -9935,11 +9937,12 @@ function queueRow(i) {
 				diffstat(i.size),
 				ciBadge(i.prChecks),
 				i.autoShip ? chip('auto-ship', 'accent') : null,
+				i.pipeline === 'resolve' ? chip('Support') : null,
 				i.pipeline === 'review' && s.alarm ? chip(s.alarm, 'warn') : null,
 				h('span', { class: 'subtle' }, when(i.updatedAt || i.createdAt))
 			)
 		),
-		i.pipeline === 'review' ? h('div', { class: 'lanes', 'aria-hidden': 'true' }) : laneStrip(i),
+		i.pipeline === 'build' ? laneStrip(i) : h('div', { class: 'lanes', 'aria-hidden': 'true' }),
 		h('div', { class: 'q-next' },
 			h('div', { class: `q-next-title ${s.tone}` },
 				h('span', { class: 'dot', style: `background:${dotColor}` }),
@@ -11711,6 +11714,14 @@ function openCockpitLaunchModal(item, opts = {}) {
 		const submit = async () => {
 			if (!repo) return fail('Choose a tracked local repository')
 			await run(async () => {
+				if (mode === 'resolve') {
+					const res = await api('POST', '/api/threads', { repo, resolve: true, source: item.linear.url })
+					if (res.closed) throw new Error('Already closed in Factory. Use Resolve again on Intake for a reopened ticket.')
+					const id = res.issue || res.duplicateOf?.id
+					if (!id) throw new Error('A thread for this ticket is starting.')
+					navigateHash(`#/issue/${encodeURIComponent(id)}`)
+					return res.issue ? 'Started resolution' : 'Opened existing Factory issue'
+				}
 				const targetPr = branchMode === 'stack' ? chosenStackPr : primaryPr
 				const res = await api('POST', '/api/cockpit/thread/start', {
 					mode,
@@ -11739,7 +11750,10 @@ function openCockpitLaunchModal(item, opts = {}) {
 			) : null,
 			h('div', { class: 'seg', style: 'align-self:flex-start' },
 				h('button', { type: 'button', class: mode === 't3' ? 'on' : '', onclick: () => { mode = 't3'; redraw() } }, 'Plain T3 thread'),
-				h('button', { type: 'button', class: mode === 'factory' ? 'on' : '', onclick: () => { mode = 'factory'; redraw() } }, 'Factory issue')
+				h('button', { type: 'button', class: mode === 'factory' ? 'on' : '', onclick: () => { mode = 'factory'; redraw() } }, 'Factory build'),
+				item.linear?.url && !item.factoryIssueId && !opts.stackOnPr
+					? h('button', { type: 'button', class: mode === 'resolve' ? 'on' : '', onclick: () => { mode = 'resolve'; redraw() } }, 'Resolve ticket')
+					: null
 			),
 			h('label', { class: 'field' },
 				h('span', { class: 'lbl' }, 'Repository'),
@@ -11766,7 +11780,7 @@ function openCockpitLaunchModal(item, opts = {}) {
 				) : null,
 				h('span', { class: 'subtle', style: 'display:block;font-size:11.5px;margin-top:6px' }, branchPreview)
 			) : null,
-			h('label', { class: 'field' },
+			mode === 'resolve' ? h('p', { class: 'subtle' }, `Factory starts resolve-issue for ${item.linear.identifier} in a fresh worktree. A person merges any fix.`) : h('label', { class: 'field' },
 				h('span', { class: 'lbl' }, 'Guidance (optional)'),
 				h('textarea', {
 					class: 'input',
@@ -11777,7 +11791,7 @@ function openCockpitLaunchModal(item, opts = {}) {
 				})
 			),
 			...dialogFoot({ close, form }, {
-				label: mode === 'factory' ? 'Start Factory issue' : branchMode === 'stack' && chosenStackPr ? `Stack on #${chosenStackPr.number}` : 'Start T3 thread',
+				label: mode === 'resolve' ? 'Start resolution' : mode === 'factory' ? 'Start Factory issue' : branchMode === 'stack' && chosenStackPr ? `Stack on #${chosenStackPr.number}` : 'Start T3 thread',
 				busyLabel: 'Starting...',
 				onclick: submit
 			})
@@ -17423,7 +17437,7 @@ function renderIssueShellFromBoard(i) {
 				h('span', { class: 'subtle' }, 'started ', when(i.createdAt))
 			)
 		),
-		status && i.pipeline !== 'review' ? stationRail(i, status, null) : null
+		status && i.pipeline === 'build' ? stationRail(i, status, null) : null
 	)
 }
 
@@ -17449,11 +17463,11 @@ function renderIssueData(data, tab = 'overview') {
 	const hasOpenBlocked = pending.some((d) => isOpenDec(d) && d.kind === 'blocked')
 	const hasTryIt = (i.state === 'open' && (brief.built || brief.tryIt || data.preview)) || data.preview?.state === 'up'
 
-	// A review issue reviews someone else's PR: it has no stages, findings or merge gate of its own.
 	const review = i.pipeline === 'review'
+	const resolving = i.pipeline === 'resolve'
 	const TABS = [
 		{ id: 'overview', label: 'Overview', cnt: 0 },
-		review ? null : { id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
+		review || resolving ? null : { id: 'reviews', label: 'Reviews', cnt: openReviewCount || reviewCount, hot: openReviewCount > 0 },
 		{ id: 'activity', label: 'Activity', cnt: data.runs.length },
 		{ id: 'issue', label: 'Issue', cnt: 0 }
 	].filter(Boolean)
@@ -17474,11 +17488,17 @@ function renderIssueData(data, tab = 'overview') {
 	let tabBody = getCachedView(tabSlot, tabSig)
 	let tabFromCache = !!tabBody
 	if (!tabBody) {
-		if (activeTab === 'overview' && review) {
+		if (activeTab === 'overview' && (review || resolving)) {
+			const reports = resolving ? data.events.filter((e) => e.kind === 'report').slice(-5).reverse() : []
 			tabBody = h('div', { class: 'stack page-enter', id: 'issue-tab-body', style: 'max-width:960px' },
 				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
+				resolving ? h('section', { class: 'card' },
+					h('div', { class: 'card-head' }, h('h2', {}, statusLabel(status))),
+					h('div', { style: 'padding:16px' }, i.summary || statusNote(status) || (reports.length ? null : 'Checking the report and its impact.')),
+					reports.length ? h('div', { class: 'tl' }, ...reports.map((e) => h('div', {}, e.text, h('time', {}, clock(e.at))))) : null
+				) : null,
 				data.report ? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report)))) : null,
-				i.state === 'open' || data.preview?.state === 'up' ? (() => {
+				resolving ? (hasTryIt ? previewCard(i, data.preview, null, data.pr?.head) : null) : i.state === 'open' || data.preview?.state === 'up' ? (() => {
 					const target = reviewPreviewTarget(data)
 					return previewCard(i, data.preview, null, target.head, target.note)
 				})() : null,
@@ -17659,7 +17679,7 @@ function renderIssueData(data, tab = 'overview') {
 				)
 			)
 		),
-		review ? reviewView(data, status) : stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
+		review ? reviewView(data, status) : resolving ? null : stationRail(i, status, () => navigateHash(issueHref(i, 'activity'))),
 		i.configError ? h('p', { class: 'notice bad' }, i.configError) : null,
 		i.threadGone ? h('p', { class: 'notice bad' }, 'T3 Code cannot find this thread any more.') : null,
 		status.alarm ? h('p', { class: 'notice bad' }, status.alarm) : null,
@@ -17869,8 +17889,8 @@ async function loadItems(id, force = false) {
 	if (route().page === 'intake') drawIntake()
 }
 
-function startItem(source, item, again) {
-	return startFromIntake([item], () => api('POST', `/api/intake/sources/${encodeURIComponent(source.id)}/start`, { item: item.key, again: again || undefined }), {
+function startItem(source, item, { again, resolve } = {}) {
+	return startFromIntake([item], () => api('POST', `/api/intake/sources/${encodeURIComponent(source.id)}/start`, { item: item.key, again, resolve }), {
 		link: (it, issue) => { it.factory = issue },
 		startingNote: 'A thread for it is starting now',
 		started: (res) => {
@@ -18015,8 +18035,12 @@ function intakeRow(source, item, showSource) {
 	let act
 	if (busy) act = h('button', { type: 'button', class: 'btn sm primary', disabled: true }, 'Starting...')
 	else if (f && f.state === 'open') act = [chip(f.fresh ? 'Started' : 'In factory', 'ok'), h('a', { class: 'btn sm', href: issueHref(f) }, 'Open')]
-	else if (f) act = [chip(outcomeName(f.outcome || f.state), f.outcome === 'shipped' ? 'ok' : ''), h('a', { class: 'btn quiet sm', href: issueHref(f) }, 'Record'), h('button', { type: 'button', class: 'btn sm', onclick: () => startItem(source, item, true) }, 'Start again')]
-	else act = h('button', { type: 'button', class: 'btn primary sm', onclick: () => startItem(source, item) }, icon('play', 'sm'), 'Start')
+	else act = [
+		f ? chip(outcomeName(f.outcome || f.state), ['shipped', 'resolved'].includes(f.outcome) ? 'ok' : '') : null,
+		f ? h('a', { class: 'btn quiet sm', href: issueHref(f) }, 'Record') : null,
+		h('button', { type: 'button', class: 'btn sm', onclick: () => startItem(source, item, { again: !!f, resolve: true }) }, f ? 'Resolve again' : 'Resolve'),
+		h('button', { type: 'button', class: 'btn primary sm', onclick: () => startItem(source, item, { again: !!f }) }, icon('play', 'sm'), f ? 'Build again' : 'Build')
+	]
 
 	const labelTags = item.labels.map((label) => {
 		const active = intake.filter.label === label
@@ -18392,19 +18416,34 @@ function settingsEditor(scope, layer, resolved, locked) {
 	const profile = h('input', { value: draft.previewProfile || '', placeholder: resolved.settings.previewProfile || "buncargo's default", 'aria-label': 'preview profile', disabled: off })
 	const riskPaths = h('input', { value: (draft.riskPaths || []).join(', '), placeholder: resolved.settings.riskPaths?.join(', ') || 'None, e.g. packages/billing/**, src/orders/', 'aria-label': 'risk paths', disabled: off })
 	const lists = Object.fromEntries(['reviewers', 'bots', 'trust', 'ignore'].map((k) => [k, h('input', { value: (draft[k] || []).join(', '), placeholder: resolved.settings[k]?.join(', ') || 'None', disabled: off })]))
-	const rpCur = draft.reviewPipeline || {}
-	const rpShown = resolved.settings.reviewPipeline || {}
-	const rpProvider = h('input', { value: rpCur.orchestrator?.provider || '', placeholder: rpShown.orchestrator?.provider || '', 'aria-label': 'review pipeline provider', list: 'seen-provider', disabled: off })
-	const rpModel = h('input', { value: rpCur.orchestrator?.model || '', placeholder: rpShown.orchestrator?.model || '', 'aria-label': 'review pipeline model', list: 'seen-model', disabled: off })
-	const rpOpts = h('input', { value: optionsText(rpCur.orchestrator?.options), placeholder: optionsText(rpShown.orchestrator?.options), 'aria-label': 'review pipeline options', disabled: off })
-	const rpNote = h('textarea', { placeholder: rpShown.note || 'Checks, ADR paths, schema/data truth, or conventions for reviewing teammates\' PRs', 'aria-label': 'review pipeline note', disabled: off }, rpCur.note || '')
-	const rpRow = h('div', { class: 'stage' },
-		h('div', { class: 'who' }, h('strong', {}, 'PR reviews'), h('span', { class: 'fhint' }, 'Model and notes for reviewing teammates\' PRs')),
-		h('div', {}, h('span', { class: 'flabel' }, 'Provider'), rpProvider),
-		h('div', {}, h('span', { class: 'flabel' }, 'Model'), rpModel),
-		h('div', {}, h('span', { class: 'flabel' }, 'Options'), rpOpts),
-		h('div', { class: 'note' }, h('span', { class: 'flabel' }, 'Note'), rpNote, shared('reviewPipeline.note') ? h('span', { class: 'fhint' }, 'Note from all projects') : null)
-	)
+	const pipelineRow = (name, title, about, hint) => {
+		const key = name + 'Pipeline'
+		const cur = draft[key] || {}
+		const shown = resolved.settings[key] || {}
+		const input = (field, list, format = (v) => v || '') => h('input', {
+			value: format(cur.orchestrator?.[field]), placeholder: format(shown.orchestrator?.[field]),
+			'aria-label': name + ' pipeline ' + field, list, disabled: off
+		})
+		const provider = input('provider', 'seen-provider')
+		const model = input('model', 'seen-model')
+		const opts = input('options', null, optionsText)
+		const note = h('textarea', { placeholder: shown.note || hint, 'aria-label': name + ' pipeline note', disabled: off }, cur.note || '')
+		fields.push(() => {
+			const next = cur.intake ? { intake: cur.intake } : {}
+			if (provider.value.trim() || model.value.trim() || opts.value.trim()) {
+				next.orchestrator = { provider: provider.value.trim(), model: model.value.trim(), ...(opts.value.trim() ? { options: parseOptions(opts.value.trim()) } : {}) }
+			}
+			if (note.value.trim()) next.note = note.value.trim()
+			if (Object.keys(next).length) draft[key] = next; else delete draft[key]
+		})
+		return h('div', { class: 'stage' },
+			h('div', { class: 'who' }, h('strong', {}, title), h('span', { class: 'fhint' }, about)),
+			h('div', {}, h('span', { class: 'flabel' }, 'Provider'), provider),
+			h('div', {}, h('span', { class: 'flabel' }, 'Model'), model),
+			h('div', {}, h('span', { class: 'flabel' }, 'Options'), opts),
+			h('div', { class: 'note' }, h('span', { class: 'flabel' }, 'Note'), note, shared(key + '.note') ? h('span', { class: 'fhint' }, 'Note from all projects') : null)
+		)
+	}
 	fields.push(() => {
 		if (approval.value) draft.planApproval = approval.value; else delete draft.planApproval
 		if (rounds.value !== '') draft.reviewRounds = Number(rounds.value); else delete draft.reviewRounds
@@ -18421,12 +18460,6 @@ function settingsEditor(scope, layer, resolved, locked) {
 			const values = inp.value.split(',').map((v) => v.trim()).filter(Boolean)
 			if (values.length) draft[k] = values; else delete draft[k]
 		}
-		const nextRp = { ...(draft.reviewPipeline?.intake ? { intake: draft.reviewPipeline.intake } : {}) }
-		if (rpProvider.value.trim() || rpModel.value.trim()) {
-			nextRp.orchestrator = { provider: rpProvider.value.trim(), model: rpModel.value.trim(), ...(rpOpts.value.trim() ? { options: parseOptions(rpOpts.value.trim()) } : {}) }
-		}
-		if (rpNote.value.trim()) nextRp.note = rpNote.value.trim()
-		if (Object.keys(nextRp).length) draft.reviewPipeline = nextRp; else delete draft.reviewPipeline
 	})
 	const listField = {
 		reviewers: ['Reviewers', 'Logins or org/team to request a review from'],
@@ -18450,7 +18483,8 @@ function settingsEditor(scope, layer, resolved, locked) {
 		part('Stages', locked || 'Model each stage runs on, and a note included in its brief. Leave empty to inherit.', h('div', {},
 			h('div', { class: 'stages-head' }, h('span', {}), h('span', {}, 'Provider'), h('span', {}, 'Model'), h('span', {}, 'Options')),
 			...STAGE_ROWS.map(stageRow),
-			rpRow
+			pipelineRow('review', 'PR reviews', "Model and notes for reviewing teammates' PRs", 'Review checks, ADR paths or project conventions'),
+			pipelineRow('resolve', 'Support tickets', 'Runs resolve-issue in one thread', 'Support guide, incident procedure or runbook links')
 		)),
 		part('Plan and review', null, h('div', { class: 'stack' },
 			h('div', { class: 'fields' },
@@ -19172,18 +19206,20 @@ async function buildNewIssueForm(onDone) {
 	let fetchNote = ''
 	const rebuild = () => {
 		const reviewing = newMode === 'pr' && newDraft.review
+		const resolving = newMode === 'resolve'
+		const draft = resolving ? ticketDraft : newDraft
 		const error = h('span', { class: 'error' })
 		const fetchStatus = h('span', { class: 'fhint' }, fetchNote)
 		const repo = h('select', { onchange: (e) => { newDraft.repo = e.target.value } }, ...repos.map((r) => h('option', { value: r, selected: r === newDraft.repo }, r)))
-		const title = h('input', { value: newDraft.title, placeholder: newMode === 'pr' ? 'Leave empty to use the PR title' : 'What should be fixed or built', oninput: (e) => { newDraft.title = e.target.value } })
+		const title = h('input', { value: draft.title, placeholder: resolving ? 'Optional with a ticket URL' : newMode === 'pr' ? 'Leave empty to use the PR title' : 'What should be fixed or built', oninput: (e) => { draft.title = e.target.value } })
 		const pr = h('input', { value: newDraft.pr, placeholder: 'https://github.com/owner/repo/pull/34', oninput: (e) => { newDraft.pr = e.target.value } })
-		const source = h('input', { value: newDraft.source, placeholder: 'https://github.com/owner/repo/issues/12 or https://linear.app/team/issue/ENG-12', oninput: (e) => { newDraft.source = e.target.value } })
+		const source = h('input', { value: draft.source, placeholder: 'https://github.com/owner/repo/issues/12 or https://linear.app/team/issue/ENG-12', oninput: (e) => { draft.source = e.target.value } })
 		const merge = h('select', { onchange: (e) => { newDraft.merge = e.target.value } },
 			h('option', { value: '', selected: newDraft.merge === '' }, 'Project default'),
 			h('option', { value: 'ask', selected: newDraft.merge === 'ask' }, 'Ask before merging'),
 			h('option', { value: 'never', selected: newDraft.merge === 'never' }, 'Never merge (a person merges)')
 		)
-		const body = h('textarea', { style: 'min-height:130px', placeholder: reviewing ? 'What the review should look at (optional)' : newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { newDraft.body = e.target.value } }, newDraft.body)
+		const body = h('textarea', { style: 'min-height:130px', placeholder: reviewing ? 'What the review should look at (optional)' : newMode === 'pr' ? 'What to do with this PR (leave empty for a review only)' : 'Context, steps to reproduce, acceptance criteria or links', oninput: (e) => { draft.body = e.target.value } }, draft.body)
 		const fetchUrl = async (urlInput, btn) => {
 			const url = urlInput.value.trim(); if (!url) return
 			btn.disabled = true; error.textContent = ''; fetchStatus.textContent = /^https:\/\/linear\.app\//i.test(url) ? 'Reading from Linear...' : 'Reading from GitHub...'
@@ -19211,9 +19247,10 @@ async function buildNewIssueForm(onDone) {
 					repo: repo.value,
 					title: title.value.trim() || undefined,
 					body: body.value,
-					source: newMode === 'issue' ? (source.value.trim() || undefined) : undefined,
+					source: newMode !== 'pr' ? (source.value.trim() || undefined) : undefined,
+					resolve: resolving || undefined,
 					pr: newMode === 'pr' ? (pr.value.trim() || undefined) : undefined,
-					merge: reviewing ? undefined : (merge.value || undefined),
+					merge: reviewing || resolving ? undefined : (merge.value || undefined),
 					review: reviewing || undefined,
 					stack: reviewing && newDraft.stack ? true : undefined
 				}
@@ -19221,7 +19258,8 @@ async function buildNewIssueForm(onDone) {
 				if (res.duplicateOf && !res.issue) error.textContent = `Already open: ${res.duplicateOf.title}`
 				else if (res.closed && !res.issue) error.textContent = 'The factory already closed this item. Start it from a thread with --again.'
 				else {
-					Object.assign(newDraft, { title: '', pr: '', source: '', body: '', merge: '', review: true, stack: true })
+					Object.assign(draft, { title: '', source: '', body: '' })
+					if (!resolving) Object.assign(newDraft, { pr: '', merge: '', review: true, stack: true })
 					fetchNote = ''
 					onDone && onDone()
 					const stackCount = Array.isArray(res.prs) ? res.prs.length : 0
@@ -19238,6 +19276,7 @@ async function buildNewIssueForm(onDone) {
 			!repos.length ? h('p', { class: 'muted' }, 'Add the repository\'s checkout as a project in T3 Code first, so the factory knows where it is.') : [
 				h('div', { class: 'seg', role: 'tablist' },
 					h('button', { type: 'button', role: 'tab', class: newMode === 'issue' ? 'on' : '', onclick: () => { newMode = 'issue'; rebuild() } }, 'Bug or feature'),
+					h('button', { type: 'button', role: 'tab', class: resolving ? 'on' : '', onclick: () => { newMode = 'resolve'; rebuild() } }, 'Resolve ticket'),
 					h('button', { type: 'button', role: 'tab', class: newMode === 'pr' ? 'on' : '', onclick: () => { newMode = 'pr'; rebuild() } }, 'Existing PR')
 				),
 				newMode === 'pr'
@@ -19261,11 +19300,13 @@ async function buildNewIssueForm(onDone) {
 							: null
 					)
 					: null,
-				h('div', { class: 'fields' }, field('Repository', repo), reviewing ? null : field('Who merges', merge)),
-				newMode === 'pr' ? null : field('GitHub or Linear issue URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
+				h('div', { class: 'fields' }, field('Repository', repo), reviewing || resolving ? null : field('Who merges', merge)),
+				resolving ? field('Ticket URL', source, 'The thread reads the ticket directly. Use a title and details for a standalone report.')
+					: newMode === 'pr' ? null : field('GitHub or Linear issue URL (optional)', h('div', { style: 'display:flex;gap:8px' }, source, fetchBtn), fetchStatus),
 				field('Title', title, newMode === 'pr' ? 'Optional: defaults to the PR title' : null),
-				field(reviewing ? 'Notes for the review' : newMode === 'pr' ? 'What to do with this PR' : 'Details', body),
-				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, reviewing ? 'Start review' : newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
+				field(reviewing ? 'Notes for the review' : newMode === 'pr' ? 'What to do with this PR' : 'Details', body,
+					resolving ? 'Use IDs only. The thread runs resolve-issue and asks before publishing or changing production. A person merges any fix.' : null),
+				h('div', { class: 'row', style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, resolving ? 'Start resolution' : reviewing ? 'Start review' : newMode === 'pr' ? 'Take in PR' : 'Start issue'), error)
 			]
 		)
 	}
@@ -19289,7 +19330,7 @@ async function drawNew() {
 	drawBreadcrumb([{ label: 'New issue' }])
 	const form = await buildNewIssueForm()
 	render(h('div', { class: 'page-enter', style: 'max-width:640px' },
-		h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'New issue'), h('p', { class: 'sub' }, 'Start a new bug, feature, or take in an existing pull request.'))),
+		h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'New issue'), h('p', { class: 'sub' }, 'Start a build, resolve a support ticket or take in a pull request.'))),
 		h('section', { class: 'card' }, h('div', { style: 'padding:20px' }, form))
 	))
 }

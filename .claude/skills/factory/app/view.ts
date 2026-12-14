@@ -155,7 +155,7 @@ export function deriveBrief(runs: RunRow[]): IssueBrief {
 export type DeriveStatusInput = {
 	state: string
 	outcome: string | null
-	stage: Stage
+	stage: Stage | 'resolve'
 	threadGone: boolean
 	undelivered: boolean
 	stuck: boolean
@@ -225,7 +225,7 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 
 	if (state !== 'open') {
 		group = 'done'
-		tone = outcome === 'shipped' ? 'ok' : 'idle'
+		tone = outcome === 'shipped' || outcome === 'resolved' ? 'ok' : 'idle'
 		label = outcomeLabel(outcome ?? state)
 	} else if (review?.warning) {
 		group = 'needs'
@@ -342,11 +342,16 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 	} else if (waiting) {
 		group = 'waiting'
 		tone = waiting.overdue ? 'warn' : 'idle'
-		label = `Waiting on ${waiting.on}${waiting.overdue ? ' (overdue)' : ''}`
+		label = (waiting.on === 'reply' ? 'Waiting for reply' : `Waiting on ${waiting.on}`) + (waiting.overdue ? ' (overdue)' : '')
 		detail = dotted(waiting.who.length ? waiting.who.join(', ') : null, waiting.note)
 		since = waiting.since
 		until = waiting.until
 		alarm = waiting.safetyNet !== 'on' ? `Safety net ${waiting.safetyNet}` : null
+	} else if (stage === 'resolve') {
+		group = 'working'
+		tone = 'live'
+		running = true
+		label = 'Resolving ticket'
 	} else if (activeRun) {
 		group = 'working'
 		tone = 'live'
@@ -359,6 +364,8 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		tone = 'idle'
 		label = runs.length ? 'Between runs' : 'Starting'
 	}
+
+	if (stage === 'resolve') return { group, tone, label, detail, since, until, alarm, actionLabel, running, attention, stages: [] }
 
 	const closed = state !== 'open'
 	const at = outcome === 'shipped' ? STAGES.length : STAGES.indexOf(stage)

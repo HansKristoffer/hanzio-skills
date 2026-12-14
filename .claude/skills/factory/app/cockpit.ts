@@ -19,6 +19,7 @@ import {
 	type MergeReadiness
 } from './cockpit-sources.ts'
 import { buildStackGraph } from './review-intake.ts'
+import type { Pipeline } from './db.ts'
 import { isLongLivedBranch } from './source-helpers.ts'
 import type { T3CockpitSnapshot, T3ThreadSummary } from './t3mcp.ts'
 import { isValidTimezone, scopeRepos, workspaceForScope, type FollowPushMode, type ScopeSpec, type Workspace } from './workspaces.ts'
@@ -331,13 +332,15 @@ export type CockpitFactoryIssue = {
 	id: string
 	repo: string
 	title: string
-	pipeline: 'build' | 'review'
+	source?: string | null
+	pipeline: Pipeline
 	stage: string
 	prUrl: string | null
 	prStackUrls: string[]
 	needsYou: boolean
 	running: boolean
 	actionLabel: string | null
+	waitingOn?: WorkItem['waitingOn']
 	openDecisionIds: string[]
 	pendingReviewRoundIds: string[]
 	pendingHeads?: { url: string; head: string; createdAt: number }[]
@@ -408,7 +411,7 @@ export type WorkItem = {
 		lastAssistantExcerpt?: string | null
 	}[]
 	factoryIssueId: string | null
-	factoryPipeline: 'build' | 'review' | null
+	factoryPipeline: Pipeline | null
 	factoryStage: string | null
 	factoryActionLabel: string | null
 	factoryBuilt?: string | null
@@ -1563,20 +1566,20 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		ensureLinearCluster(issue)
 	}
 
-	// Attach Factory build issues (review issues belong canonically to reviewQueue).
-	const factoryBuildIssues = input.factoryIssues.filter((fi) => fi.pipeline === 'build' && (!scopeReposSet || scopeReposSet.has(fi.repo)))
+	// Review issues belong to reviewQueue. Builds and support tickets join the work they track.
+	const trackedIssues = input.factoryIssues.filter((fi) => fi.pipeline !== 'review' && (!scopeReposSet || scopeReposSet.has(fi.repo)))
 	const heldByPr = new Map<string, CockpitFactoryIssue>()
 	for (const p of input.openPrs.prs.values()) {
-		const hold = factoryHoldingPr(p, factoryBuildIssues)
+		const hold = factoryHoldingPr(p, trackedIssues)
 		if (hold) heldByPr.set(prUrlKey(p.url), hold)
 	}
 	const threadById = new Map((input.t3?.threads ?? []).map((t) => [t.threadId, t]))
 	const clusterByThreadId = new Map<string, Cluster>()
-	for (const fi of factoryBuildIssues) {
+	for (const fi of trackedIssues) {
 		let c: Cluster | undefined
 		if (fi.prUrl) c = clusterByPrUrl.get(prUrlKey(fi.prUrl))
 		if (!c) {
-			const ids = extractLinearIds(fi.title, teamKeys)
+			const ids = extractLinearIds(`${fi.source ?? ''} ${fi.title}`, teamKeys)
 			if (ids[0]) c = clusters.get(`linear:${ids[0]}`)
 		}
 		if (!c) {
@@ -2027,7 +2030,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 		let waitingOn: WorkItem['waitingOn'] = null
 		if (!queued && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
-			if (waitingPr?.stale) {
+			if (c.factory?.waitingOn) {
+				waitingOn = c.factory.waitingOn
+			} else if (waitingPr?.stale) {
 				waitingOn = { who: [], since: null, overdue: false, reason: 'GitHub data out of date' }
 			} else if (partialPr) {
 				waitingOn = {

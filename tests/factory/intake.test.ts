@@ -251,6 +251,21 @@ describe('Linear sources', () => {
 		expect(other.body.error).toContain('not in team ENG')
 	})
 
+	test('Resolve starts the ticket by reference and deduplicates a link pasted later', async () => {
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_good' })
+		const { id } = (await h.call('POST', '/api/intake/sources', { kind: 'linear', repo: 'acme/api', linear: { team: 'ENG' } })).body.source
+		const started = await h.call('POST', `/api/intake/sources/${id}/start`, { item: 'ENG-12', resolve: true })
+		expect(started.body.pipeline).toBe('resolve')
+		const message = starts()[0]!.stdin!
+		expect(message).toContain('Title: Resolve ENG-12')
+		expect(message).toContain('Source: https://linear.app/acme/issue/ENG-12')
+		expect(message).not.toContain('Checkout fails')
+		expect(message).not.toContain('Repro on iOS')
+		const again = await h.tool('create_issue', { repo: 'acme/api', resolve: true, source: node('ENG-12').url })
+		expect(again.duplicateOf.id).toBe(started.body.issue)
+		expect(starts()).toHaveLength(1)
+	})
+
 	test("New issue's Fetch reads a pasted Linear URL, and takes the repository from the team's intake source", async () => {
 		const url = 'https://linear.app/acme/issue/eng-12/checkout-fails'
 		const unconnected = await h.call('POST', '/api/source/fetch', { url })

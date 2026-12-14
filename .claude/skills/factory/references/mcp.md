@@ -23,6 +23,8 @@ There is no sign-in, on the page or the MCP server: anyone who can reach the por
 
 ## The tools
 
+For [ticket resolution](resolve-issue.md) call `create_issue` with `{ "repo": "acme/api", "resolve": true, "source": "https://linear.app/acme/issue/OPS-42" }`. Use the returned `url` and `threadLink` to follow the case. Filter `list_issues` by `stage: "resolve"`. A duplicate returns the existing thread.
+
 `tools/list` describes each tool and its arguments. Arguments are checked against the schema before anything runs, and an error lists every problem and names the tool to call next. A distinct part of an issue id (6 characters or more) is enough. Times are ISO 8601.
 
 - **What waits:** `list_decisions`, then `answer_decision` with one of the options, `recommended`, or your own words (pass `remember` and optional `rememberDays` to save a standing ruling for the repository in the same step). Only the exact answer `Merge` approves a merge decision. A plan decision is refused while a question of its issue is open, since the plan is built on the answers. `get_decision` reads one decision. `list_rulings`, `add_ruling` and `expire_ruling` manage remembered standing rulings. `wait_for_update` returns when something changes, so an agent doesn't have to poll; an MCP client that speaks the events extension subscribes instead (below).

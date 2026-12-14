@@ -2,6 +2,7 @@
 // Zero I/O or SQLite calls: computes all KPIs, funnels, dwell times, review outcomes,
 // velocity series, and issue-type distributions deterministically from cached snapshots.
 import { randomBytes } from 'node:crypto'
+import type { Pipeline } from './db.ts'
 import { prUrlKey } from './cockpit.ts'
 import { extractLinearIds, type GitHubCockpitSnapshot, type LinearCockpitSnapshot } from './cockpit-sources.ts'
 import { sameLogin } from './settings.ts'
@@ -394,7 +395,7 @@ export type DashboardFactoryIssue = {
 	repo: string
 	title: string
 	kind: 'bug' | 'feature' | null
-	pipeline: 'build' | 'review'
+	pipeline: Pipeline
 	state: 'open' | 'shipped' | 'closed'
 	outcome: string | null
 	deploy: string | null

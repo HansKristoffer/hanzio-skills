@@ -19,6 +19,9 @@ In the project's T3 Code thread, give Factory a link, the outcome you want and a
 - “Use Factory to build the export in this Linear issue. Keep the existing CSV format and ask before merging.”
 - “Use Factory to finish this PR. Fix the failing test on the existing branch.”
 - “Use Factory to review this teammate's PR and its stack. Leave the review private.”
+- “Use Factory to resolve this support ticket. Check whether the reported behaviour is expected.”
+
+For a support case choose **Resolve ticket** in New issue or on a Linear row in Cockpit, or **Resolve** on an Intake row. The [ticket thread](resolve-issue.md) works through the evidence with `resolve-issue`. Follow its reports and decisions on the issue page. A resolution can be an answer, a verified repair or a handoff.
 
 For ongoing work, reopen its Factory issue or thread. The issue shows the latest proof, open choices and what the thread is waiting for. On a build, check the agreed criteria and the proof on the current commit. Approval of a plan and permission to merge are separate choices. Enable auto-ship only if you want Factory to proceed when the project's checks allow it.
 
