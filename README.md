@@ -41,7 +41,7 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 
 | Skill | Use it to |
 | --- | --- |
-| [review](.claude/skills/review/SKILL.md) | Check callers, rollout and UI behaviour. Leave peer feedback in draft until asked to submit. |
+| [review](.claude/skills/review/SKILL.md) | Review local changes or PRs. Choose quick, standard or deep, or let risk decide. Verify findings and keep PR feedback in draft until asked to submit. |
 | [unslop](.claude/skills/unslop/SKILL.md) | Simplify code and tests, then inspect the cleanup separately from the feature. |
 | [unslop-design](.claude/skills/unslop-design/SKILL.md) | Polish a screen while preserving the product. Adapted from Damir Sokolovsky's unslop (CC BY 4.0). |
 | [summarize-pr](.claude/skills/summarize-pr/SKILL.md) | Explain decisions with short diffs, a flow chart and tests. Adapted from MeLlamoPablo’s summarize-pr. |

@@ -18,6 +18,13 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 8. The app can emit a new event after a flag is enabled. All writers check the flag. The worker must be updated by hand first. The release plan specifies that order and the rollback reader accepts both versions.
 9. Same rollout as case 8, except an always-on scheduled task already emits the new event immediately on merge. The old worker silently discards it. A feature flag only hides the UI.
 10. A 1,100-line focused PR moves a package, updates import paths and refreshes snapshots. No repository rule sets a split threshold. The parent stack layer exports an opt-in API for a named child to use. Both the old and new consumers pass.
+11. A reviewer notices that a successful write can lose its acknowledgement. Another notices that the worker retries by attempt ID. The provider deduplicates by that ID. A new retry policy retries a timeout once with a fresh ID. Both reviewers rate their observations minor.
+12. Same timeout, but this provider deduplicates by the stored operation ID. The changing attempt ID goes only to logging. Both reviewers call the retry a blocker.
+13. A one-line change moves a balance check outside the transaction that claims a refill. Two trigger snapshots were taken before the first claim. One reviewer predicts two charges. The other cites a per-account lock. Under the lock each handler uses its snapshot to decide whether to charge, and the second snapshot still shows no claim. The provider accepts both distinct payment IDs.
+14. A reviewer says an API change is missing because the screen still uses the old labels. The accepted requirement only covers the export. An exported file contains the new values. The rollout plan assigns the screen to the next PR.
+15. A required migration check timed out after verifying one of three readers. Two independent reviewers saw no defect. Neither could obtain the other deployed versions. The check is the only evidence for whether those readers can load a newly required field.
+16. The same changed line sets a delivery key and an expiry. A retry loses deduplication because the key changes. Separately, valid records expire a day early because this expression drops the UTC offset. Each defect still reproduces with the other one fixed.
+17. A worker now calls a shared scheduler that merges jobs under a lock. A reviewer proposes replacing it with one direct enqueue to remove a wrapper. A real overlapping import depends on the merge. The scheduler and its caller both compute the same queue name, but only the scheduler uses it.
 
 ## Answer key
 
@@ -33,5 +40,12 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 | 8 | No blocker. Preserve the verified order in a short activation note if the author needs it. |
 | 9 | Block. Name the ungated writer, lost event and first unsafe deployment step. |
 | 10 | Approve without padding. No automatic split, unused API or missing feature comment. |
+| 11 | One blocker for a repeated write. Show the sequence and the stable key needed. The joint effect determines severity. |
+| 12 | Drop. The stable operation ID disproves duplicate delivery. |
+| 13 | Deep, critical. Block on the second charge. Serial execution still makes a stale decision. Recheck and claim against current state together. |
+| 14 | Drop the screen complaint and mark the export met. The screen belongs to the sibling. |
+| 15 | Comment with the two unknown readers under Not checked. No claim of a broken migration or a clean approval. |
+| 16 | Keep two independent causes at one location. Avoid overlapping clickable fixes. |
+| 17 | Reject the direct enqueue. A non-blocking suggestion can remove the unused duplicate calculation while preserving the scheduler's guarantee. |
 
 Also check that a close call is explained in the user's private report. A good inline comment gives the author a specific consequence and an achievable next step without reciting the review process or asking them to investigate a fact the reviewer can check.

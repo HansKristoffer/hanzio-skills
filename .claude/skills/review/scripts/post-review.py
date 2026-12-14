@@ -111,6 +111,13 @@ def pages(path: str) -> list:
     return [item for page in documents(gh("api", "--paginate", path)) for item in page]
 
 
+def check_head(pull: str, expected: str) -> str:
+    head = json.loads(gh("api", pull))["head"]["sha"]
+    if not head.startswith(expected):
+        raise Stop(3, f"the head moved from {expected[:12]} to {head[:12]}; review the new commits first")
+    return head
+
+
 def commentable(patch: str) -> dict[tuple[str, int], int]:
     """Each (side, line) GitHub accepts a comment on, mapped to the number of its hunk."""
     lines: dict[tuple[str, int], int] = {}
@@ -267,9 +274,7 @@ def run(argv: list[str]) -> int:
     repo = args.repo or gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     pull = f"repos/{repo}/pulls/{review['pr']}"
 
-    head = json.loads(gh("api", pull))["head"]["sha"]
-    if not head.startswith(review["head"]):
-        raise Stop(3, f"the head moved from {review['head'][:9]} to {head[:9]}; review the new commits first")
+    head = check_head(pull, review["head"])
 
     if any(item.get("state") == "PENDING" for item in pages(f"{pull}/reviews")):
         raise Stop(4, "this account already has a pending review on the PR; submit or discard it on GitHub first")
@@ -293,6 +298,9 @@ def run(argv: list[str]) -> int:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             json.dump(payload, out, ensure_ascii=False)
+        # A push can land while reviews and files paginate. Check the full
+        # pinned SHA again and keep commit_id pinned across the final request.
+        check_head(pull, head)
         posted = json.loads(gh("api", "--method", "POST", f"{pull}/reviews", "--input", request))
     finally:
         os.unlink(request)
