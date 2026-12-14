@@ -178,8 +178,8 @@ test('setup and previewProfile validate, and resolve by layer with a setup list 
 	expect(() => validate({ previewProfile: 'lite --apps=x' })).toThrow('previewProfile: lite --apps=x is not a profile name')
 })
 
-test('reviewPipeline resolves per field, with its orchestrator defaulting to Opus on high effort', () => {
-	expect(resolve({}).settings.reviewPipeline.orchestrator).toEqual({ provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } })
+test('reviewPipeline resolves per field and shares the default thread model', () => {
+	expect(resolve({}).settings.reviewPipeline.orchestrator).toEqual(defaults.orchestrator)
 
 	const { settings, sources } = resolve({ repo: validate({ reviewPipeline: { note: 'Check the RLS policies.' } }) })
 	expect(settings.reviewPipeline).toEqual({ orchestrator: defaults.reviewPipeline.orchestrator, note: 'Check the RLS policies.' })

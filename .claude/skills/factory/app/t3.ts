@@ -11,6 +11,7 @@ import { Database } from 'bun:sqlite'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Target } from './settings.ts'
 
 /** Statuses of a turn still in progress. `waiting` is a turn held open by its background tasks. */
 const ACTIVE = new Set(['preparing', 'queued', 'starting', 'running', 'waiting'])
@@ -214,8 +215,7 @@ export type StartArgs = {
 	root: string
 	title?: string
 	message: string
-	provider?: string
-	model?: string
+	target: Target
 	/** The ref a new worktree starts from; without it the thread works in the project's folder. */
 	worktree?: string
 	branch?: string
@@ -227,7 +227,11 @@ export async function threadStart(args: StartArgs) {
 	if (args.title) flags.push('--title', args.title)
 	if (args.worktree) flags.push('--worktree', args.worktree, ...(args.branch ? ['--branch', args.branch] : []))
 	flags.push('--json')
-	if (args.provider && args.model) flags.push('--provider', args.provider, '--model', args.model)
+	const { provider, model, options } = args.target
+	if (provider && model) {
+		flags.push('--provider', provider, '--model', model)
+		for (const [id, value] of Object.entries(options ?? {})) flags.push('--option', `${id}=${value}`)
+	}
 	const result = await run(['thread', 'start', args.root, '-', ...flags], args.message)
 	if (!result.ok) throw new Error(result.err || result.out || 't3 thread start failed')
 	return parseStarted(result.out)

@@ -3221,14 +3221,11 @@ export function startServer(options: ServerOptions) {
 		]
 			.filter(Boolean)
 			.join('\n\n')
-		// The thread sets the model's options itself with t3_thread_configure: `t3 thread start` takes none.
-		const target = special?.orchestrator ?? resolved.settings.orchestrator
 		const started = await threadStart({
 			root: info.root,
 			title,
 			message,
-			provider: target.provider,
-			model: target.model,
+			target: special?.orchestrator ?? resolved.settings.orchestrator,
 			worktree: defaultRef(info.root),
 			branch
 		})
@@ -5915,7 +5912,7 @@ export function startServer(options: ServerOptions) {
 		const baseRefGiven = text(body.baseRef, 'baseRef', { max: 200 })
 		const provider = text(body.provider, 'provider', { max: 100 })
 		const model = text(body.model, 'model', { max: 200 })
-		if (!!provider !== !!model) fail(400, 'give provider and model together, or neither for the project\'s default model')
+		if (!!provider !== !!model) fail(400, 'give provider and model together, or omit both for the Factory orchestrator')
 		const folder = checkout(project.root)
 		if (!folder.exists) fail(409, `project ${project.title}: its folder ${project.root} is gone`)
 		const worktree = body.worktree === undefined ? folder.git : body.worktree === true
@@ -5939,14 +5936,19 @@ export function startServer(options: ServerOptions) {
 				workspace = { worktree: true, base, branch, ...(!fetched && { offline: `the fetch of ${base} failed, so the worktree starts from the last ${base} this machine has` }) }
 			}
 		}
-		const started = await threadStart({ root: project.id, title, message, provider, model, worktree: base, branch })
+		const target = provider && model
+			? { provider, model }
+			: folder.repo && folder.root
+				? (await resolveFor(folder.root, folder.repo, false)).resolved.settings.orchestrator
+				: resolve({ global: settingsRow('global') }).settings.orchestrator
+		const started = await threadStart({ root: project.id, title, message, target, worktree: base, branch })
 		const link = started.link ?? (await threadShow(started.threadId))?.link ?? null
 		return {
 			thread: started.threadId,
 			threadLink: link,
 			project: { id: project.id, title: project.title, path: project.root, repo: folder.repo },
 			workspace,
-			model: provider ? { provider, model } : (project.defaultModel ?? "the project's default in T3 Code"),
+			model: target,
 			note: 'A plain T3 Code thread, not a factory issue: the factory does not follow it. Open threadLink to watch it.'
 		}
 	}

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
-import { FAKE_T3, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { DEFAULT_THREAD_FLAGS, FAKE_T3, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 import { HEAD, rawPr } from './fixtures/pr-builder.ts'
 
 setDefaultTimeout(30_000)
@@ -135,6 +135,7 @@ test('new with a PR reads its title, starts the thread on a pr branch, and tells
 })
 
 test('new --review starts a review thread on the review orchestrator, and refuses a draft or a PR the login opened', async () => {
+	await h.call('PUT', '/api/settings/global', { orchestrator: { provider: 'codex', model: 'gpt-6-luna' } })
 	const view = (over: Record<string, unknown>) =>
 		h.gh.replies({ view: { out: { title: 'Add CSV export', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, ...over } } })
 	view({})
@@ -142,7 +143,7 @@ test('new --review starts a review thread on the review orchestrator, and refuse
 	expect(res.err).toBe('')
 	const starts = () => h.calls().filter((c) => c.args[1] === 'start')
 	const start = starts()[0]!
-	expect(start.args[start.args.indexOf('--model') + 1]).toBe('claude-opus-5-5')
+	expect(start.args.slice(-DEFAULT_THREAD_FLAGS.length)).toEqual(DEFAULT_THREAD_FLAGS)
 	expect(start.stdin).toContain(`factory start --pr ${PR} --review`)
 	expect(start.stdin).toContain('references/review-pipeline.md')
 	const status = (await h.as(res.json.issue)('POST', '/api/issue/status', {})).body

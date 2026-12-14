@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startServer, type ServerOptions } from '../../../.claude/skills/factory/app/server.ts'
 
+export const DEFAULT_THREAD_FLAGS = ['--provider', 'codex', '--model', 'gpt-6.3-astra', '--option', 'reasoningEffort=high']
 export const FAKE_T3 = join(import.meta.dir, 'fake-t3.ts')
 export const FAKE_GH = join(import.meta.dir, 'fake-gh.ts')
 export const FAKE_BUNCARGO = join(import.meta.dir, 'fake-buncargo.ts')

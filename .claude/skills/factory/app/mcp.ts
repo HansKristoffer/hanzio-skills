@@ -542,7 +542,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 					title: str("The thread's title. Defaults to the message's first line."),
 					worktree: { type: 'boolean', description: "true (default for a git project): a new worktree from the default branch. false: the project's folder itself." },
 					branch: str('The new worktree\'s branch, instead of t3/<slug>. Only with a worktree.'),
-					provider: str("The provider instance, such as claudeAgent or codex. Give it with model; leave both out for the project's default."),
+					provider: str('Give the provider instance with model. Omit both to use the Factory orchestrator and its options.'),
 					model: str('The model slug, such as claude-opus-5-5. Give it with provider.')
 				},
 				required: ['project', 'message']

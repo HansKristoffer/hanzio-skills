@@ -76,8 +76,10 @@ export type Resolved = { settings: Settings; sources: Record<string, Source> }
 export type Layer = 'global' | 'file' | 'repo'
 export type Layers = { global?: PartialSettings; file?: PartialSettings | null; repo?: PartialSettings }
 
+const defaultThread: Target = { provider: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } }
+
 export const defaults: Settings = {
-	orchestrator: { provider: 'claudeAgent', model: 'claude-fable-5-2', options: { effort: 'medium' } },
+	orchestrator: defaultThread,
 	stages: {
 		research: { provider: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
 		plan: { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } },
@@ -85,7 +87,7 @@ export const defaults: Settings = {
 		review: { provider: 'codex', model: 'gpt-6-astra', options: { reasoningEffort: 'high' } },
 		land: {}
 	},
-	reviewPipeline: { orchestrator: { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } } },
+	reviewPipeline: { orchestrator: defaultThread },
 	resolvePipeline: { orchestrator: {} },
 	planApproval: 'auto',
 	reviewRounds: 2,
