@@ -435,3 +435,42 @@ test('unchanged bot review thread and already-seen failing check do not repeated
 	// Wait on Support remains intact.
 	expect((await post('status', {})).body.ticket.waits).toMatchObject([{ kind: 'reply', note: 'Support to confirm' }])
 })
+
+test('waiting, blocking decisions and closing instruct threads to settle, and shiftSlice flags unsettled idle threads in settleable', async () => {
+	await start(1)
+	const waitRes = await post('wait', { on: 'reply', until: String(Date.now() + 3_600_000), note: 'Support to reply' })
+	expect(waitRes.body).toMatchObject({ ok: true, settle: true, settleNote: expect.stringContaining('t3_thread_organize') })
+	const askRes = await post('ask', { kind: 'question', question: 'Send reply?', recommend: 'Send' })
+	expect(askRes.body).toMatchObject({ settle: true, settleNote: expect.stringContaining('t3_thread_organize') })
+
+	const db = openDatabase(h.home)
+	try {
+		const mkT3 = (settled: boolean, running = false, status = 'completed') => ({
+			ok: true, fetchedAt: Date.now(), error: null, environments: [],
+			threads: [{
+				environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'thread-new-1',
+				title: 'Resolve NINJ-1', repo: 'acme/api', branch: 'fix', link: 'https://app.t3.codes/threads/env/thread-new-1',
+				status, running, settled, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0,
+				blockedOnThreadWait: false, pullRequests: [], updatedAt: Date.now()
+			}]
+		})
+		const goodLinear = {
+			ok: true, connected: true, fetchedAt: Date.now(), error: null, notificationsError: null,
+			viewerId: 'v1', viewer: 'Me', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }],
+			issues: [{ id: 'item-1', identifier: 'NINJ-1', teamKey: 'NINJ', title: 'Test case 1', url: issue(1).url,
+				stateName: 'In Progress', stateType: 'started' as const, priority: null, project: null, labels: [],
+				assigneeName: 'Me', assignedToMe: true, updatedAt: Date.now(), completedAt: null, linkedPrUrls: [], blockedBy: [] }],
+			notifications: []
+		}
+		// Unsettled idle thread waiting on a decision -> listed in settleable.
+		const idle = shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'completed') as any }, () => '', Date.now())
+		expect(idle.rows[0]).toMatchObject({ canSettle: true, threadSettled: false })
+		// Running, failed/stalled, or already settled -> not settleable.
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, true, 'running') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'failed') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(true, false, 'completed') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+	} finally { db.close() }
+
+	const closeRes = await post('close', { outcome: 'dropped', summary: 'Done' })
+	expect(closeRes.body).toMatchObject({ ok: true, settle: true, settleNote: expect.stringContaining('t3_thread_organize') })
+})

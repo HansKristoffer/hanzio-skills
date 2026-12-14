@@ -416,6 +416,9 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			if (waits[0]) return [waits[0].kind === 'review' ? 'Reviewer' : 'Ninja', waits[0].note || 'Waiting on ' + waits[0].kind]
 			return running ? ['Factory', 'Investigation in progress'] : ['Ninja', 'Verify the next step']
 		}
+		const threadSettled = thread ? thread.settled : null
+		const canSettle = !!issue && !running && !stalled && !!thread && !thread.settled &&
+			(closed || done || ownerMismatch || waits.length > 0 || questions.length > 0 || decide)
 		const [actor, next] = nextMove()
 		const group = risk ? 'watch' : done ? 'done' : decide ? 'decide' : active ? 'working' : 'waiting'
 		const row = {
@@ -423,7 +426,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			owner: ticket?.assigneeName ?? null, linear: ticket?.stateName ?? null, priority: ticket?.priority ?? null,
 			sla, cutoff, dueDate, calendar, deadline, deadlineStatus, checkAt, incident, group, decide, active, stalled, due,
 			factory: issue ? pageUrl(issue.id) : null, closed, outcome: issue?.outcome ?? null,
-			thread: issue?.thread_link || thread?.link || null, running, worker: thread?.status ?? null,
+			threadId: issue?.id ?? null, thread: issue?.thread_link || thread?.link || null, threadSettled, canSettle, running, worker: thread?.status ?? null,
 			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, trackerUnknown,
 			sourceStale: linearStale,
 			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null
@@ -488,16 +491,23 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown)
 		running: rows.filter((r) => r.running).length, needsYou: rows.filter((r) => r.decide).length,
 		watch: rows.filter((r) => r.group === 'watch').length, changed: rows.filter((r) => r.changed).length,
 		waiting: rows.filter((r) => r.group === 'waiting').length }
+	const settleable = rows
+		.filter((r) => r.canSettle && r.threadId)
+		.map((r) => ({
+			key: r.key,
+			threadId: r.threadId!,
+			reason: r.closed ? 'closed' : r.done ? 'done' : r.ownerMismatch ? 'reassigned' : r.decide || r.questions.length ? 'decision' : 'waiting'
+		}))
 	if (key) {
 		const item = rows.find((r) => r.key === String(key).toUpperCase()) ?? fail(404, 'No such ticket in this shift')
-		return { ...header, counts, item }
+		return { ...header, counts, settleable, item }
 	}
-	if (view === 'handover') return { ...header, counts, draft: handover(rows) }
-	if (view === 'all') return { ...header, counts, rows }
+	if (view === 'handover') return { ...header, counts, settleable, draft: handover(rows) }
+	if (view === 'all') return { ...header, counts, settleable, rows }
 	if (view !== 'brief' && view !== 'changes' && view !== 'monitor') fail(400, 'Unknown Ninja view')
 	const selected = rows.filter((r) => view === 'changes' ? r.changed : view === 'monitor' ? r.sinceCheck.length :
 		r.changed || r.decide || r.group === 'watch' || r.active || r.running || r.facts.held)
-	return { ...header, counts, rows: selected.map((r) => ({
+	return { ...header, counts, settleable, rows: selected.map((r) => ({
 		key: r.key, title: r.title, group: r.group, owner: r.owner, linear: r.linear, priority: r.priority, worker: r.worker, running: r.running,
 		impact: r.facts.impact, coverage: r.facts.coverage, finding: r.facts.finding, workingOn: r.facts.workingOn, held: r.facts.held,
 		incident: r.incident, deadlineStatus: r.deadlineStatus, closed: r.closed, done: r.done, decide: r.decide, stale: r.stale,
@@ -505,7 +515,7 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown)
 		sla: r.sla, cutoff: r.cutoff, dueDate: r.dueDate, calendar: r.calendar,
 		changed: r.changed, actor: r.actor, next: r.next, deadline: r.deadline, checkAt: r.checkAt, verifiedAt: r.verifiedAt,
 		stalled: r.stalled, due: r.due, discrepancy: r.discrepancy, ownerMismatch: r.ownerMismatch,
-		source: r.source, factory: r.factory, thread: r.thread, prs: r.changes.map((p) => p.url)
+		source: r.source, factory: r.factory, threadId: r.threadId, thread: r.thread, threadSettled: r.threadSettled, canSettle: r.canSettle, prs: r.changes.map((p) => p.url)
 	})) }
 }
 

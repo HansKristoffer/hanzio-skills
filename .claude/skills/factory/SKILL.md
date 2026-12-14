@@ -122,7 +122,7 @@ Run research. Its result decides the route:
    factory ask --kind plan --question "Approve the plan for <title>?" --recommend Approve --option Change
    ```
 
-   The page shows the plan and all open questions together. The user can also enable [auto-ship](references/review-loop.md). If approval is skipped, report that the plan was not shown. Wait for any required approval and blocking answers.
+   The page shows the plan and all open questions together. The user can also enable [auto-ship](references/review-loop.md). If approval is skipped, report that the plan was not shown. When waiting on required approval or blocking answers, settle the thread with `t3_thread_organize` (`action: 'settle'`, no `threadId`) as the turn's last call; answering on the page or through MCP wakes it.
 5. **Apply the answers.** When an answer differs from the recommendation, the service marks the plan `Change` and identifies the questions. On `Change`, pass feedback in `--context-file`, revise the plan with the stored answers, review it and seek approval again. After two user-requested revisions, ask a `blocked` decision about how to proceed.
 
 The service passes the latest plan to implement. Keep the plan out of the repository.
@@ -152,7 +152,7 @@ Read [references/review-loop.md](references/review-loop.md) and follow it: a chi
 3. After shipping, file a GitHub issue with `gh issue create` for each `pre-existing` finding, each `important` finding a person's merge left open and each `later` slice. Give it a concrete title, explain the need, link the source PR or issue and say Factory filed it. Record a finding's URL with `factory finding <id> --filed <url>`. File prerequisites first and pass the issue numbers named by each slice's `after` as `--blocked-by <n>,<n>`. Leave the intake label to the user. It signals approval to start the work.
 4. With a tracker named, write the outcome back in one or two direct lines with clickable links (resolved with the merged PR link, the open PR link otherwise, or the plain reason when stopped; call the Skill tool with `linear` for Linear updates).
 5. For a stop without shipping, close once with `factory close --outcome <outcome> -` and the reason on stdin. Use `not-a-bug`, `already-fixed`, `duplicate` or `dropped`. The write-back in step 4 covers the source issue when they are the same tracker.
-6. Stop every server, browser tab and background job this thread started, unwatch the PR, and delete any scheduled task or webhook bound to this thread (such as a reporter-replies webhook) with `delete_scheduled_task` instead of leaving it enabled or paused. Do the same cleanup whenever the issue is closed as `dropped` or dropped from outside the thread.
+6. Stop every server, browser tab and background job this thread started, unwatch the PR, and delete any scheduled task or webhook bound to this thread (such as a reporter-replies webhook) with `delete_scheduled_task` instead of leaving it enabled or paused. Do the same cleanup whenever the issue is closed as `dropped` or dropped from outside the thread. Then settle the thread with `t3_thread_organize` (`action: 'settle'`, no `threadId`) as the turn's last call so the T3 inbox stays clean.
 
 **Done when** `factory status` shows the issue `shipped` or `closed`, and nothing this thread started still runs.
 
