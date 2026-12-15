@@ -73,6 +73,7 @@ workflow(
 
 			const needsReview =
 				!latest ||
+				Boolean(latest.redoing) ||
 				((latest.state === 'submitted' || latest.state === 'discarded') &&
 					typeof latest.headSeen === 'string' &&
 					latest.headSeen.length > 0 &&

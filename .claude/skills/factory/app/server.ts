@@ -1026,6 +1026,15 @@ export function startServer(options: ServerOptions) {
 			review: reviewStatusOf(d)
 		})
 
+	const hasWokePart = (wokeFor: string | null | undefined, part: string) =>
+		(wokeFor ?? '').split('|').includes(part)
+	const addWokePart = (wokeFor: string | null | undefined, part: string) => {
+		const parts = new Set((wokeFor ?? '').split('|').filter(Boolean))
+		parts.add(part)
+		return [...parts].join('|')
+	}
+	const isRedoingRound = (row: PrReviewRow | null | undefined) => !!row && row.state === 'discarded' && hasWokePart(row.woke_for, 'redo')
+
 	function reviewStatusOf({ issue: i, prReviews: rounds }: IssueData): ReviewStatus | null {
 		if (i.pipeline !== 'review') return null
 		const stack = stackOf(i)
@@ -1040,7 +1049,7 @@ export function startServer(options: ServerOptions) {
 			const latest = open.map((s) => byPr.get(s.url.toLowerCase()) ?? null)
 			const pending = latest.filter((r) => r?.state === 'pending') as PrReviewRow[]
 			const chat = latest.filter((r) => r?.state === 'chat') as PrReviewRow[]
-			const reviewed = latest.filter(Boolean).length
+			const reviewed = latest.filter((r) => r && !isRedoingRound(r)).length
 			const blocking = [...pending, ...chat].reduce((sum, r) => sum + r.blocking, 0)
 			const comments = [...pending, ...chat].reduce((sum, r) => sum + r.comments, 0)
 			const stale = pending.some((r) => r.head_seen && r.head_seen !== r.head)
@@ -1324,7 +1333,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** Human/lifecycle sends that never count against the rolling automated send cap. */
-	const UNTHROTTLED_SENDS = new Set(['answer', 'note', 'start', 'close', 'close-warn'])
+	const UNTHROTTLED_SENDS = new Set(['answer', 'note', 'start', 'close', 'close-warn', 'redo'])
 	const maxAutoSends24h = () => {
 		const raw = Number(process.env.FACTORY_MAX_SENDS_24H ?? 30)
 		return Number.isInteger(raw) && raw > 0 ? raw : 30
@@ -1340,7 +1349,7 @@ export function startServer(options: ServerOptions) {
 			const since = now - 24 * 60 * 60 * 1000
 			const row = db
 				.query(
-					`select count(*) as n from sends where issue_id = $issueId and at > $since and kind not in ('answer', 'note', 'start', 'close', 'close-warn')`
+					`select count(*) as n from sends where issue_id = $issueId and at > $since and kind not in ('answer', 'note', 'start', 'close', 'close-warn', 'redo')`
 				)
 				.get({ issueId, since }) as { n: number }
 			if (row.n >= limit) {
@@ -4577,7 +4586,10 @@ export function startServer(options: ServerOptions) {
 				).run({ ...fields, id: randomId('rv'), issueId: issue.id, round, since, now })
 			}
 			const byPr = latestRoundsByPr(issue, roundsOf(issue.id))
-			const allOpenSaved = stack.length <= 1 || stack.filter((s) => s.state === 'open').every((s) => byPr.has(s.url.toLowerCase()))
+			const allOpenSaved = stack.length <= 1 || stack.filter((s) => s.state === 'open').every((s) => {
+				const latest = byPr.get(s.url.toLowerCase())
+				return !!latest && !isRedoingRound(latest)
+			})
 			if (allOpenSaved) {
 				// Review issues derive waiting state from their rounds, never from waiting_on.
 				db.query(`update issues set round_started_at = null, waiting_on = null, waiting_note = null, waiting_since = null, wake_at = null where id = $id`).run({
@@ -4668,8 +4680,9 @@ export function startServer(options: ServerOptions) {
 
 	/** Records a round's pending review as gone. When the thread discarded it to redo the round, the next round runs now. */
 	function recordDiscarded(issue: IssueRow, round: PrReviewRow, why: string, { redo = false } = {}) {
+		const woke = redo ? addWokePart(round.woke_for, 'redo') : round.woke_for
 		db.transaction(() => {
-			db.query(`update pr_reviews set state = 'discarded' where id = $id`).run({ id: round.id })
+			db.query(`update pr_reviews set state = 'discarded', woke_for = $woke where id = $id`).run({ woke, id: round.id })
 			db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
 			if (redo) startRound(issue.id)
 		})()
@@ -5017,6 +5030,183 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	/** The page's Redo: deletes the stale pending review(s) on GitHub under the service's login, records them discarded,
+	 * and wakes the review thread or workflow to run the next round on the current commits. With `stale: true`, checks
+	 * GitHub for every open pending PR of the issue and redoes only the ones whose head moved past the reviewed commit. */
+	async function pageReviewRedo(issueId: string, body: Record<string, unknown>) {
+		const issue = openOnly(issueOr404(issueId))
+		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
+		const staleOnly = body.stale === true
+		if (staleOnly && (body.pr !== undefined || body.reviewId !== undefined)) {
+			fail(400, 'give either pr or stale, not both')
+		}
+		if (body.reviewId !== undefined && !Number.isInteger(body.reviewId)) {
+			fail(400, 'reviewId: give the review id the page showed')
+		}
+		if (issue.round_started_at) fail(409, 'a review round is already running for this issue')
+		if (pageSubmits.has(issue.id)) fail(409, 'a review action for this issue is still running')
+		pageSubmits.add(issue.id)
+		try {
+			// Verify the thread or workflow can actually take the redo before deleting any pending draft on GitHub.
+			if (issue.workflow_run_id) {
+				if (issue.workflow_run_id.startsWith('starting:') || !issue.workflow_wait) {
+					fail(409, 'the review workflow is currently running')
+				}
+			} else if (!(await threadShow(issue.id))) {
+				fail(409, "T3 Code cannot find this issue's thread, so nothing here can redo its review")
+			}
+
+			const me = await login(prHost(issue.pr_url ?? undefined)).catch((error: Error) => fail(502, `gh cannot read the service's login: ${error.message}`))
+			const now = Date.now()
+			const targets: { url: string; reviewId: number; round: PrReviewRow }[] = []
+
+			if (staleOnly) {
+				const byPr = latestRoundsByPr(issue, roundsOf(issue.id))
+				const candidates = trackedPrs(issue)
+					.filter((p) => p.state === 'open')
+					.flatMap((p) => {
+						const last = byPr.get(p.url.toLowerCase())
+						return last && last.state === 'pending' && last.review_id !== null && !last.closed_as
+							? [{ pr: p, round: last, reviewId: last.review_id }]
+							: []
+					})
+				if (!candidates.length) fail(409, 'there is no pending review to redo')
+				const checked = await Promise.all(
+					candidates.map(async (c) => {
+						try {
+							return { c, state: await reviewState(c.pr.url), error: null as Error | null }
+						} catch (error) {
+							return { c, state: null, error: error as Error }
+						}
+					})
+				)
+				let changedHead = false
+				let firstError: Error | null = null
+				for (const { c, state, error } of checked) {
+					if (error) {
+						firstError ??= error
+						if (c.round.head_seen && c.round.head_seen !== c.round.head) {
+							targets.push({ url: c.pr.url, reviewId: c.reviewId, round: c.round })
+						}
+						continue
+					}
+					if (!state || state.state !== 'OPEN') continue
+					if (state.head !== c.round.head) {
+						if (c.round.head_seen !== state.head) {
+							patchRound(c.round.id, { head_seen: state.head, head_seen_at: now })
+							c.round.head_seen = state.head
+							c.round.head_seen_at = now
+							changedHead = true
+						}
+						targets.push({ url: c.pr.url, reviewId: c.reviewId, round: c.round })
+					} else if (c.round.head_seen !== null) {
+						patchRound(c.round.id, { head_seen: null, head_seen_at: null })
+						c.round.head_seen = null
+						c.round.head_seen_at = null
+						changedHead = true
+					}
+				}
+				if (!targets.length) {
+					if (firstError) fail(502, `gh could not check PR state: ${firstError.message.slice(0, 300)}`)
+					if (changedHead) {
+						emit(issue.id)
+						emitCockpit()
+					}
+					fail(409, 'No pending review has new commits on GitHub. Run Check GitHub to refresh.')
+				}
+				for (const t of targets) {
+					if (!sameLogin(me, t.round.login)) {
+						const prTag = stackOf(issue).length > 1 ? ` on #${t.url.split('/').pop()}` : ''
+						fail(409, `round ${t.round.round}${prTag} was saved by @${t.round.login}, and gh here reads GitHub as @${me}, which cannot see it`)
+					}
+				}
+			} else {
+				const { url, reviewId } = pendingRound(issue, me, body.pr)
+				if (body.reviewId !== undefined && reviewId !== body.reviewId) {
+					fail(409, 'the pending review changed since the page loaded: read it again before redoing it')
+				}
+				targets.push({ url, reviewId, round: roundOfReview(issue, reviewId) })
+			}
+
+			const discarded: { url: string; round: PrReviewRow; prevWoke: string | null }[] = []
+			for (const t of targets) {
+				const prNum = t.url.split('/').pop()
+				const before = () => (discarded.length ? `Discarded ${discarded.map((d) => `#${d.url.split('/').pop()}`).join(', ')}, then ` : '')
+				invalidateReviewCache(issue.id, t.url)
+				try {
+					await deletePendingReview(t.url, t.reviewId)
+				} catch (error) {
+					if (discarded.length) {
+						emit(issue.id)
+						emitCockpit()
+					}
+					fail(502, `${before()}GitHub refused discarding the review on #${prNum}: ${(error as Error).message.slice(0, 300)}`)
+				}
+				forgetReviewNode(t.url, t.reviewId)
+				db.transaction(() => {
+					db.query(`update pr_reviews set state = 'discarded' where id = $id`).run({ id: t.round.id })
+					db.query('update issues set pr_read_error = null where id = $id').run({ id: issue.id })
+				})()
+				discarded.push({ url: t.url, round: t.round, prevWoke: t.round.woke_for })
+			}
+
+			const stack = stackOf(issue)
+			const markRedoing = () => {
+				db.transaction(() => {
+					for (const d of discarded) {
+						const woke = addWokePart(d.prevWoke, 'redo')
+						db.query('update pr_reviews set woke_for = $woke where id = $id').run({ woke, id: d.round.id })
+					}
+					startRound(issue.id, now)
+				})()
+			}
+			const unmarkRedoing = () => {
+				db.transaction(() => {
+					for (const d of discarded) {
+						db.query('update pr_reviews set woke_for = $woke where id = $id').run({ woke: d.prevWoke, id: d.round.id })
+					}
+					db.query('update issues set round_started_at = null where id = $id').run({ id: issue.id })
+				})()
+			}
+
+			markRedoing()
+			try {
+				if (issue.workflow_run_id) {
+					const ok = await signalWorkflow(
+						issue,
+						{ event: 'review', kind: 'redo', urls: discarded.map((d) => d.url) },
+						`rev-redo:${issue.workflow_run_id}:${discarded.map((d) => d.round.id).join(',')}`
+					)
+					if (!ok) throw new Error(`could not signal workflow ${issue.workflow_run_id}`)
+				} else {
+					const message =
+						stack.length > 1
+							? discarded.length === 1
+								? `Factory: the reviewer asked on the factory page to redo the review of ${discarded[0]!.url} (round ${discarded[0]!.round.round} was discarded). Run factory review status, then run the next round for ${discarded[0]!.url} only as references/review-pipeline.md says.`
+								: `Factory: the reviewer asked on the factory page to redo the review of ${discarded.map((d) => d.url).join(', ')} (their pending rounds were discarded). Run factory review status, then run the next round for those PRs only as references/review-pipeline.md says.`
+							: `Factory: the reviewer asked on the factory page to redo the review of ${discarded[0]!.url} (round ${discarded[0]!.round.round} was discarded). Run factory review status, then run the next round as references/review-pipeline.md says.`
+					await sendTo(issue.id, 'redo', message)
+				}
+			} catch (error) {
+				unmarkRedoing()
+				emit(issue.id)
+				emitCockpit()
+				fail(502, `could not wake the review thread after discarding: ${(error as Error).message.slice(0, 300)}`)
+			}
+
+			const desc =
+				stack.length > 1
+					? discarded.map((d) => `#${d.url.split('/').pop()} (R${d.round.round})`).join(', ')
+					: `round ${discarded[0]!.round.round}`
+			addEvent(issue.id, 'review', `Redoing review from the page: discarded ${desc}`)
+			emit(issue.id)
+			emitCockpit()
+			return { redone: discarded.map((d) => ({ pr: d.url, round: d.round.round, next: d.round.round + 1 })) }
+		} finally {
+			pageSubmits.delete(issue.id)
+		}
+	}
+
 	/** Clear only the selected round's local reminder. Never submit or discard a GitHub draft here. */
 	function reviewHandled(issue: IssueRow, body: Record<string, unknown>) {
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue`)
@@ -5059,7 +5249,10 @@ export function startServer(options: ServerOptions) {
 			if (issue.state !== 'open') waitsFor = `nothing: the issue is ${issue.state}`
 			else if (warning || (!issue.round_started_at && actions.length)) waitsFor = `the user: ${actions.join('. ')}`
 			else if (!open.length) waitsFor = 'this thread: close the review issue'
-			else if (issue.round_started_at) waitsFor = `this thread: reviewing the stack (${open.filter((p) => p.latest).length} of ${open.length} open PRs saved)`
+			else if (issue.round_started_at) {
+				const saved = open.filter((p) => p.latest && !p.latest.redoing).length
+				waitsFor = `this thread: reviewing the stack (${saved} of ${open.length} open PRs saved)`
+			}
 			return { pr: issue.pr_url, stack: prs, rounds: rounds.map(publicPrReview), followups, waitsFor }
 		}
 		const last = rounds.at(-1) ?? null
@@ -5336,7 +5529,10 @@ export function startServer(options: ServerOptions) {
 
 			if (stack.length && stackChanged) {
 				const openRemaining = stack.filter((s) => s.state === 'open')
-				const clearRunning = !!roundStartedAt && openRemaining.every((s) => byPr.has(s.url.toLowerCase()))
+				const clearRunning = !!roundStartedAt && openRemaining.every((s) => {
+					const latest = byPr.get(s.url.toLowerCase())
+					return !!latest && !isRedoingRound(latest)
+				})
 				db.query(
 					`update issues set pr_stack = $stack, updated_at = $now${clearRunning ? ', round_started_at = null' : ''} where id = $id`
 				).run({ stack: JSON.stringify(stack), now, id: issue.id })
@@ -6619,8 +6815,8 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
-	async function signalWorkflow(issue: Pick<IssueRow, 'id' | 'workflow_run_id' | 'workflow_wait'>, value: Record<string, unknown>, signalId?: string) {
-		if (!issue.workflow_run_id || issue.workflow_run_id.startsWith('starting:') || !issue.workflow_wait) return
+	async function signalWorkflow(issue: Pick<IssueRow, 'id' | 'workflow_run_id' | 'workflow_wait'>, value: Record<string, unknown>, signalId?: string): Promise<boolean> {
+		if (!issue.workflow_run_id || issue.workflow_run_id.startsWith('starting:') || !issue.workflow_wait) return false
 		let res: { ok: boolean; error?: string }
 		try {
 			res = await wfWrite('t3_workflow', {
@@ -6635,6 +6831,7 @@ export function startServer(options: ServerOptions) {
 		}
 		// A missed signal leaves the workflow waiting until its timeout, so the issue's log says why it stalled.
 		if (!res.ok) addEvent(issue.id, 'workflow', `Could not signal workflow ${issue.workflow_run_id}: ${(res.error ?? 'unknown error').slice(0, 300)}`)
+		return res.ok
 	}
 
 	async function cancelWorkflowFor(issueId: string, reason: string, { bestEffort = false } = {}) {
@@ -7018,6 +7215,7 @@ export function startServer(options: ServerOptions) {
 		},
 		'POST /api/issues/:id/review/submit': async ({ id, body }) => pageReviewSubmit(id, await body()),
 		'POST /api/issues/:id/review/discard': async ({ id, body }) => pageReviewDiscard(id, await body()),
+		'POST /api/issues/:id/review/redo': async ({ id, body }) => pageReviewRedo(id, await body()),
 		// Under /api/issues/, not the CLI's /api/issue/, so agentgate's proxy can let the embedded page reach it.
 		'POST /api/issues/:id/review/check': ({ id }) => reviewCheck(id),
 		'POST /api/issues/:id/review/handled': async ({ id, body }) => {

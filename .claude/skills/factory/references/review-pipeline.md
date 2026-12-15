@@ -96,6 +96,7 @@ The service wakes the thread with one of these, each starting with `Factory:`.
 | --- | --- |
 | `@<author> asked for your review again on <pr url>` | Round N. |
 | `New commits on <pr url> since round <r>, quiet for 30 minutes` | Round N. |
+| `the reviewer asked on the factory page to redo the review of <pr url(s)>` | The service already discarded the old pending review(s). Run Round N for the named PR(s) only, saving each with `--pr` on a stack. |
 | `the head of <pr url> moved to <sha7> while round <r> is still pending` | Tell the user once, in one line: round `<r>` reviewed an older head (and note if the wake says it was a pure restack with an unchanged diff), and they can submit it as it is or say to redo it. Start no round; settle and wait. |
 | `<pr url> was merged` (or `closed`) | `factory review status`, then **Closing** below. |
 | `<pr url> was merged while round <r> still had <k> unsubmitted blocking finding(s)` | Stop any local app, tell the user what blocking bug landed unposted, and ask whether to post a follow-up comment on the merged PR or close the issue. Leave this thread active (do not settle) until they decide. |
@@ -147,7 +148,7 @@ When `factory start` or `factory review status` returns `stack` with 2 or more P
 
 4. **Save each child's round** as **Saving a round** says, adding `--pr <url|#n>`. Once every open PR has a saved round, the stack waits on the user.
 5. **Close the turn** with one summary in merge order: for each PR what Round 1 step 6 lists, then notes across the stack (a shared contract, deferred requirements). Settle and wait.
-6. **A later wake for one PR** runs Round N for that PR only, with `--pr` on `review saved`. When it needs the browser, start the app on that PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. A wake for another PR that did not change is ignored.
+6. **A later wake for one or more PRs** runs Round N for those PRs only, in merge order, with `--pr` on `review saved`. When they need the browser, start the app on the highest woken PR's head (or the top PR's, when its UI lives in an upper layer) for that round only. Leave untouched PRs alone.
 7. **Close** only on the wake that every PR in the stack is done (**Closing**).
 
 ## Closing

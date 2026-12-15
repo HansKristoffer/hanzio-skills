@@ -861,3 +861,121 @@ test('review saved --notes-file stores private reviewer notes, preserves them ac
 	expect(status.code).toBe(0)
 	expect(status.json.rounds[0].reviewerNotes).toBe('- Check whether marking an item invoiced stays separate from approval.')
 })
+
+test("the page's Redo checks the thread first, discards the pending draft on GitHub, and wakes the next round", async () => {
+	await startReview()
+	await saved(HEAD, pending(11))
+	const redo = (body: Record<string, unknown>) => h.call('POST', `/api/issues/${THREAD}/review/redo`, body)
+	const deletes = () => ghCalls('repos/acme/api/pulls/7/reviews/11').filter((c) => c.args.includes('DELETE'))
+
+	// Missing thread refuses before touching GitHub.
+	h.replies({})
+	const missing = await redo({ pr: PR, reviewId: 11 })
+	expect(missing.status).toBe(409)
+	expect(missing.body.error).toContain('cannot find')
+	expect(deletes()).toHaveLength(0)
+
+	h.replies({ showByThread: { [THREAD]: ended } })
+	expect((await redo({ stale: true, pr: PR })).status).toBe(400)
+	expect((await redo({ reviewId: 99 })).status).toBe(409)
+
+	// Stale redo when GitHub head has not moved refuses cleanly.
+	h.gh.replies({
+		user: { out: 'factory-user' },
+		'review-state': { out: { data: { repository: { pullRequest: { state: 'OPEN', headRefOid: HEAD, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } }
+	})
+	const unchanged = await redo({ stale: true })
+	expect(unchanged.status).toBe(409)
+	expect(unchanged.body.error).toContain('No pending review has new commits')
+	expect(deletes()).toHaveLength(0)
+
+	// Once GitHub has a newer head, stale redo deletes the draft and wakes round 2 immediately.
+	h.gh.replies({
+		user: { out: 'factory-user' },
+		'review-state': { out: { data: { repository: { pullRequest: { state: 'OPEN', headRefOid: NEXT, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } } },
+		'review-delete': { out: {} }
+	})
+	const beforeSends = sends().length
+	const done = await redo({ stale: true })
+	expect(done.status).toBe(200)
+	expect(done.body).toEqual({ redone: [{ pr: PR, round: 1, next: 2 }] })
+	expect(deletes()).toHaveLength(1)
+	expect(roundRow().state).toBe('discarded')
+	expect(sends()).toHaveLength(beforeSends + 1)
+	expect(sends().at(-1)?.stdin).toContain(`redo the review of ${PR}`)
+	expect((await boardItem()).derived).toMatchObject({ group: 'working', label: 'Review round 2 running' })
+	expect((await cli(['review', 'status'])).json.rounds[0].redoing).toBe(true)
+
+	// Refuses a second redo while the round is already running.
+	const busy = await redo({ stale: true })
+	expect(busy.status).toBe(409)
+	expect(busy.body.error).toContain('already running')
+
+	// Saving round 2 clears running state and uses since: null (round 1 was never submitted).
+	const r2 = await saved(NEXT, pending(12))
+	expect(r2.code).toBe(0)
+	expect(r2.json).toEqual({ round: 2, since: null })
+	expect((await boardItem()).derived).toMatchObject({ group: 'needs', label: 'Submit your review' })
+})
+
+test('stack stale Redo discards only PRs with new commits, sends one wake, and stays running until every redone PR saves', async () => {
+	const PR1 = 'https://github.com/acme/api/pull/7'
+	const PR2 = 'https://github.com/acme/api/pull/8'
+	const PR3 = 'https://github.com/acme/api/pull/9'
+	const THIRD = 'c'.repeat(40)
+	const MOVED2 = 'd'.repeat(40)
+	const MOVED3 = 'e'.repeat(40)
+	h.gh.replies({
+		view: { out: { number: 7, title: 'Layer 1', state: 'OPEN', isDraft: false, author: { login: 'someone-else' }, baseRefName: 'main', headRefName: 'b1' } },
+		list: {
+			out: [
+				{ number: 7, title: 'Layer 1', url: PR1, isDraft: false, baseRefName: 'main', headRefName: 'b1', createdAt: '2026-11-01T10:00:00Z', headRefOid: HEAD },
+				{ number: 8, title: 'Layer 2', url: PR2, isDraft: false, baseRefName: 'b1', headRefName: 'b2', createdAt: '2026-11-02T10:00:00Z', headRefOid: NEXT },
+				{ number: 9, title: 'Layer 3', url: PR3, isDraft: false, baseRefName: 'b2', headRefName: 'b3', createdAt: '2026-11-03T10:00:00Z', headRefOid: THIRD }
+			]
+		}
+	})
+	await h.call('POST', '/api/threads', { cwd: work, pr: PR1, review: true, stack: true })
+	await h.as(THREAD)('POST', '/api/issue/start', { cwd: work, taken: taken(PR1), review: true })
+	await cli(['review', 'saved', '--pr', '#7', '--head', HEAD, '--recommend', 'approve', '--blocking', '0', '--comments', '1', '--review-id', '11', '--review-url', `${PR1}#pullrequestreview-11`])
+	await cli(['review', 'saved', '--pr', '#8', '--head', NEXT, '--recommend', 'request-changes', '--blocking', '1', '--comments', '2', '--review-id', '12', '--review-url', `${PR2}#pullrequestreview-12`])
+	await cli(['review', 'saved', '--pr', '#9', '--head', THIRD, '--recommend', 'request-changes', '--blocking', '1', '--comments', '2', '--review-id', '13', '--review-url', `${PR3}#pullrequestreview-13`])
+
+	// Live GitHub state shows #7 unchanged, while #8 and #9 have new commits (even before Factory's poll recorded head_seen).
+	h.replies({ showByThread: { [THREAD]: ended } })
+	const stateOf = (headRefOid: string) => ({
+		out: { data: { repository: { pullRequest: { state: 'OPEN', headRefOid, reviewRequests: { nodes: [] }, timelineItems: { nodes: [] } } } } }
+	})
+	h.gh.replies({
+		user: { out: 'factory-user' },
+		'review-state #7': stateOf(HEAD),
+		'review-state #8': stateOf(MOVED2),
+		'review-state #9': stateOf(MOVED3),
+		'review-delete': { out: {} }
+	})
+
+	const beforeSends = sends().length
+	const done = await h.call('POST', `/api/issues/${THREAD}/review/redo`, { stale: true })
+	expect(done.status).toBe(200)
+	expect(done.body).toEqual({
+		redone: [
+			{ pr: PR2, round: 1, next: 2 },
+			{ pr: PR3, round: 1, next: 2 }
+		]
+	})
+	expect(ghCalls('repos/acme/api/pulls/7/reviews/11').filter((c) => c.args.includes('DELETE'))).toHaveLength(0)
+	expect(ghCalls('repos/acme/api/pulls/8/reviews/12').filter((c) => c.args.includes('DELETE'))).toHaveLength(1)
+	expect(ghCalls('repos/acme/api/pulls/9/reviews/13').filter((c) => c.args.includes('DELETE'))).toHaveLength(1)
+	expect(sends()).toHaveLength(beforeSends + 1)
+	expect(sends().at(-1)?.stdin).toContain(`${PR2}, ${PR3}`)
+	expect((await boardItem()).derived).toMatchObject({ group: 'working', label: 'Reviewing stack (1/3)' })
+	expect(h.server.factoryCockpitIssues().find((f) => f.id === THREAD)).toMatchObject({ running: true })
+
+	// Saving #8 keeps the stack running (2/3) because #9 is still being redone.
+	await cli(['review', 'saved', '--pr', '#8', '--head', MOVED2, '--recommend', 'approve', '--blocking', '0', '--comments', '1', '--review-id', '22', '--review-url', `${PR2}#pullrequestreview-22`])
+	expect((await boardItem()).derived).toMatchObject({ group: 'working', label: 'Reviewing stack (2/3)' })
+
+	// Saving #9 finishes the stack redo and brings all 3 PRs back to Needs you with no stale alarm.
+	await cli(['review', 'saved', '--pr', '#9', '--head', MOVED3, '--recommend', 'approve', '--blocking', '0', '--comments', '1', '--review-id', '23', '--review-url', `${PR3}#pullrequestreview-23`])
+	expect((await boardItem()).derived).toMatchObject({ group: 'needs', label: 'Submit 3 reviews', alarm: null })
+})
