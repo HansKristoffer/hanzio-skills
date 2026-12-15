@@ -47,6 +47,7 @@ export type FakeLinearIssue = {
 	subscribed?: boolean
 	creatorName?: string
 	/** Oldest first; the fake answers them newest first, as Linear does with `orderBy: createdAt`. */
+	children?: string[]
 	comments?: FakeLinearComment[]
 }
 
@@ -261,6 +262,7 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 						: null
 			}))
 		},
+		children: { nodes: (i.children ?? []).map((url) => ({ url })), pageInfo: { hasNextPage: false } },
 		comments: { nodes: [...(i.comments ?? [])].reverse().map((c) => toGraphComment(i, c)) },
 		project: i.project ? { name: i.project } : null,
 		attachments: { nodes: (i.attachments ?? []).map((a) => ({ url: a.url, sourceType: a.sourceType ?? 'github', title: a.title ?? a.url })) },

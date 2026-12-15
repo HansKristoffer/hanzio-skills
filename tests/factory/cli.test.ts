@@ -314,6 +314,7 @@ test('board prints limited and failing so factory-intake sees limits and outages
 test('Ninja CLI reads and acknowledges separate monitor and user snapshots', () => {
 	const run = (...args: string[]) => JSON.parse(cli(['ninja', ...args]).out)
 	const { token } = run('--cached', '--view', 'monitor')
+	expect(run('--cached', '--view', 'all', '--reviewer', 'peer').reviewRequests).toEqual([])
 	expect(run('--checked', token).ok).toBe(true)
 	expect(run('--cached', '--view', 'changes').lastSeen).toBeNull()
 	expect(run('--seen', token).ok).toBe(true)

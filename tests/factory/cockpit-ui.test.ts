@@ -32,7 +32,9 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			capacity: { used: 0, limit: 3 }, health: [{ name: 'linear', stale: true }],
 			rows: [
 				{ ...ticket, key: 'NINJ-1', title: 'NINJ-1 · Payment <img src=x>', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
-				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?' }
+				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?',
+					changes: [{ url: 'https://github.com/acme/api/pull/7', state: 'open', conflict: true, checks: 'passing',
+						humanReview: 'Missing human approval', approvals: [], reviewSince: Date.now() - 3600000 }] }
 			]
 		})
 		const list = root.querySelector('.nj-list')!
@@ -51,6 +53,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(root.querySelector('[data-nj-tab="decide"]')).toBe(yourCallBtn)
 		expect(yourCallBtn.getAttribute('aria-pressed')).toBe('true')
 		expect(list.textContent).toContain('Publish draft?')
+		expect(list.querySelector('.nj-pr-line')!.textContent).toContain('Merge conflict · CI passing · Missing human approval · Waiting')
 		expect(list.textContent).not.toContain('Hold escalation')
 		const search = root.querySelector('input')!
 		search.value = 'escalation'

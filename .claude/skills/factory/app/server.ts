@@ -309,6 +309,9 @@ function ticketTitle(source: string) {
 
 function ticketOwnership(source?: string, resolving = false) {
 	if (!source || normalizePrUrl(source)) return null
+	if (resolving && ninjaKey(source)) {
+		return 'The Ninja coordinator handled pickup. Before setup and on every resume verify the live Linear owner and state under Ticket pickup in references/resolve-issue.md. Stop on conflict or uncertainty. Never reclaim the ticket or change its state to continue.'
+	}
 	const scope = resolving
 		? 'Check eligibility before any write under Ticket pickup in references/resolve-issue.md. Only its scoped exception permits a status change. Verify the required state even when already assigned to you.'
 		: 'Follow Ticket ownership in the factory skill.'
@@ -3221,7 +3224,7 @@ export function startServer(options: ServerOptions) {
 		const syncMode = input.sync === false ? false : input.sync === true ? true : undefined
 		const { syncError } = await prepareCockpitMcp(null, syncMode)
 		if (syncMode === true) await checkSources()
-		return { ...shiftSlice(ninjaShift(), input.view, input.ticket), ...(syncError && { syncError }) }
+		return { ...shiftSlice(ninjaShift(), input.view, input.ticket, input.reviewer), ...(syncError && { syncError }) }
 	}
 
 	function controlNinja(input: Record<string, unknown>) {
@@ -5622,34 +5625,52 @@ export function startServer(options: ServerOptions) {
 				seenClosedKeys.add(k)
 				trackedClosed.push(c)
 			}
-			const ids = [...new Set([
-				...open.flatMap((i) => i.pipeline === 'resolve' && ninjaKey(i.source) && !gone(i) ? [ninjaKey(i.source)!] : []),
-				...trackedClosed.map((i) => ninjaKey(i.source)!)
-			])]
-			const replies = await readNinjaReplies(db, linearKey(), ids, now)
-			for (const issue of trackedClosed) {
-				const key = ninjaKey(issue.source)
-				const comments = key ? replies.get(key) ?? null : null
-				if (!comments) continue
+			const cases = new Map<string, IssueRow>()
+			for (const issue of [...open, ...trackedClosed]) {
+				const key = issue.pipeline === 'resolve' && ninjaKey(issue.source)
+				if (key && (issue.state !== 'open' || !gone(issue))) cases.set(key, issue)
+			}
+			const replies = await readNinjaReplies(db, linearKey(), cases, now)
+			for (const [key, comments] of replies) {
+				const issue = cases.get(key)!
 				const current = getIssue(issue.id)
-				if (!current || current.state === 'open') continue
-				const seen = current.source_seen ?? current.closed_at ?? current.created_at
+				if (!current || current.state !== issue.state) continue
+				const closed = current.state !== 'open'
+				// A late mirror on one report can predate the latest reply on another.
+				const scope = 'ninja:comments:' + issue.id
+				const cursor = readJsonSetting<{ since: number; ids: string[]; pending: string[] }>(db, scope) ??
+					{ since: current.source_seen ?? current.closed_at ?? current.created_at, ids: [], pending: [] }
+				const seen = new Set(cursor.ids)
 				const history = receipts(db, issue.id)
-				const fresh = comments.filter((c) => Date.parse(c.at) > seen && !c.body.includes(OWN_COMMENT) && isNewReply(c, history))
-				if (!fresh.length) continue
-				const newest = Math.max(...fresh.map((c) => Date.parse(c.at)))
-				const count = fresh.length === 1 ? 'a new comment' : `${fresh.length} new comments`
-				db.query('update issues set source_seen = $newest where id = $id').run({ newest, id: issue.id })
-				serviceEvent(issue.id, 'source', `${count} on the closed support ticket follow-up`, now)
-				emit(issue.id)
-				emitCockpit()
+				const fresh = comments.filter((c) => Date.parse(c.at) > (c.ticket === key ? cursor.since : current.created_at) &&
+					!seen.has(c.id) && !c.body.includes(OWN_COMMENT) && isNewReply(c, history))
+				if (fresh.length) {
+					cursor.ids.push(...fresh.map((c) => c.id))
+					const sources = [...new Set(fresh.map((c) => c.ticket))]
+					cursor.pending = closed ? [] : [...new Set([...cursor.pending, ...sources])]
+					const message = 'New Support replies on ' + sources.join(', ')
+					db.transaction(() => {
+						// Invalidate proposals before sending, even if the worker is temporarily unavailable.
+						db.query('update issues set source_seen = ? where id = ?').run(Math.max(Date.now(), (current.source_seen ?? 0) + 1), issue.id)
+						writeJsonSetting(db, scope, cursor)
+					})()
+					serviceEvent(issue.id, 'source', message, now)
+					emit(issue.id)
+					emitCockpit()
+				}
+				if (!cursor.pending.length || closed) continue
+				try {
+					await sendTo(issue.id, 'source', `Factory: read new Support replies on ${cursor.pending.join(', ')}. ${RESUME_TICKET} Update the finding, actor and next step. Replace outdated questions and preserve unrelated waits.`)
+				} catch {
+					continue // Retry after the next ownership check.
+				}
+				writeJsonSetting(db, scope, { ...cursor, pending: [] })
 			}
 			for (const issue of open) {
-				if (gone(issue)) continue
+				if (gone(issue) || (issue.pipeline === 'resolve' && ninjaKey(issue.source))) continue
 				let comments: ItemComment[] | null
 				try {
-					const key = issue.pipeline === 'resolve' && ninjaKey(issue.source)
-					comments = key ? replies.get(key) ?? null : await itemComments(issue.source!, linearKey())
+					comments = await itemComments(issue.source!, linearKey())
 				} catch {
 					continue
 				}

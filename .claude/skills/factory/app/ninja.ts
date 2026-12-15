@@ -116,13 +116,14 @@ export function isPrDecisionFresh(
 }
 
 export function isResolveDecisionFresh(
-	decision: Pick<DecisionRow, 'id' | 'head' | 'pr_url' | 'ticket_revision' | 'evidence_digest' | 'proposal_digest' | 'proposal_text'>,
-	issue: Pick<IssueRow, 'pr_url' | 'pr_state' | 'pr_read_error'>,
+	decision: Pick<DecisionRow, 'asked_at' | 'id' | 'head' | 'pr_url' | 'ticket_revision' | 'evidence_digest' | 'proposal_digest' | 'proposal_text'>,
+	issue: Pick<IssueRow, 'source' | 'source_seen' | 'pr_url' | 'pr_state' | 'pr_read_error'>,
 	current: { facts: TicketFacts; revision: number },
 	openDecisions: Pick<DecisionRow, 'id' | 'proposal_digest'>[],
 	github: GitHubCockpitSnapshot | null,
 	now = Date.now()
 ) {
+	if (ninjaKey(issue.source) && issue.source_seen && issue.source_seen > decision.asked_at) return false
 	const curEvidence = evidenceDigest(current.facts)
 	if (decision.evidence_digest != null) {
 		if (decision.evidence_digest !== curEvidence) return false
@@ -143,31 +144,65 @@ type TicketReplies = {
 	assignee: { isMe: boolean } | null
 	labels: { nodes: { name: string }[] }
 	state: { name: string; type: string }
+	children: { nodes: { url: string }[]; pageInfo: { hasNextPage: boolean } }
 	comments: { nodes: { id: string; body: string; createdAt: string; user?: { isMe: boolean; app: boolean }; botActor?: { id: string }; externalUser?: { name: string } }[] }
 }
 
-// Keep the per-ticket read window, but fetch a shift in batches. External Slack replies can arrive through an app.
-export async function readNinjaReplies(db: Database, apiKey: string | null, ids: string[], now: number) {
-	const results = new Map<string, ItemComment[]>()
-	if (!ids.length || !apiKey) return results
+type NinjaReply = ItemComment & { id: string; ticket: string }
+
+// Ownership gates the case. Its child reports can still receive replies while unassigned.
+export async function readNinjaReplies(db: Database, apiKey: string | null, cases: Map<string, IssueRow>, now: number) {
+	const results = new Map<string, NinjaReply[]>()
+	if (!cases.size || !apiKey) return results
+	const tickets = new Map<string, TicketReplies>()
 	let failed = false
-	for (const batch of chunked(ids, 10)) {
-		try {
-			const data = await linearRequest<{ issues: { nodes: TicketReplies[] } }>(apiKey,
-				`query($filter: IssueFilter!) { issues(first: 10, filter: $filter) {
-					nodes { url assignee { isMe } state { name type } labels(first: 10) { nodes { name } }
-						comments(last: 50) { nodes { id body createdAt user { isMe app } botActor { id } externalUser { name } } }
-					}
-				} }`, { filter: issueFilterFor(batch) })
-			for (const ticket of data.issues.nodes) {
-				const key = ninjaKey(ticket.url)
-				if (!key || !batch.includes(key) || !canResume(ticket)) continue
-				results.set(key, ticket.comments.nodes.filter((c) => c.externalUser || (!c.botActor && !c.user?.app))
-					.map((c) => ({ id: c.id, at: c.createdAt, body: c.body, own: c.user?.isMe, who: 'Support' })))
+	const read = async (ids: string[]) => {
+		for (const batch of chunked(ids, 10)) {
+			try {
+				const data = await linearRequest<{ issues: { nodes: TicketReplies[] } }>(apiKey,
+					`query($filter: IssueFilter!) { issues(first: 10, filter: $filter) {
+						nodes { url assignee { isMe } state { name type } labels(first: 10) { nodes { name } }
+							children(first: 50) { nodes { url } pageInfo { hasNextPage } }
+							comments(last: 50) { nodes { id body createdAt user { isMe app } botActor { id } externalUser { name } } }
+						}
+					} }`, { filter: issueFilterFor(batch) })
+				for (const ticket of data.issues.nodes) {
+					const key = ninjaKey(ticket.url)
+					if (key && batch.includes(key)) tickets.set(key, ticket)
+				}
+				if (batch.some((id) => !tickets.has(id))) failed = true
+			} catch {
+				failed = true
 			}
-		} catch {
-			failed = true
 		}
+	}
+	await read([...cases.keys()])
+	const reports = new Map<string, Set<string>>()
+	const missing = new Set<string>()
+	for (const [key, issue] of cases) {
+		const parent = tickets.get(key)
+		if (!parent || !canResume(parent)) continue
+		const linked = new Set([key])
+		if (parent.children.pageInfo.hasNextPage) failed = true
+		for (const child of parent.children.nodes) {
+			const id = ninjaKey(child.url)
+			if (id) linked.add(id)
+		}
+		const { related } = situation(db, issue.id).facts
+		for (const id of related?.toUpperCase().match(/\bNINJ-\d+\b/g) ?? []) linked.add(id)
+		reports.set(key, linked)
+		for (const id of linked) if (!tickets.has(id)) missing.add(id)
+	}
+	await read([...missing])
+	for (const [key, linked] of reports) {
+		const comments = new Map<string, NinjaReply>()
+		for (const ticket of linked) {
+			for (const c of tickets.get(ticket)?.comments.nodes ?? []) {
+				if (!c.externalUser && (c.botActor || c.user?.app)) continue
+				comments.set(c.id, { ticket, id: c.id, at: c.createdAt, body: c.body, own: c.user?.isMe, who: 'Support' })
+			}
+		}
+		results.set(key, [...comments.values()])
 	}
 	const last = readJsonSetting<{ at: number | null }>(db, 'ninja:replies')
 	writeJsonSetting(db, 'ninja:replies', { at: failed ? last?.at ?? null : now, failed })
@@ -261,9 +296,9 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 	const linearStale = health[0]!.stale
 	const linearFetchedAt = sourceLastSync('linear', linear, sources.lastSynced?.linear) ?? 0
 	const replies = readJsonSetting<{ at: number | null; failed: boolean }>(db, 'ninja:replies')
-	const openNinjaIssues = issues.filter((i) => i.state === 'open')
-	if (openNinjaIssues.length) {
-		const oldestOpen = Math.min(...openNinjaIssues.map((i) => i.created_at))
+	const monitoredIssues = issues.filter((i) => i.state === 'open' || (i.closed_at ?? 0) > now - 14 * day)
+	if (monitoredIssues.length) {
+		const oldestOpen = Math.min(...monitoredIssues.map((i) => i.created_at))
 		const replyStale = replies
 			? replies.failed || !replies.at || now - replies.at > interval
 			: now - oldestOpen > interval
@@ -280,7 +315,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 
 	const allKeys = new Set([...cases.keys(), ...tickets.keys()])
 	for (const [k, v] of Object.entries(verifiedMap)) {
-		if (v.conflict && now - v.observedAt <= day) allKeys.add(k)
+		if (now - v.observedAt <= day && (v.conflict || v.observedAt > linearFetchedAt)) allKeys.add(k)
 	}
 
 	const revisions: Record<string, Snapshot> = {}
@@ -320,19 +355,21 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		)
 		if (skip(ticket?.labels ?? []) || (!issue && !ticket?.assignedToMe && !verifiedConflict)) continue
 		const closed = issue?.state === 'closed'
-		if (closed && !ticket && now - (issue.closed_at ?? 0) > 14 * day) continue
+		const currentSit = issue ? situation(db, issue.id) : { facts: {}, changedAt: null, revision: 0 }
+		const { facts, changedAt } = currentSit
+		const serviceFollowUp = closed && !!facts.cutoff
+		if (closed && !serviceFollowUp && !ticket && now - (issue.closed_at ?? 0) > 14 * day) continue
 		const trackerUnknown = !ticket
-		const done = ticket
+		const linearDone = ticket
 			? isTerminalState(ticket.stateType, ticket.stateName)
 			: closed && (!linearStale || (!!issue?.outcome && terminalOutcomes.has(issue.outcome)))
+		const done = linearDone && !serviceFollowUp
 		const ineligibleTicket = !!ticket && (!ticket.assignedToMe || !(ticket.stateType === 'started' || isMergedState(ticket.stateName)) ||
 			/^(triage|investigating)$/i.test(ticket.stateName))
 		// Keep last-known ownership facts during a Linear outage; surface one source warning instead of false reassignments.
 		const ownerMismatch = verifiedConflict || (!!issue && !closed && (
 			ineligibleTicket || (!ticket && !linearStale)
 		))
-		const currentSit = issue ? situation(db, issue.id) : { facts: {}, changedAt: null, revision: 0 }
-		const { facts, changedAt } = currentSit
 		const waits = issue && !done ? ticketWaits(db, issue.id).filter((w) => !closed || w.kind === 'reply') : []
 		const history = issue ? receipts(db, issue.id) : []
 		// The last observation per source drives alerts. Rechecking an unchanged message adds evidence only.
@@ -355,11 +392,22 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			const p = useLocal ? undefined : cached
 			const head = p?.headOid ?? local?.head ?? null
 			const feedback = p?.unresolvedHumanThreads ?? (cached && head && cached.headOid === head ? cached.unresolvedHumanThreads : null)
+			const state = p?.state ?? local?.state ?? 'unknown'
+			const draft = p?.isDraft ?? local?.draft ?? null
+			const conflict = p?.hasConflict ?? (local ? local.mergeable === 'conflicting' || local.mergeState === 'DIRTY' : null)
+			const approvals = (p?.approvedBy ?? local?.approvedBy ?? []).map((a) => a.login).sort()
+			const requested = [...(p?.requestedReviewers ?? local?.requested ?? [])].sort()
+			const reviewedBy = p ? p.reviewedBy : local?.reviewedBy
+			const review = p?.reviewDecision ?? local?.reviewDecision ?? null
+			const changesRequested = p?.changesRequestedBy ?? local?.changesRequestedBy ?? []
+			const humanReview = state !== 'open' ? null : changesRequested.length || review === 'CHANGES_REQUESTED' ? 'Changes requested'
+				: approvals.length && review !== 'REVIEW_REQUIRED' ? 'Approved' : requested.length ? 'Review requested' : 'Missing human approval'
+			const reviewSince = state === 'open' && !draft && humanReview !== 'Approved' && canonicalPrUrl(issue?.pr_url) === canon
+				? waits.find((w) => w.kind === 'review')?.since ?? null : null
 			return {
-				url, state: p?.state ?? local?.state ?? 'unknown', draft: p?.isDraft ?? local?.draft ?? null,
-				head, checks: p?.checksState ?? local?.checks.state ?? null,
-				approvals: (p?.approvedBy ?? local?.approvedBy ?? []).map((a) => a.login).sort(),
-				review: p?.reviewDecision ?? local?.reviewDecision ?? null, feedback,
+				url, state, draft, conflict, head, checks: p?.checksState ?? local?.checks.state ?? null,
+				approvals, requested, reviewedBy, review, humanReview, reviewSince, feedback,
+				author: p ? github?.login : local?.author, openedAt: cached?.createdAt || null,
 				stale: p ? !!p.stale || !github?.ok || now - github.fetchedAt > interval : !local || !!issue?.pr_read_error || now - local.syncedAt > interval
 			}
 		})
@@ -391,8 +439,9 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const incident = !done && (urgent(ticket?.priority, ticket?.labels) || !!facts.incident) && !['recovered', 'transferred'].includes(facts.incidentStatus ?? '')
 		const untracked = !issue && !verifiedConflict && !!ticket?.assignedToMe && ticket.stateName === 'In Progress'
 		const deadlineStatus = done ? null : urgency(deadline, now)
-		const stale = questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
-		const risk = incident || ownerMismatch || discrepancy || stalled || untracked || (!done && (stale || due ||
+		const outdatedDraft = !!facts.decision && !questions.length && (issue?.source_seen ?? 0) > (changedAt ?? 0)
+		const stale = outdatedDraft || questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
+		const risk = serviceFollowUp || incident || ownerMismatch || discrepancy || stalled || untracked || (!done && (stale || due ||
 			!!calendar || (deadline !== null && deadline <= now + day) || !!facts.impact))
 		// Held actions are excluded from implicit prompts. A different explicit proposal can still need a decision.
 		const suggestDraft = draft && !support ? 'Move the draft to review or keep it in draft?' : null
@@ -404,7 +453,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 					? ['Ninja', `Ownership or state changed (${ticket?.assigneeName || 'Unassigned'} · ${ticket?.stateName || 'Unavailable'})`]
 					: ['Ninja', 'Verify Linear ownership and state before continuing']
 			}
-			if (untracked) return ['Ninja', 'Verify pickup and start the missing investigation']
+			if (untracked) return ['Ninja', 'Assigned, no worker. Check T3 before retrying this ticket']
 			if (discrepancy) return ['Ninja', 'Check conflicting delivery evidence before any resend']
 			if (done) return [null, 'Closed in Linear']
 			if (stale) return ['Ninja', 'Refresh the proposal against the current revision']
@@ -427,7 +476,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			sla, cutoff, dueDate, calendar, deadline, deadlineStatus, checkAt, incident, group, decide, active, stalled, due,
 			factory: issue ? pageUrl(issue.id) : null, closed, outcome: issue?.outcome ?? null,
 			threadId: issue?.id ?? null, thread: issue?.thread_link || thread?.link || null, threadSettled, canSettle, running, worker: thread?.status ?? null,
-			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, trackerUnknown,
+			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, linearDone, trackerUnknown,
 			sourceStale: linearStale,
 			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null
 		}
@@ -442,7 +491,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			Decision: fingerprint([questions, facts.decision, facts.recommendation, facts.risk, facts.held, facts.approvedPending]),
 			Waits: fingerprint(waits.map((w) => [w.kind, w.note, w.since, waitDue(w), !!w.notified]).sort()),
 			Reply: fingerprint([row.sourceAt, readbacks.map((r) => [r.source, r.mirror, r.result])]),
-			PR: fingerprint(changes.map((p) => [canonicalPrUrl(p.url), p.state, p.draft, p.head, p.checks, p.approvals, p.review, p.feedback ?? 0]))
+			PR: fingerprint(changes.map((p) => [canonicalPrUrl(p.url), p.state, p.draft, p.head, p.checks, p.conflict, p.requested, p.approvals, p.review, p.humanReview, p.feedback ?? 0]))
 		}
 		const sinceRead = differences(seen?.revisions[key], version)
 		const sinceCheck = differences(monitored?.revisions[key], version)
@@ -484,10 +533,28 @@ export function shiftControl(db: Database, shift: Shift, action: unknown, token:
 	return { ok: true }
 }
 
+function missingReviews(rows: Shift['rows'], reviewer: unknown, key: unknown) {
+	if (typeof reviewer !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(reviewer)) fail(400, 'Give a verified GitHub login')
+	const requests = new Map<string, { ticket: string; url: string; head: string; reviewer: string }>()
+	for (const row of rows) {
+		if (key && row.key !== String(key).toUpperCase()) continue
+		if (row.done || row.closed || row.ownerMismatch || row.sourceStale || row.stale || row.facts.held || row.discrepancy) continue
+		for (const pr of row.changes) {
+			if (pr.state !== 'open' || pr.draft !== false || pr.stale || !pr.head || !pr.author || !pr.reviewedBy ||
+				pr.conflict !== false || pr.checks === 'failing' || pr.feedback || pr.humanReview === 'Changes requested') continue
+			const known = [pr.author, ...pr.requested, ...pr.approvals, ...pr.reviewedBy]
+			if (known.some((login) => login.toLowerCase() === reviewer.toLowerCase())) continue
+			requests.set(canonicalPrUrl(pr.url)!, { ticket: row.key, url: pr.url, head: pr.head, reviewer })
+		}
+	}
+	return [...requests.values()]
+}
+
 /** One row per ticket. Show the real changes and decisions, without copying private reports into the conversation. */
-export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown) {
-	const { rows, revisions: _revisions, ...header } = shift
-	const counts = { total: rows.length, linearDone: rows.filter((r) => r.done).length, casesClosed: rows.filter((r) => r.closed).length,
+export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown, reviewer?: unknown) {
+	const { rows, revisions: _revisions, ...snapshot } = shift
+	const header = { ...snapshot, ...(reviewer !== undefined && { reviewRequests: missingReviews(rows, reviewer, key) }) }
+	const counts = { total: rows.length, linearDone: rows.filter((r) => r.linearDone).length, casesClosed: rows.filter((r) => r.closed).length,
 		running: rows.filter((r) => r.running).length, needsYou: rows.filter((r) => r.decide).length,
 		watch: rows.filter((r) => r.group === 'watch').length, changed: rows.filter((r) => r.changed).length,
 		waiting: rows.filter((r) => r.group === 'waiting').length }
@@ -506,7 +573,7 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown)
 	if (view === 'all') return { ...header, counts, settleable, rows }
 	if (view !== 'brief' && view !== 'changes' && view !== 'monitor') fail(400, 'Unknown Ninja view')
 	const selected = rows.filter((r) => view === 'changes' ? r.changed : view === 'monitor' ? r.sinceCheck.length :
-		r.changed || r.decide || r.group === 'watch' || r.active || r.running || r.facts.held)
+		r.changed || r.decide || r.group === 'watch' || r.active || r.running || r.facts.held || (r.closed && !r.done))
 	return { ...header, counts, settleable, rows: selected.map((r) => ({
 		key: r.key, title: r.title, group: r.group, owner: r.owner, linear: r.linear, priority: r.priority, worker: r.worker, running: r.running,
 		impact: r.facts.impact, coverage: r.facts.coverage, finding: r.facts.finding, workingOn: r.facts.workingOn, held: r.facts.held,
@@ -515,14 +582,14 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown)
 		sla: r.sla, cutoff: r.cutoff, dueDate: r.dueDate, calendar: r.calendar,
 		changed: r.changed, actor: r.actor, next: r.next, deadline: r.deadline, checkAt: r.checkAt, verifiedAt: r.verifiedAt,
 		stalled: r.stalled, due: r.due, discrepancy: r.discrepancy, ownerMismatch: r.ownerMismatch,
-		source: r.source, factory: r.factory, threadId: r.threadId, thread: r.thread, threadSettled: r.threadSettled, canSettle: r.canSettle, prs: r.changes.map((p) => p.url)
+		source: r.source, factory: r.factory, threadId: r.threadId, thread: r.thread, threadSettled: r.threadSettled, canSettle: r.canSettle, prs: r.changes.map((p) => p.url), changes: r.changes
 	})) }
 }
 
 function handover(rows: Shift['rows']) {
 	const cell = (value: string | null | undefined) => value?.replace(/[\r\n|]/g, ' ').trim() || 'To fill'
-	// Exclude confirmed-done tickets and closed cases whose tracker state is unknown (e.g. aged out of Linear).
-	const open = rows.filter((r) => !r.done && !r.facts.handoff && !(r.closed && r.trackerUnknown))
+	// A service cutoff remains actionable even if the tracker entry ages out.
+	const open = rows.filter((r) => !r.done && !r.facts.handoff && !(r.closed && r.trackerUnknown && !r.cutoff))
 	const lines = [
 		'Handover: week __, Layer __', '', 'Shift, dates, staying and joining Ninjas | To fill',
 		'Back on team work from Monday, unavailable for Ninja questions.', '',
@@ -536,7 +603,7 @@ function handover(rows: Shift['rows']) {
 	}
 	const section = (name: string, entries: string[]) => lines.push('', '## ' + name, ...(entries.length ? entries : ['To fill']))
 	section('Pull requests that change hands', open.flatMap((r) => r.changes.filter((p) => p.state === 'open' || p.state === 'unknown')
-		.map((p) => [r.key, p.url, p.draft ? 'draft' : p.state, p.approvals.length + ' approvals', r.facts.prevention || r.next].map(cell).join(' · '))))
+		.map((p) => [r.key, p.url, p.draft ? 'draft' : p.state, p.conflict ? 'merge conflict' : '', p.checks, p.humanReview, r.facts.prevention || r.next].filter(Boolean).map(cell).join(' · '))))
 	for (const [heading, field] of [['Approved, not yet run', 'approvedPending'], ['Handed to a team, not yet picked up', 'handoff'],
 		['Watch', 'impact'], ['Incidents this shift', 'incident'], ['Docs written or gaps flagged', 'docs']] as const) {
 		section(heading, rows.filter((r) => r.facts[field]).map((r) => r.key + ' · ' + cell(r.facts[field])))

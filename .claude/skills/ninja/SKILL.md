@@ -19,10 +19,18 @@ Use Factory MCP. The local equivalent of `ninja_shift` is `factory ninja`, with 
 
 ## Pick up a ticket
 
+In an authorised Ninja intake conversation, a pasted NINJ URL starts pickup. A status or focus request never claims work. For one incident claim only the parent and read every linked report as evidence.
+
 1. Read the current Ninja procedures and handover, Linear Pick Up Next, the linked Support conversation and any existing Factory case. Use the canonical batch parent once. Exclude handover records, examples and reference items. Priority goes to P0/P1, near deadlines, whole batches, oldest eligible Todo, then answered waits. For an incident check live impact, Spike coverage and the incident runbook immediately, even when pickup is paused.
 2. Check `capacity` before claiming work. An urgent incident takes precedence over the three routine investigations. Respect pauses, provider limits and tighter schedule limits. Reuse an existing case. Leave Triage and Investigating to the loops. Respect named handovers and other owners.
-3. For an authorised pickup read the live owner and state again. Assign an unowned eligible ticket to the authenticated user and move Todo or eligible low-priority Backlog to In Progress together. Verify both fields even if already assigned. Preserve waiting, review, merged and terminal states. Stop on conflict or uncertainty. Check every batch member. Factory independently verifies the selected ticket before dispatch.
-4. Call the Skill tool with `factory` for ticket resolution. Pass the canonical URL, repository and a short sanitised title with the ID and symptom. Report the reason, verified owner and state, first check, Factory URL and exact T3 link. If dispatch fails after pickup, surface the assigned ticket needing an owner thread. Never launch competing work.
+3. As coordinator, confirm the authenticated Linear user and recheck the live owner, priority, SLA and state for every batch member before writing. Claim eligible unowned work for that user. For Todo or specifically selected Low priority Backlog, include the move to In Progress in the same update. Use a conditional claim when available. Read back both fields before dispatch even if already assigned. Preserve waiting, review, merged and terminal states. Stop on conflict or uncertainty. Factory independently verifies the selected ticket before dispatch.
+4. Call the Skill tool with `factory` for ticket resolution. Pass the canonical URL, repository and a short sanitised title with the ID and symptom. Report the reason, verified owner and state, first check, Factory URL and exact T3 link. If dispatch fails after verification, report “Assigned, no worker”. Check Factory and T3 for a late start before retrying the same canonical URL. Reuse any existing case.
+
+## Human review
+
+Confirm the other Ninja's GitHub login once per shift or handover. Pass it as `reviewer` to `ninja_shift` with `view: "all"` (local `factory ninja --view all --reviewer "$LOGIN"`). Check each PR separately, including drafts promoted since the last read. Distinguish conflicts, CI and missing human approval. Show the review wait age when known.
+
+Use `reviewRequests` as a private preview. Check live requests, reviews, holds and the head again before any approved request. Request the other Ninja first on GitHub, then draft a short owning-team Slack message with the ticket, PR and verification steps. Use known owners or CODEOWNERS. Ask the user when unsure. At normal checks, follow the current review guide for outstanding requests. After one working day propose tagging the lead in the same thread. After two propose raising it in the internal Ninja channel. Verify delivery and skip duplicates. Each send needs explicit approval.
 
 ## Scheduled check
 
