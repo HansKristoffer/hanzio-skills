@@ -5251,5 +5251,30 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(teamScoreBadges.length).toBeGreaterThan(0)
 		expect(teamScoreBadges[0].getAttribute('role')).toBe('button')
 		expect(teamScoreBadges[0].getAttribute('tabindex')).toBe('0')
+
+		// PRs merged fold-out drawer: computeDashboardStats exposes sorted mergedPrs and Scorecard toggles the inline drawer
+		const njRow = stats14.developerBreakdown.find((d) => d.login === 'newjoiner')!
+		expect(Array.isArray(njRow.mergedPrs)).toBe(true)
+		expect(njRow.mergedPrs!.length).toBe(njRow.prsMerged)
+		expect(njRow.mergedPrs!.every((p, i, arr) => i === 0 || arr[i - 1]!.mergedAt >= p.mergedAt)).toBe(true)
+		expect(njRow.mergedPrs![0]!.firstPass).toBe(true)
+
+		page.run(`dashState.teamView = 'table'; dashState.expandedDevs.clear(); dashState.expandedMergedDevs.clear(); dashState.scTeamFilter = ''`)
+		const scCard = fn.buildTeamScorecardCard(stats14)
+		fn.document.body.innerHTML = ''
+		fn.document.body.appendChild(scCard)
+		expect(scCard.querySelector('.sc-expand-row')).toBeNull()
+		const mergedBtn = scCard.querySelector('.sc-merged-btn')
+		expect(mergedBtn).not.toBeNull()
+		expect(mergedBtn.getAttribute('aria-expanded')).toBe('false')
+		mergedBtn.click()
+		const scAfterOpen = fn.document.querySelector('.dash-section')
+		const expRow = scAfterOpen.querySelector('.sc-expand-row')
+		expect(expRow).not.toBeNull()
+		expect(expRow.textContent).toContain('First-pass')
+		expect(expRow.querySelectorAll('.sc-pr-item').length).toBeGreaterThan(0)
+		// Clicking again folds it closed
+		scAfterOpen.querySelector('.sc-merged-btn.open').click()
+		expect(fn.document.querySelector('.dash-section .sc-expand-row')).toBeNull()
 	})
 })
