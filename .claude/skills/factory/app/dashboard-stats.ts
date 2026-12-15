@@ -1837,11 +1837,11 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	// Driven primarily by distinct shipped work units (70%) so concise, surgical fixes are not penalized,
 	// with a light complexity floor from per-PR capped diff lines (15%) and active cadence (15%).
 	// WIP credit scales with the window so short windows cannot be padded by open backlogs.
-	const unitHalf = Math.max(2.0, 5.0 * wScale)
+	const unitHalf = Math.max(2.5, 6.5 * wScale)
 	const maxWipUnits = Math.min(2.5, Math.max(0.75, 1.5 * wScale))
 	const wipUnits = Math.min(maxWipUnits, activeOpenWorkUnits * 0.35)
 	const unitScore = satHill(workUnits + wipUnits, unitHalf, 1.2)
-	const linesHalf = Math.max(600, 1500 * wScale)
+	const linesHalf = Math.max(800, 2000 * wScale)
 	const maxWipLines = Math.min(2000, Math.round(1000 * wScale))
 	const effectiveLines = scopedLines + Math.min(activeOpenScopedLines, maxWipLines) * 0.3
 	const linesScore = satHill(effectiveLines, linesHalf, 1.15)
@@ -2007,16 +2007,19 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 				: `No merged PRs yet · ${openTotal} active in flight`
 	}
 
-	// Role-balanced weighting: when a developer carries heavy peer-review volume while shipping fewer PRs,
-	// shift up to 10 percentage points from Delivery -> Reviews (35/25 -> 25/35) so staff/reviewer weeks stay fair.
+	// Role-balanced weighting: when a developer carries heavy peer-review volume during a low-delivery week
+	// (deliveryScore < 65), smoothly shift up to 10 percentage points from Delivery -> Reviews (35/25 -> 25/35)
+	// so staff/reviewer weeks stay fair without compressing normal delivery separation or creating cliffs.
 	let wDelivery = 0.35
 	let wReviews = 0.25
 	const wQuality = 0.25
 	const wSpeed = 0.15
-	if (input.reviewsDone >= Math.max(6, 12 * wScale) && reviewsScore > deliveryScore + 10) {
-		const shift = Math.min(0.1, Math.round((((reviewsScore - deliveryScore - 10) / 25) * 0.1) * 100) / 100)
-		wDelivery = Number((wDelivery - shift).toFixed(2))
-		wReviews = Number((wReviews + shift).toFixed(2))
+	if (input.reviewsDone >= Math.max(6, 12 * wScale) && deliveryScore < 65 && reviewsScore > deliveryScore + 15) {
+		const gapShift = ((reviewsScore - deliveryScore - 15) / 25) * 0.1
+		const lowDeliveryShift = ((65 - deliveryScore) / 35) * 0.1
+		const shift = Number(Math.min(0.1, gapShift, lowDeliveryShift).toFixed(3))
+		wDelivery = Number((wDelivery - shift).toFixed(3))
+		wReviews = Number((wReviews + shift).toFixed(3))
 	}
 
 	const rawPillars: Omit<DashboardScorePillar, 'points'>[] = [
