@@ -3554,7 +3554,7 @@ const dashState = {
 	teamCmpNorm: 'total', // 'total' | 'perDev'
 	teamCmpSort: 'prsMerged',
 	teamCmpDir: 'desc',
-	teamTrendSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
+	teamTrendSort: 'prs', // 'score' | 'prs' | 'lines' | 'reviews' | 'issues'
 	teamTrendScale: 'cumulative', // 'daily' | 'cumulative'
 	teamTrendNorm: 'total', // 'total' | 'perDev'
 	teamTrendSelected: null, // null = all up to 8; Set<string> of team IDs
@@ -3562,7 +3562,7 @@ const dashState = {
 	teamOvNorm: 'total', // 'total' | 'perDev'
 	scTeamFilter: '', // '' = all, team id, or '__none__'
 	expandedDevs: new Set(), // lowercase logins with expanded open PR drawers in Scorecard
-	lbSort: 'prs', // 'prs' | 'lines' | 'reviews' | 'issues'
+	lbSort: 'prs', // 'score' | 'prs' | 'lines' | 'reviews' | 'issues'
 	lbScale: 'cumulative', // 'daily' | 'cumulative'
 	lbSelected: null, // null = top 6; Set<string> of lowercase logins (max 8)
 	codeStage: 'merged', // 'created' | 'inReview' | 'merged'
@@ -7772,16 +7772,27 @@ function buildTeamTrendsCard(data) {
 	const velAll = Array.isArray(data.developerVelocity) ? data.developerVelocity : []
 	const pts = Array.isArray(data.velocity && data.velocity.points) ? data.velocity.points : []
 	const sortKey = dashState.lbSort || 'prs'
-	const scaleMode = dashState.lbScale || 'cumulative'
+	const isScore = sortKey === 'score'
+	const scaleMode = isScore ? 'daily' : (dashState.lbScale || 'cumulative')
 	const MAX_LINES = 8
 	const DEFAULT_LINES = 6
 	const colors = devColorMap(rows)
+	const velByLogin = new Map(velAll.map((s) => [String(s.login).toLowerCase(), s]))
+	const keyOf = (d) => String(d.login).toLowerCase()
+	const scoreWinDays = velAll.find((v) => typeof v.scoreWindowDays === 'number')?.scoreWindowDays || (data.days === 90 ? 7 : data.days)
 
 	const linesOf = (d) => Number(d.mergedLines ?? ((d.additions || 0) + (d.deletions || 0)))
-	const metricOf = (d) =>
-		sortKey === 'lines' ? linesOf(d) : sortKey === 'reviews' ? (d.reviewsDone || 0) : sortKey === 'issues' ? (d.issuesCompleted || 0) : (d.prsMerged || 0)
-	const sortLabel =
-		sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
+	const metricOf = (d) => {
+		if (isScore) {
+			const sc = velByLogin.get(keyOf(d))?.scores
+			if (Array.isArray(sc) && sc.length) return Number(sc[sc.length - 1] || 0)
+			return Number(d.score?.total || 0)
+		}
+		return sortKey === 'lines' ? linesOf(d) : sortKey === 'reviews' ? (d.reviewsDone || 0) : sortKey === 'issues' ? (d.issuesCompleted || 0) : (d.prsMerged || 0)
+	}
+	const sortLabel = isScore
+		? (data.days === 90 ? `Weekly score (${scoreWinDays}d window)` : `Rolling ${scoreWinDays}d score`)
+		: sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
 
 	const sorted = [...rows].sort((a, b) => {
 		const diff = metricOf(b) - metricOf(a)
@@ -7789,8 +7800,6 @@ function buildTeamTrendsCard(data) {
 		return (b.prsMerged || 0) - (a.prsMerged || 0) || linesOf(b) - linesOf(a) || (b.reviewsDone || 0) - (a.reviewsDone || 0) || String(a.login).localeCompare(String(b.login))
 	})
 
-	const velByLogin = new Map(velAll.map((s) => [String(s.login).toLowerCase(), s]))
-	const keyOf = (d) => String(d.login).toLowerCase()
 	const activeSet = dashState.lbSelected === null
 		? new Set(sorted.slice(0, DEFAULT_LINES).map(keyOf))
 		: new Set([...dashState.lbSelected].filter((k) => sorted.some((d) => keyOf(d) === k)).slice(0, MAX_LINES))
@@ -7821,6 +7830,12 @@ function buildTeamTrendsCard(data) {
 	const fmtVal = (v) => (sortKey === 'lines' ? formatShortLines(v) : String(v))
 	const bucketValuesFor = (d) => {
 		const v = velByLogin.get(keyOf(d))
+		if (isScore) {
+			const sc = v?.scores
+			if (Array.isArray(sc) && sc.length) return Array.from({ length: pts.length }, (_, i) => Number(sc[i] || 0))
+			const fallback = Number(d.score?.total || 0)
+			return Array.from({ length: pts.length }, () => fallback)
+		}
 		const raw = v
 			? (sortKey === 'lines' ? v.mergedLines : sortKey === 'reviews' ? v.reviewsDone : sortKey === 'issues' ? v.issuesCompleted : v.prsMerged) || []
 			: []
@@ -7841,7 +7856,7 @@ function buildTeamTrendsCard(data) {
 	const plotW = W - padL - padR, plotH = H - padT - padB
 	const n = Math.max(1, pts.length)
 	const rawMax = Math.max(1, ...activeDevs.flatMap((s) => s.values))
-	const yMax = rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
+	const yMax = isScore ? 100 : rawMax <= 4 ? 4 : Math.ceil(rawMax / 4) * 4
 	const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
 	const yAt = (v) => padT + plotH - (v / yMax) * plotH
 
@@ -7870,7 +7885,7 @@ function buildTeamTrendsCard(data) {
 	for (const s of activeDevs) {
 		if (!pts.length) continue
 		const coords = s.values.map((v, i) => [xAt(i), yAt(v)])
-		const dAttr = scaleMode === 'daily'
+		const dAttr = (isScore || scaleMode === 'daily')
 			? smoothSvgPath(coords, padT, padT + plotH)
 			: coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
 		svg.appendChild(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.1, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
@@ -7984,12 +7999,12 @@ function buildTeamTrendsCard(data) {
 		sub: `${sortLabel} across ${count(sorted.length, 'developer')} over the last ${data.days} days`,
 		cls: hasMultiTeams ? 'dash-section' : '',
 		badge: h('div', { class: 'chart-head-meta' },
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
+			isScore ? null : h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart scale' },
 				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total'),
 				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, periodLbl)
 			),
 			h('div', { class: 'seg', role: 'group', 'aria-label': 'Trend metric' },
-				...[['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
+				...[['score', 'Score'], ['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
 					h('button', { type: 'button', class: sortKey === k ? 'on' : '', onclick: () => switchSort(k) }, lbl)
 				)
 			)
@@ -9046,6 +9061,7 @@ function teamInitials(name) {
 }
 
 function formatTeamVal(v, kind, perDev = false) {
+	if (kind === 'score') return String(Math.round(v))
 	if (kind === 'lines') return formatShortLines(Math.round(v))
 	if (perDev) return Number.isInteger(v) ? String(v) : v.toFixed(1)
 	return String(Math.round(v))
@@ -9157,20 +9173,29 @@ function buildTeamComparisonTrendsCard(data) {
 	const velAll = Array.isArray(data.teamVelocity) ? data.teamVelocity : []
 	const pts = Array.isArray(data.velocity && data.velocity.points) ? data.velocity.points : []
 	const sortKey = dashState.teamTrendSort || 'prs'
-	const scaleMode = dashState.teamTrendScale || 'cumulative'
+	const isScore = sortKey === 'score'
+	const scaleMode = isScore ? 'daily' : (dashState.teamTrendScale || 'cumulative')
 	const normMode = dashState.teamTrendNorm || 'total'
-	const perDev = normMode === 'perDev'
+	const perDev = !isScore && normMode === 'perDev'
 	const MAX_LINES = 8
 	const colors = teamColorMap(data.developerGroups?.length ? data.developerGroups : teams)
+	const velById = new Map(velAll.map((s) => [s.id, s]))
+	const scoreWinDays = velAll.find((v) => typeof v.scoreWindowDays === 'number')?.scoreWindowDays || (data.days === 90 ? 7 : data.days)
 
 	const metricTotalOf = (t) => {
+		if (isScore) {
+			const sc = velById.get(t.id)?.avgScore
+			if (Array.isArray(sc) && sc.length) return Number(sc[sc.length - 1] || 0)
+			return Number(t.avgScore || 0)
+		}
 		const raw = sortKey === 'lines' ? (t.mergedLines || 0) : sortKey === 'reviews' ? (t.reviewsDone || 0) : sortKey === 'issues' ? (t.issuesCompleted || 0) : (t.prsMerged || 0)
 		return perDev ? raw / Math.max(1, t.memberCount || 1) : raw
 	}
-	const sortLabel = sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
+	const sortLabel = isScore
+		? (data.days === 90 ? `Weekly avg score (${scoreWinDays}d window)` : `Rolling ${scoreWinDays}d avg score`)
+		: sortKey === 'lines' ? 'Merged lines' : sortKey === 'reviews' ? 'Reviews done' : sortKey === 'issues' ? 'Issues completed' : 'PRs merged'
 
 	const sorted = [...teams].sort((a, b) => metricTotalOf(b) - metricTotalOf(a) || (b.prsMerged || 0) - (a.prsMerged || 0) || a.name.localeCompare(b.name))
-	const velById = new Map(velAll.map((s) => [s.id, s]))
 	const activeSet = dashState.teamTrendSelected === null
 		? new Set(sorted.slice(0, MAX_LINES).map((t) => t.id))
 		: new Set([...dashState.teamTrendSelected].filter((id) => sorted.some((t) => t.id === id)).slice(0, MAX_LINES))
@@ -9197,6 +9222,12 @@ function buildTeamComparisonTrendsCard(data) {
 
 	const bucketValuesFor = (t) => {
 		const v = velById.get(t.id)
+		if (isScore) {
+			const sc = v?.avgScore
+			if (Array.isArray(sc) && sc.length) return Array.from({ length: pts.length }, (_, i) => Number(sc[i] || 0))
+			const fallback = Number(t.avgScore || 0)
+			return Array.from({ length: pts.length }, () => fallback)
+		}
 		const raw = v
 			? (sortKey === 'lines' ? v.mergedLines : sortKey === 'reviews' ? v.reviewsDone : sortKey === 'issues' ? v.issuesCompleted : v.prsMerged) || []
 			: []
@@ -9218,7 +9249,7 @@ function buildTeamComparisonTrendsCard(data) {
 	const plotW = W - padL - padR, plotH = H - padT - padB
 	const n = Math.max(1, pts.length)
 	const rawMax = Math.max(perDev && sortKey !== 'lines' ? 1 : 1, ...activeTeams.flatMap((s) => s.values))
-	const yMax = rawMax <= 4 ? (perDev && sortKey !== 'lines' ? Math.ceil(rawMax * 2) / 2 : 4) : Math.ceil(rawMax / 4) * 4
+	const yMax = isScore ? 100 : rawMax <= 4 ? (perDev && sortKey !== 'lines' ? Math.ceil(rawMax * 2) / 2 : 4) : Math.ceil(rawMax / 4) * 4
 	const xAt = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW)
 	const yAt = (v) => padT + plotH - (v / yMax) * plotH
 
@@ -9252,7 +9283,7 @@ function buildTeamComparisonTrendsCard(data) {
 	for (const s of activeTeams) {
 		if (!pts.length) continue
 		const coords = s.values.map((v, i) => [xAt(i), yAt(v)])
-		const dAttr = scaleMode === 'daily'
+		const dAttr = (isScore || scaleMode === 'daily')
 			? smoothSvgPath(coords, padT, padT + plotH)
 			: coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
 		svg.appendChild(svgNode('path', { d: dAttr, fill: 'none', stroke: s.color, 'stroke-width': 2.4, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
@@ -9363,16 +9394,16 @@ function buildTeamComparisonTrendsCard(data) {
 		title: 'Teams over time',
 		sub: `${sortLabel}${perDev ? ' per developer' : ''} across ${count(sorted.length, 'team')} over the last ${data.days} days`,
 		badge: h('div', { class: 'chart-head-meta' },
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team chart scale' },
+			isScore ? null : h('div', { class: 'seg', role: 'group', 'aria-label': 'Team chart scale' },
 				h('button', { type: 'button', class: scaleMode === 'cumulative' ? 'on' : '', onclick: () => switchScale('cumulative') }, 'Running total'),
 				h('button', { type: 'button', class: scaleMode === 'daily' ? 'on' : '', onclick: () => switchScale('daily') }, periodLbl)
 			),
-			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team normalization' },
+			isScore ? null : h('div', { class: 'seg', role: 'group', 'aria-label': 'Team normalization' },
 				h('button', { type: 'button', class: normMode === 'total' ? 'on' : '', onclick: () => switchNorm('total') }, 'Total'),
 				h('button', { type: 'button', class: normMode === 'perDev' ? 'on' : '', onclick: () => switchNorm('perDev') }, 'Per dev')
 			),
 			h('div', { class: 'seg', role: 'group', 'aria-label': 'Team trend metric' },
-				...[['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
+				...[['score', 'Score'], ['prs', 'PRs'], ['lines', 'Lines'], ['reviews', 'Reviews'], ['issues', 'Issues']].map(([k, lbl]) =>
 					h('button', { type: 'button', class: sortKey === k ? 'on' : '', onclick: () => switchSort(k) }, lbl)
 				)
 			)

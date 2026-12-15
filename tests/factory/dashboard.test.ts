@@ -5092,4 +5092,99 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		const revCard = fn.buildTeamScorecardCard(impactSample)
 		expect(revCard.textContent).toContain('103 acted (92%)')
 	})
+
+	test('developerVelocity and teamVelocity track per-bucket score evolution and Trends UI plots Score on 0-100 axis', () => {
+		const teams = [
+			{ id: 'dg_11111111', name: 'Platform', logins: ['steady'] },
+			{ id: 'dg_22222222', name: 'Product', logins: ['newjoiner'] }
+		]
+		const prs: DashboardPr[] = [
+			// steady ships consistently across both early and late weeks of a 90d window
+			makePr({ number: 1, author: 'steady', title: 'feat: week 1', state: 'merged', createdAt: NOW - 80 * DAY, mergedAt: NOW - 79 * DAY, additions: 300, deletions: 40, humanReviewCount: 1, humanReviews: [{ at: NOW - 79.5 * DAY, author: 'newjoiner', state: 'APPROVED' }] }),
+			makePr({ number: 2, author: 'steady', title: 'feat: recent 1', state: 'merged', createdAt: NOW - 5 * DAY, mergedAt: NOW - 4 * DAY, additions: 300, deletions: 40, humanReviewCount: 1, humanReviews: [{ at: NOW - 4.5 * DAY, author: 'newjoiner', state: 'APPROVED' }] }),
+			makePr({ number: 3, author: 'steady', title: 'feat: recent 2', state: 'merged', createdAt: NOW - 2 * DAY, mergedAt: NOW - 1 * DAY, additions: 250, deletions: 30, humanReviewCount: 1, humanReviews: [{ at: NOW - 1.5 * DAY, author: 'newjoiner', state: 'APPROVED' }] }),
+			// newjoiner has zero activity until the final week, then ships 3 clean PRs
+			makePr({ number: 4, author: 'newjoiner', title: 'feat: ramp 1', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 350, deletions: 50, humanReviewCount: 1, humanReviews: [{ at: NOW - 3.5 * DAY, author: 'steady', state: 'APPROVED' }] }),
+			makePr({ number: 5, author: 'newjoiner', title: 'feat: ramp 2', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 350, deletions: 50, humanReviewCount: 1, humanReviews: [{ at: NOW - 2.5 * DAY, author: 'steady', state: 'APPROVED' }] }),
+			makePr({ number: 6, author: 'newjoiner', title: 'feat: ramp 3', state: 'merged', createdAt: NOW - 2 * DAY, mergedAt: NOW - 1 * DAY, additions: 350, deletions: 50, humanReviewCount: 1, humanReviews: [{ at: NOW - 1.5 * DAY, author: 'steady', state: 'APPROVED' }] })
+		]
+		const snap = makeSnapshot({ prs, lookbackDays: 90 })
+
+		// 14d rolling score series: final bucket matches Scorecard total exactly, and newjoiner rises from 0 -> >50
+		const stats14 = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			developerGroups: teams,
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const nj14 = stats14.developerBreakdown.find((d) => d.login === 'newjoiner')!
+		const njVel14 = stats14.developerVelocity.find((v) => v.login === 'newjoiner')!
+		expect(njVel14.scoreWindowDays).toBe(14)
+		expect(njVel14.scores).toHaveLength(stats14.velocity.points.length)
+		expect(njVel14.scores![0]).toBe(0)
+		expect(njVel14.scores!.at(-1)).toBe(nj14.score.total)
+		expect(njVel14.scores!.at(-1)!).toBeGreaterThan(njVel14.scores![0]!)
+
+		// Team velocity also exposes rolling average score per bucket
+		const prodVel14 = stats14.teamVelocity.find((v) => v.name === 'Product')!
+		expect(prodVel14.scoreWindowDays).toBe(14)
+		expect(prodVel14.avgScore).toHaveLength(stats14.velocity.points.length)
+		expect(prodVel14.avgScore![0]).toBe(0)
+		expect(prodVel14.avgScore!.at(-1)).toBe(nj14.score.total)
+
+		// 90d uses weekly 7d score windows so early weeks have full coverage and show late-joiner ramp
+		const stats90 = computeDashboardStats({
+			scope: { kind: 'all' },
+			days: 90,
+			devFilter: { mode: 'all', selected: [] },
+			developerGroups: teams,
+			workspaces: [WS_ACME],
+			snapshot: snap,
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const njVel90 = stats90.developerVelocity.find((v) => v.login === 'newjoiner')!
+		const stVel90 = stats90.developerVelocity.find((v) => v.login === 'steady')!
+		expect(njVel90.scoreWindowDays).toBe(7)
+		expect(njVel90.scores).toHaveLength(stats90.velocity.points.length)
+		expect(njVel90.scores![0]).toBe(0)
+		expect(njVel90.scores!.at(-1)!).toBeGreaterThan(40)
+		expect(stVel90.scores!.some((s) => s > 0)).toBe(true)
+
+		// UI: Developer trends card switches cleanly to Score mode (0-100 axis, hides Running total toggle)
+		const page = loadPage()
+		const fn = page.window
+		page.run(`dashState.lbSort = 'prs'; dashState.lbScale = 'cumulative'; dashState.lbSelected = null`)
+		const devCard = fn.buildTeamTrendsCard(stats90)
+		fn.document.body.appendChild(devCard)
+		expect(devCard.textContent).toContain('Running total')
+		const scoreBtn = [...devCard.querySelectorAll('.seg button')].find((b: any) => b.textContent === 'Score')
+		expect(scoreBtn).toBeDefined()
+		scoreBtn.click()
+		const mountedDev = fn.document.querySelector('.dash-section')
+		expect(page.run('dashState.lbSort')).toBe('score')
+		expect(mountedDev.textContent).toContain('Weekly score (7d window)')
+		expect(mountedDev.textContent).not.toContain('Running total')
+		const yLabels = [...mountedDev.querySelectorAll('svg text')].map((t: any) => t.textContent)
+		expect(yLabels).toContain('100')
+		expect(yLabels).toContain('50')
+
+		// UI: Teams over time card switches cleanly to Score mode (hides Running total and Per dev)
+		page.run(`dashState.teamTrendSort = 'score'; dashState.teamTrendSelected = null`)
+		const teamCard = fn.buildTeamComparisonTrendsCard(stats14)
+		expect(teamCard.textContent).toContain('Rolling 14d avg score')
+		expect(teamCard.textContent).not.toContain('Running total')
+		expect(teamCard.textContent).not.toContain('Per dev')
+		expect([...teamCard.querySelectorAll('svg text')].map((t: any) => t.textContent)).toContain('100')
+	})
 })
