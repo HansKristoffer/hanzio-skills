@@ -5276,5 +5276,87 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		// Clicking again folds it closed
 		scAfterOpen.querySelector('.sc-merged-btn.open').click()
 		expect(fn.document.querySelector('.dash-section .sc-expand-row')).toBeNull()
+
+		// Open PR status respects GitHub reviewDecision: 1/2 approvals (REVIEW_REQUIRED) renders as In review (1✓), not Approved
+		const openDecisionPrs: DashboardPr[] = [
+			makePr({
+				number: 1301,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: needs second approval',
+				state: 'open',
+				isDraft: false,
+				reviewDecision: 'REVIEW_REQUIRED',
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 1,
+				humanReviews: [{ at: NOW - 2 * HOUR, author: 'bob', state: 'APPROVED' }]
+			}),
+			makePr({
+				number: 1302,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: fully approved',
+				state: 'open',
+				isDraft: false,
+				reviewDecision: 'APPROVED',
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 2,
+				humanReviews: [
+					{ at: NOW - 3 * HOUR, author: 'bob', state: 'APPROVED' },
+					{ at: NOW - 2 * HOUR, author: 'carol', state: 'APPROVED' }
+				]
+			}),
+			makePr({
+				number: 1303,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: unprotected repo approval',
+				state: 'open',
+				isDraft: false,
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 1,
+				humanReviews: [{ at: NOW - 2 * HOUR, author: 'bob', state: 'APPROVED' }]
+			})
+		]
+		const openDecStats = computeDashboardStats({
+			snapshot: makeSnapshot({ prs: openDecisionPrs }),
+			workspaces: [WS_ACME],
+			scope: { kind: 'all' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const aliceOpen = openDecStats.developerBreakdown.find((d) => d.login === 'alice')!
+		expect(aliceOpen.openApprovedPrs).toBe(2) // #1302 (APPROVED) + #1303 (unprotected fallback), NOT #1301 (REVIEW_REQUIRED)
+		const pr1301 = aliceOpen.openPrs.find((p) => p.number === 1301)!
+		const pr1302 = aliceOpen.openPrs.find((p) => p.number === 1302)!
+		const pr1303 = aliceOpen.openPrs.find((p) => p.number === 1303)!
+		expect(pr1301.status).toBe('needs-review')
+		expect(pr1301.approvalCount).toBe(1)
+		expect(pr1302.status).toBe('approved')
+		expect(pr1302.approvalCount).toBe(2)
+		expect(pr1303.status).toBe('approved')
+		expect(pr1303.approvalCount).toBe(1)
+
+		const item1301 = fn.renderOpenPrItem(pr1301)
+		const pill1301 = item1301.querySelector('.sc-pr-status')
+		expect(pill1301.textContent).toBe('In review (1✓)')
+		expect(pill1301.className).toContain('needs-review')
+		expect(pill1301.className).not.toContain('approved')
+
+		const item1302 = fn.renderOpenPrItem(pr1302)
+		const pill1302 = item1302.querySelector('.sc-pr-status')
+		expect(pill1302.textContent).toBe('Approved')
+		expect(pill1302.className).toContain('approved')
 	})
 })

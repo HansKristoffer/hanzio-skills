@@ -20,7 +20,7 @@ import {
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 7
+export const DASHBOARD_SNAPSHOT_VERSION = 8
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -73,6 +73,8 @@ export type DashboardDeveloper = {
 
 export type DashboardDeveloperOpenPrStatus = 'draft' | 'needs-review' | 'changes-requested' | 'approved'
 
+export type DashboardReviewDecision = 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED'
+
 export type DashboardDeveloperOpenPr = {
 	repo: string
 	number: number
@@ -80,6 +82,8 @@ export type DashboardDeveloperOpenPr = {
 	title: string
 	isDraft: boolean
 	status: DashboardDeveloperOpenPrStatus
+	approvalCount?: number
+	reviewDecision?: DashboardReviewDecision | null
 	additions: number
 	deletions: number
 	changedFiles: number
@@ -280,6 +284,7 @@ export type DashboardPr = {
 	authorName?: string | null
 	state: 'open' | 'merged' | 'closed'
 	isDraft: boolean
+	reviewDecision?: DashboardReviewDecision | null
 	baseRef: string
 	headRef: string
 	createdAt: number
@@ -1480,6 +1485,7 @@ export function fallbackSnapshotFromCockpit(input: {
 			...(viewer ? { author: viewer } : {}),
 			state: 'open' as const,
 			isDraft: p.isDraft,
+			...(p.reviewDecision ? { reviewDecision: p.reviewDecision } : {}),
 			baseRef: p.baseRef,
 			headRef: p.headRef,
 			createdAt: p.createdAt,
@@ -1679,6 +1685,8 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 
 	let status: DashboardDeveloperOpenPrStatus = 'draft'
 	let stale = false
+	let approvalCount = 0
+	const decision = pr.reviewDecision ?? null
 	if (pr.isDraft) {
 		status = 'draft'
 		stale = idleMs > 7 * DAY_MS
@@ -1692,10 +1700,12 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 			if (!prev || rev.at >= prev.at) latestByReviewer.set(key, { at: rev.at, state: rev.state })
 		}
 		const states = [...latestByReviewer.values()].map((v) => v.state)
-		if (states.includes('CHANGES_REQUESTED')) {
+		approvalCount = states.filter((s) => s === 'APPROVED').length
+		if (decision === 'CHANGES_REQUESTED' || states.includes('CHANGES_REQUESTED')) {
 			status = 'changes-requested'
 			stale = idleMs > 4 * DAY_MS
-		} else if (states.includes('APPROVED')) {
+		} else if (decision === 'APPROVED' || (!decision && approvalCount > 0)) {
+			// Respect GitHub's reviewDecision when present so a 1/2-approved PR (REVIEW_REQUIRED) is not shown as Approved.
 			status = 'approved'
 			stale = idleMs > 3 * DAY_MS
 		} else {
@@ -1713,6 +1723,8 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 		title: pr.title,
 		isDraft: pr.isDraft,
 		status,
+		approvalCount,
+		...(decision ? { reviewDecision: decision } : {}),
 		additions: pr.additions,
 		deletions: pr.deletions,
 		changedFiles: pr.changedFiles,

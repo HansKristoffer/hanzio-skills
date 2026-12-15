@@ -6763,22 +6763,29 @@ function renderPillarBadges(dev, { days = null, teams = null, teamColors = null 
 	return btn
 }
 
-function formatOpenPrStatus(status) {
+function formatOpenPrStatus(pr) {
+	const status = typeof pr === 'string' ? pr : pr?.status
 	if (status === 'draft') return 'Draft'
 	if (status === 'changes-requested') return 'Changes req'
 	if (status === 'approved') return 'Approved'
+	if (typeof pr === 'object' && pr && pr.approvalCount > 0) return `In review (${pr.approvalCount}✓)`
 	return 'In review'
 }
 
 function renderOpenPrItem(pr) {
-	const statusLbl = formatOpenPrStatus(pr.status)
+	const statusLbl = formatOpenPrStatus(pr)
+	const statusTip = pr.status === 'needs-review' && pr.approvalCount > 0
+		? `${pr.approvalCount} ${pr.approvalCount === 1 ? 'approval' : 'approvals'} received · additional review still required`
+		: pr.status === 'approved' && pr.approvalCount > 1
+			? `Approved (${pr.approvalCount} approvals)`
+			: undefined
 	const linkEl = extLink(pr.url, { class: 'sc-pr-link', title: `${pr.repo}#${pr.number} · ${pr.title}` },
 		h('span', { class: 'sc-pr-num' }, `#${pr.number}`),
 		pr.title || '(untitled PR)'
 	) || h('span', { class: 'sc-pr-link' }, h('span', { class: 'sc-pr-num' }, `#${pr.number}`), pr.title || '(untitled PR)')
 	const lastTs = pr.lastCommitAt || pr.lastActivityAt || pr.updatedAt
 	return h('div', { class: 'sc-pr-item' },
-		h('span', { class: `sc-pr-status ${pr.status}` }, statusLbl),
+		h('span', { class: `sc-pr-status ${pr.status}`, title: statusTip }, statusLbl),
 		pr.stale ? h('span', { class: 'sc-pr-status stale' }, 'Stale') : null,
 		repoChip(pr.repo),
 		linkEl,
