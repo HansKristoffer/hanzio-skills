@@ -78,6 +78,7 @@ import {
 	defaultRef,
 	fetchDefault,
 	freeBranch,
+	gitMust,
 	isCleanBaseMerge,
 	isSafeBranchName,
 	readConfig,
@@ -89,7 +90,6 @@ import {
 	STAGES,
 	defaults,
 	resolve,
-	stageFallbacks,
 	stageTarget,
 	validate,
 	type DelegatedStage,
@@ -102,15 +102,20 @@ import {
 	type Target
 } from './settings.ts'
 import {
+	addReviewers,
 	cachedLogin,
 	deletePendingReview,
 	deleteReviewComments,
 	forgetReviewNode,
 	gh,
 	isDirectApiEnabled,
+	isPrivate,
 	login,
+	markReady,
 	onlyMergeCommits,
 	openAuthorPrs,
+	parsePrUrl,
+	prBody,
 	prDiffHash,
 	prHost,
 	readPr,
@@ -119,6 +124,7 @@ import {
 	reviewCommentIdsBatch,
 	reviewDetail,
 	reviewState,
+	setBody,
 	submitPendingReview,
 	type RawPr,
 	type ReviewState
@@ -152,6 +158,8 @@ import {
 	printable,
 	rerequestable,
 	riskFloor,
+	withOverview,
+	withSections,
 	type Gate,
 	type Handling,
 	type Item,
@@ -162,14 +170,16 @@ import { runReplay } from './replay.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
-import { isWaiting, isWorking, projectList, showsMessage, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
+import { isWorking, projectList, t3WorkflowsDir, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
+import type { T3McpCaller } from './t3mcp.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
 import { EVENT_ERRORS, EventError, type EventFeed, type EventType } from './mcp-events.ts'
 import { deriveBrief, deriveStatus, latestResult, publicEvent, publicRound, type ReviewStatus, type StageResult } from './view.ts'
 import { createChanges } from './changes.ts'
 import { createSelfUpdater, type SelfUpdateOptions } from './self-update.ts'
 import { createWebhook, parseWebhook, type WebhookEvent } from './webhook.ts'
+import { loadWorkflowConfig, syncWorkflowFiles } from './workflow.ts'
 
 export type Tailnet = { ip: string; name?: string }
 export type ServerOptions = {
@@ -182,8 +192,6 @@ export type ServerOptions = {
 	timers?: false
 	/** Listen to T3 Code's events for turns that end. Default: on, unless FACTORY_T3_EVENTS=0. */
 	t3Events?: boolean
-	/** How long after a turn ends its issue is checked, so a parent T3 Code wakes is seen working by then. */
-	settleGraceMs?: number
 	/** Self-update and `.agentgate-rev` reload settings; false turns both off. */
 	selfUpdate?: Omit<SelfUpdateOptions, 'home' | 'port'> | false
 	/** Override cockpit refresh cooldowns (ms), settle debounce, digest settings path, and Agentgate fetcher for tests. */
@@ -196,6 +204,8 @@ export type ServerOptions = {
 	/** Fresh TTL (ms) for server-side review detail caching/prefetching; 0 disables it (default in FACTORY_GH tests). */
 	reviewCacheTtlMs?: number
 	agentgateFetcher?: AgentgateFetch
+	/** Optional T3 MCP writer override for tests (`t3_workflow`, `t3_thread_send`). Defaults to `t3events.callWriteTool`. */
+	workflowWriter?: T3McpCaller
 	/** Runs once POST /api/shutdown has stopped the service: the CLI exits the process. */
 	onShutdown: () => void
 }
@@ -211,16 +221,10 @@ const SETTLE_CLOSED = 'Issue closed. Stop any local background processes and cal
 const DECISION_KINDS = ['plan', 'question', 'blocked', 'merge']
 const MUST_BLOCK = ['plan', 'blocked', 'merge']
 const QUIET_MS = 20 * 60 * 1000
-const QUIET_LAND_MS = 60 * 60 * 1000
-/** A turn that ended is checked this long after, so a parent T3 Code wakes for its child's result is working. */
-const SETTLE_GRACE_MS = 2 * 60 * 1000
 /** `owner/name`, or the folder's name for a repository with no origin. */
 const REPO_NAME = /^[^/\s]+(\/[^/\s]+)?$/
 /** Where a project's own settings live: its factory.config.yaml, or this machine. */
 type Store = 'file' | 'machine'
-const MAX_NUDGES = 2
-/** A message the thread is free to take that has not shown in it after this long is stuck in T3 Code's queue. */
-const STUCK_SEND_MS = 10 * 60 * 1000
 /** The latest a thread can ask to be woken: a usage limit resets within a week at the most. */
 const MAX_WAKE_MS = 8 * 24 * 60 * 60 * 1000
 /** Failed stage runs in this many issues within the last hour look like a provider outage. */
@@ -475,9 +479,15 @@ export function startServer(options: ServerOptions) {
 	const selfUpdater =
 		options.selfUpdate === false
 			? null
-			: createSelfUpdater({ home: options.home, port: options.port, ...options.selfUpdate })
-	const settleGraceMs = options.settleGraceMs ?? SETTLE_GRACE_MS
-	/** Issues a quiet check is looking at now, so the sweep and a turn that ended never nudge one twice. */
+			: createSelfUpdater({
+					home: options.home,
+					port: options.port,
+					onRevApplied: async () => {
+						if (loadWorkflowConfig(options.home).enabled) await syncWorkflowFiles()
+					},
+					...options.selfUpdate
+				})
+	/** Issues a check is looking at now, so overlapping sweeps never race on one issue. */
 	const checking = new Set<string>()
 
 	// ---- reads ----
@@ -635,10 +645,6 @@ export function startServer(options: ServerOptions) {
 	const isOpenDecision = (d: DecisionRow) => d.answer === null && d.superseded_by === null
 	const waits = (d: DecisionRow) => isOpenDecision(d) || (d.answered_via === 'page' && d.delivery !== 'sent')
 	const gone = (issue: IssueRow) => issue.thread_missing >= MISSING_LIMIT
-	const openSends = (id: string) =>
-		db.query('select * from sends where issue_id = $id and arrived_at is null order by id').all({ id }) as SendRow[]
-	/** A message the service gave the thread that T3 Code has held for longer than a free thread would. */
-	const undelivered = (id: string) => openSends(id).some((row) => row.flagged_at !== null)
 	const prOf = (issue: Pick<IssueRow, 'pr_state'>) => (issue.pr_state ? (JSON.parse(issue.pr_state) as PrState) : null)
 	const takenPrOf = (issue: Pick<IssueRow, 'pr_taken'>) => (issue.pr_taken ? (JSON.parse(issue.pr_taken) as TakenPr) : null)
 	/** The author of the PR a review issue took in, as `@login`. */
@@ -950,11 +956,6 @@ export function startServer(options: ServerOptions) {
 					.all(params) as EventRow[]
 			).map((e) => [e.issue_id, e])
 		)
-		const flagged = new Set(
-			(db.query(`select distinct issue_id from sends where arrived_at is null and flagged_at is not null and issue_id in ${ids}`).all(params) as { issue_id: string }[]).map(
-				(r) => r.issue_id
-			)
-		)
 		return issues.map((issue) => ({
 			issue,
 			runs: runs.get(issue.id) ?? [],
@@ -965,16 +966,15 @@ export function startServer(options: ServerOptions) {
 			items: normalizeItemsFromRows(items.get(issue.id) ?? [], comments),
 			evidence: evidence.get(issue.id) ?? [],
 			lastEvent: lastEvents.get(issue.id) ?? null,
-			undelivered: flagged.has(issue.id),
+			undelivered: false,
 			pr: prOf(issue),
 			settings: parseResolved(issue).settings
 		}))
 	}
 	const loadIssue = (id: string) => loadIssues('id = $id', { id })[0] ?? fail(404, `no issue ${id}`)
 
-	const needsYouOf = ({ issue, decisions, undelivered, prReviews }: IssueData) =>
-		issue.state === 'open' &&
-		(decisions.some(waits) || issue.nudges >= MAX_NUDGES || gone(issue) || issue.pr_pokes >= MAX_POKES || undelivered || reviewAsks(issue, prReviews))
+	const needsYouOf = ({ issue, decisions, prReviews }: IssueData) =>
+		issue.state === 'open' && (decisions.some(waits) || gone(issue) || issue.pr_pokes >= MAX_POKES || reviewAsks(issue, prReviews))
 
 	const publicIssue = (d: IssueData) => {
 		const i = d.issue
@@ -1000,8 +1000,8 @@ export function startServer(options: ServerOptions) {
 			autoShip: !!i.auto_ship,
 			configError: i.config_error,
 			needsYou: needsYouOf(d),
-			stuck: i.nudges >= MAX_NUDGES || i.pr_pokes >= MAX_POKES,
-			undelivered: d.undelivered,
+			stuck: i.pr_pokes >= MAX_POKES,
+			undelivered: false,
 			threadGone: gone(i),
 			createdAt: i.created_at,
 			updatedAt: i.updated_at,
@@ -1016,8 +1016,8 @@ export function startServer(options: ServerOptions) {
 			stage: stageFrom(d.runs, d.issue.pipeline, d.issue.entry_stage),
 			threadGone: gone(d.issue),
 			...(d.issue.pipeline === 'resolve' && { worker: cockpit.shiftSources().t3?.threads.find((t) => t.isLocal && t.threadId === d.issue.id) }),
-			undelivered: d.undelivered,
-			stuck: d.issue.nudges >= MAX_NUDGES || d.issue.pr_pokes >= MAX_POKES,
+			undelivered: false,
+			stuck: d.issue.pr_pokes >= MAX_POKES,
 			decisions: d.decisions,
 			waiting: waitingOf(d),
 			runs: d.runs,
@@ -1446,6 +1446,13 @@ export function startServer(options: ServerOptions) {
 		const mark = (delivery: string) => {
 			for (const id of ids) db.query('update decisions set delivery = $delivery where id = $id').run({ delivery, id })
 		}
+		// When a T3 Workflow owns this issue, signal its wait instead of messaging the parent thread.
+		if (issue?.workflow_run_id) {
+			mark('sent')
+			addEvent(issueId, 'answer', `Answers delivered to workflow ${issue.workflow_run_id}: ${ids.join(', ')}`)
+			await signalWorkflow(issue, { event: 'decision', ids }, `decision:${issue.workflow_run_id}:${ids.join(',')}`)
+			return { delivered: ids.length, held: false, signalled: true }
+		}
 		mark('sending')
 		const lines = ready.map((d) => {
 			const went = d.provisional ? ` (you went on with: ${d.recommendation})` : ''
@@ -1611,7 +1618,8 @@ export function startServer(options: ServerOptions) {
 			gate: issue.pipeline === 'resolve' ? null : gateOf(d),
 			waiting: waitingOf(d),
 			round: round ? publicRound(round) : null,
-			merge: effectiveMerge(issue, settings)
+			merge: effectiveMerge(issue, settings),
+			workflow: issue.workflow_run_id ? { runId: issue.workflow_run_id, wait: issue.workflow_wait ?? null } : null
 		}
 	}
 
@@ -1639,7 +1647,8 @@ export function startServer(options: ServerOptions) {
 		stage: DelegatedStage,
 		subject: 'plan' | 'pr' | null,
 		head: string | null,
-		childTarget?: Target
+		childTarget?: Target,
+		forWorkflow = false
 	) {
 		const parts: string[] = []
 		const json = (title: string, value: unknown) => `### ${title}\n\n${fenced(JSON.stringify(value, null, 2), 'json')}`
@@ -1679,7 +1688,9 @@ export function startServer(options: ServerOptions) {
 					!taken.canPush
 						? "- This login cannot push to the PR's branch."
 						: stage === 'implement'
-							? `- Push with \`bun ${join(APP_DIR, 'cli.ts')} pr push\`, which pushes to the PR's branch. Open no other PR.`
+							? forWorkflow && !taken.crossRepository
+								? `- Push to the PR's branch with \`git push origin HEAD:refs/heads/${taken.headRef}\` (never force-push). Open no other PR.`
+								: `- Push with \`bun ${join(APP_DIR, 'cli.ts')} pr push\`, which pushes to the PR's branch. Open no other PR.`
 							: null
 				]
 					.filter(Boolean)
@@ -1853,8 +1864,13 @@ export function startServer(options: ServerOptions) {
 			.join('\n\n')
 	}
 
-	function issueRun(req: Request, issue: IssueRow, body: Record<string, unknown>) {
+	async function issueRun(req: Request, issue: IssueRow, body: Record<string, unknown>) {
 		if (issue.pipeline === 'resolve') fail(409, 'Use resolve-issue in this thread and record progress with factory report')
+		const forWorkflow = body.workflow === true
+		if (forWorkflow) requireWorkflowOwner(issue, body)
+		else if (issue.workflow_run_id) {
+			fail(409, `workflow ${issue.workflow_run_id} owns this issue; cancel it with factory workflows cancel first`)
+		}
 		const stage = oneOf(body.stage, STAGES, 'stage')
 		const on = body.on === undefined ? undefined : oneOf(body.on, ['plan', 'pr'] as const, 'on')
 		if (on && stage !== 'review') fail(400, `on: only a review run has a subject, not ${stage}`)
@@ -1864,33 +1880,15 @@ export function startServer(options: ServerOptions) {
 		}
 		const head = text(body.head, 'head', { max: 64 }) ?? null
 		const settings = parseResolved(issue).settings
-		if (body.fallback !== undefined && typeof body.fallback !== 'boolean') {
-			fail(400, `fallback: ${JSON.stringify(body.fallback)} is not true or false; the service picks the next fallback that has not failed on this issue`)
-		}
-		const onFallback = body.fallback === true
-		if (onFallback && stage === 'land') fail(400, 'fallback: land runs in the orchestrator, which has no fallback')
 		const priorRuns = runsOf(issue.id)
 		let chosen = stage === 'land' ? null : stageTarget(settings, stage)
-		if (stage === 'review' && (on ?? 'pr') === 'pr' && !onFallback) {
+		if (stage === 'review' && (on ?? 'pr') === 'pr') {
 			// Put the review child itself on the primary picked reviewer (off the implementer's provider when possible)
 			// so it acts as Reviewer 1 instead of spawning a duplicate copy of itself.
 			const built = priorRuns.findLast((r) => r.stage === 'implement' && r.state === 'done' && r.provider)
 			const size = latestResult(priorRuns, 'research')?.result.size as string | undefined
 			const picked = pickReviewers(reviewerCandidates(settings), { size, implementer: built?.provider ?? null, failed: failedTargets(priorRuns) }).picked
 			if (picked[0]) chosen = picked[0]
-		}
-		if (stage !== 'land' && onFallback) {
-			const chain = stageFallbacks(settings, stage)
-			if (!chain.length) {
-				fail(400, `fallback: the settings name no fallback for ${stage} (stages.${stage}.fallback). Ask a blocked decision instead.`)
-			}
-			const failed = failedTargets(priorRuns)
-			// Step past any fallback target whose latest non-superseded run on this issue failed.
-			chosen = chain.find((candidate) => !failed.has(`${candidate.provider}/${candidate.model}`)) ?? null
-			if (!chosen) {
-				const names = chain.map((t) => `${t.provider}/${t.model}`).join(', ')
-				fail(400, `fallback: every fallback for ${stage} (${names}) has already failed on this issue. Ask a blocked decision instead.`)
-			}
 		}
 		clearWaiting(issue.id)
 		const id = randomId('r')
@@ -1922,7 +1920,7 @@ export function startServer(options: ServerOptions) {
 		const subject = delegated === 'review' ? (on ?? 'pr') : null
 		const target = chosen!
 		const reviewHead = subject === 'pr' ? (head ?? (latestResult(runsOf(issue.id), 'implement')?.result.commit as string | undefined) ?? null) : null
-		const context = [stageContext(issue, delegated, subject, reviewHead, target), extra?.trim() ? `### From the orchestrator\n\n${extra.trim()}` : '']
+		const context = [stageContext(issue, delegated, subject, reviewHead, target, forWorkflow), extra?.trim() ? `### From the orchestrator\n\n${extra.trim()}` : '']
 			.filter(Boolean)
 			.join('\n\n')
 		db.query(
@@ -1946,11 +1944,42 @@ export function startServer(options: ServerOptions) {
 			settings,
 			precedents: activeRulingsOf(issue.repo),
 			context,
-			issue: { title: issue.title, source: issue.source, body: issue.body }
+			issue: { title: issue.title, source: issue.source, body: issue.body },
+			workflow: forWorkflow
 		})
 		const label = subject === 'plan' ? 'Plan review' : stage[0]!.toUpperCase() + stage.slice(1)
-		addEvent(issue.id, 'run', `${label} started on ${target.model}${onFallback ? ', the fallback' : ''}`, id)
-		return { run: id, target, brief }
+		addEvent(issue.id, 'run', `${label} started on ${target.model}`, id)
+		if (!forWorkflow) return { run: id, target, brief }
+		// The run is already recorded, so an unresolvable default ref is logged and the base falls back to HEAD.
+		let defaultSha = 'HEAD'
+		try {
+			defaultSha = gitMust(issue.root, ['rev-parse', defaultRef(issue.root) || 'HEAD']).trim() || 'HEAD'
+		} catch (error) {
+			addEvent(issue.id, 'run', `Default ref did not resolve, so the base is HEAD: ${(error as Error).message.slice(0, 200)}`, id)
+		}
+		const taken = takenPrOf(issue)
+		const syncedHead = prOf(issue)?.head ?? null
+		const baseSha =
+			delegated === 'review' && subject === 'pr'
+				? (reviewHead ?? syncedHead ?? taken?.head ?? defaultSha)
+				: delegated === 'implement'
+					? (syncedHead ?? taken?.head ?? defaultSha)
+					: (taken?.head ?? defaultSha)
+		const model =
+			target.provider && target.model
+				? { instanceId: target.provider, model: target.model, options: Object.entries(target.options ?? {}).map(([optId, value]) => ({ id: optId, value })) }
+				: null
+		return {
+			run: id,
+			target,
+			brief,
+			project: issue.root,
+			baseSha,
+			worktree: delegated === 'implement' || delegated === 'review',
+			model,
+			shape: outcomeShape(stageFile(delegated, subject ?? undefined)),
+			timeout: delegated === 'implement' ? '2 hours' : '45 minutes'
+		}
 	}
 
 	function runReport(req: Request, runId: string, body: Record<string, unknown>) {
@@ -1961,11 +1990,20 @@ export function startServer(options: ServerOptions) {
 		if (!own && run.thread_id && run.thread_id !== caller) {
 			fail(403, `run ${runId} belongs to another thread; report with your own run id`)
 		}
-		if (!own && !run.thread_id) db.query('update runs set thread_id = $caller where id = $id').run({ caller, id: runId })
+		const workerId = text(body.workerId, 'workerId')
+		if (!run.thread_id && (workerId || !own)) {
+			db.query('update runs set thread_id = $tid where id = $id').run({ tid: workerId ?? caller, id: runId })
+		}
 		const message = text(body.text, 'text', { required: true, max: MAX_EVENT })!
 		if (body.result !== undefined && !body.done) fail(400, '--result-file goes with --done')
 		if (own) clearWaiting(issue.id)
+		if (body.workflow === true) requireWorkflowOwner(issue, body)
 		if (body.done || body.failed) {
+			// Idempotent replay for durable workflow steps retrying after a crash.
+			if (body.workflow === true && body.done && run.state === 'done') {
+				const existingFindings = findingsOf(issue.id).filter((f) => f.run_id === run.id).map((f) => f.id)
+				return { ok: true, idempotent: true, ...(existingFindings.length && { findings: existingFindings }) }
+			}
 			if (run.state !== 'running') fail(409, `run ${runId} already ended as ${run.state}`)
 			let findings: string[] = []
 			let openedPr: string | null = null
@@ -2142,6 +2180,7 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function issueAsk(issue: IssueRow, body: Record<string, unknown>) {
+		if (body.workflow === true) requireWorkflowOwner(issue, body)
 		const kind = oneOf(body.kind, DECISION_KINDS, 'kind')
 		const provisional = !!body.provisional
 		if (issue.pipeline === 'resolve' && (kind === 'merge' || kind === 'plan' || provisional)) {
@@ -2526,6 +2565,8 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function issueClose(issue: IssueRow, body: Record<string, unknown>) {
+		const fromWorkflow = body.workflow === true
+		if (fromWorkflow) requireWorkflowOwner(issue, body)
 		const outcome = oneOf(body.outcome, issue.pipeline === 'resolve' ? TICKET_OUTCOMES : OUTCOMES, 'outcome')
 		if (issue.pipeline === 'resolve' && outcome !== 'dropped' && blockingOpen(issue.id)) fail(409, 'A decision still needs an answer')
 		const deploy = body.deploy === undefined ? null : oneOf(body.deploy, ['verified', 'unverified', 'none'], 'deploy')
@@ -2550,6 +2591,8 @@ export function startServer(options: ServerOptions) {
 		})
 		addEvent(issue.id, 'closed', `Closed as ${outcome}: ${summary}`)
 		notify('closed', issue.id, `Closed as ${outcome}${deploy ? ` (deploy ${deploy})` : ''}: ${summary}`)
+		if (fromWorkflow) clearWorkflowOwnership(issue.id, issue.workflow_run_id)
+		else void cancelWorkflowFor(issue.id, `Issue closed as ${outcome}`, { bestEffort: true })
 		return { ok: true, settle: true, settleNote: SETTLE_CLOSED }
 	}
 
@@ -2563,6 +2606,7 @@ export function startServer(options: ServerOptions) {
 		).run({ reason, now: Date.now(), id: issue.id })
 		addEvent(issue.id, 'closed', `Dropped: ${reason}`)
 		notify('closed', issue.id, `Dropped: ${reason}`)
+		await cancelWorkflowFor(issue.id, `Issue dropped: ${reason}`, { bestEffort: true })
 		let told = false
 		if (await threadShow(issue.id)) {
 			try {
@@ -3885,13 +3929,6 @@ export function startServer(options: ServerOptions) {
 		const since = Date.now() - days * 24 * 60 * 60 * 1000
 		const closed = loadIssues(`state != 'open' and closed_at > $since`, { since }).sort((a, b) => (a.issue.closed_at ?? 0) - (b.issue.closed_at ?? 0))
 		if (!closed.length) return { days, issues: [] }
-		const nudgesBy = new Map(
-			(
-				db
-					.query(`select issue_id, count(*) as n from events where kind = 'nudge' and issue_id in (select id from issues where state != 'open' and closed_at > $since) group by issue_id`)
-					.all({ since }) as { issue_id: string; n: number }[]
-			).map((r) => [r.issue_id, r.n])
-		)
 		return {
 			days,
 			issues: closed.map((d) => ({
@@ -3899,57 +3936,43 @@ export function startServer(options: ServerOptions) {
 				...closedFacts(d),
 				runs: d.runs.map(publicRun),
 				decisions: d.decisions.map((x) => ({ ...publicDecision(x), waitedMinutes: x.answered_at ? Math.round((x.answered_at - x.asked_at) / 60000) : null })),
-				nudges: nudgesBy.get(d.issue.id) ?? 0
+				nudges: 0
 			}))
 		}
 	}
 
-	/** Nudges an open issue whose threads have all gone quiet with nothing waiting for the user, and wakes one
-	 * whose usage limit has reset or whose time to check again has come. */
+	/** Wakes open issues whose scheduled `wake_at` time arrived (e.g. support ticket checks), and marks threads T3
+	 * Code can no longer find. Durable T3 Workflows own build execution, so legacy quiet-thread nudging is gone. */
 	async function checkQuiet(now = Date.now()) {
-		await checkDeliveries(now)
+		const day = now - 24 * 60 * 60 * 1000
+		db.query('delete from sends where at < $day').run({ day })
 		const open = db.query(`select * from issues where state = 'open'`).all() as IssueRow[]
-		for (const issue of open) await checkIssueQuiet(issue, now, false)
+		for (const issue of open) await checkIssueQuiet(issue, now)
 	}
 
-	/**
-	 * Nudges one issue whose threads have all gone quiet, or wakes it at the time it set. `settled` says a turn
-	 * of its thread or its child just ended, which T3 Code's events tell the service: an early stop (no run open,
-	 * so a stage's result came in and nothing started) is then nudged once the grace has passed instead of after
-	 * 20 quiet minutes. An open run keeps the slow clock, since its child may not have reported yet and so is not
-	 * known to be working; so does a second nudge, so a thread is never shown as stuck within minutes.
-	 */
-	async function checkIssueQuiet(given: IssueRow, now: number, settled: boolean) {
+	async function checkIssueQuiet(given: IssueRow, now: number) {
 		if (checking.has(given.id)) return
 		checking.add(given.id)
 		try {
-			// Read again: the sweep's list can be minutes old by the time it reaches this issue.
 			const issue = getIssue(given.id)
-			if (issue?.state === 'open') await quietIssue(issue, now, settled)
+			if (issue?.state === 'open') await quietIssue(issue, now)
 		} finally {
 			checking.delete(given.id)
 		}
 	}
 
-	async function quietIssue(issue: IssueRow, now: number, settled: boolean) {
+	async function quietIssue(issue: IssueRow, now: number) {
+		if (issue.workflow_run_id) return
 		if (blockingOpen(issue.id) && !(issue.pipeline === 'resolve' && issue.wake_at)) return
 		if (issue.wake_at) {
 			if (now >= issue.wake_at) await wakeUp(issue, now)
 			return
 		}
-		// A nudge would only queue behind a message stuck in T3 Code's queue, which the page already shows.
-		if (undelivered(issue.id)) return
-		const runs = runsOf(issue.id)
-		const newest = runs.at(-1)
-		const landing = newest?.stage === 'land' && newest.state === 'running'
-		const fast = settled && newest?.state !== 'running' && issue.nudges === 0
-		const limit = landing ? QUIET_LAND_MS : fast ? settleGraceMs : QUIET_MS
-		const last = Math.max(lastEvent(issue.id)?.at ?? issue.created_at, issue.nudged_at ?? 0, issue.round_started_at ?? 0)
+		const last = Math.max(lastEvent(issue.id)?.at ?? issue.created_at, issue.round_started_at ?? 0)
 		// A thread already missing is looked for on every check, so its return clears the mark at once.
-		if (now - last < limit && !issue.thread_missing) return
+		if (now - last < QUIET_MS && !issue.thread_missing) return
 		const own = await threadShow(issue.id)
 		if (!own) {
-			// T3 no longer knows the thread (deleted, or another machine's): show it, never nudge it.
 			const missing = Math.min(issue.thread_missing + 1, MISSING_LIMIT)
 			db.query('update issues set thread_missing = $missing where id = $id').run({ missing, id: issue.id })
 			if (missing === MISSING_LIMIT && issue.thread_missing < MISSING_LIMIT) {
@@ -3967,53 +3990,9 @@ export function startServer(options: ServerOptions) {
 			db.query('update issues set thread_missing = 0 where id = $id').run({ id: issue.id })
 			emit(issue.id)
 		}
-		if (now - last < limit || issue.waiting_on || issue.nudges >= MAX_NUDGES) return
-		// Between rounds a review issue has nothing to do until its own loop wakes it.
-		const review = issue.pipeline === 'review'
-		if (review && !issue.round_started_at) return
-		const children = runs.filter((r) => r.state === 'running' && r.thread_id).map((r) => r.thread_id!)
-		const childStates = await Promise.all(children.map(threadShow))
-		// If the orchestrator or any still-live child is working or waiting, leave it alone. A deleted child thread
-		// (threadShow === null) must not suppress nudging forever; the orchestrator needs a nudge to mark it failed.
-		if ([own, ...childStates].some((s) => s && (isWorking(s) || isWaiting(s)))) return
-		const minutes = Math.round((now - (lastEvent(issue.id)?.at ?? issue.created_at)) / 60000)
-		const why = fast ? 'ended its turn with nothing running' : `has had no report for ${minutes} minutes`
-		const round = review ? nextRound(issue.id) : 0
-		try {
-			await sendTo(
-				issue.id,
-				'nudge',
-				issue.pipeline === 'resolve'
-					? `Factory: the ticket thread ${why}. ${RESUME_TICKET}`
-					: review
-						? `Factory: review round ${round} of ${issue.pr_url ?? issue.source} ${fast ? 'ended its turn' : why} with no review saved. Finish the round as references/review-pipeline.md says: save the pending review and record it with factory review saved, or ask with factory ask.`
-						: `Factory: "${issue.title}" ${why}, and nothing waits for you or for a child. It is at ${stageOf(issue.id)}${newest ? `, and its last run (${newest.stage}${newest.subject === 'plan' ? ' of the plan' : ''}) ${newest.state === 'running' ? 'is still open' : newest.state === 'done' ? 'is done' : 'failed'}` : ', with no run yet'}. ${RESUME_WORK} Start what comes next, or ask with factory ask.`
-			)
-		} catch {
-			return
-		}
-		const nudges = issue.nudges + 1
-		db.query('insert into events (issue_id, at, kind, text) values ($id, $now, $kind, $text)').run({
-			id: issue.id,
-			now,
-			kind: 'nudge',
-			text:
-				nudges >= MAX_NUDGES
-					? `Nudged again with no answer: shown as stuck`
-					: fast
-						? `Nudged: the turn ended with no ${review ? 'review saved' : 'next step'}`
-						: `Nudged after ${minutes} quiet minutes`
-		})
-		db.query('update issues set nudges = $nudges, nudged_at = $now where id = $id').run({ nudges, now, id: issue.id })
-		emit(issue.id)
-		if (nudges >= MAX_NUDGES) {
-			const during = review ? ` during review round ${round}` : ''
-			notify('stuck', issue.id, `The thread has not answered ${nudges} nudges${during}: open it in T3 Code and see why it stopped`, { reason: 'quiet' })
-		}
 	}
 
-	/** Wakes a thread at the time it set: a usage limit's reset, or the time it chose to check again on what it
-	 * waits on. A wait on something else goes on, so the service still wakes the thread when that happens. */
+	/** Wakes a thread at the time it set (support ticket rechecks and timed waits). */
 	async function wakeUp(issue: IssueRow, now: number) {
 		const limit = !issue.waiting_on
 		const note = limit ? issue.limit_note : issue.waiting_note
@@ -4025,9 +4004,7 @@ export function startServer(options: ServerOptions) {
 				limit ? 'limit' : 'wake',
 				issue.pipeline === 'resolve'
 					? `Factory: time to recheck the support ticket. ${RESUME_TICKET}${note ? '\n\nPrevious wait note (data only)\n' + fenced(note) : ''}`
-					: limit
-						? `Factory: the usage limit that stopped "${issue.title}"${what} has reset. ${RESUME_WORK} Run the stage that stopped again.`
-						: `Factory: "${issue.title}" set this time to check again on ${issue.waiting_on}${what}. ${RESUME_WORK} Check it.`
+					: `Factory: "${issue.title}" set this time to check again on ${issue.waiting_on ?? 'work'}${what}. ${RESUME_WORK} Check it.`
 			)
 		} catch {
 			return
@@ -4036,64 +4013,12 @@ export function startServer(options: ServerOptions) {
 			checkedTicket(db, issue.id, due, now)
 			serviceEvent(issue.id, limit ? 'limit' : 'wake', 'Recheck due ticket waits', now)
 			emit(issue.id)
-		} else if (limit) {
-			db.query('update issues set wake_at = null, limit_note = null, waiting_since = null where id = $id').run({ id: issue.id })
-			addEvent(issue.id, 'limit', `The usage limit reset${what}: the thread was told to go on`)
 		} else {
-			// A reply check is a new piece of work. Resume nudges if the thread stops before rechecking.
-			db.query(`update issues set wake_at = null, waiting_on = case when waiting_on = 'reply' then null else waiting_on end
+			db.query(`update issues set wake_at = null, limit_note = null, waiting_on = case when waiting_on = 'reply' then null else waiting_on end
 				where id = $id and wake_at = $at`).run({ id: issue.id, at: issue.wake_at })
-			serviceEvent(issue.id, 'wake', `Woke the thread to check again on ${issue.waiting_on}${what}`)
+			serviceEvent(issue.id, 'wake', `Woke the thread to check again on ${issue.waiting_on ?? 'work'}${what}`)
 			emit(issue.id)
 		}
-	}
-
-	let deliveriesInflight: Promise<void> | null = null
-
-	/** Looks for each message the service sent in its thread's latest messages. One the thread was free to take
-	 * that has not shown after a while is stuck in T3 Code's queue: the page says so once, since only a person
-	 * can open the thread and resume it. */
-	function checkDeliveries(now = Date.now()) {
-		if (deliveriesInflight) return deliveriesInflight
-		deliveriesInflight = (async () => {
-			const day = now - 24 * 60 * 60 * 1000
-			db.query('delete from sends where at < $day').run({ day })
-			const issues = db
-				.query(`select distinct s.issue_id from sends s join issues i on i.id = s.issue_id where s.arrived_at is null and i.state = 'open'`)
-				.all() as { issue_id: string }[]
-			for (const { issue_id } of issues) {
-				const rows = openSends(issue_id)
-				const state = await threadShow(issue_id, 30)
-				if (!state || getIssue(issue_id)?.state !== 'open') continue
-				let changed = false
-				for (const row of rows) {
-					if (showsMessage(state, row.head)) {
-						db.query('update sends set arrived_at = $now where id = $id').run({ now, id: row.id })
-						if (row.flagged_at !== null) serviceEvent(issue_id, 'queue', `The ${row.kind} message reached the thread after all`, now)
-						changed = true
-						continue
-					}
-					// A busy thread takes it as its next turn: that is a queue doing its job, not a stuck one.
-					if (row.flagged_at !== null || now - row.at < STUCK_SEND_MS || isWorking(state) || isWaiting(state)) continue
-					db.query('update sends set flagged_at = $now where id = $id').run({ now, id: row.id })
-					const minutes = Math.round((now - row.at) / 60000)
-					serviceEvent(
-						issue_id,
-						'queue',
-						`The ${row.kind} message sent ${minutes} minutes ago has not reached the idle thread: open it in T3 Code and resume its queue`,
-						now
-					)
-					notify('stuck', issue_id, `The ${row.kind} message sent ${minutes} minutes ago has not reached the idle thread: open it in T3 Code and resume its queue`, {
-						reason: 'queue'
-					})
-					changed = true
-				}
-				if (changed) emit(issue_id)
-			}
-		})().finally(() => {
-			deliveriesInflight = null
-		})
-		return deliveriesInflight
 	}
 
 	// ---- the review on GitHub ----
@@ -4600,6 +4525,7 @@ export function startServer(options: ServerOptions) {
 	 * own draft blocked the save. A pending save on a chat round fills that round in rather than adding one. On a
 	 * stack review issue, `round_started_at` clears once every open PR in the stack has at least one saved round. */
 	async function reviewSaved(issue: IssueRow, body: Record<string, unknown>) {
+		if (body.workflow === true) requireWorkflowOwner(issue, body)
 		if (issue.pipeline !== 'review') fail(409, `issue ${issue.id} is not a review issue; start it with factory start --pr <url> --review`)
 		const taken = issue.pr_taken ? (JSON.parse(issue.pr_taken) as TakenPr) : fail(409, 'the PR is not taken in yet: run factory start --pr <url> --review first')
 		const prUrl = resolveReviewPr(issue, body.pr)
@@ -5329,6 +5255,13 @@ export function startServer(options: ServerOptions) {
 						patchRound(last.id, { closed_as: as }, issue.id)
 						if (roundStartedAt) db.query('update issues set round_started_at = null where id = $id').run({ id: issue.id })
 					}
+					if (issue.workflow_run_id) {
+						if (last.woke_for !== `close:${as}`) {
+							await signalWorkflow(issue, { event: 'review-closed', url, state: as, blockers }, `rev-close:${issue.workflow_run_id}:${as}`)
+							patchRound(last.id, { woke_for: `close:${as}` }, issue.id)
+						}
+						continue
+					}
 					const show = gone(issue) ? null : await threadShow(issue.id)
 					if (getIssue(issue.id)?.state !== 'open') break
 					if (!show) {
@@ -5353,6 +5286,11 @@ export function startServer(options: ServerOptions) {
 				patchRound(last.id, told_head === null ? { ...seen, told_head } : seen, issue.id)
 
 				const told = async (kind: string, message: string, marks: RoundPatch) => {
+					if (issue.workflow_run_id) {
+						await signalWorkflow(issue, { event: 'review', kind, url, message }, `rev:${issue.workflow_run_id}:${kind}:${last.round}:${step.head ?? ''}`)
+						patchRound(last.id, marks, issue.id)
+						return true
+					}
 					try {
 						await sendTo(issue.id, kind, message)
 					} catch {
@@ -5434,6 +5372,17 @@ export function startServer(options: ServerOptions) {
 					})
 					.filter((item): item is { url: string; round: PrReviewRow; blockers: number } => item !== null)
 				if (toWarn.length) {
+					if (issue.workflow_run_id) {
+						for (const item of toWarn) {
+							await signalWorkflow(
+								issue,
+								{ event: 'review-closed', url: item.url, state: 'merged', blockers: item.blockers },
+								`rev-warn:${issue.workflow_run_id}:${item.round.id}`
+							)
+							patchRound(item.round.id, { woke_for: 'close-warn:merged' }, issue.id)
+						}
+						continue
+					}
 					const show = gone(issue) ? null : await threadShow(issue.id)
 					if (show && getIssue(issue.id)?.state === 'open') {
 						for (const item of toWarn) {
@@ -5512,10 +5461,14 @@ export function startServer(options: ServerOptions) {
 	}
 
 	function issueRisk(issue: IssueRow, body: Record<string, unknown>) {
+		if (body.workflow === true) requireWorkflowOwner(issue, body)
 		const head = text(body.head, 'head', { required: true, max: 64 })!
-		const rule = text(body.rule, 'rule', { max: MAX_EVENT }) ?? null
-		if (!rule && !body.none) fail(400, 'risk: give --none or --rule <the rule that holds>')
-		if (rule && body.none) fail(400, 'risk: --none and --rule exclude each other')
+		const auto = body.auto === true
+		let rule = text(body.rule, 'rule', { max: MAX_EVENT }) ?? null
+		if (!auto) {
+			if (!rule && !body.none) fail(400, 'risk: give --none or --rule <the rule that holds>')
+			if (rule && body.none) fail(400, 'risk: --none and --rule exclude each other')
+		}
 		const pr = prOf(issue)
 		const prMatchesHead = pr && (pr.head === head || coversCommit(issue, pr, head)) ? pr : null
 		const floor = riskFloor({
@@ -5523,12 +5476,14 @@ export function startServer(options: ServerOptions) {
 			reviewRisk: prRiskFrom(runsOf(issue.id)),
 			riskPaths: parseResolved(issue).settings.riskPaths
 		})
-		if (body.none && floor.length) {
+		if (auto) {
+			rule = floor.length ? floor.join('; ') : null
+		} else if (body.none && floor.length) {
 			fail(400, `risk --none refused: structural leave-open rules hold on ${head.slice(0, 7)}: ${floor.join('; ')}. Record them with --rule instead.`)
 		}
 		db.query('update issues set risk_head = $head, risk_rule = $rule where id = $id').run({ head, rule, id: issue.id })
 		addEvent(issue.id, 'risk', rule ? `Leave-open rule on ${head.slice(0, 7)}: ${rule}` : `No leave-open rule holds on ${head.slice(0, 7)}`)
-		return { ok: true, ...(floor.length && { floor }) }
+		return { ok: true, rule, ...(floor.length && { floor }) }
 	}
 
 	let reconcileInflight: Promise<void> | null = null
@@ -5561,6 +5516,21 @@ export function startServer(options: ServerOptions) {
 				}
 				const fresh = getIssue(issue.id)
 				if (!fresh || fresh.state !== 'open') continue
+				if (fresh.workflow_run_id) {
+					const wfReasons: string[] = []
+					if (pr.state !== 'open') wfReasons.push(`the PR was ${pr.state}`)
+					else {
+						const acting = loadItems(fresh.id).filter(({ item, handling }) => needsAction(item, handling))
+						if (acting.length) wfReasons.push(`${acting.length} review item(s) need action`)
+						if (pr.checks.state === 'failing') wfReasons.push(`checks failed: ${pr.checks.failing.join(', ')}`)
+						else if (checksDone(pr)) wfReasons.push('checks settled')
+						if (gateOf(loadIssue(fresh.id)).ready) wfReasons.push('the merge gate is ready')
+					}
+					if (wfReasons.length && fresh.workflow_wait) {
+						await signalWorkflow(fresh, { event: 'pr', reasons: wfReasons, head: pr.head, state: pr.state }, `pr:${fresh.workflow_run_id}:${pr.head}:${wfReasons.join(',')}`)
+					}
+					continue
+				}
 				const reasons = wakeReasons(fresh, pr)
 				const resolveDigest = fresh.pipeline === 'resolve' ? resolvePrWakeDigest(fresh, pr) : null
 				if (fresh.pipeline === 'resolve' && (!reasons.length || readJsonSetting<string>(db, 'ninja:pr-seen:' + fresh.id) === resolveDigest)) continue
@@ -5576,7 +5546,7 @@ export function startServer(options: ServerOptions) {
 					}
 					continue
 				}
-				if (!reasons.length || isWorking(show) || fresh.pr_pokes >= MAX_POKES || undelivered(issue.id)) continue
+				if (!reasons.length || isWorking(show) || fresh.pr_pokes >= MAX_POKES) continue
 				if (fresh.pr_pokes > 0 && fresh.pr_poked_at && now - fresh.pr_poked_at < POKE_EVERY_MS) continue
 				try {
 					await sendTo(
@@ -6626,6 +6596,172 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
+	// ---- T3 Workflows bridge ----
+
+	const wfWrite: T3McpCaller = (name, args, timeoutMs) => (options.workflowWriter ?? t3events.callWriteTool)(name, args, timeoutMs)
+	const wfTokenKey = (issueId: string) => `wf-token:${issueId}`
+	const wfTokenOf = (issueId: string) => readJsonSetting<string>(db, wfTokenKey(issueId))
+
+	function clearWorkflowOwnership(issueId: string, expectedRunId?: string | null) {
+		const res = expectedRunId
+			? db.query('update issues set workflow_run_id = null, workflow_wait = null where id = $id and workflow_run_id = $runId').run({ id: issueId, runId: expectedRunId })
+			: db.query('update issues set workflow_run_id = null, workflow_wait = null where id = $id').run({ id: issueId })
+		if (res.changes > 0) db.query('delete from settings where scope = $scope').run({ scope: wfTokenKey(issueId) })
+		return res.changes > 0
+	}
+
+	function requireWorkflowOwner(issue: IssueRow, body: Record<string, unknown>) {
+		if (!issue.workflow_run_id) fail(409, `no active workflow owns issue ${issue.id}`)
+		const expected = wfTokenOf(issue.id)
+		const given = typeof body.workflowToken === 'string' ? body.workflowToken : null
+		if (!expected || !given || given !== expected) {
+			fail(409, `stale or unauthorized workflow run for issue ${issue.id}`)
+		}
+	}
+
+	async function signalWorkflow(issue: Pick<IssueRow, 'id' | 'workflow_run_id' | 'workflow_wait'>, value: Record<string, unknown>, signalId?: string) {
+		if (!issue.workflow_run_id || issue.workflow_run_id.startsWith('starting:') || !issue.workflow_wait) return
+		let res: { ok: boolean; error?: string }
+		try {
+			res = await wfWrite('t3_workflow', {
+				action: 'signal',
+				runId: issue.workflow_run_id,
+				wait: issue.workflow_wait,
+				value,
+				...(signalId && { signalId })
+			})
+		} catch (error) {
+			res = { ok: false, error: (error as Error).message }
+		}
+		// A missed signal leaves the workflow waiting until its timeout, so the issue's log says why it stalled.
+		if (!res.ok) addEvent(issue.id, 'workflow', `Could not signal workflow ${issue.workflow_run_id}: ${(res.error ?? 'unknown error').slice(0, 300)}`)
+	}
+
+	async function cancelWorkflowFor(issueId: string, reason: string, { bestEffort = false } = {}) {
+		const issue = getIssue(issueId)
+		if (!issue?.workflow_run_id) return null
+		const runId = issue.workflow_run_id
+		if (!runId.startsWith('starting:')) {
+			let res: { ok: boolean; error?: string }
+			try {
+				res = await wfWrite('t3_workflow', { action: 'cancel', runId, reason })
+			} catch (error) {
+				res = { ok: false, error: (error as Error).message }
+			}
+			const alreadyEnded = !res.ok && /not found|already|completed|cancelled|stopped|failed/i.test(res.error ?? '')
+			if (!res.ok && !alreadyEnded) {
+				addEvent(issueId, 'workflow', `Could not cancel workflow ${runId}: ${res.error ?? 'unknown error'}`)
+				emit(issueId, 'workflow')
+				if (bestEffort) return null
+				fail(502, `Could not cancel T3 workflow ${runId}: ${res.error ?? 'unknown error'}`)
+			}
+		}
+		clearWorkflowOwnership(issueId, runId)
+		addEvent(issueId, 'workflow', `Workflow ${runId} cancelled: ${reason}`)
+		emit(issueId, 'workflow')
+		return runId
+	}
+
+	async function startWorkflowFor(issue: IssueRow, definition: string, input: Record<string, unknown>) {
+		const token = randomId('wt')
+		const pending = `starting:${token}`
+		const reserved = db.transaction(() => {
+			const res = db
+				.query('update issues set workflow_run_id = $pending, workflow_wait = null where id = $id and workflow_run_id is null')
+				.run({ pending, id: issue.id })
+			if (res.changes !== 1) return false
+			writeJsonSetting(db, wfTokenKey(issue.id), token)
+			return true
+		})()
+		if (!reserved) {
+			const cur = getIssue(issue.id)?.workflow_run_id ?? 'another run'
+			fail(409, `workflow ${cur} already owns this issue`)
+		}
+		let started: Awaited<ReturnType<T3McpCaller>>
+		try {
+			started = await wfWrite('t3_workflow', {
+				action: 'start',
+				workflow: definition,
+				input: { ...input, workflowToken: token },
+				idempotencyKey: `wf:${issue.id}:${token}`
+			})
+		} catch (error) {
+			clearWorkflowOwnership(issue.id, pending)
+			throw error
+		}
+		if (!started.ok) {
+			clearWorkflowOwnership(issue.id, pending)
+			fail(502, `Could not start T3 workflow ${definition}: ${started.error}`)
+		}
+		const runObj = (started.data.run && typeof started.data.run === 'object' ? started.data.run : started.data) as Record<string, unknown>
+		const runId = String(runObj.id ?? runObj.runId ?? '')
+		if (!runId) {
+			clearWorkflowOwnership(issue.id, pending)
+			fail(502, `T3 workflow ${definition} returned no run id`)
+		}
+		const settled = db
+			.query('update issues set workflow_run_id = $runId where id = $id and workflow_run_id = $pending')
+			.run({ runId, id: issue.id, pending })
+		if (settled.changes !== 1) {
+			void wfWrite('t3_workflow', { action: 'cancel', runId, reason: 'Issue released before start settled' }).catch(() => {})
+			fail(409, `issue ${issue.id} changed while starting workflow ${definition}`)
+		}
+		addEvent(issue.id, 'workflow', `Started workflow ${definition} (${runId})`)
+		emit(issue.id, 'workflow')
+		return { runId, definition, token }
+	}
+
+	/** Guarded PR mutations executed by the Factory server on behalf of the owning workflow. */
+	async function issuePrWorkflowAction(issue: IssueRow, input: Record<string, unknown>) {
+		requireWorkflowOwner(issue, { ...input, workflow: true })
+		const action = oneOf(input.action, ['ready', 'request', 'merge'] as const, 'action')
+		const url = issue.pr_url ?? fail(409, 'this issue has no PR yet')
+		if (action === 'ready') {
+			await markReady(url)
+			try {
+				const repoPrivate = await isPrivate(parsePrUrl(url))
+				const notes = prPlan(issue, { action: 'notes', repoPrivate }) as { sections: string; overview: string | null }
+				const existing = await prBody(url)
+				await setBody(url, withOverview(withSections(existing, notes.sections), notes.overview))
+			} catch (error) {
+				// The PR still goes ready without its notes; the log says the notes are missing.
+				addEvent(issue.id, 'pr', `Marked ready, but the PR notes were not written: ${(error as Error).message.slice(0, 200)}`)
+			}
+			prWritten(issue, { action: 'ready' })
+			const pr = storeSnapshot(issue, await readPr(url), 'service')
+			return { ok: true, pr }
+		}
+		if (action === 'request') {
+			storeSnapshot(issue, await readPr(url), 'service')
+			const plan = prPlan(getIssue(issue.id)!, { action: 'request' }) as { url: string; reviewers: string[] }
+			if (plan.reviewers.length) await addReviewers(plan.url, plan.reviewers)
+			prWritten(issue, { action: 'requested', reviewers: plan.reviewers })
+			return { ok: true, reviewers: plan.reviewers }
+		}
+		const expectedHead = text(input.head, 'head', { required: true, max: 64 })!
+		const method = oneOf(input.method ?? 'squash', ['squash', 'merge', 'rebase'] as const, 'method')
+		let livePr: PrState
+		try {
+			livePr = storeSnapshot(issue, await readPr(url), 'service')
+		} catch (error) {
+			const msg = (error as Error).message.slice(0, 300)
+			db.query('update issues set pr_read_error = $error where id = $id').run({ error: msg, id: issue.id })
+			fail(502, `Could not verify PR before merge: ${msg}`)
+		}
+		if (livePr.state !== 'open' || livePr.draft) fail(409, `PR is ${livePr.state}${livePr.draft ? ' (draft)' : ''}`)
+		if (!sameCommit(livePr.head, expectedHead)) {
+			fail(409, `PR head moved from ${expectedHead.slice(0, 7)} to ${livePr.head.slice(0, 7)}; refusing unverified merge`)
+		}
+		const gate = gateOf(loadIssue(issue.id))
+		if (!gate.ready) {
+			fail(409, `Merge gate is not ready: ${gate.blockers.map((b) => b.code).join(', ')}`)
+		}
+		const res = await gh(['pr', 'merge', url, `--${method}`, '--match-head-commit', livePr.head])
+		if (!res.ok) fail(502, `gh pr merge failed: ${(res.err || res.out).slice(0, 300)}`)
+		addEvent(issue.id, 'pr', `Merged ${url} (${method}) at ${livePr.head.slice(0, 7)}`)
+		return { ok: true, merged: true, head: livePr.head, method }
+	}
+
 	// ---- HTTP ----
 
 	type Ctx = {
@@ -6689,6 +6825,7 @@ export function startServer(options: ServerOptions) {
 		}),
 		'POST /api/issue/pr/plan': cli(prPlan),
 		'POST /api/issue/pr/written': cli(prWritten),
+		'POST /api/issue/pr/workflow-action': cli(issuePrWorkflowAction),
 		'POST /api/issue/review/status': cli((issue) => reviewStatus(issue), 'any'),
 		'POST /api/issue/review/saved': cli(reviewSaved),
 		'POST /api/issue/review/handled': cli(reviewHandled),
@@ -6706,12 +6843,39 @@ export function startServer(options: ServerOptions) {
 		'POST /api/issue/review/discarded': cli(reviewDiscarded),
 		'POST /api/issue/start': local(async ({ req, body }) => issueStart(req, await body())),
 		// A closed issue still answers `status`, and still hears that its dev environment was stopped.
-		'POST /api/issue/status': cli((issue, input) => {
-			const status = issueStatus(loadIssue(issue.id), input.full !== true)
-			if (issue.pipeline !== 'resolve') return status
+		'POST /api/issue/status': cli(async (issue, input) => {
+			const fromWorkflow = input.workflow === true || input.workflowWait !== undefined
+			if (fromWorkflow && issue.state === 'open') requireWorkflowOwner(issue, { ...input, workflow: true })
+			if (input.workflowWait !== undefined && issue.state === 'open') {
+				const w = input.workflowWait === null ? null : text(input.workflowWait, 'workflowWait', { max: 120 })
+				db.query('update issues set workflow_wait = $w where id = $id').run({ w: w ?? null, id: issue.id })
+			}
+			let syncError: string | null = null
+			if (input.syncPr === true && issue.pr_url && issue.state === 'open') {
+				try {
+					storeSnapshot(issue, await readPr(issue.pr_url), 'service')
+				} catch (error) {
+					syncError = (error as Error).message.slice(0, 300)
+					db.query('update issues set pr_read_error = $error where id = $id').run({ error: syncError, id: issue.id })
+				}
+			}
+			const loaded = loadIssue(issue.id)
+			const status = issueStatus(loaded, input.full !== true)
+			if (syncError && status.gate) {
+				status.gate = {
+					ready: false,
+					head: status.gate.head,
+					blockers: [{ code: 'pr-read-error' as never, text: `PR refresh failed: ${syncError}` }, ...status.gate.blockers]
+				}
+			}
+			const actionableItems = loaded.items
+				.filter(({ item, handling }) => needsAction(item, handling))
+				.map(({ item }) => ({ id: item.id, kind: item.kind, url: item.url, path: item.path, line: item.line, comments: item.comments }))
+			const enriched = { ...status, ...(syncError && { syncError }), ...(fromWorkflow && { actionableItems }) }
+			if (issue.pipeline !== 'resolve') return enriched
 			const reports = db.query(`select at, text from events where issue_id = $id and kind = 'report' order by id desc limit $limit`)
 				.all({ id: issue.id, limit: input.full ? -1 : 5 }).reverse()
-			return { ...status, ticket: { body: issue.body, reports, ...situation(db, issue.id), waits: ticketWaits(db, issue.id), receipts: receipts(db, issue.id) } }
+			return { ...enriched, ticket: { body: issue.body, reports, ...situation(db, issue.id), waits: ticketWaits(db, issue.id), receipts: receipts(db, issue.id) } }
 		}, 'any'),
 		// Without `text` it reads the note; an empty `text` removes it.
 		'POST /api/issue/note': cli((issue, input) => (input.text === undefined ? { note: cockpit.noteForFactoryIssue(issue.id) } : setIssueNote(issue, input.text, 'thread')), 'any'),
@@ -6758,6 +6922,72 @@ export function startServer(options: ServerOptions) {
 		'POST /api/issue/ask': cli(issueAsk),
 		'POST /api/issue/answer': cli(issueAnswer),
 		'POST /api/issue/close': cli(issueClose),
+		'POST /api/issue/workflow/start': cli(async (issue, input) => {
+			const scope = oneOf(input.scope ?? (issue.pipeline === 'review' ? 'review' : 'build'), ['build', 'review'] as const, 'scope')
+			const definition = text(input.definition, 'definition') ?? (scope === 'review' ? 'factory-review' : 'factory-build')
+			const entry = text(input.entry, 'entry') ?? undefined
+			const workflow = await startWorkflowFor(issue, definition, {
+				issueId: issue.id,
+				issueTitle: issue.title,
+				project: issue.root,
+				...(issue.pr_url && { prUrl: issue.pr_url }),
+				...(entry && { entry })
+			})
+			return { dispatch: 'workflow', workflow }
+		}),
+		'POST /api/issue/workflow/cancel': local(async ({ req, body }) => {
+			const input = await body()
+			const issueId = text(input.issue, 'issue') ?? req.headers.get('x-factory-thread') ?? fail(400, 'issue: pass --issue <id> or run inside the issue thread')
+			const reason = text(input.reason, 'reason', { max: 300 }) ?? 'Cancelled via CLI'
+			return { ok: true, cancelled: await cancelWorkflowFor(issueId, reason) }
+		}),
+		'POST /api/issue/workflow/end': cli(async (issue, input) => {
+			const cur = issue.workflow_run_id
+			if (!cur) return { ok: true, ignored: true }
+			const givenRunId = text(input.runId, 'runId', { max: 120 }) ?? null
+			const givenToken = text(input.workflowToken, 'workflowToken', { max: 120 }) ?? null
+			const expectedToken = wfTokenOf(issue.id)
+			const matchesRun = givenRunId ? cur === givenRunId : false
+			const matchesToken = givenToken && expectedToken ? givenToken === expectedToken : false
+			if (!matchesRun && !matchesToken) return { ok: true, ignored: true }
+			if (!clearWorkflowOwnership(issue.id, cur)) return { ok: true, ignored: true }
+			const outcome = text(input.outcome, 'outcome') ?? 'completed'
+			const reason = text(input.reason, 'reason', { max: 300 }) ?? ''
+			addEvent(issue.id, 'workflow', `Workflow ${cur} ${outcome}${reason ? `: ${reason}` : ''}`)
+			emit(issue.id, 'workflow')
+			if (issue.state === 'open' && input.notifyThread === true) {
+				const message = `Factory: workflow ${cur} finished (${outcome}${reason ? `: ${reason}` : ''}). Run factory status to inspect the recorded results.`
+				const sent = await wfWrite('t3_thread_send', { threadId: issue.id, mode: 'queue', message, clientRequestId: `wf-end:${cur}` })
+				if (!sent.ok) {
+					try {
+						await threadSend(issue.id, message)
+					} catch (error) {
+						addEvent(issue.id, 'workflow', `Could not tell the thread that workflow ${cur} ended: ${(error as Error).message.slice(0, 200)}`)
+					}
+				}
+			}
+			return { ok: true }
+		}, 'any'),
+		'POST /api/workflows/sync': local(async ({ body }) => {
+			const input = await body()
+			return syncWorkflowFiles({
+				...(typeof input.sourceDir === 'string' && { sourceDir: input.sourceDir }),
+				...(typeof input.targetDir === 'string' && { targetDir: input.targetDir })
+			})
+		}),
+		'GET /api/workflows/status': local(() => {
+			const config = loadWorkflowConfig(options.home)
+			const registered = cachedProjectList(true).find((p) => !p.archived)?.root ?? null
+			const fallbackProject = config.project ?? registered
+			return {
+				config,
+				workflowsDir: t3WorkflowsDir(),
+				project: fallbackProject,
+				intakeProject: config.intake.project ?? fallbackProject,
+				ninjaProject: config.ninja.project ?? fallbackProject,
+				activeRuns: db.query(`select id as issueId, workflow_run_id as runId, workflow_wait as wait from issues where workflow_run_id is not null`).all()
+			}
+		}),
 		'POST /api/runs/:id/report': local(async ({ req, id, body }) => runReport(req, id, await body())),
 		'POST /api/settings/resolve': local(async ({ body }) => {
 			const info = repoInfo(text((await body()).cwd, 'cwd', { required: true })!)
@@ -7045,42 +7275,15 @@ export function startServer(options: ServerOptions) {
 
 	// ---- T3 Code's events ----
 
-	const settleTimers = new Map<string, Timer>()
-
-	/** The open issue a turn belongs to: its own thread, a thread T3 Code made as its child, or a stage's child
-	 * thread that has reported on its run. */
-	function issueOfTurn(turn: Settled) {
-		for (const id of [turn.threadId, turn.parentThreadId]) {
-			if (id && getIssue(id)?.state === 'open') return id
-		}
-		if (!turn.threadId) return null
-		const run = db
-			.query(`select r.issue_id from runs r join issues i on i.id = r.issue_id where r.thread_id = $id and i.state = 'open' order by r.started_at desc limit 1`)
-			.get({ id: turn.threadId }) as { issue_id: string } | null
-		return run?.issue_id ?? null
-	}
-
-	/** A turn ended: refresh cockpit local T3 threads (debounced) before checking Factory issues. */
+	/** A turn ended: refresh cockpit local T3 threads (debounced). */
 	function onSettled(turn: Settled) {
 		cockpit.onThreadSettled(turn.threadId, changes.watching())
-		const id = issueOfTurn(turn)
-		if (!id) return
-		clearTimeout(settleTimers.get(id))
-		settleTimers.set(
-			id,
-			setTimeout(() => {
-				settleTimers.delete(id)
-				const issue = getIssue(id)
-				if (issue) void checkIssueQuiet(issue, Date.now(), true).catch(() => {})
-			}, settleGraceMs)
-		)
 	}
 
 	const t3events = createT3Events({
 		db,
 		redirectUri: `http://127.0.0.1:${options.port}/t3/signed-in`,
 		onSettled,
-		// Turns may have ended unheard: look at every issue now rather than at the next sweep.
 		onGap: () => void checkQuiet().catch(() => {})
 	})
 	if (options.t3Events ?? process.env.FACTORY_T3_EVENTS !== '0') t3events.start()
@@ -7094,6 +7297,7 @@ export function startServer(options: ServerOptions) {
 		hosts.add(`127.0.0.1:${boundPort}`)
 		hosts.add(`localhost:${boundPort}`)
 	}
+	if (loadWorkflowConfig(options.home).enabled) void syncWorkflowFiles().catch(() => {})
 	if (options.tailnet) addTailnet(options.tailnet)
 
 	const timers: Timer[] = []
@@ -7147,8 +7351,6 @@ export function startServer(options: ServerOptions) {
 		for (const timer of timers) clearInterval(timer)
 		selfUpdater?.stop()
 		t3events.stop()
-		for (const timer of settleTimers.values()) clearTimeout(timer)
-		settleTimers.clear()
 		cockpit.stop()
 		changes.close()
 		for (const server of servers) server.stop(true)

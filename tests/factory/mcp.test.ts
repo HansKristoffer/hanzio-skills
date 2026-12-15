@@ -329,22 +329,6 @@ describe('the webhook', () => {
 		}
 	})
 
-	test('a thread that stops answering its nudges is posted as stuck once', async () => {
-		const hook = receiver()
-		try {
-			await tool('set_webhook', { url: hook.url })
-			await start('t1')
-			const ended = { code: 0, out: JSON.stringify({ thread: { status: 'completed', pendingRequestCount: 0 } }) }
-			h.replies({ showByThread: { t1: ended } })
-			const later = (minutes: number) => Date.now() + minutes * 60_000
-			for (const minutes of [21, 42, 63]) await h.server.checkQuiet(later(minutes))
-			await h.server.webhook.flush()
-			expect(hook.posts.map((p) => JSON.parse(p.body))).toMatchObject([{ event: 'stuck', reason: 'quiet', issue: { id: 't1' } }])
-		} finally {
-			hook.stop()
-		}
-	})
-
 	test('* takes every event and stays *, and a secret you give is not echoed', async () => {
 		const set = await tool('set_webhook', { url: 'https://hooks.example/f', events: ['*'], secret: 'given-by-the-receiver-0001' })
 		expect(set.webhook.events).toEqual(['*'])

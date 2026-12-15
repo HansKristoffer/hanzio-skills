@@ -18302,6 +18302,7 @@ function renderIssueData(data, tab = 'overview') {
 				diffstat(i.size),
 				data.pr ? ciBadge(data.pr.checks.state) : null,
 				data.autoShip && i.state === 'open' ? chip('auto-ship', 'accent') : null,
+				data.workflow ? chip(`workflow: ${data.workflow.runId.slice(0, 8)}`, 'accent') : null,
 				h('span', { class: 'subtle' }, 'started ', when(i.createdAt))
 			),
 			renderOwnNote(noteTarget, noteOpts),

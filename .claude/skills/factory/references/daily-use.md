@@ -31,3 +31,13 @@ For ongoing work, reopen its Factory issue or thread. The issue shows the latest
 **Submit review** opens the draft. Read the verdict, comments and private notes before confirming. For a stack, check each layer. If the head moved, use **View review** to check which commit was reviewed. Ask the thread to redo the review if needed.
 
 If a PR merged with a private blocking finding, decide in the thread whether to follow up. **Mark handled** clears that reminder locally. It posts nothing and leaves other drafts available.
+
+## T3 Workflows
+
+Factory ships durable T3 Workflows in `workflows/` (`factory-build.ts`, `factory-intake.ts`, `factory-ninja.ts`, `factory-review.ts`). Enable them per machine in `<factoryHome>/workflows.json`:
+
+```json
+{"enabled":true,"project":"/path/to/repo","schedules":{"intake":false,"ninja":false},"intake":{"repos":["owner/repo"],"maxActive":8,"maxPerTick":3}}
+```
+
+When enabled, Factory bundles and syncs `workflows/factory-*.ts` into `~/.t3/workflows/` on startup, on Agentgate skill updates, and via `factory workflows sync`, where T3 Code hot-reloads them automatically. Check active runs with `factory workflows status`, hand off a build thread with `factory workflows start`, or stop an active run and return control to the thread with `factory workflows cancel --issue <id>`.

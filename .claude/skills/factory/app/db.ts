@@ -466,7 +466,10 @@ export const MIGRATIONS = [
 		issue_id text references issues(id) on delete cascade, source_id text not null, mirror_id text, approval_id text, digest text not null,
 		checked_at integer not null, result text not null
 	);
-	create index ticket_receipt_by_issue on ticket_receipts(issue_id);`
+	create index ticket_receipt_by_issue on ticket_receipts(issue_id);`,
+	// Durable T3 Workflow ownership per issue: active run id and current wait name for signalling.
+	`alter table issues add column workflow_run_id text;
+	alter table issues add column workflow_wait text;`
 ]
 
 export const MAX_EVENT = 2000
@@ -579,6 +582,9 @@ export type IssueRow = {
 	pr_stack?: string | null
 	/** The stage a thread handed to the factory midway joins at; null for an issue the factory started. */
 	entry_stage?: EntryStage | null
+	/** Active T3 Workflow run owning this issue, and its open wait name for signalling. */
+	workflow_run_id?: string | null
+	workflow_wait?: string | null
 }
 
 /** One PR inside a single-thread stack review issue, ordered bottom-up (merge order). */
