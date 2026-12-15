@@ -36,11 +36,11 @@ For day-to-day Cockpit use, read the [daily guide](references/daily-use.md). For
 
 ## Ticket ownership
 
-For builds and `--resolve`, only the registered Factory thread claims the source ticket. Check after intake and duplicate detection, before setup, investigation or delegation. Repeat on resume. Skip closed Factory issues, standalone reports, PR-only work, private reviews and links supplied just for context.
+For Kanpla Linear NINJ resolutions, the Ninja coordinator claims and verifies before dispatch. The worker verifies again without claiming. For other resolutions and builds, only the registered Factory thread claims the source ticket. Check after intake and duplicate detection, before setup, investigation or delegation. Repeat on resume. Skip closed Factory issues, standalone reports, PR-only work, private reviews and links supplied just for context.
 
 1. **Check first.** Confirm the target from `issue.source` in `factory status` and the trusted request. Read the authenticated user's ID and current assignees directly from the same tracker. For a batch, check the parent and every in-scope member before writing to any of them. For `--resolve`, check eligibility under [Ticket pickup](references/resolve-issue.md) now.
 2. **Hold** if a trusted instruction forbids assignment, anyone else owns a ticket, or identity, scope or ownership is unclear. Stop work on the ticket or whole batch. Raise or reuse a blocking `factory ask --kind blocked` with the affected IDs and reason. Recheck after the answer.
-3. **Claim and verify.** Factory authorises self-assignment by default. Keep existing self-assignments. For each unassigned ticket, check it is still unassigned immediately before writing, use a conditional claim when available and change only the assignee to that user. Read it back from the tracker. Hold as above on any failure or conflict.
+3. **Claim and verify.** For Kanpla Linear NINJ resolutions follow [Ticket pickup](references/resolve-issue.md) instead. Factory authorises self-assignment by default. Keep existing self-assignments. For each unassigned ticket, check it is still unassigned immediately before writing, use a conditional claim when available and change only the assignee to that user. Read it back from the tracker. Hold as above on any failure or conflict.
 
 **Done when** the tracker confirms this user owns every ticket in scope.
 

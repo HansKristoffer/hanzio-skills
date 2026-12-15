@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { parseOpenPrNode } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
-import { shiftControl, shiftView } from '../../.claude/skills/factory/app/ninja.ts'
+import { shiftControl, shiftSlice, shiftView } from '../../.claude/skills/factory/app/ninja.ts'
 import { messageDigest } from '../../.claude/skills/factory/app/tickets.ts'
 import { fakeLinearServer, type FakeLinearIssue } from './fixtures/fake-linear.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
-import { bot, comment, rawPr, thread as prThread } from './fixtures/pr-builder.ts'
+import { bot, comment, member, rawPr, review, thread as prThread } from './fixtures/pr-builder.ts'
 
 let h: Harness
 let lin: ReturnType<typeof fakeLinearServer>
@@ -473,4 +474,160 @@ test('waiting, blocking decisions and closing instruct threads to settle, and sh
 
 	const closeRes = await post('close', { outcome: 'dropped', summary: 'Done' })
 	expect(closeRes.body).toMatchObject({ ok: true, settle: true, settleNote: expect.stringContaining('t3_thread_organize') })
+})
+
+test('the coordinator can recover a verified pickup after dispatch fails without reclaiming or starting twice', async () => {
+	const todo = { ...issue(6), assignedToMe: false, stateName: 'Todo', stateType: 'unstarted' as const }
+	lin.issues.push(todo)
+	await sync()
+	expect((await start(6)).error).toContain('ineligible')
+	expect(h.calls().filter((c) => c.args[1] === 'start')).toHaveLength(0)
+	// The coordinator uses the connected tracker. Factory itself only verifies the readback.
+	Object.assign(todo, issue(6))
+	h.replies({ start: { code: 1, out: 'T3 Code is not running' } })
+	expect((await start(6)).error).toBeTruthy()
+	h.restart()
+	const lookup = await h.tool('ninja_shift', { ticket: 'NINJ-6', sync: false })
+	expect(lookup.item).toMatchObject({ group: 'watch', linear: 'In Progress', next: expect.stringContaining('Assigned, no worker') })
+	h.replies({})
+	const recovered = await start(6)
+	expect(recovered.issue).toBeTruthy()
+	expect((await start(6)).duplicateOf.id).toBe(recovered.issue)
+	const starts = h.calls().filter((c) => c.args[1] === 'start')
+	expect(starts).toHaveLength(2)
+	expect(starts[1]!.stdin).toContain('Never reclaim')
+	expect(lin.mutations()).toEqual([])
+})
+
+test('child and linked replies reach the owner once, invalidate the old question and leave independent waits intact', async () => {
+	await start(1)
+	lin.issues[0]!.children = [issue(2).url]
+	lin.issues[1]!.assignedToMe = false
+	lin.issues[2]!.assignedToMe = false
+	await post('situation', { ...facts, related: 'NINJ-3', held: 'Profile changes', decision: 'Share the diagnosis?' })
+	await post('wait', { on: 'review', note: 'Reviewer needed' })
+	const question = await post('ask', { kind: 'question', question: 'Share the diagnosis?', recommend: 'Wait' })
+	await control('checked', (await shift()).token)
+	const createdAt = new Date(Date.now() + 2000).toISOString()
+	const answer = { id: 'correction', createdAt, body: 'Private corrected symptom', externalName: 'Support', bot: true }
+	lin.issues[1]!.comments = [answer]
+	await h.server.checkSources()
+	const sends = () => h.calls().filter((c) => c.args[1] === 'send')
+	expect(sends()).toHaveLength(1)
+	expect(sends()[0]!.stdin).toContain('NINJ-2')
+	expect(sends()[0]!.stdin).not.toContain(answer.body)
+	expect((await post('answer', { decision: question.body.decision, text: 'Send' })).status).toBe(409)
+	expect((await shift('monitor')).rows).toMatchObject([{ key: 'NINJ-1', stale: true, decide: false, held: 'Profile changes' }])
+	expect((await post('status', {})).body.ticket.waits).toMatchObject([{ kind: 'review' }])
+	await control('checked', (await shift()).token)
+	h.restart()
+	lin.issues[0]!.comments = [answer]
+	await h.server.checkSources()
+	expect(sends()).toHaveLength(1)
+	expect((await shift('monitor')).rows).toEqual([])
+	lin.issues[2]!.comments = [{ ...answer, id: 'clarification', createdAt: new Date(Date.now() + 500).toISOString() }]
+	await h.server.checkSources()
+	expect(sends()).toHaveLength(2)
+	expect(sends()[1]!.stdin).toContain('NINJ-3')
+	await post('situation', { revision: 1, finding: 'Retry outstanding', next: 'Confirm retry', decision: null })
+	await post('wait', { on: 'reply', until: String(Date.now() + 60_000), note: 'Confirm retry' })
+	lin.issues[1]!.comments.push({ ...answer, id: 'ack', body: 'Thanks' }, { ...answer, id: 'partial', body: 'Asked a colleague' })
+	await h.server.checkSources()
+	expect(sends()).toHaveLength(3)
+	const { ticket } = (await post('status', {})).body
+	expect(ticket.waits.map((w: { kind: string }) => w.kind).sort()).toEqual(['reply', 'review'])
+	expect(ticket.facts).toMatchObject({ actor: 'Support', next: 'Confirm retry', held: 'Profile changes' })
+	lin.issues[0]!.assignedToMe = false
+	lin.issues[1]!.comments.push({ ...answer, id: 'after-handover' })
+	await h.server.checkSources()
+	expect(sends()).toHaveLength(3)
+})
+
+test('an outstanding service cutoff stays visible after Linear resolves and disappears when cleared', async () => {
+	await start(1)
+	await post('situation', { ...facts, cutoff: new Date(Date.now() - 1000).toISOString() })
+	await post('close', { outcome: 'resolved', summary: facts.finding })
+	lin.issues[0]!.stateName = 'Resolved'
+	lin.issues[0]!.stateType = 'completed'
+	lin.issues[0]!.completedAt = new Date().toISOString()
+	await sync()
+	await control('seen', (await shift()).token)
+	expect((await shift('brief')).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ closed: true, group: 'watch', deadlineStatus: 'due' })
+	expect((await shift('handover')).draft).toContain('| NINJ-1 |')
+	await post('situation', { revision: 1, cutoff: null })
+	expect((await shift('handover')).draft).not.toContain('| NINJ-1 |')
+})
+
+test('review preview separates conflicts and CI, then omits requested or completed reviews', async () => {
+	await start(1)
+	const url = 'https://github.com/acme/api/pull/7'
+	await post('update', { pr: url })
+	await post('wait', { on: 'review' })
+	const preview = () => h.tool('ninja_shift', { ticket: 'NINJ-1', reviewer: 'Peer', sync: false })
+	const snapshot = async (view: Record<string, unknown>, reviews: ReturnType<typeof review>[] = []) => {
+		expect((await post('pr/snapshot', { raw: rawPr({ view, reviews }) })).status).toBe(200)
+		return preview()
+	}
+	const conflict = await snapshot({ mergeable: 'CONFLICTING' })
+	expect(conflict.item.changes[0]).toMatchObject({ checks: 'passing', conflict: true, humanReview: 'Missing human approval' })
+	expect(conflict.reviewRequests).toEqual([])
+	expect((await snapshot({ isDraft: true })).reviewRequests).toEqual([])
+	await post('pr/snapshot', { raw: rawPr({ required: [{ name: 'tests', bucket: 'fail' }] }) })
+	const failing = await preview()
+	expect(failing.item.changes[0]).toMatchObject({ checks: 'failing', conflict: false })
+	expect(failing.reviewRequests).toEqual([])
+	const ready = await snapshot({})
+	expect(ready.reviewRequests).toEqual([{ url, ticket: 'NINJ-1', reviewer: 'Peer', head: ready.item.changes[0].head }])
+	expect(ready.item.changes[0].reviewSince).toBeGreaterThan(0)
+	const cockpit = (await h.call('GET', '/api/ninja')).body
+	expect(cockpit.rows.find((r: any) => r.key === 'NINJ-1').changes).toEqual(ready.item.changes)
+	expect((await snapshot({ reviewRequests: [{ login: 'peer' }] })).reviewRequests).toEqual([])
+	expect((await preview()).reviewRequests).toEqual([])
+	expect((await snapshot({}, [review(member('peer'), 'COMMENTED', 1)])).reviewRequests).toEqual([])
+	const approved = await snapshot({}, [review(member('peer'), 'APPROVED', 1)])
+	expect(approved.reviewRequests).toEqual([])
+	expect(approved.item.changes[0]).toMatchObject({ humanReview: 'Approved', reviewSince: null })
+	expect(h.gh.calls()).toEqual([])
+})
+
+test('a shift preview skips incomplete review histories and only proposes the remaining stack layers after a partial request', async () => {
+	await start(1)
+	const db = openDatabase(h.home)
+	try {
+		const now = Date.now()
+		const preview = (requested: number[]) => {
+			const openPrs = Array.from({ length: 12 }, (_, i) => parseOpenPrNode({
+				number: i + 1, title: 'NINJ-1 fix', url: 'https://github.com/acme/api/pull/' + (i + 1),
+				headRefOid: 'a'.repeat(40), mergeable: 'MERGEABLE',
+				reviewRequests: { nodes: requested.includes(i + 1) ? [{ requestedReviewer: { login: 'Peer' } }] : [] },
+				reviews: { nodes: [], pageInfo: { hasPreviousPage: i === 0 } }
+			}, 'me', ['NINJ']))
+			const shift = shiftView(db, {
+				linear: { ok: true, connected: true, fetchedAt: now - 60_000, error: null, notificationsError: null,
+					viewerId: 'v1', viewer: 'me', teams: [], issues: [], notifications: [] },
+				github: { ok: true, fetchedAt: now, error: null, login: 'me', rateRemaining: 1000, reviewsTruncated: false,
+					openPrs, mergedPrs: [], reviewHits: [], mentions: [], reviewsGiven: [] }, t3: null
+			}, () => '', now)
+			return shiftSlice(shift, 'all', undefined, 'peer').reviewRequests!.map((r) => r.url)
+		}
+		expect(preview([])).toHaveLength(11)
+		expect(preview([2, 3, 4, 5, 6, 7, 8, 9, 10, 11])).toEqual(['https://github.com/acme/api/pull/12'])
+		expect(preview([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])).toEqual([])
+	} finally { db.close() }
+})
+
+test('a failed reply wake retries once without repeating the change or dropping a held action', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Share the diagnosis?', held: 'Profile changes' })
+	h.replies({ send: { code: 1, out: 'T3 Code is not running' } })
+	lin.issues[0]!.comments = [{ id: 'help', createdAt: new Date(Date.now() + 1000).toISOString(), body: 'Which IDs?' }]
+	await h.server.checkSources()
+	expect((await shift('brief')).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ stale: true, decide: false, held: 'Profile changes' })
+	await control('checked', (await shift()).token)
+	h.replies({})
+	h.restart()
+	await h.server.checkSources()
+	await h.server.checkSources()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(2)
+	expect((await shift('monitor')).rows).toEqual([])
 })

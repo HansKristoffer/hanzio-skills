@@ -855,12 +855,12 @@ const SECTIONS: Section[] = [
 				}
 			},
 			{
-				usage: ['ninja [--view brief|changes|monitor|handover|all] [--ticket <ID>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
+				usage: ['ninja [--view brief|changes|monitor|handover|all] [--ticket <ID>] [--reviewer <login>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
 				about: ['read the Ninja shift or change pickup and read markers explicitly'],
 				run: (v) => {
 					const actions = ['pause', 'resume', 'seen', 'checked'].filter((key) => v[key] !== undefined)
-					if (!actions.length) return post('/api/ninja/read', { view: v.view, ticket: v.ticket, sync: v.cached ? false : undefined })
-					if (actions.length !== 1 || v.view || v.ticket || v.cached) throw new UsageError('Use one Ninja control at a time')
+					if (!actions.length) return post('/api/ninja/read', { view: v.view, ticket: v.ticket, reviewer: v.reviewer, sync: v.cached ? false : undefined })
+					if (actions.length !== 1 || v.view || v.ticket || v.reviewer || v.cached) throw new UsageError('Use one Ninja control at a time')
 					return post('/api/ninja/control', { action: actions[0], token: v.seen ?? v.checked })
 				}
 			},

@@ -58,6 +58,8 @@ export type CockpitPr = {
 	checksState: 'passing' | 'failing' | 'pending' | 'none'
 	failingChecks: string[]
 	requestedReviewers: string[]
+	/** Missing when the request or review history is incomplete. */
+	reviewedBy?: string[]
 	approvedBy: { login: string; at: number }[]
 	approvalComments: { approved?: boolean; id: string; login: string; at: number; excerpt: string; url: string }[]
 	changesRequestedBy: string[]
@@ -417,6 +419,7 @@ const OPEN_PR_FIELDS = `
 	additions deletions changedFiles
 	reviewDecision mergeable mergeStateStatus isInMergeQueue viewerCanUpdateBranch
 	reviewRequests(first: 20) {
+		pageInfo { hasNextPage }
 		nodes {
 			requestedReviewer {
 				... on User { login }
@@ -428,6 +431,7 @@ const OPEN_PR_FIELDS = `
 		nodes { state submittedAt author { login __typename } }
 	}
 	reviews(last: 50) {
+		pageInfo { hasPreviousPage }
 		nodes { id state body url submittedAt author { login __typename } comments { totalCount } }
 	}
 	reviewThreads(last: 50) { nodes { id isResolved isOutdated } }
@@ -641,6 +645,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 	const { approvedBy, changesRequestedBy } = reviewOpinions(node, viewer)
 
 	const allReviews = Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []
+	const reviewedBy = new Set<string>()
 	const approvalComments: CockpitPr['approvalComments'] = []
 	const dismissedMap = new Map<string, { login: string; at: number }>()
 	let latestChangeRequestComment: CockpitPr['latestHumanComment'] = null
@@ -648,6 +653,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		if (!isOtherHuman(r?.author, viewer)) continue
 		const login = String(r.author.login)
 		const at = parseMs(r.submittedAt)
+		if (r.state !== 'PENDING') reviewedBy.add(login)
 		if (r.state === 'DISMISSED') {
 			const key = login.toLowerCase()
 			const prev = dismissedMap.get(key)
@@ -745,6 +751,8 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		checksState: checks.state,
 		failingChecks: checks.failing,
 		requestedReviewers,
+		...(!node.reviewRequests?.pageInfo?.hasNextPage && !node.reviews?.pageInfo?.hasPreviousPage &&
+			Array.isArray(node.reviewRequests?.nodes) && Array.isArray(node.reviews?.nodes) && { reviewedBy: [...reviewedBy] }),
 		approvedBy,
 		approvalComments,
 		changesRequestedBy,

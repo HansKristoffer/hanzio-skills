@@ -28,6 +28,7 @@ export type PrState = {
 	approvedBy: { login: string; commit: string; at: number }[]
 	changesRequestedBy: string[]
 	requested: string[]
+	reviewedBy?: string[]
 	rules: { approvals: number; resolveThreads: boolean; dismissStale: boolean } | null
 	mergedBy?: string
 	/** The lines the PR adds and deletes against its base, and in how many files. Absent in a state stored before this was read. */
@@ -244,6 +245,7 @@ export function normalize(raw: RawPr, settings: Settings, written: Set<string> =
 		reviewDecision: (['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(decision) ? decision : '') as PrState['reviewDecision'],
 		approvedBy,
 		changesRequestedBy,
+		reviewedBy: [...new Set(reviews.flatMap((r) => r.author?.login ? [String(r.author.login)] : []))],
 		requested: ((view.reviewRequests ?? []) as Record<string, any>[]).map((r) => String(r.login ?? r.slug ?? r.name ?? '')).filter(Boolean),
 		rules: rulesOf(raw),
 		...(view.mergedBy?.login && { mergedBy: String(view.mergedBy.login) }),

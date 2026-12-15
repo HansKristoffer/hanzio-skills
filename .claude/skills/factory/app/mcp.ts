@@ -264,7 +264,8 @@ export function factoryTools(api: FactoryApi): Tool[] {
 			readOnly: true,
 			inputSchema: { type: 'object', properties: {
 				view: str('Default brief', { enum: ['brief', 'changes', 'monitor', 'handover', 'all'] }),
-				ticket: str('A single NINJ identifier'), sync: { type: 'boolean', description: 'Omit for normal sync. False reads cached sources.' }
+				ticket: str('A single NINJ identifier'), reviewer: str('Verified GitHub login for a read-only preview of missing review requests'),
+				sync: { type: 'boolean', description: 'Omit for normal sync. False reads cached sources.' }
 			} },
 			run: api.readNinja
 		},
@@ -524,7 +525,7 @@ export function factoryTools(api: FactoryApi): Tool[] {
 					body: str('The details: what happens, what should, how to reproduce, links.'),
 					source: str("A stable id or URL of the item in its tracker, such as a GitHub issue's URL, so it is never worked twice at once."),
 					pr: str('An open pull request URL to take in instead, to review it or build on it.'),
-					resolve: { type: 'boolean', description: 'Work a ticket with resolve-issue. Supply a stable source URL or a title and sanitised report. No PR intake or automatic merge.' },
+					resolve: { type: 'boolean', description: 'Work a ticket with resolve-issue. For Kanpla NINJ, complete Ninja pickup and verify ownership and In Progress first. Supply a stable source URL or a title and sanitised report. No PR intake or automatic merge.' },
 					review: { type: 'boolean', description: 'Start a review-pipeline thread for someone else\'s open, ready PR (requires pr).' },
 					stack: { type: 'boolean', description: 'With review and pr, resolve the full open PR stack chained from pr in one thread.' },
 					merge: { type: 'string', enum: ['ask', 'never'], description: 'Tighten who merges this issue. ask: when the PR is ready the merge becomes a decision a person answers. never: the factory never merges; a person merges on GitHub, and the factory checks the deploy after.' },

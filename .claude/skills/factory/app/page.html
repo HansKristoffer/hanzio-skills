@@ -15631,8 +15631,11 @@ function ninjaRow(r) {
 			kvPairs.length ? h('div', { class: 'nj-kv' }, ...kvPairs) : null,
 			(r.changes || []).length ? h('div', { class: 'nj-prs' }, ...(r.changes || []).map((p) => h('div', { class: 'nj-pr-line' },
 				extLink(p.url, { class: 'chip mono' }, icon('pr', 'sm'), '#' + p.url.split('/').pop()),
-				h('span', {}, [p.draft ? 'draft' : p.state, p.checks, p.approvals.length + ' approvals',
-					p.feedback ? p.feedback + ' open threads' : '', p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '))
+				h('span', {}, [p.draft ? 'draft' : p.state, p.conflict ? 'Merge conflict' : '', p.checks ? 'CI ' + p.checks : '',
+					p.humanReview, p.requested?.join(', '), p.approvals.length ? p.approvals.length + ' approvals' : '',
+					p.feedback ? p.feedback + ' open threads' : '', p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '),
+					p.reviewSince ? h('span', {}, ' · Waiting ', since(p.reviewSince))
+						: p.openedAt && p.state === 'open' ? h('span', {}, ' · Opened ', when(p.openedAt)) : null)
 			))) : null,
 			h('div', { class: 'nj-links' },
 				r.factory ? extLink(r.factory, { class: 'btn sm' }, icon('layers', 'sm'), 'Open case') : null,
