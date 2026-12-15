@@ -17,6 +17,10 @@ export type Workspace = {
 	id: string
 	name: string
 	repos: string[]
+	/** Repos kept in the workspace for Cockpit/standup but excluded from Dashboard scoring (e.g., auto-generated docs repos). */
+	scoreExcludedRepos?: string[]
+	/** Extra GitHub logins (automation/PAT accounts) excluded from human developer metrics in this workspace. */
+	botLogins?: string[]
 	teams?: WorkspaceTeam[]
 	linearTeams: string[]
 	linearOrg?: string
@@ -201,6 +205,28 @@ export function teamsForScope(spec: ScopeSpec, workspaces: Workspace[]): ScopedW
 	return out
 }
 
+/**
+ * Repositories excluded from Dashboard scoring for `spec` (e.g. bot-operated docs repos).
+ * When the user explicitly selects a single repository (`spec.kind === 'repo'`), nothing is excluded so that repo remains inspectable.
+ */
+export function scoreExcludedReposForScope(spec: ScopeSpec, workspaces: Workspace[]): Set<string> {
+	const out = new Set<string>()
+	if (spec.kind === 'repo') return out
+	for (const ws of workspacesForScope(spec, workspaces)) {
+		for (const r of ws.scoreExcludedRepos ?? []) out.add(r.toLowerCase())
+	}
+	return out
+}
+
+/** Additional GitHub logins treated as automation/bots in Dashboard scoring for `spec`. */
+export function botLoginsForScope(spec: ScopeSpec, workspaces: Workspace[]): Set<string> {
+	const out = new Set<string>()
+	for (const ws of workspacesForScope(spec, workspaces)) {
+		for (const login of ws.botLogins ?? []) out.add(login.toLowerCase())
+	}
+	return out
+}
+
 export class WorkspaceValidationError extends Error {
 	constructor(message: string) {
 		super(message)
@@ -372,6 +398,22 @@ const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
 		'repositories',
 		100
 	),
+	scoreExcludedRepos: list(
+		(item) => {
+			const slug = item.trim().toLowerCase()
+			return REPO_SLUG_RE.test(slug) ? slug : bad(`invalid excluded repo slug '${item}'; use owner/name`)
+		},
+		'excluded repositories',
+		100
+	),
+	botLogins: list(
+		(item) => {
+			const login = item.trim().replace(/^@+/, '').toLowerCase()
+			return login && GITHUB_LOGIN_RE.test(login) ? login : bad(`invalid bot GitHub username '${item}'`)
+		},
+		'bot usernames',
+		50
+	),
 	teams: (raw, _label, lenient) => normalizeWorkspaceTeams(raw, lenient),
 	linearTeams: list(
 		(item) => {
@@ -397,6 +439,8 @@ const WORKSPACE_FIELDS: Fields<Omit<Workspace, 'id'>> = {
 const newWorkspaceBase = (): Omit<Workspace, 'id'> => ({
 	name: '',
 	repos: [],
+	scoreExcludedRepos: [],
+	botLogins: [],
 	teams: [],
 	linearTeams: [],
 	requireLinearOnPr: false,
@@ -405,8 +449,14 @@ const newWorkspaceBase = (): Omit<Workspace, 'id'> => ({
 	standupTimezone: systemTimezone()
 })
 
-/** A workspace without an unset linearOrg key, so stored JSON and API answers stay as they were. */
-const tidy = ({ linearOrg, ...rest }: Workspace): Workspace => ({ ...rest, ...(linearOrg ? { linearOrg } : {}) }) as Workspace
+/** A workspace without unset optional keys, so stored JSON and API answers stay compact and backward-compatible. */
+const tidy = ({ linearOrg, scoreExcludedRepos, botLogins, ...rest }: Workspace): Workspace =>
+	({
+		...rest,
+		...(linearOrg ? { linearOrg } : {}),
+		...(scoreExcludedRepos?.length ? { scoreExcludedRepos } : {}),
+		...(botLogins?.length ? { botLogins } : {})
+	}) as Workspace
 
 function uniqueName(name: string, id: string | null, existing: Workspace[]) {
 	if (existing.some((w) => w.id !== id && w.name.toLowerCase() === name.toLowerCase())) bad(`workspace '${name}' already exists`)

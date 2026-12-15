@@ -58,13 +58,13 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String, $first
 				commits(last: 20) { totalCount nodes { commit { committedDate } } }
 				reviewRequests { totalCount }
 				reviews(first: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
-				recentReviews: reviews(last: 20) { nodes { author { login __typename ... on User { name } } state submittedAt } }
+				recentReviews: reviews(last: 20) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
 				reviewThreads(first: 40) { nodes { id isResolved isOutdated } }
 				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
 					nodes {
 						__typename
 						... on ReadyForReviewEvent { createdAt }
-						... on ReviewRequestedEvent { createdAt }
+						... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
 					}
 				}
 			}
@@ -82,10 +82,14 @@ const DASHBOARD_REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String, $firs
 				repository { nameWithOwner }
 				number title url state createdAt merged
 				author { login __typename ... on User { name } }
-				reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt } }
+				reviews(last: 30) { nodes { author { login __typename ... on User { name } } state submittedAt body comments { totalCount } } }
 				reviewThreads(first: 40) { nodes { id isResolved isOutdated } }
-				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT]) {
-					nodes { ... on ReadyForReviewEvent { createdAt } }
+				timelineItems(first: 10, itemTypes: [READY_FOR_REVIEW_EVENT, REVIEW_REQUESTED_EVENT]) {
+					nodes {
+						__typename
+						... on ReadyForReviewEvent { createdAt }
+						... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
+					}
 				}
 			}
 		}
@@ -376,6 +380,22 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		}
 	}
 
+	const threadsByReviewer = givenThreadsByReviewer(node)
+	const threadsCapped = Array.isArray(node.reviewThreads?.nodes) && node.reviewThreads.nodes.length >= 40
+	const isSubstantiveReviewNode = (rev: Record<string, any>, revState: ReviewState, reviewerKey: string, at: number): boolean => {
+		if (revState !== 'COMMENTED') return true
+		const hasBody = typeof rev.body === 'string'
+		const hasCount = rev.comments !== undefined
+		if (!hasBody && !hasCount) return true
+		const body = hasBody ? rev.body : ''
+		if (isSubstantiveReviewSummary(body, revState)) return true
+		const inlineCount = Number(rev.comments?.totalCount ?? 0)
+		if (inlineCount <= 0) return false
+		if (threadsCapped) return true
+		const started = threadsByReviewer.get(reviewerKey) ?? []
+		return started.some((t) => !at || Math.abs(t.at - at) <= 120_000) || (started.length > 0 && !at)
+	}
+
 	let firstHumanReviewAt: number | null = null
 	let humanReviewCount = 0
 	const humanReviews: DashboardPrReview[] = []
@@ -389,8 +409,10 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		const revState = reviewStateOf(rev.state)
 		if (revState) {
 			const author = String(rev.author.login)
-			seenHumanReviews.add(`${author.toLowerCase()}|${at}|${revState}`)
-			humanReviews.push({ at, author, state: revState })
+			const authorKey = author.toLowerCase()
+			seenHumanReviews.add(`${authorKey}|${at}|${revState}`)
+			const substantive = isSubstantiveReviewNode(rev, revState, authorKey, at)
+			humanReviews.push({ at, author, state: revState, ...(substantive ? {} : { substantive: false }) })
 			const inlineCount = Number(rev.comments?.totalCount ?? 0)
 			const body = typeof rev.body === 'string' ? rev.body : ''
 			if (inlineCount === 0 && isSubstantiveReviewSummary(body, revState)) {
@@ -411,12 +433,14 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		const revState = reviewStateOf(rev.state)
 		if (!revState) continue
 		const author = String(rev.author.login)
-		const dedupeKey = `${author.toLowerCase()}|${at}|${revState}`
+		const authorKey = author.toLowerCase()
+		const dedupeKey = `${authorKey}|${at}|${revState}`
 		if (seenHumanReviews.has(dedupeKey)) continue
 		seenHumanReviews.add(dedupeKey)
 		humanReviewCount++
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
-		humanReviews.push({ at, author, state: revState })
+		const substantive = isSubstantiveReviewNode(rev, revState, authorKey, at)
+		humanReviews.push({ at, author, state: revState, ...(substantive ? {} : { substantive: false }) })
 	}
 	for (const th of Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : []) {
 		const first = Array.isArray(th?.comments?.nodes) ? th.comments.nodes[0] : null
@@ -504,10 +528,46 @@ function givenThreadsByReviewer(node: Record<string, any>): Map<string, Dashboar
 	return out
 }
 
+/** Earliest ReviewRequestedEvent timestamp per lowercased requested user login. */
+function requestedAtByReviewer(node: Record<string, any>): Map<string, number> {
+	const out = new Map<string, number>()
+	for (const ev of Array.isArray(node.timelineItems?.nodes) ? node.timelineItems.nodes : []) {
+		if (ev?.__typename !== 'ReviewRequestedEvent') continue
+		const login = typeof ev.requestedReviewer?.login === 'string' ? ev.requestedReviewer.login.trim().toLowerCase() : ''
+		const at = parseMs(ev.createdAt)
+		if (!login || !at) continue
+		const prev = out.get(login)
+		if (prev === undefined || at < prev) out.set(login, at)
+	}
+	return out
+}
+
+function isSubstantiveGivenReview(
+	r: Record<string, any>,
+	state: ReviewState,
+	startedThreads: DashboardGivenThread[],
+	threadsCapped: boolean,
+	at: number
+): boolean {
+	if (state !== 'COMMENTED') return true
+	const hasBody = typeof r.body === 'string'
+	const hasCount = r.comments !== undefined
+	if (!hasBody && !hasCount) return true
+	const body = hasBody ? r.body : ''
+	if (isSubstantiveReviewSummary(body, state)) return true
+	const inlineCount = Number(r.comments?.totalCount ?? 0)
+	if (inlineCount <= 0) return false
+	if (threadsCapped) return true
+	return startedThreads.some((t) => Math.abs(t.at - at) <= 120_000)
+}
+
 function parseDashboardReview(node: Record<string, any>, viewer: string): DashboardReviewGiven | null {
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
 	if (!repo || !number) return null
+	const viewerKey = viewer.toLowerCase()
+	const threads = givenThreadsByReviewer(node).get(viewerKey) ?? []
+	const threadsCapped = Array.isArray(node.reviewThreads?.nodes) && node.reviewThreads.nodes.length >= 40
 	const myReviews: DashboardReviewEntry[] = []
 	let reviewerName: string | null = null
 	for (const r of Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []) {
@@ -515,15 +575,20 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 		if (!reviewerName) reviewerName = actorName(r.author)
 		const at = parseMs(r.submittedAt)
 		const state = reviewStateOf(r.state)
-		if (at && state) myReviews.push({ at, state })
+		if (at && state) {
+			const substantive = isSubstantiveGivenReview(r, state, threads, threadsCapped, at)
+			myReviews.push({ at, state, ...(substantive ? {} : { substantive: false }) })
+		}
 	}
 	if (!myReviews.length) return null
 	myReviews.sort((a, b) => a.at - b.at)
 	let prReadyAt: number | null = null
 	for (const ev of Array.isArray(node.timelineItems?.nodes) ? node.timelineItems.nodes : []) {
+		if (ev?.__typename && ev.__typename !== 'ReadyForReviewEvent') continue
 		const at = parseMs(ev?.createdAt)
 		if (at && (prReadyAt === null || at < prReadyAt)) prReadyAt = at
 	}
+	const reqAt = requestedAtByReviewer(node).get(viewerKey) ?? null
 	return {
 		repo,
 		number,
@@ -535,8 +600,9 @@ function parseDashboardReview(node: Record<string, any>, viewer: string): Dashbo
 		prState: prStateOf(node),
 		prCreatedAt: parseMs(node.createdAt),
 		prReadyAt,
+		...(reqAt !== null ? { requestedAt: reqAt } : {}),
 		myReviews,
-		threads: givenThreadsByReviewer(node).get(viewer.toLowerCase()) ?? []
+		threads
 	}
 }
 
@@ -551,6 +617,9 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 		const at = parseMs(ev?.createdAt)
 		if (at && (prReadyAt === null || at < prReadyAt)) prReadyAt = at
 	}
+	const reqByReviewer = requestedAtByReviewer(node)
+	const threadsByReviewer = givenThreadsByReviewer(node)
+	const threadsCapped = Array.isArray(node.reviewThreads?.nodes) && node.reviewThreads.nodes.length >= 40
 	const byReviewer = new Map<string, { login: string; name: string | null; seen: Set<string>; entries: DashboardReviewEntry[] }>()
 	const rawReviews = [
 		...(Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : []),
@@ -573,12 +642,14 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 		const entryKey = `${at}|${state}`
 		if (bucket.seen.has(entryKey)) continue
 		bucket.seen.add(entryKey)
-		bucket.entries.push({ at, state })
+		const startedThreads = threadsByReviewer.get(key) ?? []
+		const substantive = isSubstantiveGivenReview(r, state, startedThreads, threadsCapped, at)
+		bucket.entries.push({ at, state, ...(substantive ? {} : { substantive: false }) })
 	}
-	const threadsByReviewer = givenThreadsByReviewer(node)
 	const out: DashboardReviewGiven[] = []
 	for (const [key, bucket] of byReviewer) {
 		bucket.entries.sort((a, b) => a.at - b.at)
+		const reqAt = reqByReviewer.get(key) ?? null
 		out.push({
 			repo,
 			number,
@@ -590,6 +661,7 @@ function parseDashboardTeamReviews(node: Record<string, any>): DashboardReviewGi
 			prState: prStateOf(node),
 			prCreatedAt: parseMs(node.createdAt),
 			prReadyAt,
+			...(reqAt !== null ? { requestedAt: reqAt } : {}),
 			myReviews: bucket.entries,
 			threads: threadsByReviewer.get(key) ?? []
 		})
