@@ -52,7 +52,7 @@ const DASHBOARD_AUTHORED_PRS_QUERY = `query($q: String!, $cursor: String, $first
 		nodes {
 			... on PullRequest {
 				repository { nameWithOwner defaultBranchRef { name } }
-				number title url state isDraft createdAt updatedAt mergedAt closedAt baseRefName headRefName
+				number title url state isDraft reviewDecision createdAt updatedAt mergedAt closedAt baseRefName headRefName
 				author { login __typename ... on User { name } }
 				additions deletions changedFiles
 				commits(last: 20) { totalCount nodes { commit { committedDate } } }
@@ -472,6 +472,11 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 	}
 	const commitDates = [...commitDayLatest.values()].sort((a, b) => a - b)
 
+	const reviewDecision =
+		node.reviewDecision === 'APPROVED' || node.reviewDecision === 'CHANGES_REQUESTED' || node.reviewDecision === 'REVIEW_REQUIRED'
+			? node.reviewDecision
+			: undefined
+
 	return {
 		repo,
 		defaultBranch: String(node.repository?.defaultBranchRef?.name ?? 'main'),
@@ -482,6 +487,7 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		...(prAuthorName ? { authorName: prAuthorName } : {}),
 		state,
 		isDraft: node.isDraft === true,
+		...(reviewDecision ? { reviewDecision } : {}),
 		baseRef: String(node.baseRefName ?? node.repository?.defaultBranchRef?.name ?? 'main'),
 		headRef,
 		createdAt: parseMs(node.createdAt),

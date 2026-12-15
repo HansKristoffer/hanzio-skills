@@ -20,7 +20,7 @@ import {
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 7
+export const DASHBOARD_SNAPSHOT_VERSION = 8
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -73,6 +73,8 @@ export type DashboardDeveloper = {
 
 export type DashboardDeveloperOpenPrStatus = 'draft' | 'needs-review' | 'changes-requested' | 'approved'
 
+export type DashboardReviewDecision = 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED'
+
 export type DashboardDeveloperOpenPr = {
 	repo: string
 	number: number
@@ -80,6 +82,8 @@ export type DashboardDeveloperOpenPr = {
 	title: string
 	isDraft: boolean
 	status: DashboardDeveloperOpenPrStatus
+	approvalCount?: number
+	reviewDecision?: DashboardReviewDecision | null
 	additions: number
 	deletions: number
 	changedFiles: number
@@ -90,6 +94,23 @@ export type DashboardDeveloperOpenPr = {
 	lastActivityAt: number
 	ageMs: number
 	stale: boolean
+}
+
+export type DashboardDeveloperMergedPr = {
+	repo: string
+	number: number
+	url: string
+	title: string
+	additions: number
+	deletions: number
+	changedFiles: number
+	commitCount: number | null
+	createdAt: number
+	mergedAt: number
+	leadTimeMs: number | null
+	reviewTimeMs: number | null
+	firstPass: boolean | null
+	commentCount: number
 }
 
 export type DashboardScorePillar = {
@@ -149,6 +170,7 @@ export type DashboardDeveloperComparison = DashboardDeveloper & {
 	oldestOpenPrAgeMs: number | null
 	staleOpenPrs: number
 	openPrs: DashboardDeveloperOpenPr[]
+	mergedPrs?: DashboardDeveloperMergedPr[]
 	score: DashboardDeveloperScore
 }
 
@@ -262,6 +284,7 @@ export type DashboardPr = {
 	authorName?: string | null
 	state: 'open' | 'merged' | 'closed'
 	isDraft: boolean
+	reviewDecision?: DashboardReviewDecision | null
 	baseRef: string
 	headRef: string
 	createdAt: number
@@ -1462,6 +1485,7 @@ export function fallbackSnapshotFromCockpit(input: {
 			...(viewer ? { author: viewer } : {}),
 			state: 'open' as const,
 			isDraft: p.isDraft,
+			...(p.reviewDecision ? { reviewDecision: p.reviewDecision } : {}),
 			baseRef: p.baseRef,
 			headRef: p.headRef,
 			createdAt: p.createdAt,
@@ -1661,6 +1685,8 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 
 	let status: DashboardDeveloperOpenPrStatus = 'draft'
 	let stale = false
+	let approvalCount = 0
+	const decision = pr.reviewDecision ?? null
 	if (pr.isDraft) {
 		status = 'draft'
 		stale = idleMs > 7 * DAY_MS
@@ -1674,10 +1700,12 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 			if (!prev || rev.at >= prev.at) latestByReviewer.set(key, { at: rev.at, state: rev.state })
 		}
 		const states = [...latestByReviewer.values()].map((v) => v.state)
-		if (states.includes('CHANGES_REQUESTED')) {
+		approvalCount = states.filter((s) => s === 'APPROVED').length
+		if (decision === 'CHANGES_REQUESTED' || states.includes('CHANGES_REQUESTED')) {
 			status = 'changes-requested'
 			stale = idleMs > 4 * DAY_MS
-		} else if (states.includes('APPROVED')) {
+		} else if (decision === 'APPROVED' || (!decision && approvalCount > 0)) {
+			// Respect GitHub's reviewDecision when present so a 1/2-approved PR (REVIEW_REQUIRED) is not shown as Approved.
 			status = 'approved'
 			stale = idleMs > 3 * DAY_MS
 		} else {
@@ -1695,6 +1723,8 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 		title: pr.title,
 		isDraft: pr.isDraft,
 		status,
+		approvalCount,
+		...(decision ? { reviewDecision: decision } : {}),
 		additions: pr.additions,
 		deletions: pr.deletions,
 		changedFiles: pr.changedFiles,
@@ -1837,11 +1867,11 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	// Driven primarily by distinct shipped work units (70%) so concise, surgical fixes are not penalized,
 	// with a light complexity floor from per-PR capped diff lines (15%) and active cadence (15%).
 	// WIP credit scales with the window so short windows cannot be padded by open backlogs.
-	const unitHalf = Math.max(2.0, 5.0 * wScale)
+	const unitHalf = Math.max(2.5, 6.5 * wScale)
 	const maxWipUnits = Math.min(2.5, Math.max(0.75, 1.5 * wScale))
 	const wipUnits = Math.min(maxWipUnits, activeOpenWorkUnits * 0.35)
 	const unitScore = satHill(workUnits + wipUnits, unitHalf, 1.2)
-	const linesHalf = Math.max(600, 1500 * wScale)
+	const linesHalf = Math.max(800, 2000 * wScale)
 	const maxWipLines = Math.min(2000, Math.round(1000 * wScale))
 	const effectiveLines = scopedLines + Math.min(activeOpenScopedLines, maxWipLines) * 0.3
 	const linesScore = satHill(effectiveLines, linesHalf, 1.15)
@@ -2007,16 +2037,19 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 				: `No merged PRs yet · ${openTotal} active in flight`
 	}
 
-	// Role-balanced weighting: when a developer carries heavy peer-review volume while shipping fewer PRs,
-	// shift up to 10 percentage points from Delivery -> Reviews (35/25 -> 25/35) so staff/reviewer weeks stay fair.
+	// Role-balanced weighting: when a developer carries heavy peer-review volume during a low-delivery week
+	// (deliveryScore < 65), smoothly shift up to 10 percentage points from Delivery -> Reviews (35/25 -> 25/35)
+	// so staff/reviewer weeks stay fair without compressing normal delivery separation or creating cliffs.
 	let wDelivery = 0.35
 	let wReviews = 0.25
 	const wQuality = 0.25
 	const wSpeed = 0.15
-	if (input.reviewsDone >= Math.max(6, 12 * wScale) && reviewsScore > deliveryScore + 10) {
-		const shift = Math.min(0.1, Math.round((((reviewsScore - deliveryScore - 10) / 25) * 0.1) * 100) / 100)
-		wDelivery = Number((wDelivery - shift).toFixed(2))
-		wReviews = Number((wReviews + shift).toFixed(2))
+	if (input.reviewsDone >= Math.max(6, 12 * wScale) && deliveryScore < 65 && reviewsScore > deliveryScore + 15) {
+		const gapShift = ((reviewsScore - deliveryScore - 15) / 25) * 0.1
+		const lowDeliveryShift = ((65 - deliveryScore) / 35) * 0.1
+		const shift = Number(Math.min(0.1, gapShift, lowDeliveryShift).toFixed(3))
+		wDelivery = Number((wDelivery - shift).toFixed(3))
+		wReviews = Number((wReviews + shift).toFixed(3))
 	}
 
 	const rawPillars: Omit<DashboardScorePillar, 'points'>[] = [
@@ -3364,6 +3397,48 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		return latest > 0 ? latest : (p.firstHumanReviewAt ?? p.mergedAt ?? p.updatedAt)
 	}
 
+	const NON_BLOCKING_PRE_APPROVAL_TYPES = new Set<DashboardReviewCommentType>(['question', 'nitpick', 'praise', 'thought', 'note'])
+	const classifyPrFeedbackOutcome = (p: DashboardPr): 'clean' | 'approved-with-comments' | 'blocking' | 'revision' | null => {
+		const revs = [...(p.humanReviews ?? [])].sort((a, b) => a.at - b.at)
+		const comms = p.reviewComments ?? []
+		if (revs.length === 0 && comms.length === 0) return null
+		const prBlockingComments = comms.filter((c) => c.blocking).length
+		const hasChangesRequested = revs.some((r) => r.state === 'CHANGES_REQUESTED')
+		if (hasChangesRequested || prBlockingComments > 0) return 'blocking'
+
+		const firstApprovedByAuthor = new Map<string, number>()
+		let firstApprovedAt: number | null = null
+		for (const r of revs) {
+			if (r.state !== 'APPROVED') continue
+			if (firstApprovedAt === null || r.at < firstApprovedAt) firstApprovedAt = r.at
+			const authorKey = r.author.toLowerCase()
+			if (authorKey && !firstApprovedByAuthor.has(authorKey)) firstApprovedByAuthor.set(authorKey, r.at)
+		}
+
+		const preApprovalCommentRevs =
+			firstApprovedAt !== null
+				? revs.filter((r) => {
+						if (r.state !== 'COMMENTED' || r.substantive === false) return false
+						if (r.at < firstApprovedAt!) return true
+						const authorApprovedAt = firstApprovedByAuthor.get(r.author.toLowerCase())
+						return authorApprovedAt !== undefined && r.at < authorApprovedAt
+					})
+				: []
+		const preApprovalComments =
+			firstApprovedAt !== null
+				? comms.filter((c) => c.reviewState === 'COMMENTED' && (c.at < firstApprovedAt! || preApprovalCommentRevs.some((r) => Math.abs(c.at - r.at) <= 120_000)))
+				: []
+		const onlyNonBlockingPreApproval =
+			preApprovalComments.length > 0 &&
+			preApprovalComments.every((c) => !c.blocking && NON_BLOCKING_PRE_APPROVAL_TYPES.has(c.type))
+		const hadPreApprovalCommentRound = preApprovalCommentRevs.length > 0 && !onlyNonBlockingPreApproval
+
+		if (firstApprovedAt !== null && !hadPreApprovalCommentRound) {
+			return comms.length === 0 ? 'clean' : 'approved-with-comments'
+		}
+		return 'revision'
+	}
+
 	const evaluatePrFeedbackWindow = (prs: DashboardPr[]) => {
 		let totalComments = 0
 		let blockingComments = 0
@@ -3376,45 +3451,16 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const typeMap = new Map<DashboardReviewCommentType, { count: number; blockingCount: number }>()
 
 		for (const p of prs) {
-			const revs = [...(p.humanReviews ?? [])].sort((a, b) => a.at - b.at)
 			const comms = p.reviewComments ?? []
 			const prBlockingComments = comms.filter((c) => c.blocking).length
-			const hasChangesRequested = revs.some((r) => r.state === 'CHANGES_REQUESTED')
-			const prHadBlocking = hasChangesRequested || prBlockingComments > 0
+			const outcome = classifyPrFeedbackOutcome(p)
 
-			const firstApprovedByAuthor = new Map<string, number>()
-			let firstApprovedAt: number | null = null
-			for (const r of revs) {
-				if (r.state !== 'APPROVED') continue
-				if (firstApprovedAt === null || r.at < firstApprovedAt) firstApprovedAt = r.at
-				const authorKey = r.author.toLowerCase()
-				if (authorKey && !firstApprovedByAuthor.has(authorKey)) firstApprovedByAuthor.set(authorKey, r.at)
-			}
-
-			const NON_BLOCKING_PRE_APPROVAL_TYPES = new Set<DashboardReviewCommentType>(['question', 'nitpick', 'praise', 'thought', 'note'])
-			const preApprovalCommentRevs =
-				firstApprovedAt !== null
-					? revs.filter((r) => {
-							if (r.state !== 'COMMENTED' || r.substantive === false) return false
-							if (r.at < firstApprovedAt!) return true
-							const authorApprovedAt = firstApprovedByAuthor.get(r.author.toLowerCase())
-							return authorApprovedAt !== undefined && r.at < authorApprovedAt
-						})
-					: []
-			const preApprovalComments =
-				firstApprovedAt !== null
-					? comms.filter((c) => c.reviewState === 'COMMENTED' && (c.at < firstApprovedAt! || preApprovalCommentRevs.some((r) => Math.abs(c.at - r.at) <= 120_000)))
-					: []
-			const onlyNonBlockingPreApproval =
-				preApprovalComments.length > 0 &&
-				preApprovalComments.every((c) => !c.blocking && NON_BLOCKING_PRE_APPROVAL_TYPES.has(c.type))
-			const hadPreApprovalCommentRound = preApprovalCommentRevs.length > 0 && !onlyNonBlockingPreApproval
-
-			if (prHadBlocking) {
+			if (outcome === 'blocking') {
 				hadBlocking++
-			} else if (firstApprovedAt !== null && !hadPreApprovalCommentRound) {
-				if (comms.length === 0) cleanApproved++
-				else approvedWithComments++
+			} else if (outcome === 'clean') {
+				cleanApproved++
+			} else if (outcome === 'approved-with-comments') {
+				approvedWithComments++
 			} else {
 				neededRevision++
 			}
@@ -3543,6 +3589,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		scoreReviewResponseTimes: number[]
 		givenThreads: { thread: DashboardGivenThread; prState: DashboardReviewGiven['prState'] }[]
 		openPrs: DashboardDeveloperOpenPr[]
+		mergedPrs: DashboardDeveloperMergedPr[]
 		activeDayKeys: Set<string>
 		additions: number
 		deletions: number
@@ -3613,6 +3660,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				scoreReviewResponseTimes: [],
 				givenThreads: [],
 				openPrs: [],
+				mergedPrs: [],
 				activeDayKeys: new Set(),
 				additions: 0,
 				deletions: 0,
@@ -3684,6 +3732,23 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			acc.scoreReviewTimes.push(businessDurationMs(revAt, mergedAt))
 		}
 		if (p.readyForReviewAt && p.readyForReviewAt > p.createdAt) acc.draftTimes.push(p.readyForReviewAt - p.createdAt)
+		const fbOutcome = classifyPrFeedbackOutcome(p)
+		acc.mergedPrs.push({
+			repo: p.repo,
+			number: p.number,
+			url: p.url,
+			title: p.title,
+			additions: p.additions,
+			deletions: p.deletions,
+			changedFiles: p.changedFiles,
+			commitCount: p.commitCount ?? null,
+			createdAt: p.createdAt,
+			mergedAt,
+			leadTimeMs: mergedAt >= p.createdAt ? mergedAt - p.createdAt : null,
+			reviewTimeMs: revAt && mergedAt >= revAt ? mergedAt - revAt : null,
+			firstPass: fbOutcome === null ? null : fbOutcome === 'clean' || fbOutcome === 'approved-with-comments',
+			commentCount: p.reviewComments?.length ?? 0
+		})
 		const idx = bucketIdx(mergedAt)
 		if (idx >= 0) {
 			acc.velMerged[idx]!++
@@ -4135,6 +4200,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				oldestOpenPrAgeMs,
 				staleOpenPrs,
 				openPrs: openPrsSorted.slice(0, 12),
+				mergedPrs: [...acc.mergedPrs].sort((a, b) => b.mergedAt - a.mergedAt || b.number - a.number).slice(0, 30),
 				score
 			}
 		}

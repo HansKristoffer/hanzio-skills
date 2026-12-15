@@ -4781,7 +4781,7 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(earlyDraft.pillars[3]!.score).toBe(lateOpen.pillars[3]!.score)
 
 		// 4. Role-balanced weighting shifts up to 10% from Delivery -> Reviews for heavy reviewer weeks, weights sum to 1.0
-		const staffReviewerWeek = computeDeveloperScore({
+		const staffReviewerInput = {
 			days: 7,
 			prsMerged: 2,
 			mergedLines: 800,
@@ -4808,11 +4808,41 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 			medianLeadTimeMs: 12 * HOUR,
 			medianReviewTimeMs: 12 * HOUR,
 			medianDraftTimeMs: null
-		})
+		}
+		const staffReviewerWeek = computeDeveloperScore(staffReviewerInput)
 		expect(staffReviewerWeek.pillars[1]!.weight).toBeGreaterThan(0.25)
 		expect(staffReviewerWeek.pillars[0]!.weight).toBeLessThan(0.35)
 		expect(Number(staffReviewerWeek.pillars.reduce((s, p) => s + p.weight, 0).toFixed(2))).toBe(1)
 		expect(staffReviewerWeek.total).toBeGreaterThanOrEqual(72)
+
+		// 4b. Normal-delivery weeks (e.g. 6 PRs in 7d) keep the base 35%/25% weights even with heavy reviews,
+		//     leaving clear Delivery separation vs heavy shippers without non-monotonic cliffs.
+		const moderateInput = {
+			...staffReviewerInput,
+			prsMerged: 6,
+			mergedLines: 1300,
+			reviewsDone: 44,
+			reviewCommentsActedOn: 57,
+			reviewCommentsSettled: 58,
+			reviewCommentsTotal: 60,
+			reviewedPrs: 6,
+			avgCommentsPerPr: 0.1,
+			medianPrLines: 115,
+			leadTimeSamples: 6,
+			medianLeadTimeMs: HOUR,
+			medianReviewTimeMs: HOUR
+		}
+		const moderateWithManyReviews = computeDeveloperScore(moderateInput)
+		const heavyShipper = computeDeveloperScore({
+			...moderateInput,
+			prsMerged: 13,
+			mergedLines: 4300,
+			medianPrLines: 220
+		})
+		expect(moderateWithManyReviews.pillars[0]!.score).toBeGreaterThanOrEqual(65)
+		expect(moderateWithManyReviews.pillars[0]!.weight).toBe(0.35)
+		expect(moderateWithManyReviews.pillars[1]!.weight).toBe(0.25)
+		expect(heavyShipper.pillars[0]!.score - moderateWithManyReviews.pillars[0]!.score).toBeGreaterThanOrEqual(12)
 
 		// 5. Workspace scoreExcludedRepos + botLogins filter bot PRs & reviews, non-blocking pre-approval comments stay first-pass,
 		//    stale/draft closures boost score, backlog rescues don't hurt resp, and bare COMMENTED replies don't count as reviews.
@@ -5093,7 +5123,7 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(revCard.textContent).toContain('103 acted (92%)')
 	})
 
-	test('developerVelocity and teamVelocity track per-bucket score evolution and Trends UI plots Score on 0-100 axis', () => {
+	test('developerVelocity and teamVelocity track per-bucket score evolution and Trends UI plots Score on auto-scaled axis', () => {
 		const teams = [
 			{ id: 'dg_11111111', name: 'Platform', logins: ['steady'] },
 			{ id: 'dg_22222222', name: 'Product', logins: ['newjoiner'] }
@@ -5161,7 +5191,7 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(njVel90.scores!.at(-1)!).toBeGreaterThan(40)
 		expect(stVel90.scores!.some((s) => s > 0)).toBe(true)
 
-		// UI: Developer trends card switches cleanly to Score mode (0-100 axis, hides Running total toggle)
+		// UI: Developer trends card switches cleanly to Score mode (auto-scaled Y-axis, hides Running total toggle)
 		const page = loadPage()
 		const fn = page.window
 		page.run(`dashState.lbSort = 'prs'; dashState.lbScale = 'cumulative'; dashState.lbSelected = null`)
@@ -5175,16 +5205,158 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(page.run('dashState.lbSort')).toBe('score')
 		expect(mountedDev.textContent).toContain('Weekly score (7d window)')
 		expect(mountedDev.textContent).not.toContain('Running total')
-		const yLabels = [...mountedDev.querySelectorAll('svg text')].map((t: any) => t.textContent)
-		expect(yLabels).toContain('100')
-		expect(yLabels).toContain('50')
+		const yLabels = [...mountedDev.querySelectorAll('svg text')]
+			.map((t: any) => t.textContent)
+			.filter((t: string) => /^\d+$/.test(t))
+			.map(Number)
+		expect(yLabels).toHaveLength(5)
+		expect(yLabels[0]).toBe(0)
+		expect(yLabels[4]).toBeLessThan(100)
+		expect(yLabels[4]).toBeGreaterThanOrEqual(Math.max(...njVel90.scores!, ...stVel90.scores!))
 
-		// UI: Teams over time card switches cleanly to Score mode (hides Running total and Per dev)
+		// Clustered high scores (e.g. 75-87) auto-zoom both yMin and yMax instead of squishing into 0-100
+		const clusteredStats = {
+			...stats90,
+			developerVelocity: stats90.developerVelocity.map((v, idx) => ({
+				...v,
+				scores: v.scores!.map((_, i) => 76 + idx * 3 + (i % 5))
+			}))
+		}
+		const clusteredCard = fn.buildTeamTrendsCard(clusteredStats)
+		const clusteredY = [...clusteredCard.querySelectorAll('svg text')]
+			.map((t: any) => t.textContent)
+			.filter((t: string) => /^\d+$/.test(t))
+			.map(Number)
+		expect(clusteredY).toHaveLength(5)
+		expect(clusteredY[0]).toBeGreaterThanOrEqual(65)
+		expect(clusteredY[4]).toBeLessThanOrEqual(95)
+
+		// UI: Teams over time card switches cleanly to Score mode (auto-scaled Y-axis, hides Running total and Per dev)
 		page.run(`dashState.teamTrendSort = 'score'; dashState.teamTrendSelected = null`)
 		const teamCard = fn.buildTeamComparisonTrendsCard(stats14)
 		expect(teamCard.textContent).toContain('Rolling 14d avg score')
 		expect(teamCard.textContent).not.toContain('Running total')
 		expect(teamCard.textContent).not.toContain('Per dev')
-		expect([...teamCard.querySelectorAll('svg text')].map((t: any) => t.textContent)).toContain('100')
+		const teamY = [...teamCard.querySelectorAll('svg text')]
+			.map((t: any) => t.textContent)
+			.filter((t: string) => /^\d+$/.test(t))
+			.map(Number)
+		expect(teamY).toHaveLength(5)
+		expect(teamY[4] - teamY[0]).toBeGreaterThanOrEqual(16)
+		expect(teamY[4]).toBeLessThanOrEqual(100)
+
+		// Team comparison table Avg score badges wire up the interactive breakdown popover
+		const compCard = fn.buildTeamComparisonCard(stats14)
+		const teamScoreBadges = [...compCard.querySelectorAll('.sc-score-badge')]
+		expect(teamScoreBadges.length).toBeGreaterThan(0)
+		expect(teamScoreBadges[0].getAttribute('role')).toBe('button')
+		expect(teamScoreBadges[0].getAttribute('tabindex')).toBe('0')
+
+		// PRs merged fold-out drawer: computeDashboardStats exposes sorted mergedPrs and Scorecard toggles the inline drawer
+		const njRow = stats14.developerBreakdown.find((d) => d.login === 'newjoiner')!
+		expect(Array.isArray(njRow.mergedPrs)).toBe(true)
+		expect(njRow.mergedPrs!.length).toBe(njRow.prsMerged)
+		expect(njRow.mergedPrs!.every((p, i, arr) => i === 0 || arr[i - 1]!.mergedAt >= p.mergedAt)).toBe(true)
+		expect(njRow.mergedPrs![0]!.firstPass).toBe(true)
+
+		page.run(`dashState.teamView = 'table'; dashState.expandedDevs.clear(); dashState.expandedMergedDevs.clear(); dashState.scTeamFilter = ''`)
+		const scCard = fn.buildTeamScorecardCard(stats14)
+		fn.document.body.innerHTML = ''
+		fn.document.body.appendChild(scCard)
+		expect(scCard.querySelector('.sc-expand-row')).toBeNull()
+		const mergedBtn = scCard.querySelector('.sc-merged-btn')
+		expect(mergedBtn).not.toBeNull()
+		expect(mergedBtn.getAttribute('aria-expanded')).toBe('false')
+		mergedBtn.click()
+		const scAfterOpen = fn.document.querySelector('.dash-section')
+		const expRow = scAfterOpen.querySelector('.sc-expand-row')
+		expect(expRow).not.toBeNull()
+		expect(expRow.textContent).toContain('First-pass')
+		expect(expRow.querySelectorAll('.sc-pr-item').length).toBeGreaterThan(0)
+		// Clicking again folds it closed
+		scAfterOpen.querySelector('.sc-merged-btn.open').click()
+		expect(fn.document.querySelector('.dash-section .sc-expand-row')).toBeNull()
+
+		// Open PR status respects GitHub reviewDecision: 1/2 approvals (REVIEW_REQUIRED) renders as In review (1✓), not Approved
+		const openDecisionPrs: DashboardPr[] = [
+			makePr({
+				number: 1301,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: needs second approval',
+				state: 'open',
+				isDraft: false,
+				reviewDecision: 'REVIEW_REQUIRED',
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 1,
+				humanReviews: [{ at: NOW - 2 * HOUR, author: 'bob', state: 'APPROVED' }]
+			}),
+			makePr({
+				number: 1302,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: fully approved',
+				state: 'open',
+				isDraft: false,
+				reviewDecision: 'APPROVED',
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 2,
+				humanReviews: [
+					{ at: NOW - 3 * HOUR, author: 'bob', state: 'APPROVED' },
+					{ at: NOW - 2 * HOUR, author: 'carol', state: 'APPROVED' }
+				]
+			}),
+			makePr({
+				number: 1303,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: unprotected repo approval',
+				state: 'open',
+				isDraft: false,
+				createdAt: NOW - DAY,
+				updatedAt: NOW - HOUR,
+				mergedAt: null,
+				humanReviewCount: 1,
+				humanReviews: [{ at: NOW - 2 * HOUR, author: 'bob', state: 'APPROVED' }]
+			})
+		]
+		const openDecStats = computeDashboardStats({
+			snapshot: makeSnapshot({ prs: openDecisionPrs }),
+			workspaces: [WS_ACME],
+			scope: { kind: 'all' },
+			days: 14,
+			devFilter: { mode: 'all', selected: [] },
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const aliceOpen = openDecStats.developerBreakdown.find((d) => d.login === 'alice')!
+		expect(aliceOpen.openApprovedPrs).toBe(2) // #1302 (APPROVED) + #1303 (unprotected fallback), NOT #1301 (REVIEW_REQUIRED)
+		const pr1301 = aliceOpen.openPrs.find((p) => p.number === 1301)!
+		const pr1302 = aliceOpen.openPrs.find((p) => p.number === 1302)!
+		const pr1303 = aliceOpen.openPrs.find((p) => p.number === 1303)!
+		expect(pr1301.status).toBe('needs-review')
+		expect(pr1301.approvalCount).toBe(1)
+		expect(pr1302.status).toBe('approved')
+		expect(pr1302.approvalCount).toBe(2)
+		expect(pr1303.status).toBe('approved')
+		expect(pr1303.approvalCount).toBe(1)
+
+		const item1301 = fn.renderOpenPrItem(pr1301)
+		const pill1301 = item1301.querySelector('.sc-pr-status')
+		expect(pill1301.textContent).toBe('In review (1✓)')
+		expect(pill1301.className).toContain('needs-review')
+		expect(pill1301.className).not.toContain('approved')
+
+		const item1302 = fn.renderOpenPrItem(pr1302)
+		const pill1302 = item1302.querySelector('.sc-pr-status')
+		expect(pill1302.textContent).toBe('Approved')
+		expect(pill1302.className).toContain('approved')
 	})
 })
