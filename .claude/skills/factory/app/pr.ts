@@ -122,7 +122,7 @@ function checksOf(raw: RawPr): PrState['checks'] {
 	if (raw.required?.length) {
 		for (const check of raw.required) {
 			if (check.bucket === 'fail' || check.bucket === 'cancel') failing.push(check.name)
-			if (check.bucket === 'pending') pending = true
+			else if (check.bucket !== 'pass' && check.bucket !== 'skipping') pending = true
 		}
 	} else {
 		const rollup = (raw.view.statusCheckRollup ?? []) as Record<string, any>[]
@@ -131,10 +131,11 @@ function checksOf(raw: RawPr): PrState['checks'] {
 		for (const run of runs) {
 			if (run.pending) pending = true
 			else if (GATE_FAILS.has(run.conclusion)) failing.push(run.name)
+			else if (!['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(run.conclusion)) pending = true
 		}
 		for (const s of statuses) {
 			if (s.state === 'FAILURE' || s.state === 'ERROR') failing.push(s.name)
-			else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
+			else if (s.state !== 'SUCCESS') pending = true
 		}
 	}
 	if (failing.length) return { state: 'failing', failing }

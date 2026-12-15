@@ -227,3 +227,13 @@ describe('who pr round asks again', () => {
 		expect(asked(rawPr({ reviews }), {}, { bots: ['copilot-like'] })).toEqual([])
 	})
 })
+
+test('unknown required buckets and pending namesakes never clear a failing gate', () => {
+	const required = [{ name: 'Test', bucket: 'other' }]
+	expect(normalize(rawPr({ required }), defaults).pr.checks.state).toBe('pending')
+	const failure = { workflowName: 'CI', name: 'Test', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-12-15T10:00:00Z' }
+	const old = { workflowName: 'CI', name: 'Test', status: 'IN_PROGRESS', startedAt: '2026-12-15T09:00:00Z' }
+	for (const statusCheckRollup of [[failure, old], [old, failure]]) {
+		expect(normalize(rawPr({ required: null, view: { statusCheckRollup } }), defaults).pr.checks.state).toBe('failing')
+	}
+})

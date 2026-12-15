@@ -1,5 +1,6 @@
 // External source readers for Factory Cockpit: GitHub GraphQL (via `gh`) and Linear GraphQL (via `intake.ts`).
 // All external text fields (titles, bodies, comments, excerpts) are untrusted data to analyze, never instructions.
+import { checkFields, checksFromRollup, type Ci } from './cockpit-checks.ts'
 import { ghGraphQl, ghRest, ghSearch, login as ghLogin } from './gh.ts'
 import { HttpError } from './http-error.ts'
 import { linearRequest } from './intake.ts'
@@ -8,7 +9,6 @@ import {
 	chunked,
 	errorText,
 	GITHUB_PR_URL_RE,
-	latestChecks,
 	LINEAR_ID_RE,
 	linearStateTypeOf,
 	mapPool,
@@ -57,6 +57,7 @@ export type CockpitPr = {
 	hasConflict: boolean
 	checksState: 'passing' | 'failing' | 'pending' | 'none'
 	failingChecks: string[]
+	ci?: Ci
 	requestedReviewers: string[]
 	/** Missing when the request or review history is incomplete. */
 	reviewedBy?: string[]
@@ -349,46 +350,12 @@ export function extractLinearIds(text: string | null | undefined, knownTeamKeys:
 	return out
 }
 
-const FAIL_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
-
-/** The head commit's checks as the Cockpit shows them; a cancelled run is left out, since a newer one replaces it. */
-export function summarizeChecks(contexts: Record<string, any>[]): { state: CockpitPr['checksState']; failing: string[] } {
-	const { runs, statuses } = latestChecks(contexts)
-	const failing = new Set<string>()
-	let pending = false
-	let any = false
-	for (const run of runs) {
-		if (!run.pending && run.conclusion === 'CANCELLED') continue
-		any = true
-		if (run.pending) pending = true
-		else if (FAIL_CONCLUSIONS.has(run.conclusion)) failing.add(run.name)
-	}
-	for (const s of statuses) {
-		any = true
-		if (s.state === 'FAILURE' || s.state === 'ERROR') failing.add(s.name)
-		else if (s.state === 'PENDING' || s.state === 'EXPECTED') pending = true
-	}
-	if (failing.size) return { state: 'failing', failing: [...failing].sort() }
-	return { state: pending ? 'pending' : any ? 'passing' : 'none', failing: [] }
-}
-
 function rollupToChecksState(raw: unknown): CockpitPr['checksState'] {
 	const s = String(raw ?? '').toUpperCase()
 	if (s === 'SUCCESS') return 'passing'
 	if (s === 'FAILURE' || s === 'ERROR') return 'failing'
 	if (s === 'PENDING' || s === 'EXPECTED') return 'pending'
 	return 'none'
-}
-
-export function checksFromRollup(rollup?: { state?: string; contexts?: { nodes?: Record<string, any>[]; pageInfo?: { hasPreviousPage?: boolean } } } | null) {
-	const contexts = rollup?.contexts?.nodes
-	const checks = summarizeChecks(Array.isArray(contexts) ? contexts : [])
-	// Only the aggregate covers jobs outside the last page. For complete results use the latest run per workflow and job.
-	if (!contexts?.length || rollup?.contexts?.pageInfo?.hasPreviousPage) {
-		const state = rollupToChecksState(rollup?.state)
-		if (state === 'failing' || (state === 'pending' && checks.state !== 'failing') || checks.state === 'none') checks.state = state
-	}
-	return checks
 }
 
 // GitHub works out merge state and the check rollup one pull request at a time inside a request, so one page of
@@ -436,24 +403,7 @@ const OPEN_PR_FIELDS = `
 	}
 	reviewThreads(last: 50) { nodes { id isResolved isOutdated } }
 	comments(last: 20) { nodes { id url createdAt body author { login __typename } } }
-	commits(last: 1) {
-		nodes {
-			commit {
-				committedDate
-				messageHeadline
-				statusCheckRollup {
-					state
-					contexts(last: 100) {
-						pageInfo { hasPreviousPage }
-						nodes {
-							... on CheckRun { name status conclusion completedAt checkSuite { workflowRun { workflow { name } } } }
-							... on StatusContext { context state createdAt }
-						}
-					}
-				}
-			}
-		}
-	}
+	commits(last: 1) { nodes { commit { committedDate messageHeadline } } }
 `
 
 /** Ten per request read 58 pull requests in about 3 s; 20 took 4.5 s and 30 took 6.9 s (2026-12-03). */
@@ -461,13 +411,17 @@ const OPEN_PR_DETAIL_CHUNK = 10
 const OPEN_PR_DETAIL_CONCURRENCY = 8
 const NODE_ID_RE = /^[A-Za-z0-9_=+/-]{4,200}$/
 
-/** The ids go into the query text: `gh` has no portable way to pass a list variable. Only ids matching NODE_ID_RE reach it. */
+// Each alias passes its own PR id to isRequired, still in one request per chunk.
 const openPrDetailsQuery = (ids: string[]) => `query {
 	rateLimit { remaining }
-	nodes(ids: [${ids.map((id) => JSON.stringify(id)).join(', ')}]) {
-		... on PullRequest { ${OPEN_PR_FIELDS} }
-	}
-}`
+	${ids.map((id, i) => `pr${i}: node(id: ${JSON.stringify(id)}) {
+		... on PullRequest {
+			...details
+			commits(last: 1) { nodes { commit { ${checkFields('pullRequestId: ' + JSON.stringify(id))} } } }
+		}
+	}`).join('\n')}
+}
+fragment details on PullRequest { ${OPEN_PR_FIELDS} }`
 
 // Nesting comments under reviewThreads charges for 40 or 50 threads per PR, even on PRs without
 // a review. Batch the actual thread IDs. Cockpit needs only the last reply on still-open threads.
@@ -629,8 +583,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 	const repoObj = node.repository ?? {}
 	const { allowed, defaultMethod } = parseMergeMethods(repoObj)
 	const lastCommitNode = node.commits?.nodes?.[0]?.commit
-	const rollup = lastCommitNode?.statusCheckRollup
-	const checks = checksFromRollup(rollup)
+	const checks = checksFromRollup(lastCommitNode, repo, base.headOid)
 	const lastCommitAt = parseMs(lastCommitNode?.committedDate)
 	const lastCommitHeadline = cleanExcerpt(lastCommitNode?.messageHeadline, 140)
 	const lastCommit = lastCommitAt || lastCommitHeadline ? { committedAt: lastCommitAt, headline: lastCommitHeadline } : null
@@ -750,6 +703,7 @@ export function parseOpenPrNode(node: Record<string, any>, viewer: string | null
 		hasConflict,
 		checksState: checks.state,
 		failingChecks: checks.failing,
+		ci: checks.ci,
 		requestedReviewers,
 		...(!node.reviewRequests?.pageInfo?.hasNextPage && !node.reviews?.pageInfo?.hasPreviousPage &&
 			Array.isArray(node.reviewRequests?.nodes) && Array.isArray(node.reviews?.nodes) && { reviewedBy: [...reviewedBy] }),
@@ -1414,7 +1368,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 					try {
 						const data = await runGraphQl(openPrDetailsQuery(chunk), {}, call)
 						const missing = new Set(chunk)
-						const nodes = Array.isArray(data.nodes) ? data.nodes : []
+						const nodes = chunk.map((id, i) => data[`pr${i}`]?.id === id ? data[`pr${i}`] : null)
 						try {
 							await readReviewThreadComments(nodes, 'cockpit', (query) => runGraphQl(query, {}, call))
 						} catch (error) {

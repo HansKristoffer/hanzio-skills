@@ -2817,6 +2817,10 @@
 	.ck-stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
 	.ck-stack-branch { font: 400 var(--text-2xs)/1.2 var(--mono); color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ck-stack-branch a { color: var(--fg-muted); text-decoration: underline; text-underline-offset: 2px; }
+	.ck-ci, .ck-ci-evidence { font-size: var(--text-2xs); color: var(--fg-muted); overflow-wrap: anywhere; line-height: 1.6; }
+	.ck-ci summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.ck-ci summary:hover, .ck-ci-evidence a { color: var(--fg); }
+	.ck-ci-evidence a { text-decoration: underline; text-underline-offset: 2px; }
 	.ck-stack-branch a:hover { color: var(--fg); }
 	/* A layer's T3 button ends the line under the row's primary button: past it come the 6px gap and the row tray's
 	 * snooze and more slots (2 x 28px + a 2px gap), less the drawer's 1px border and 12px padding. */
@@ -4492,7 +4496,7 @@ function cockpitKanbanModel(data, filter = {}) {
 	const matchesWork = (item) => {
 		if (quick === 'reviews' && item.factoryPipeline !== 'review') return false
 		if (quick === 'merge' && !item.mergeReadyPr) return false
-		if (quick === 'ci' && !(item.reasons || []).some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))) return false
+		if (quick === 'ci' && !hasCiOrComment(item)) return false
 		if (quick === 'missing-linear' && item.missingLinear !== 'required') return false
 		return matchesCockpitSearch(item, q)
 	}
@@ -4500,7 +4504,7 @@ function cockpitKanbanModel(data, filter = {}) {
 	const allWork = [...reactAll, ...wrapupAll, ...motionAll, ...waitingAll, ...pickupAll]
 	const showRepo = new Set([...allWork.map((i) => i.repo), ...reviewQueue.map((r) => r.repo)].filter(Boolean)).size > 1
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
-	const ciCommentCount = allWork.filter((it) => (it.reasons || []).some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))).length
+	const ciCommentCount = allWork.filter((it) => hasCiOrComment(it)).length
 
 	const { count: reviewCount, react: reactDirect, motion: motionDirect, picks } = nowReviews(reviewQueue, q, quick)
 	const teamPicks = picks.slice(0, 6)
@@ -12706,6 +12710,47 @@ function renderStackToggle(stackKey, count) {
 	return btn
 }
 
+function hasCiOrComment(item) {
+	return (item.reasons || []).some((r) => r.startsWith('ci-') || ['changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))
+}
+
+function checkEvidence(p) {
+	if (p.stale || !p.ci) return null
+	const rows = p.ci.checks.map((c) => {
+		const run = c.workflow && [c.workflow, c.run && `run ${c.run}`, c.attempt && `attempt ${c.attempt}`].filter(Boolean).join(' ')
+		const link = extLink(c.url, {}, c.name) || c.name
+		const result = c.result === 'quota' ? 'preview quota' : c.result
+		const reported = c.cancelledJobResult && `job reported ${c.cancelledJobResult} in cancelled workflow`
+		return h('div', {}, ...dotted(`#${p.number}`, link, run, c.requirement, result, reported, c.description))
+	})
+	return h('div', { class: 'ck-ci-evidence' }, p.ci.incomplete ? h('div', {}, `#${p.number} · ${p.ci.incomplete}`) : null, ...rows)
+}
+
+function ciDetails(item) {
+	const ci = item.ci
+	if (!ci) return null
+	const groups = ci.findings
+	const label = (f) => f.result === 'quota' ? 'Preview quota'
+		: f.result === 'unknown' ? f.name
+		: f.result === 'replaced' ? 'Replacement running'
+		: f.result === 'skipped' ? 'Skipped'
+		: f.result === 'neutral' ? 'Neutral'
+		: f.result === 'pending' ? 'Running'
+		: f.result === 'cancelled' ? 'Cancelled'
+		: f.name
+	const lead = groups[0]
+	const secondary = groups.slice(1).find((f) => f.result !== lead.result && ['quota', 'replaced', 'cancelled'].includes(f.result))
+	const more = ci.more + groups.length - (secondary ? 2 : 1)
+	const summary = [lead.result !== 'unknown' && lead.requirement, label(lead), `#${lead.first}`,
+		lead.layers > 1 && `${lead.layers} layers`, secondary && label(secondary), more && `+${more}`].filter(Boolean).join(' · ')
+	return foldLazy('ci:' + item.key, summary, () => [
+		...groups.filter((f) => f.layers > 1).map((f) => h('div', {}, ...dotted(
+			extLink(f.url || f.prUrl, {}, f.name) || f.name, `${f.layers} layers`, `first on #${f.first}`
+		))),
+		...item.prs.map(checkEvidence)
+	], { class: 'ck-ci', onclick: (e) => e.stopPropagation() })
+}
+
 function stackLayerStatus(p, prs = []) {
 	if (p.state === 'merged') return { text: 'Merged', tone: 'ok' }
 	if (p.state === 'closed') return { text: 'Closed', tone: '' }
@@ -12716,6 +12761,14 @@ function stackLayerStatus(p, prs = []) {
 	if (p.mergeReadiness === 'ready') return { text: 'Ready to merge', tone: 'ok' }
 	if (p.hasConflict) return { text: 'Conflict', tone: 'bad' }
 	if (p.changesRequested || p.changesRequestedCount > 0) return { text: 'Changes requested', tone: 'bad' }
+	if (p.ci?.incomplete) return { text: 'Verify CI', tone: 'warn' }
+	if (p.ci?.checks.some((c) => c.result === 'replaced') && p.checksState === 'pending') return { text: 'Replacement running', tone: 'live' }
+	if (p.checksState === 'failing' && p.ci) {
+		const red = p.ci.checks.filter((c) => ['failed', 'quota', 'cancelled'].includes(c.result))
+		if (red.length && red.every((c) => c.result === 'quota')) return { text: 'Preview quota', tone: 'warn' }
+		if (red.length && red.every((c) => c.requirement === 'optional')) return { text: 'Optional failure', tone: 'warn' }
+		if (red.length && red.every((c) => c.result === 'cancelled')) return { text: 'Cancelled', tone: 'warn' }
+	}
 	if (p.checksState === 'failing') return { text: 'CI failing', tone: 'bad' }
 	if (p.mergeReadiness === 'needs-update') return { text: 'Branch behind', tone: 'warn' }
 	if (p.state === 'draft') return { text: 'Draft', tone: '' }
@@ -12753,7 +12806,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 			const branchText = p.headRef && p.baseRef
 				? `${p.headRef} -> ${p.baseRef}`
 				: p.headRef || ''
-			const failSuffix = p.failingChecks?.length ? ` · failing: ${p.failingChecks.slice(0, 2).join(', ')}` : ''
+			const failSuffix = !p.ci && p.failingChecks?.length ? ` · failing: ${p.failingChecks.slice(0, 2).join(', ')}` : ''
 			const busyKey = `t3-pr:${p.repo}#${p.number}`
 			const updateKey = `update:${p.repo}#${p.number}`
 			const updateBusy = cockpitBusyKeys.has(updateKey)
@@ -12794,6 +12847,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 						renderPrDiff(p.size)
 					),
 					(branchText || failSuffix) ? h('div', { class: 'ck-stack-branch', title: `${branchText}${failSuffix}` }, `${branchText}${failSuffix}`) : null,
+					checkEvidence(p),
 					renderPrMentions(p)
 				),
 				h('div', { class: 'ck-stack-acts' },
@@ -13285,7 +13339,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 			renderStackedOnChip(item),
 			baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 			item.reasons.includes('changes-requested') ? chip('Changes requested', 'bad') : null,
-			item.reasons.includes('ci-failing') ? chip('CI failing', 'bad') : null,
+			!item.ci && item.reasons.includes('ci-failing') ? chip('CI failing', 'bad') : null,
 			item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
 			unresolved > 0 ? chip(`${unresolved} open comment${unresolved === 1 ? '' : 's'}`, 'warn') : null,
 			showBadge ? chip(badgeLabel, badge.tone) : null,
@@ -13310,6 +13364,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${openComment.who} on #${openComment.prNumber}: `), `"${stripInlineMarkdown(openComment.excerpt)}"`),
 				extLink(openComment.url, { class: 'btn sm', title: 'Reply or resolve it on GitHub to clear this' }, 'Open')
 			) : null,
+			ciDetails(item),
 			renderOwnNote(item)
 		],
 		size: sizeEl,
@@ -13341,6 +13396,7 @@ function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 		alerts: [isDraft ? chip('Draft') : item.linear && !item.prs?.length ? chip('Unstarted') : null],
 		body: [
 			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(renderPrStack(item.prs, null, { showRepo, compact: true }), workspaceFixed), buildCockpitNoteChip(item)),
+			ciDetails(item),
 			renderOwnNote(item)
 		],
 		size: renderSizeCol(sumPrSizes(item.prs), { ageNode: when(item.updatedAt) }),
@@ -13891,7 +13947,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	const q = cockpitFilter.query.trim().toLowerCase()
 	const matchesItem = (item) => {
 		if (cockpitFilter.quick === 'merge' && !item.mergeReadyPr) return false
-		if (cockpitFilter.quick === 'ci' && !item.reasons.some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))) return false
+		if (cockpitFilter.quick === 'ci' && !hasCiOrComment(item)) return false
 		if (cockpitFilter.quick === 'missing-linear' && item.missingLinear !== 'required') return false
 		return matchesCockpitSearch(item, q)
 	}
@@ -13905,7 +13961,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 	]
 	const showRepo = new Set([...allWork.map((i) => i.repo), ...(data.reviewQueue || []).map((r) => r.repo)].filter(Boolean)).size > 1
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
-	const ciCommentCount = allWork.filter((it) => it.reasons.some((r) => ['ci-failing', 'changes-requested', 'unresolved-comments', 'approval-with-comment'].includes(r))).length
+	const ciCommentCount = allWork.filter((it) => hasCiOrComment(it)).length
 
 	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; patchCockpitNow(cockpitState.data || data) }
 	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; patchCockpitNowResults(cockpitState.data || data) }
@@ -14238,6 +14294,7 @@ function kanbanWorkStatus(item) {
 		const prNum = item.prs?.[0]?.number
 		return { text: prNum ? `Merged #${prNum}` : 'Linear open', tone: 'ok' }
 	}
+	if (item.ci && (item.reasons || []).some((r) => r.startsWith('ci-'))) return { text: item.ci.next, tone: item.tone }
 	if ((item.reasons || []).includes('ci-failing')) return { text: 'CI failing', tone: 'bad' }
 	if ((item.reasons || []).includes('changes-requested')) return { text: 'Changes req.', tone: 'bad' }
 	if (item.missingLinear === 'required') return { text: 'No Linear', tone: 'warn' }
@@ -14331,7 +14388,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 										renderPrDiff(p.size)
 									),
 									branch ? h('div', { class: 'ck-stack-branch', title: branch }, branch) : null,
-									p.failingChecks?.length ? h('div', { class: 'ck-stack-branch', style: 'color:var(--bad)' }, `Failing: ${p.failingChecks.join(', ')}`) : null,
+									p.ci ? checkEvidence(p) : p.failingChecks?.length ? h('div', { class: 'ck-stack-branch', style: 'color:var(--bad)' }, `Failing: ${p.failingChecks.join(', ')}`) : null,
 									renderPrMentions(p)
 								)
 							)
@@ -14441,7 +14498,7 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 		renderStackedOnChip(item),
 		baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 		(item.reasons || []).includes('changes-requested') && status.text !== 'Changes req.' ? chip('Changes requested', 'bad') : null,
-		(item.reasons || []).includes('ci-failing') && status.text !== 'CI failing' ? chip('CI failing', 'bad') : null,
+		item.ci && status.text !== item.ci.next ? chip(item.ci.next, 'warn') : !item.ci && (item.reasons || []).includes('ci-failing') && status.text !== 'CI failing' ? chip('CI failing', 'bad') : null,
 		item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
 		unresolved > 0 ? chip(`${unresolved} open`, 'warn') : null,
 		showBadge ? chip(badgeLabel, badge.tone) : null,

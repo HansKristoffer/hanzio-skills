@@ -77,7 +77,7 @@ describe('the Cockpit reads GitHub', () => {
 			.split('\n')
 			.filter(Boolean)
 			.map((line) => (JSON.parse(line).args as string[]).find((a) => a.startsWith('query=')) ?? '')
-	const detailCalls = () => queries().filter((q) => q.includes('nodes(ids:'))
+	const detailCalls = () => queries().filter((q) => q.includes('nodes(ids:') || q.includes('pr0: node(id:'))
 	const sync = (over: Partial<Parameters<typeof fetchGitHubCockpitSnapshot>[0]> = {}) =>
 		fetchGitHubCockpitSnapshot({ trackedRepos: ['acme/app'], reviewTeamConfigs: [], knownTeamKeys: ['TEAM'], viewerLogin: 'person-0', ...over })
 
@@ -93,7 +93,7 @@ describe('the Cockpit reads GitHub', () => {
 		const list = queries().find((q) => q.includes('is:pr is:open author:@me') || (q.includes('search(') && q.includes('id number')))!
 		expect(list).not.toContain('mergeStateStatus')
 		expect(list).not.toContain('statusCheckRollup')
-		const idsPerCall = detailCalls().map((q) => (q.match(/"PR_[^"]+"/g) ?? []).length)
+		const idsPerCall = detailCalls().map((q) => (q.match(/node\(id: "PR_[^"]+"/g) ?? []).length)
 		expect(idsPerCall.sort()).toEqual([10, 2].sort())
 	})
 
@@ -188,7 +188,7 @@ describe('the Cockpit reads GitHub', () => {
 		})
 		replies({
 			'cockpit-open': openReply(prs),
-			'cockpit-pr-details': { out: { data: { nodes: [null, prs[1]] } } },
+			'cockpit-pr-details': { out: { data: { pr0: null, pr1: prs[1] } } },
 			'cockpit-reviews-direct': openReply([closed])
 		})
 		const second = await sync({ previous: first })
@@ -198,21 +198,25 @@ describe('the Cockpit reads GitHub', () => {
 	})
 
 	test('uses every workflow and the aggregate for checks before the last page', async () => {
-		const run = (name: string, conclusion: string) => ({
-			name: 'test', status: 'COMPLETED', conclusion, checkSuite: { workflowRun: { workflow: { name } } }
+		const run = (name: string, conclusion: string, oid = '1'.repeat(40)) => ({
+			name: 'test', status: 'COMPLETED', conclusion, isRequired: true,
+			checkSuite: { commit: { oid }, repository: { nameWithOwner: 'acme/app' }, workflowRun: { workflow: { name } } }
 		})
 		const withChecks = (number: number, nodes: unknown[], hasPreviousPage: boolean) => prNode(number, {
-			commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE', contexts: { pageInfo: { hasPreviousPage }, nodes } } } }] }
+			commits: { nodes: [{ commit: { oid: String(number % 10).repeat(40), statusCheckRollup: { state: 'FAILURE', contexts: { pageInfo: { hasPreviousPage }, nodes } } } }] }
 		})
 		replies({
 			'cockpit-open': openReply([
 				withChecks(101, [run('API', 'FAILURE'), run('Web', 'SUCCESS')], false),
-				withChecks(102, [run('Web', 'SUCCESS')], true)
+				withChecks(102, [run('Web', 'SUCCESS', '2'.repeat(40))], true)
 			])
 		})
 		const snap = await sync()
 		expect(detailCalls()[0]).toContain('hasPreviousPage')
 		expect(detailCalls()[0]).toContain('workflowRun')
+		for (const pr of snap.openPrs) expect(detailCalls()[0]?.split(`isRequired(pullRequestId: "${pr.nodeId}")`)).toHaveLength(3)
+		expect(snap.openPrs[0]?.failingChecks).toEqual(['test'])
+		expect(snap.openPrs[1]?.ci?.incomplete).toBe('Partial check list')
 		expect(snap.openPrs.map((p) => p.checksState)).toEqual(['failing', 'failing'])
 	})
 

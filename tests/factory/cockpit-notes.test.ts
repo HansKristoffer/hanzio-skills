@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import { matchNoteForAliases, notesByAliasOf, NOTE_MAX, type CockpitResponse, type StandupResponse, type StoredNoteRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
@@ -86,7 +87,7 @@ describe('cockpit notes: on the page', () => {
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks(),
 									reviewRequests: { nodes: [] },
 									latestOpinionatedReviews: { nodes: [] },
 									reviews: { nodes: [] },

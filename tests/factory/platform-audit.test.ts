@@ -453,8 +453,8 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 				reviewDecision: '',
 				reviewRequests: [],
 				statusCheckRollup: [
-					{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-01-01T00:01:00Z' },
-					{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-01-01T00:02:00Z' }
+					{ __typename: 'CheckRun', detailsUrl: 'https://github.com/acme/app/actions/runs/50/job/1', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-01-01T00:01:00Z' },
+					{ __typename: 'CheckRun', detailsUrl: 'https://github.com/acme/app/actions/runs/50/job/2', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-01-01T00:02:00Z' }
 				]
 			},
 			required: null,

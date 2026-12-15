@@ -1069,3 +1069,20 @@ describe('Cockpit overview clarity and PA bridge', () => {
 		])
 	})
 })
+
+test('CI details disclose layers and safe evidence links without interpreting provider text', () => {
+	const { ctx } = loadCockpitUi()
+	const check = { name: 'App E2E', url: 'https://github.com/acme/app/actions/runs/10', requirement: 'required', result: 'failed' }
+	const limit = { name: 'Vercel', url: 'javascript:alert(1)', requirement: 'optional', result: 'quota', description: '<img src=x> Rate limited' }
+	const ci = { findings: [{ ...check, first: 10, layers: 2 }, { ...limit, first: 10, layers: 1 }], more: 0 }
+	const el: FakeElement = ctx.ciDetails({ key: 'work', ci, prs: [{ number: 10, ci: { checks: [check, limit] } }] })
+	expect(el.textContent).toContain('App E2E · #10 · 2 layers')
+	expect(el.textContent).toContain('Preview quota')
+	expect(el.querySelector('a')).toBeNull()
+	el.open = true
+	el.dispatchEvent(new FakeEvent('toggle'))
+	expect(el.textContent).toContain('first on #10')
+	expect(el.textContent).toContain('optional · preview quota · <img src=x> Rate limited')
+	expect(el.querySelector('img')).toBeNull()
+	expect(el.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([check.url, check.url])
+})

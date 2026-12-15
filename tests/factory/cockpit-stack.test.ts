@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -450,7 +451,7 @@ describe('cockpit stacked PR joins and thread/start branch strategies', () => {
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks(),
 									latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:50:00Z', author: { login: 'person-1', __typename: 'User' } }] },
 									reviews: { nodes: [] },
 									reviewRequests: { nodes: [] },
@@ -482,7 +483,7 @@ describe('cockpit stacked PR joins and thread/start branch strategies', () => {
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks('b'.repeat(40)),
 									latestOpinionatedReviews: { nodes: [] },
 									reviews: { nodes: [] },
 									reviewRequests: { nodes: [] },
