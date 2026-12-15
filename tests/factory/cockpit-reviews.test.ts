@@ -413,6 +413,38 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 			expect(row.textContent).not.toContain('Submit')
 			expect(row.querySelector('a[href="#/issue/rev"]')).toBeTruthy()
 		}
+		expect(page.renderReviewRow(stale).querySelector('button[data-primary-act="1"]').textContent).toBe('Redo review')
+		expect(page.renderKanbanReviewCard(stale).querySelector('button[data-primary-act="1"]').textContent).toBe('Redo')
+	})
+
+	test('clicking Redo review in Cockpit posts stale redo and optimistically flips the row to running', async () => {
+		const hit = makeHit()
+		const stale = buildReviewQueue({
+			reviewHits: [hit], reviewsFetchedAt: NOW + 1, scopeReposSet: null, workspaceLinearTeams: [], teamKeys: [],
+			factoryIssues: [{
+				id: 'rev', title: hit.title, repo: hit.repo, pipeline: 'review', stage: 'review', prUrl: hit.url, prStackUrls: [],
+				running: false, needsYou: true, actionLabel: 'Submit review', openDecisionIds: [], pendingReviewRoundIds: ['round'],
+				pendingHeads: [{ url: hit.url, head: 'a'.repeat(40), createdAt: NOW }], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW
+			}],
+			reviewSkips: new Set(), snoozesByAlias: new Map(), notesByAlias: new Map(), linearUrlById: new Map(), linearOrgSlug: null, now: NOW
+		})[0]!
+		const page = loadPage()
+		const calls: { method: string; path: string; body: unknown }[] = []
+		page.window.api = async (method: string, path: string, body?: unknown) => {
+			calls.push({ method, path, body })
+			return { redone: [{ pr: hit.url, round: 1, next: 2 }] }
+		}
+		page.window.loadCockpit = async () => {}
+		page.window.drawCockpit = () => {}
+		page.window.drawSidebar = () => {}
+		const cockpitState = page.run('cockpitState')
+		cockpitState.data = { reviewQueue: [stale], buckets: { react: [], motion: [] }, counts: {} }
+		const row = page.window.renderReviewRow(stale)
+		const btn = row.querySelector('button[data-primary-act="1"]')
+		btn.click()
+		await new Promise((r) => setTimeout(r, 0))
+		expect(calls).toEqual([{ method: 'POST', path: '/api/issues/rev/review/redo', body: { stale: true } }])
+		expect(cockpitState.data.reviewQueue[0]).toMatchObject({ factoryReviewState: 'running', factoryReviewAlert: undefined })
 	})
 
 	test('a PR with one approval stays in review while GitHub still requires more reviews', () => {

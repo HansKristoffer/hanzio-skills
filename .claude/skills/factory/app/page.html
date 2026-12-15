@@ -10348,6 +10348,18 @@ async function openCockpitReviewSheet(factoryIssueId) {
 					return { ok: false, error: e.message }
 				}
 			},
+			redo: async (payload) => {
+				try {
+					const out = await api('POST', `/api/issues/${encodeURIComponent(factoryIssueId)}/review/redo`, payload)
+					markIssueDirty(factoryIssueId)
+					const list = (out.redone || []).map((r) => `#${prNumber(r.pr)}`).filter((x) => x !== '#null')
+					toast(list.length ? `Redoing review of ${list.join(', ')}` : 'Redoing review')
+					scheduleCockpitRefetch(50)
+					return { ok: true, error: '' }
+				} catch (e) {
+					return { ok: false, error: e.message }
+				}
+			},
 			onReload: () => api('GET', `/api/issues/${encodeURIComponent(factoryIssueId)}`)
 		})
 	} catch (e) {
@@ -11762,6 +11774,48 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 	})
 }
 
+const isStaleReviewRow = (rev) => !!(rev?.factoryIssueId && rev.factoryReviewState === 'attention' && rev.factoryReviewAlert === 'New commits since review')
+const isStaleWorkReview = (item) => !!(item?.factoryIssueId && item.factoryPipeline === 'review' && item.factoryActionLabel === 'New commits since review')
+
+function formatRedoneToast(out) {
+	const list = (out?.redone || []).map((r) => `#${prNumber(r.pr)}`).filter((x) => x !== '#null')
+	return list.length ? `Redoing review of ${list.join(', ')}` : 'Redoing review'
+}
+
+async function redoCockpitReview(rev) {
+	if (!rev?.factoryIssueId) return
+	await cockpitAction(`review:${rev.key}`, async () => {
+		const out = await api('POST', `/api/issues/${encodeURIComponent(rev.factoryIssueId)}/review/redo`, { stale: true })
+		markIssueDirty(rev.factoryIssueId)
+		return formatRedoneToast(out)
+	}, {
+		optimistic: (d) => {
+			d.reviewQueue = (d.reviewQueue || []).map((r) => (r.key === rev.key
+				? { ...r, factoryReviewState: 'running', factoryReviewAlert: undefined, nowBucket: r.origin === 'direct' ? 'motion' : null }
+				: r))
+			recomputeReviewCounts(d)
+		}
+	})
+}
+
+async function redoCockpitWorkReview(item) {
+	if (!item?.factoryIssueId) return
+	await cockpitAction(`review:${item.key}`, async () => {
+		const out = await api('POST', `/api/issues/${encodeURIComponent(item.factoryIssueId)}/review/redo`, { stale: true })
+		markIssueDirty(item.factoryIssueId)
+		return formatRedoneToast(out)
+	}, {
+		optimistic: (d) => {
+			const moved = (d.buckets?.react || []).find((x) => x.key === item.key)
+			if (moved) {
+				d.buckets.react = d.buckets.react.filter((x) => x.key !== item.key)
+				d.buckets.motion = [{ ...moved, bucket: 'motion', factoryActionLabel: 'Review running', reasons: (moved.reasons || []).filter((r) => r !== 'factory-stuck') }, ...(d.buckets.motion || [])]
+				recomputeReviewCounts(d)
+			}
+		}
+	})
+}
+
 function openCockpitLaunchModal(item, opts = {}) {
 	const availableRepos = knownRepoList()
 	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed' && p.headRef)
@@ -12952,9 +13006,14 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const openComment = item.reasons.includes('unresolved-comments') ? item.openComment : null
 	const decisions = item.factoryDecisions || []
 	const firstDecision = decisions[0] || null
+	const staleWorkReview = isStaleWorkReview(item)
+	const redoWorkBusyKey = `review:${item.key}`
+	const redoWorkBusy = cockpitBusyKeys.has(redoWorkBusyKey)
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
 			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			: staleWorkReview
+				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo review')
 			: decisions.length
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-dec-answer': '1', onclick: () => openCockpitDecisionSheet(item) }, decisions.length === 1 ? 'Answer' : `Answer ${decisions.length}`)
 				: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
@@ -13229,14 +13288,18 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 	const menuKey = `rev:${rev.key}`
 	const stackKey = `${queue ? 'revq' : 'rev'}:${rev.key}`
 	const more = []
+	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
+	const staleReview = isStaleReviewRow(rev)
 	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
+	}
+	if (staleReview) {
+		more.push({ label: 'View review', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` })
 	}
 	for (const extraPr of rev.prs.slice(1)) {
 		if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 	}
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
-	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const menu = renderRowOverflowMenu(menuKey, more)
 	const actions = rev.snooze
 		? buildCockpitSnoozedActions(rev, { more: menu })
@@ -13245,7 +13308,9 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: pendingReview
 					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
-					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+					: staleReview
+						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo review')
+						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: menu
 		})
@@ -13273,7 +13338,7 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 				...joinCockpitMeta(
 					renderPrStack(rev.prs, stackKey, { showRepo }),
 					rev.author ? h('span', { class: 'ck-author', title: `@${rev.author}` }, `@${rev.author}`) : null,
-					[renderReviewThreadChip(rev), pendingReview || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview ? 'Factory review' : 'Factory') : null].filter(Boolean)
+					[renderReviewThreadChip(rev), pendingReview || staleReview || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview || staleReview ? 'Factory review' : 'Factory') : null].filter(Boolean)
 				),
 				buildCockpitNoteChip(rev)
 			),
@@ -14014,16 +14079,24 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 		const openIssueBtn = !reviewMode && item.factoryIssueId
 			? item.reasons.includes('factory-review-submit')
 				? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review')
-				: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryActionLabel || 'Open Factory')
+				: isStaleWorkReview(item)
+					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitWorkReview(item) } }, 'Redo review')
+					: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryActionLabel || 'Open Factory')
 			: null
 
+		const staleReview = reviewMode && isStaleReviewRow(item)
 		const primaryActs = reviewMode
 			? [
 				!item.factoryIssueId
 					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); startCockpitReview(item) } }, item.prs.length > 1 ? `Review stack (${item.prs.length})` : 'Start review')
 					: item.factoryReviewState === 'pending'
 						? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review')
-						: h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+						: staleReview
+							? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitReview(item) } }, 'Redo review')
+							: h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+				staleReview
+					? h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, 'View review')
+					: null,
 				!item.snooze && !item.factoryIssueId && !item.skipped
 					? h('button', { type: 'button', class: 'btn sm', onclick: () => { close(); startCockpitReview(item, { skip: true }) } }, 'Skip review')
 					: null
@@ -14117,10 +14190,15 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 	const badge = cockpitReadinessBadge(item)
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	const openComment = (item.reasons || []).includes('unresolved-comments') ? item.openComment : null
+	const staleWorkReview = isStaleWorkReview(item)
+	const redoWorkBusyKey = `review:${item.key}`
+	const redoWorkBusy = cockpitBusyKeys.has(redoWorkBusyKey)
 	const openIssueBtn = item.factoryIssueId
 		? (item.reasons || []).includes('factory-review-submit')
 			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
-			: h('a', { class: `btn sm${(item.reasons || []).includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
+			: staleWorkReview
+				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo')
+				: h('a', { class: `btn sm${(item.reasons || []).includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
 		: null
 
 	const actions = buildCockpitRowActions(item, openIssueBtn)
@@ -14213,11 +14291,15 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 	const menuKey = `rev:${rev.key}`
 	const stackKey = `kb-rev:${rev.key}`
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
+	const staleReview = isStaleReviewRow(rev)
 	const idleLabel = rev.prs.length > 1 ? `Review (${rev.prs.length})` : 'Review'
 
 	const more = []
 	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
+	}
+	if (staleReview) {
+		more.push({ label: 'View review', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` })
 	}
 	for (const extraPr of rev.prs.slice(1)) {
 		if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
@@ -14230,7 +14312,9 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 				? h('button', { type: 'button', class: `btn${teamPick ? '' : ' primary'} sm`, 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: pendingReview
 					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit')
-					: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Running' : 'View'),
+					: staleReview
+						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo')
+						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Running' : 'View'),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: menu
 		})
@@ -14251,7 +14335,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 		originChip,
 		rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
 		activeThread,
-		pendingReview ? renderFactoryChip(rev.factoryIssueId, 'Factory review') : null,
+		pendingReview || staleReview ? renderFactoryChip(rev.factoryIssueId, 'Factory review') : null,
 		renderWokeChip(rev.wokeFromSnooze)
 	].filter(Boolean)
 
@@ -16983,14 +17067,14 @@ function steerCard(issue) {
 const RECOMMEND_NAMES = { approve: 'approve', 'request-changes': 'request changes', comment: 'comment' }
 const VERDICT_SHORT = { approve: 'Approve', 'request-changes': 'Changes', comment: 'Comment' }
 const SUBMITTED_NAMES = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', COMMENTED: 'Commented' }
-const DONE_NAMES = { submitted: 'Submitted', dropped: 'Dropped' }
+const DONE_NAMES = { submitted: 'Submitted', dropped: 'Dropped', redoing: 'Redoing' }
 const FILE_STATUS_CHIP = { added: ['Added', 'ok'], removed: ['Removed', 'bad'], renamed: ['Renamed', 'accent'], copied: ['Copied', 'accent'] }
 
-function roundChip(r) {
+function roundChip(r, running = false) {
 	if (r.closedAs) return chip(cap(r.closedAs), r.blocking ? 'warn' : '')
 	if (r.state === 'pending') return chip('Pending: submit it', 'warn', true)
 	if (r.state === 'chat') return chip('In the thread', 'warn', true)
-	if (r.state === 'discarded') return chip('Discarded')
+	if (r.state === 'discarded') return running && r.redoing ? chip('Redoing', 'accent', true) : chip('Discarded')
 	return chip(SUBMITTED_NAMES[r.submittedAs] || 'Submitted', r.submittedAs === 'APPROVED' ? 'ok' : '')
 }
 
@@ -17004,7 +17088,7 @@ const reviewSheet = { el: null, seq: 0 }
  * Shows an editable review summary, inline review comments (each removable before submit), and the PR's changed
  * files. In multi-PR mode, a top tab bar switches between PRs while keeping edits, removals, and verdicts per PR.
  * Drop deletes the open tab's pending review on GitHub instead, so nothing is posted. */
-function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload } = {}) {
+function openReviewSheet(issue, entries, { multi = false, submit, drop, redo, onReload } = {}) {
 	const el = lazySheet(reviewSheet, { class: 'sheet wide rv-sheet', 'aria-label': 'Review and submit' })
 	const seq = ++reviewSheet.seq
 	const current = () => el.open && reviewSheet.seq === seq
@@ -17021,12 +17105,13 @@ function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload
 		originalBody: '',
 		bodyMode: 'edit',
 		removed: new Set(),
-		done: '', // 'submitted' or 'dropped' once it is no longer pending
+		done: '', // 'submitted', 'dropped', or 'redoing' once it is no longer pending
 		filesOpen: new Set()
 	}))
 	let activeIdx = 0
 	let submitting = false
 	let dropping = false
+	let redoing = false
 	let submitError = ''
 
 	const isDirty = (st) => st.loaded && (st.body !== st.originalBody || st.removed.size > 0)
@@ -17228,6 +17313,32 @@ function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload
 		draw({ resetScroll: true })
 	}
 
+	async function doRedo() {
+		const st = states[activeIdx]
+		if (!st || st.done || submitting || !redo) return
+		if (isDirty(st) && !(await ask(`Redo the review of ${st.entry.name}? The pending review is deleted on GitHub and a new round starts. Your edits here are lost.`, { action: 'Redo review', danger: true }))) return
+		if (!current() || st.done || submitting) return
+		submitting = redoing = true
+		submitError = ''
+		draw()
+		const res = await redo({ pr: st.entry.r.prUrl || issue.prUrl, reviewId: st.entry.r.reviewId })
+		submitting = redoing = false
+		if (!current()) return
+		if (!res.ok) {
+			submitError = res.error || 'Redo failed'
+			draw()
+			return
+		}
+		st.done = 'redoing'
+		const next = states.findIndex((s) => !s.done)
+		if (next === -1) {
+			el.close()
+			return
+		}
+		activeIdx = next
+		draw({ resetScroll: true })
+	}
+
 	function draw({ resetScroll = false } = {}) {
 		const st = states[activeIdx]
 		const remaining = states.filter((s) => !s.done)
@@ -17280,8 +17391,14 @@ function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload
 
 		let bodyNodes = []
 		if (st.done) {
+			const doneIcon = st.done === 'dropped' ? 'trash' : st.done === 'redoing' ? 'refresh' : 'checkCircle'
+			const doneText = st.done === 'dropped'
+				? 'was dropped: nothing was posted on GitHub'
+				: st.done === 'redoing'
+					? 'was discarded and a new review round is running'
+					: 'was submitted on GitHub'
 			bodyNodes = [
-				h('div', { class: `rv-done-box${st.done === 'dropped' ? ' is-dropped' : ''}` }, icon(st.done === 'dropped' ? 'trash' : 'checkCircle', 'sm'), `Review of ${st.entry.name} ${st.done === 'dropped' ? 'was dropped: nothing was posted on GitHub' : 'was submitted on GitHub'}.`)
+				h('div', { class: `rv-done-box${st.done === 'dropped' ? ' is-dropped' : ''}` }, icon(doneIcon, 'sm'), `Review of ${st.entry.name} ${doneText}.`)
 			]
 		} else if (st.loading) {
 			bodyNodes = [h('p', { class: 'muted' }, 'Reading the review and changes on GitHub...')]
@@ -17481,10 +17598,27 @@ function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload
 				)
 				: null
 
+			const movedNotice = moved
+				? h('div', { class: 'rv-notice', role: 'status', style: 'align-items:center;flex-wrap:wrap' },
+					icon('alert', 'sm'),
+					h('span', { style: 'flex:1 1 220px' }, moved),
+					redo && !blocked
+						? h('button', {
+							type: 'button',
+							class: 'btn sm',
+							'aria-label': `Redo review of ${st.entry.name}`,
+							disabled: submitting,
+							onclick: () => doRedo()
+						}, icon('refresh', 'sm'), redoing ? 'Redoing...' : 'Redo review')
+						: null
+				)
+				: null
+
 			bodyNodes = [
 				banner,
 				revalNotice,
-				...[...blockers, moved].filter(Boolean).map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
+				...blockers.map((note) => h('div', { class: 'rv-notice', role: 'status' }, icon('alert', 'sm'), h('span', {}, note))),
+				movedNotice,
 				eyesSection,
 				summarySection,
 				commentsSection,
@@ -17511,7 +17645,7 @@ function openReviewSheet(issue, entries, { multi = false, submit, drop, onReload
 		// Every PR still to submit is read first, so a blocker on a tab not yet opened cannot slip into Submit all.
 		const anyNotLoaded = remaining.some((s) => s.loading || s.revalidating || !!s.error || !s.loaded)
 		const submitDisabled = submitting || !remaining.length || anyBlocked || anyNotLoaded
-		const submitLabel = submitting && !dropping
+		const submitLabel = submitting && !dropping && !redoing
 			? 'Submitting...'
 			: multi && remaining.length > 1
 				? `Submit all ${remaining.length}`
@@ -17667,10 +17801,27 @@ function reviewView(data, status) {
 		reload().catch(() => {})
 		return res
 	}
+	// Redo deletes the stale pending review(s) on GitHub and wakes the thread or workflow to review the new commits.
+	const redoReview = async (payload) => {
+		setBusy(true); showError('')
+		let res = { ok: false, error: '' }
+		try {
+			const out = await api('POST', `/api/issues/${encodeURIComponent(i.id)}/review/redo`, payload)
+			toast(formatRedoneToast(out))
+			res = { ok: true, error: '' }
+		} catch (e) {
+			showError(e.message)
+			res = { ok: false, error: e.message }
+		}
+		setBusy(false)
+		reload().catch(() => {})
+		return res
+	}
 	const openSheet = (entries, multi = false) => openReviewSheet(i, entries, {
 		multi,
 		submit: submitFromSheet,
 		drop: dropFromSheet,
+		redo: !status?.running ? redoReview : null,
 		onReload: () => readSlot(issueReadKey(i.id)).data
 	})
 	const submitBtn = (entry) => control(h('button', {
@@ -17680,14 +17831,32 @@ function reviewView(data, status) {
 		...reviewPrefetchProps(i.id, entry.r.prUrl, false),
 		onclick: () => openSheet([entry], false)
 	}, 'Submit'))
-	const movedChip = (r) => r?.state === 'pending' && r.headSeen ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
+	const isMoved = (r) => !!(r?.state === 'pending' && r.headSeen && r.headSeen !== r.head)
+	const movedChip = (r) => isMoved(r) ? Object.assign(chip('New commits', 'warn'), { title: `The PR moved to ${shortSha(r.headSeen)} after this review read ${shortSha(r.head)}` }) : null
+	const redoBtn = (entry, label = 'Redo') => control(h('button', {
+		type: 'button',
+		class: 'btn sm',
+		'aria-label': `Redo review of ${entry.name}`,
+		title: 'Discard this pending review and review the new commits',
+		onclick: () => redoReview({ pr: entry.r.prUrl || i.prUrl, reviewId: entry.r.reviewId })
+	}, icon('refresh', 'sm'), label))
 
 	if (stack) {
 		const latestByPr = latestReviewByPr(data)
 		const pendingEntries = pendingReviewEntries(data)
+		const staleEntries = pendingEntries.filter((e) => isMoved(e.r))
 		if (i.state === 'open' && pendingEntries.length) prefetchReviewIssue(i.id, null, false)
 		// A stack's saved PRs can go in while the thread still reviews the rest.
 		const canSubmit = i.state === 'open'
+		const canRedo = i.state === 'open' && !status?.running
+		const redoAll = canRedo && staleEntries.length
+			? control(h('button', {
+				type: 'button',
+				class: 'btn sm',
+				title: `Discard the pending ${staleEntries.length === 1 ? 'review' : 'reviews'} with new commits and review again`,
+				onclick: () => redoReview({ stale: true })
+			}, icon('refresh', 'sm'), staleEntries.length === 1 ? 'Redo updated' : `Redo ${staleEntries.length} updated`))
+			: null
 		const all = canSubmit && pendingEntries.length > 1
 			? control(h('button', {
 				type: 'button',
@@ -17702,6 +17871,7 @@ function reviewView(data, status) {
 				h('div', { class: 'row', style: 'gap:6px' },
 					out(i.threadLink, 'T3 Thread', 'thread', 'btn sm'),
 					i.state === 'open' && pendingEntries.length ? btn : null,
+					redoAll,
 					all
 				)
 			),
@@ -17711,8 +17881,9 @@ function reviewView(data, status) {
 				const stChip = s.state !== 'open'
 					? chip(cap(s.state), s.state === 'merged' ? 'ok' : '')
 					: r
-						? roundChip(r)
+						? roundChip(r, !!status?.running)
 						: chip(status?.running ? 'Queued' : 'Not reviewed')
+				const entry = r ? { r, name: `#${s.number}`, title: s.title, number: s.number } : null
 				return h('div', { class: 'rv-round' },
 					h('span', { class: 'rv-n mono' }, `${idx + 1}/${stack.length}`),
 					out(s.url, `#${s.number}`, 'pr', 'alink'),
@@ -17723,8 +17894,11 @@ function reviewView(data, status) {
 					h('div', { class: 'row rv-links' },
 						out(`${s.url}/files`, 'Files', 'out', 'alink'),
 						r?.reviewUrl ? out(r.reviewUrl, 'Review', 'out', 'alink') : null,
-						canSubmit && s.state === 'open' && r?.state === 'pending'
-							? submitBtn({ r, name: `#${s.number}`, title: s.title, number: s.number })
+						canRedo && s.state === 'open' && entry && isMoved(r)
+							? redoBtn(entry)
+							: null,
+						canSubmit && s.state === 'open' && entry && r?.state === 'pending'
+							? submitBtn(entry)
 							: null
 					)
 				)
@@ -17751,7 +17925,7 @@ function reviewView(data, status) {
 		rounds.length
 			? h('div', {}, ...rounds.map((r, idx) => h('div', { class: 'rv-round' },
 				h('span', { class: 'rv-n mono' }, `R${r.round}`),
-				roundChip(r),
+				roundChip(r, idx === 0 && !!status?.running),
 				idx === 0 ? movedChip(r) : null,
 				h('span', {}, `Recommends ${RECOMMEND_NAMES[r.recommend]}`),
 				h('span', { class: 'subtle' }, `${r.blocking} blocking · ${count(r.comments, 'comment')}`),
@@ -17759,6 +17933,9 @@ function reviewView(data, status) {
 				h('span', { class: 'subtle' }, r.submittedAt ? ['submitted ', when(r.submittedAt)] : ['saved ', when(r.createdAt)]),
 				h('div', { class: 'row rv-links' },
 					out(r.reviewUrl, 'Review', 'out', 'alink'),
+					idx === 0 && canSubmit && isMoved(r)
+						? redoBtn({ r, name: `round ${r.round}`, title: i.title, number: null }, 'Redo review')
+						: null,
 					idx === 0 && canSubmit
 						? submitBtn({ r, name: `round ${r.round}`, title: i.title, number: null })
 						: null

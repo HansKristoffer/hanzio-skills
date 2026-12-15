@@ -664,6 +664,8 @@ export type PrReview = {
 	/** A newer head the service saw on the PR since this round's head. */
 	headSeen: string | null
 	closedAs?: 'closed' | 'merged'
+	/** True when this discarded round is actively being redone by the thread or workflow. */
+	redoing?: boolean
 	/** Private notes for the human reviewer, shown in the review drawer and never posted to GitHub. */
 	reviewerNotes: string | null
 }
@@ -688,6 +690,7 @@ export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	submittedAt: row.submitted_at,
 	headSeen: row.head_seen && row.head_seen !== row.head ? row.head_seen : null,
 	closedAs: row.closed_as ?? undefined,
+	...(row.state === 'discarded' && (row.woke_for ?? '').split('|').includes('redo') ? { redoing: true } : {}),
 	reviewerNotes: row.reviewer_notes ?? null
 })
 

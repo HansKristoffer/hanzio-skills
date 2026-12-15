@@ -210,6 +210,96 @@ describe('review drawer', () => {
 		expect(box.textContent).toContain('Not posted to GitHub')
 		expect(box.textContent).toContain('Confirm domain boundary between X and Y.')
 	})
+
+	test('issue page stack review shows Redo controls only for PRs with new commits and Redoing while running', async () => {
+		const page = loadPage()
+		const calls: { method: string; path: string; body: unknown }[] = []
+		page.window.prefetchReviewIssue = () => {}
+		page.window.refreshBoard = async () => {}
+		page.window.drawIssue = async () => {}
+		page.window.api = async (method: string, path: string, body?: unknown) => {
+			calls.push({ method, path, body })
+			return { redone: [{ pr: pr(2), round: 1, next: 2 }, { pr: pr(3), round: 1, next: 2 }] }
+		}
+		const r1 = { ...entry(1, 10).r, head: 'aaaaaaa', headSeen: null }
+		const r2 = { ...entry(2, 20).r, head: 'aaaaaaa', headSeen: 'bbbbbbb' }
+		const r3 = { ...entry(3, 30).r, head: 'aaaaaaa', headSeen: 'ccccccc' }
+		const view = page.window.reviewView({
+			issue: { id: 'i_stack', state: 'open', prUrl: pr(1) },
+			stack: [1, 2, 3].map((number) => ({ number, url: pr(number), title: `PR ${number}`, state: 'open' })),
+			reviews: [r1, r2, r3]
+		}, { running: false })
+		const buttons = view.querySelectorAll('button') as FakeElement[]
+		const labels = buttons.map((b) => b.getAttribute('aria-label') || b.textContent)
+		expect(labels).toContain('Redo 2 updated')
+		expect(labels).not.toContain('Redo review of #1')
+		expect(labels).toContain('Redo review of #2')
+		expect(labels).toContain('Redo review of #3')
+
+		const redoAll = buttons.find((b) => b.textContent === 'Redo 2 updated')!
+		redoAll.click()
+		await settle()
+		expect(calls[0]).toEqual({ method: 'POST', path: '/api/issues/i_stack/review/redo', body: { stale: true } })
+
+		const redoOne = buttons.find((b) => b.getAttribute('aria-label') === 'Redo review of #2')!
+		redoOne.click()
+		await settle()
+		expect(calls[1]).toEqual({ method: 'POST', path: '/api/issues/i_stack/review/redo', body: { pr: pr(2), reviewId: 20 } })
+
+		// While running, discarded rounds marked redoing show Redoing and hide Redo controls.
+		const runningView = page.window.reviewView({
+			issue: { id: 'i_stack', state: 'open', prUrl: pr(1) },
+			stack: [1, 2].map((number) => ({ number, url: pr(number), title: `PR ${number}`, state: 'open' })),
+			reviews: [r1, { ...r2, state: 'discarded', redoing: true }]
+		}, { running: true })
+		expect(runningView.textContent).toContain('Redoing')
+		expect(runningView.querySelectorAll('button').map((b: FakeElement) => b.textContent)).not.toContain('Redo updated')
+	})
+
+	test('review drawer offers Redo review inside the new-commits notice and advances to the next tab', async () => {
+		const redos: unknown[] = []
+		const { open } = loadDrawer(async (_method, path) => {
+			const n = Number(decodeURIComponent(path).match(/pull\/(\d+)/)?.[1])
+			return { ...detail(n * 10, n), prHead: n === 1 ? 'bbbbbbb' : 'aaaaaaa' }
+		})
+		open({ id: 'i_redo' }, [entry(1, 10), entry(2, 20)], {
+			multi: true,
+			submit: async () => ({ ok: true }),
+			redo: async (payload: unknown) => { redos.push(payload); return { ok: true } }
+		})
+		await settle()
+		const redoBtn = (dialog().querySelectorAll('button') as FakeElement[]).find((b) => b.getAttribute('aria-label') === 'Redo review of #1')
+		expect(redoBtn).toBeDefined()
+		redoBtn!.click()
+		await settle()
+		expect(redos).toEqual([{ pr: pr(1), reviewId: 10 }])
+		expect(dialog().open).toBe(true)
+		const tabs = dialog().querySelectorAll('.rv-pr-tabs .tab-btn')
+		expect(tabs[0]!.textContent).toContain('Redoing')
+		expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
+	})
+
+	test('issue page single-PR review shows Redo review when latest pending round has new commits', async () => {
+		const page = loadPage()
+		const calls: { method: string; path: string; body: unknown }[] = []
+		page.window.prefetchReviewIssue = () => {}
+		page.window.refreshBoard = async () => {}
+		page.window.drawIssue = async () => {}
+		page.window.api = async (method: string, path: string, body?: unknown) => {
+			calls.push({ method, path, body })
+			return { redone: [{ pr: pr(7), round: 1, next: 2 }] }
+		}
+		const view = page.window.reviewView({
+			issue: { id: 'i_7', state: 'open', prUrl: pr(7), title: 'Single PR' },
+			reviews: [{ ...entry(7, 70).r, head: 'aaaaaaa', headSeen: 'bbbbbbb' }]
+		}, { running: false })
+		const redoBtn = (view.querySelectorAll('button') as FakeElement[]).find((b) => b.getAttribute('aria-label') === 'Redo review of round 1')
+		expect(redoBtn).toBeDefined()
+		expect(redoBtn!.textContent).toBe('Redo review')
+		redoBtn!.click()
+		await settle()
+		expect(calls).toEqual([{ method: 'POST', path: '/api/issues/i_7/review/redo', body: { pr: pr(7), reviewId: 70 } }])
+	})
 })
 
 // The cockpit's Submit review button fetches the issue and opens the same drawer. A single-PR issue has no stack,
