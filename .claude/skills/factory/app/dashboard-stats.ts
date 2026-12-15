@@ -125,6 +125,8 @@ export type DashboardDeveloperComparison = DashboardDeveloper & {
 	blockingCommentsPerPr: number | null
 	medianReviewResponseMs: number | null
 	reviewCommentsTotal: number
+	reviewCommentsActedOn: number
+	reviewCommentsSettled: number
 	reviewCommentsActedOnPct: number | null
 	reviewCommentsIgnored: number
 	additions: number
@@ -191,6 +193,8 @@ export type DashboardTeamComparison = {
 	avgCommentsPerPr: number | null
 	medianReviewResponseMs: number | null
 	reviewCommentsTotal: number
+	reviewCommentsActedOn: number
+	reviewCommentsSettled: number
 	reviewCommentsActedOnPct: number | null
 	reviewCommentsIgnored: number
 	openDraftPrs: number
@@ -4081,6 +4085,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				blockingCommentsPerPr: fb?.avgBlockingPerPr ?? null,
 				medianReviewResponseMs,
 				reviewCommentsTotal: given.total,
+				reviewCommentsActedOn: given.resolved + given.addressed,
+				reviewCommentsSettled: given.resolved + given.addressed + given.ignored,
 				reviewCommentsActedOnPct: given.actedOnPct,
 				reviewCommentsIgnored: given.ignored,
 				additions: acc.additions,
@@ -4267,6 +4273,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 				avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
 				medianReviewResponseMs: median(reviewResponseTimes),
 				reviewCommentsTotal: given.total,
+				reviewCommentsActedOn: given.resolved + given.addressed,
+				reviewCommentsSettled: given.resolved + given.addressed + given.ignored,
 				reviewCommentsActedOnPct: given.actedOnPct,
 				reviewCommentsIgnored: given.ignored,
 				openDraftPrs,

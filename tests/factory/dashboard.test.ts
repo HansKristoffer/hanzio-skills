@@ -4974,6 +4974,8 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(aliceBefore.medianReviewResponseMs).toBe(3 * HOUR) // uses requestedAt, ignores 5-day rescue 921
 		expect(aliceBefore.firstPassApprovedPct).toBe(100) // pre-approval non-blocking question stayed first-pass
 		expect(aliceBefore.medianPrLines).toBe(100) // merged PR 904 (80+20), not giant 4550-line unmerged draft 905
+		expect(aliceBefore.reviewCommentsActedOn).toBe(1)
+		expect(aliceBefore.reviewCommentsSettled).toBe(1)
 		// Closing stale PRs strictly improves Flow & total score!
 		expect(aliceAfter.staleOpenPrs).toBe(0)
 		expect(aliceAfter.score.pillars[3]!.score).toBeGreaterThan(aliceBefore.score.pillars[3]!.score)
@@ -5046,5 +5048,48 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		expect(wsWrap.textContent).toContain('Automation / bot logins')
 		expect(wsWrap.textContent).toContain('No score: acme/auto-docs')
 		expect(wsWrap.textContent).toContain('Bot: @release-pat')
+
+		// Acted-on column shows volume + signal rate, settled denominator, and sorts by impact (actedOn * rate)
+		const impactSample = {
+			days: 14,
+			developerGroups: [],
+			developerBreakdown: [
+				{
+					login: 'tiny100', name: 'Tiny100', isMe: false, prsMerged: 2, additions: 100, deletions: 20, mergedLines: 120,
+					reviewsDone: 5, medianLeadTimeMs: 4 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: null, medianPrLines: 60,
+					firstPassApprovedPct: 100, avgCommentsPerPr: 0, medianReviewResponseMs: 2 * HOUR,
+					reviewCommentsTotal: 1, reviewCommentsActedOn: 1, reviewCommentsSettled: 1, reviewCommentsActedOnPct: 100, reviewCommentsIgnored: 0,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: surgicalDev
+				},
+				{
+					login: 'heavy92', name: 'Heavy92', isMe: true, prsMerged: 10, additions: 2000, deletions: 400, mergedLines: 2400,
+					reviewsDone: 49, medianLeadTimeMs: 12 * HOUR, medianReviewTimeMs: 12 * HOUR, medianDraftTimeMs: null, medianPrLines: 240,
+					firstPassApprovedPct: 80, avgCommentsPerPr: 1, medianReviewResponseMs: 4 * HOUR,
+					reviewCommentsTotal: 136, reviewCommentsActedOn: 103, reviewCommentsSettled: 112, reviewCommentsActedOnPct: 92, reviewCommentsIgnored: 9,
+					issuesCompleted: 0, activeDays: 10, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: surgicalDev
+				},
+				{
+					login: 'noisy20', name: 'Noisy20', isMe: false, prsMerged: 2, additions: 100, deletions: 20, mergedLines: 120,
+					reviewsDone: 15, medianLeadTimeMs: 4 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: null, medianPrLines: 60,
+					firstPassApprovedPct: 80, avgCommentsPerPr: 1, medianReviewResponseMs: 2 * HOUR,
+					reviewCommentsTotal: 50, reviewCommentsActedOn: 10, reviewCommentsSettled: 50, reviewCommentsActedOnPct: 20, reviewCommentsIgnored: 40,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: verboseSloppy
+				}
+			]
+		}
+		page.run(`dashState.scoreDisplayMode = 'score'; dashState.teamView = 'table'; dashState.teamTableSort = 'reviewCommentsActedOnPct'; dashState.teamTableDir = 'desc'; dashState.scTeamFilter = ''`)
+		const impactCard = fn.buildTeamScorecardCard(impactSample)
+		const rowNames = [...impactCard.querySelectorAll('tbody tr .sc-dev-name')].map((el: any) => el.textContent)
+		expect(rowNames[0]).toContain('Heavy92') // 103 @ 92% (impact 94.8) beats 1 @ 100% (1.0) and 10 @ 20% (2.0)
+		expect(rowNames[1]).toContain('Noisy20') // impact 2.0 > 1.0
+		expect(rowNames[2]).toContain('Tiny100')
+		expect(impactCard.textContent).toContain('9 ign / 112 · +24 open')
+		// Reviews tab renders acted-on volume with acceptance rate
+		page.run(`dashState.teamView = 'reviews'`)
+		const revCard = fn.buildTeamScorecardCard(impactSample)
+		expect(revCard.textContent).toContain('103 acted (92%)')
 	})
 })
