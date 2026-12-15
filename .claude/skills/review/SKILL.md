@@ -67,9 +67,9 @@ For behaviour changes, exercise the highest-risk path even if no reviewer spots 
 
 The **browser rule** is a hard gate. Follow [references/browser.md](references/browser.md) whenever the change touches screens, forms, shared UI, styling, routing, URL state, login, impersonation, client auth, SSR, hydration, client data hooks or caching. It also applies whenever a finding claims what a user sees or saves, even on a backend diff.
 
-Start the app alongside the reviewers. Use **GPT 6.3 Astra at xhigh** for every browser pass, including quick reviews, UI claims and rechecks after fixes or cleanup. Follow the tester assignment in [references/browser.md](references/browser.md). Exercise the feature as each intended kind of user, probe failure paths and inspect screenshots visually. Test a shared component on a real consuming screen, using Storybook only when none exists. Only a documented hard blocker in the browser guide excuses a required pass.
+Start the app alongside the reviewers and plan diff-grounded test hypotheses while it boots. Scale the browser team with the review depth (**quick**, **standard** or **deep**) using the exploratory testers and parallel hypothesis runners in [references/browser.md](references/browser.md). Keep visual screenshot inspection and bug verdicts with a large model; use hypothesis runners to collect factual observations for targeted edge cases and step 3 UI claims. Exercise the feature as each intended kind of user, probe failure paths and inspect screenshots visually. Test a shared component on a real consuming screen, using Storybook only when none exists. Only a documented hard blocker in the browser guide excuses a required pass.
 
-Done when every available reviewer has started with the facts-only brief, you have read the full diff yourself, and, when the browser rule applies, the app and `agent-browser` pass are under way (or a documented hard blocker from [references/browser.md](references/browser.md) is recorded).
+Done when every available reviewer has started with the facts-only brief, you have read the full diff yourself, and, when the browser rule applies, the app is running, diff-grounded hypotheses are planned and the assigned browser passes are under way (or a documented hard blocker from [references/browser.md](references/browser.md) is recorded).
 
 ## 3. Confirm the findings
 
@@ -115,7 +115,7 @@ Read [references/comments.md](references/comments.md) to write the review. Pick 
 
 For chat-only feedback, keep everything in the conversation. Otherwise follow [delivery and exit codes](references/github.md#deliver-the-review) to refresh the head, base and discussion and save one private pending review. Submit only when authorized for this PR and verdict. Leave an existing pending review untouched. Return the `post-review.py --json` result to a Factory caller without submitting.
 
-Tell the user the recommendation, link and delivery state, one line per blocker, and **Needs your eyes** when applicable. Summarise tests, browser captures or exact blocker and command tried, unverified paths, earlier thread outcomes, which reviewers ran, and counts of comments written and unconfirmed findings dropped.
+Tell the user the recommendation, link and delivery state, one line per blocker, and **Needs your eyes** when applicable. Summarise tests, browser passes and captures (or exact blocker and command tried), unverified paths, earlier thread outcomes, which reviewers ran, and counts of comments written and unconfirmed findings dropped.
 
 Done when the review is saved, posted, or answered in chat as requested, any temporary worktree and app process are cleaned up, and the reply covers every item above.
 

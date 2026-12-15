@@ -33,7 +33,7 @@ Account for each applicable lens in `checked` or `notChecked`. For changes to ty
 - **Tests.** For each important changed behaviour, name a plausible wrong implementation. Would a test fail for the right reason? Check that setup reaches the action and the assertion distinguishes its outcome. Compare fake and real repositories where they differ. For a boundary, feed the actual serialized payload to the reader. A hand-built fixture on each side can hide a mismatch. In a disposable isolated PR worktree you may temporarily revert the fix or introduce the mutation, run the focused test and restore the original immediately. Never change the shared local tree. Factory's brief governs its revert check.
 - **Direction and structure.** Check the approach against the ask and accepted decisions. For each new mode, wrapper, mirrored state or repeated rule, try removing it. Could the existing owner enforce the invariant once, or a narrower type eliminate invalid states? Compare a sibling and walk the simpler version through the same inputs, errors and side effects. Preserve distinct domain meanings, adapter boundaries and compatibility paths. Suggest a change only when you can name what disappears and why the behaviour holds.
 - **Repository rules.** Check applicability, including exceptions for legacy code. Cite the file and relevant words for a violation. Distinguish mandatory checks from preferences and accepted decisions from proposals. Follow edited references to catch conflicting guidance. Group repeated issues once.
-- **Screen.** The lead runs the app. Trace loading, empty and error states, pending saves, optimistic actions, stale refetches, debounced input, cache invalidation and identity changes. Check paired transitions, including switching details before closing or going back. Compare affordances, keyboard focus, disabled controls and design references with siblings. Put the user role, data, exact clicks and expected result in `tryInBrowser` for every claim about what someone sees or saves and any risky flow a tester could miss.
+- **Screen.** The lead runs the app. Trace loading, empty and error states, pending saves, optimistic actions, stale refetches, debounced input, cache invalidation and identity changes. Check paired transitions, including switching details before closing or going back. Compare affordances, keyboard focus, disabled controls and design references with siblings. Emit a structured `tryInBrowser` card (role, start screen, optional fault or viewport setup, exact clicks and observable expectation) for every claim about what someone sees or saves and any risky flow a tester could miss.
 
 ## 4. Check each finding
 
@@ -77,7 +77,16 @@ Your final message is this JSON and nothing else:
   "ask": [{ "requirement": 1, "status": "met | partial | missing | deferred | unverified", "where": "<expected result and file:line, sibling PR or gap>" }],
   "checked": ["<lens: what you ran or traced, and the result>"],
   "notChecked": ["<what you could not check, and why>"],
-  "tryInBrowser": ["<user kind: start at <screen>, <steps>; expect <result> (the finding's path:line, if any)>"],
+  "tryInBrowser": [
+    {
+      "role": "<user kind>",
+      "start": "<screen or URL path>",
+      "fault": "<optional: abort/mock route, offline, viewport, dark mode, second session, or none>",
+      "steps": "<exact clicks and inputs>",
+      "expect": "<observable UI, network payload or post-reload result>",
+      "source": "<finding path:line, or omitted>"
+    }
+  ],
   "findings": [
     {
       "kind": "issue",
