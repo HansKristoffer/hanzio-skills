@@ -124,7 +124,7 @@ test('the review keys validate, resolve by layer with a list replacing the list 
 	expect(resolve({}).settings).toMatchObject({ reviewers: [], bots: [], approval: 'auto', merge: 'auto', trust: [], ignore: [], reviewOverdueHours: 24 })
 })
 
-test('a stage can name a fallback target or chain, and --fallback steps through the chain after failures', async () => {
+test('a stage can name a fallback target or chain for reviewer selection', async () => {
 	const first = { provider: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } }
 	const second = { provider: 'antigravity', model: 'gemini-4-neon' }
 	const { settings, sources } = resolve({
@@ -144,26 +144,6 @@ test('a stage can name a fallback target or chain, and --fallback steps through 
 	expect(() => validate({ stages: { review: { fallback: [] } } })).toThrow('stages.review.fallback: must be a target or a non-empty list of targets')
 	expect(() => validate({ stages: { review: { fallback: [first, { provider: 'antigravity' }] } } })).toThrow('stages.review.fallback[1]: provider and model must be given together')
 	expect(() => validate({ stages: { land: { fallback: first } } })).toThrow('stages.land.fallback: unknown key')
-
-	const h = setup()
-	try {
-		const work = scratchRepo(h.dir).work
-		await h.call('PUT', '/api/settings/global', { stages: { review: { fallback: [first, second] } } })
-		await h.as('t-chain')('POST', '/api/issue/start', { cwd: work, title: 'Fallback chain' })
-		const r1 = await h.as('t-chain')('POST', '/api/issue/run', { stage: 'review', fallback: true })
-		expect(r1.status).toBe(200)
-		expect(r1.body.target).toEqual(first)
-		await h.as('t-chain')('POST', `/api/runs/${r1.body.run}/report`, { text: 'usage limit', failed: true })
-		const r2 = await h.as('t-chain')('POST', '/api/issue/run', { stage: 'review', fallback: true })
-		expect(r2.status).toBe(200)
-		expect(r2.body.target).toEqual(second)
-		await h.as('t-chain')('POST', `/api/runs/${r2.body.run}/report`, { text: 'usage limit', failed: true })
-		const r3 = await h.as('t-chain')('POST', '/api/issue/run', { stage: 'review', fallback: true })
-		expect(r3.status).toBe(400)
-		expect(r3.body.error).toContain('every fallback for review')
-	} finally {
-		h.close()
-	}
 })
 
 test('setup and previewProfile validate, and resolve by layer with a setup list replacing the list below', () => {

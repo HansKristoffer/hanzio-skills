@@ -45,6 +45,8 @@ export type BriefInput = {
 	precedents?: Precedent[]
 	context?: string
 	issue: { title: string; source: string | null; body: string | null }
+	/** True when a T3 Workflow agent runs the stage and submits structured output via T3 instead of `factory report --done`. */
+	workflow?: boolean
 }
 
 /** The issue in its fence, the rulings and the rules: every brief ends its body with these. */
@@ -128,13 +130,21 @@ export function buildBrief(input: BriefInput) {
 	const shapes = outcomes.t === 'either' ? outcomes.of.map(describe) : [describe(outcomes)]
 	const resultFile = `/tmp/factory-result-${input.runId}.json`
 	const resultFileArg = shellArg(resultFile)
+	const reportingEnd = input.workflow
+		? [
+				`When you finish, submit your result directly using T3's structured output (\`t3_submit_output\`) matching the required schema (one of these shapes):\n\n${shapes.map((shape) => `- \`${shape}\``).join('\n')}`,
+				'Do not call `factory report --done` or `factory report --failed`: the workflow records your submitted output with Factory automatically.'
+			]
+		: [
+				`When you finish, write your result as JSON to \`${resultFile}\`, outside the repository, in one of these shapes:\n\n${shapes.map((shape) => `- \`${shape}\``).join('\n')}`,
+				`Then end the run with it, and a one-line summary on stdin:\n\n\`\`\`bash\n${report} --done --result-file ${resultFileArg} - <<'EOF'\n<summary>\nEOF\n\`\`\`\n\nThe service checks the result. When it refuses it, the error names the key: fix the file and run the same command again; the run stays open until a result is accepted. Only when you could not do the stage at all, end with \`--failed\` and why instead. Your final message is one line saying the result is filed: the orchestrator reads it from the service.`
+			]
 	parts.push(
 		[
 			'## Reporting',
 			`Report each step worth a line (started, reproduced, tests red, tests green, PR opened), and each finding or cause the moment you confirm it, with its file and line: a run that ends early leaves these lines to the next one. Pass the text on stdin with a quoted heredoc, so the shell runs nothing inside it:\n\n\`\`\`bash\n${report} - <<'EOF'\n<one line>\nEOF\n\`\`\``,
 			"Finish the stage in this turn. A turn that ends without filing a result leaves the run open, and the orchestrator has to run the stage again. So do not end with a summary that announces your next step, an offer to go on, or questions that block nothing: do the next step, and put the questions in your result. Errors, timeouts, a failing test, a locked file and a tool that fails are ordinary obstacles: find the cause and work through them with the access you have (wait and retry, fix the command, use another tool). Stop early only with one of the stops below: `needs-decision` when nothing more can be built until the user answers, `blocked` when what is missing is something only a person can give, or that someone kept from you on purpose (access withheld, a file marked not to be touched).",
-			`When you finish, write your result as JSON to \`${resultFile}\`, outside the repository, in one of these shapes:\n\n${shapes.map((shape) => `- \`${shape}\``).join('\n')}`,
-			`Then end the run with it, and a one-line summary on stdin:\n\n\`\`\`bash\n${report} --done --result-file ${resultFileArg} - <<'EOF'\n<summary>\nEOF\n\`\`\`\n\nThe service checks the result. When it refuses it, the error names the key: fix the file and run the same command again; the run stays open until a result is accepted. Only when you could not do the stage at all, end with \`--failed\` and why instead. Your final message is one line saying the result is filed: the orchestrator reads it from the service.`
+			...reportingEnd
 		].join('\n\n')
 	)
 	return parts.join('\n\n')

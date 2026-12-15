@@ -142,19 +142,9 @@ test('a saved draft stays actionable without a GitHub search hit and a retry can
 	expect((await cockpit()).counts.react).toBe(0)
 })
 
-test('a running round shows as working until it is saved, and one that goes quiet is nudged, then stuck', async () => {
+test('a running round shows as working until it is saved', async () => {
 	await startReview()
 	expect((await boardItem()).derived).toMatchObject({ group: 'working', label: 'Review round 1 running', running: true })
-
-	h.replies({ showByThread: { [THREAD]: ended } })
-	await h.server.checkQuiet(later(21))
-	expect(sends()).toHaveLength(1)
-	expect(sends()[0]!.stdin).toContain('review round 1')
-	expect(sends()[0]!.stdin).toContain('factory review saved')
-	await h.server.checkQuiet(later(42))
-	expect(sends()).toHaveLength(2)
-	expect((await boardItem()).derived.label).toBe('Stuck')
-
 	await saved(HEAD, pending(11))
 	expect((await boardItem()).derived.group).toBe('needs')
 })

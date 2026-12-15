@@ -14,9 +14,11 @@ import { readJsonSetting, writeJsonSetting } from './db.ts'
 import { pairingCode, t3Origin } from './t3.ts'
 
 const SCOPE = 't3-events'
+const WRITER_SCOPE = 't3-workflow-writer'
 const VERSION = '2026-07-28'
 const EVENT = 'thread.run_settled'
 const LABEL = 'Factory service'
+const WRITER_LABEL = 'Factory workflow writer'
 /** Sign in again when the session has less than this left. */
 const RENEW_MS = 3 * 24 * 60 * 60 * 1000
 const HEARTBEAT_MS = 30_000
@@ -103,7 +105,6 @@ export function createT3Events(options: T3EventsOptions) {
 	let stopped = true
 	let abort: AbortController | null = null
 	let wake: (() => void) | null = null
-	let signInInflight: Promise<Stored> | null = null
 	let loopGen = 0
 	let mcpCallId = 100
 
@@ -111,116 +112,158 @@ export function createT3Events(options: T3EventsOptions) {
 		if (status.state !== state || status.error !== error) status = { ...status, state, since: now(), error }
 	}
 
-	const load = () => readJsonSetting<Stored>(db, SCOPE, true)
-	const save = (stored: Stored) => {
-		writeJsonSetting(db, SCOPE, stored)
-		status = { ...status, signedInUntil: stored.token ? stored.expiresAt : null }
-	}
-	/** Compare-and-clear so a stale 401 never wipes a newer token minted by another caller. */
-	const clearTokenIf = (failedToken: string | null) => {
-		const stored = load()
-		if (!stored || !stored.token) return
-		if (failedToken && stored.token !== failedToken) return
-		save({ ...stored, token: null, expiresAt: null })
-	}
-
-	/** A signed-in session with time left, coalescing concurrent sign-ins via one single-flight lock. */
-	async function session(): Promise<Stored> {
-		const origin = t3Origin()
-		if (!origin) throw new Unsupported('T3 Code is not running on this machine')
-		const stored = load()
-		if (stored?.origin === origin && stored.token && stored.expiresAt && stored.expiresAt - now() > RENEW_MS) return stored
-		if (signInInflight) return signInInflight
-		const run = signIn(origin, stored?.origin === origin ? stored : null).finally(() => {
-			if (signInInflight === run) signInInflight = null
-		})
-		signInInflight = run
-		return run
-	}
-
-	async function signIn(origin: string, before: Stored | null): Promise<Stored> {
-		const json = async (res: Response, what: string) => {
-			const text = await res.text()
-			if (res.status === 404) throw new Unsupported(`T3 Code at ${origin} has no ${what}`)
-			if (!res.ok) throw new Error(`${what} answered ${res.status}: ${text.slice(0, 200)}`)
-			return JSON.parse(text) as Record<string, unknown>
+	/** Shared OAuth sign-in and JSON-RPC caller for both the read-only stream session and the lazy workflow writer. */
+	function createSession(cfg: {
+		scope: string
+		label: string
+		pairingScopes: readonly string[]
+		access: 'read-only' | 'full-access'
+		onSave?: (stored: Stored) => void
+	}) {
+		let inflight: Promise<Stored> | null = null
+		const load = () => readJsonSetting<Stored>(db, cfg.scope, true)
+		const save = (stored: Stored) => {
+			writeJsonSetting(db, cfg.scope, stored)
+			cfg.onSave?.(stored)
 		}
-		const post = (path: string, body: unknown, form = false) =>
-			fetcher(`${origin}${path}`, {
-				method: 'POST',
-				headers: { 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json' },
-				body: form ? new URLSearchParams(body as Record<string, string>) : JSON.stringify(body),
-				signal: AbortSignal.timeout(15_000)
-			})
-
-		// A client the same T3 Code registered before is used again, so sign-ins do not pile up clients.
-		let clientId = before?.redirectUri === options.redirectUri ? before.clientId : null
-		const registerClient = async () => {
-			const client = await json(
-				await post('/oauth/mcp/register', { client_name: LABEL, redirect_uris: [options.redirectUri], token_endpoint_auth_method: 'none' }),
-				'MCP sign-in'
-			)
-			if (typeof client.client_id !== 'string' || !client.client_id) throw new Error('MCP sign-in returned no client_id')
-			return client.client_id
+		/** Compare-and-clear so a stale 401 never wipes a newer token minted by another caller. */
+		const clearTokenIf = (failedToken: string | null) => {
+			const stored = load()
+			if (!stored || !stored.token) return
+			if (failedToken && stored.token !== failedToken) return
+			save({ ...stored, token: null, expiresAt: null })
 		}
-		if (!clientId) clientId = await registerClient()
-		const runExchange = async (cid: string) => {
-			const verifier = randomBytes(32).toString('base64url')
-			const authorization = {
-				response_type: 'code',
-				client_id: cid,
-				redirect_uri: options.redirectUri,
-				code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-				code_challenge_method: 'S256',
-				state: randomBytes(16).toString('base64url'),
-				resource: `${origin}/mcp`
+		async function signIn(origin: string, before: Stored | null): Promise<Stored> {
+			const json = async (res: Response, what: string) => {
+				const text = await res.text()
+				if (res.status === 404) throw new Unsupported(`T3 Code at ${origin} has no ${what}`)
+				if (!res.ok) throw new Error(`${what} answered ${res.status}: ${text.slice(0, 200)}`)
+				return JSON.parse(text) as Record<string, unknown>
 			}
-			const code = await pairingCode(LABEL)
-			const decided = await json(await post('/oauth/mcp/decision', { authorization, decision: { _tag: 'pairing-code', access: 'read-only', code } }), 'MCP approval')
-			const redirect = new URL(String(decided.redirectTo))
-			const granted = redirect.searchParams.get('code')
-			if (!granted || redirect.searchParams.get('state') !== authorization.state) {
-				throw new Error(`T3 Code did not approve the sign-in: ${redirect.searchParams.get('error') ?? 'no code came back'}`)
+			const post = (path: string, body: unknown, form = false) =>
+				fetcher(`${origin}${path}`, {
+					method: 'POST',
+					headers: { 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json' },
+					body: form ? new URLSearchParams(body as Record<string, string>) : JSON.stringify(body),
+					signal: AbortSignal.timeout(15_000)
+				})
+
+			// A client the same T3 Code registered before is used again, so sign-ins do not pile up clients.
+			let clientId = before?.redirectUri === options.redirectUri ? before.clientId : null
+			const registerClient = async () => {
+				const client = await json(
+					await post('/oauth/mcp/register', { client_name: cfg.label, redirect_uris: [options.redirectUri], token_endpoint_auth_method: 'none' }),
+					'MCP sign-in'
+				)
+				if (typeof client.client_id !== 'string' || !client.client_id) throw new Error('MCP sign-in returned no client_id')
+				return client.client_id
 			}
-			return json(
-				await post(
-					'/oauth/mcp/token',
-					{ grant_type: 'authorization_code', code: granted, redirect_uri: options.redirectUri, client_id: cid, code_verifier: verifier, resource: authorization.resource },
-					true
-				),
-				'MCP token'
-			)
-		}
-		let token: Record<string, unknown>
-		try {
-			token = await runExchange(clientId)
-		} catch (err) {
-			// If a reused clientId was rejected (e.g. T3 Code cleared OAuth registrations on restart), register once and retry.
-			if (before?.clientId === clientId && /answered 400\b/.test((err as Error).message)) {
-				clientId = await registerClient()
+			if (!clientId) clientId = await registerClient()
+			const runExchange = async (cid: string) => {
+				const verifier = randomBytes(32).toString('base64url')
+				const authorization = {
+					response_type: 'code',
+					client_id: cid,
+					redirect_uri: options.redirectUri,
+					code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+					code_challenge_method: 'S256',
+					state: randomBytes(16).toString('base64url'),
+					resource: `${origin}/mcp`
+				}
+				const code = await pairingCode(cfg.label, cfg.pairingScopes)
+				const decided = await json(await post('/oauth/mcp/decision', { authorization, decision: { _tag: 'pairing-code', access: cfg.access, code } }), 'MCP approval')
+				const redirect = new URL(String(decided.redirectTo))
+				const granted = redirect.searchParams.get('code')
+				if (!granted || redirect.searchParams.get('state') !== authorization.state) {
+					throw new Error(`T3 Code did not approve the sign-in: ${redirect.searchParams.get('error') ?? 'no code came back'}`)
+				}
+				return json(
+					await post(
+						'/oauth/mcp/token',
+						{ grant_type: 'authorization_code', code: granted, redirect_uri: options.redirectUri, client_id: cid, code_verifier: verifier, resource: authorization.resource },
+						true
+					),
+					'MCP token'
+				)
+			}
+			let token: Record<string, unknown>
+			try {
 				token = await runExchange(clientId)
-			} else {
-				throw err
+			} catch (err) {
+				// If a reused clientId was rejected (e.g. T3 Code cleared OAuth registrations on restart), register once and retry.
+				if (before?.clientId === clientId && /answered 400\b/.test((err as Error).message)) {
+					clientId = await registerClient()
+					token = await runExchange(clientId)
+				} else {
+					throw err
+				}
 			}
+			const accessToken = typeof token.access_token === 'string' && token.access_token ? token.access_token : null
+			if (!accessToken) throw new Error('MCP token returned no access_token')
+			const rawExpires = Number(token.expires_in)
+			const expiresInSec = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : 30 * 24 * 60 * 60
+			const stored: Stored = {
+				origin,
+				clientId,
+				redirectUri: options.redirectUri,
+				token: accessToken,
+				expiresAt: now() + expiresInSec * 1000,
+				// A cursor from another T3 Code means nothing to this one.
+				cursor: before?.origin === origin ? before.cursor : null
+			}
+			save(stored)
+			// The session it replaces is ended, so T3 Code's list of sessions shows one for the service.
+			if (before?.token) void post('/oauth/mcp/revoke', { token: before.token }, true).catch(() => {})
+			return stored
 		}
-		const accessToken = typeof token.access_token === 'string' && token.access_token ? token.access_token : null
-		if (!accessToken) throw new Error('MCP token returned no access_token')
-		const rawExpires = Number(token.expires_in)
-		const expiresInSec = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : 30 * 24 * 60 * 60
-		const stored: Stored = {
-			origin,
-			clientId,
-			redirectUri: options.redirectUri,
-			token: accessToken,
-			expiresAt: now() + expiresInSec * 1000,
-			// A cursor from another T3 Code means nothing to this one.
-			cursor: before?.origin === origin ? before.cursor : null
+		/** A signed-in session with time left, coalescing concurrent sign-ins via one single-flight lock. */
+		async function getSession(): Promise<Stored> {
+			const origin = t3Origin()
+			if (!origin) throw new Unsupported('T3 Code is not running on this machine')
+			const stored = load()
+			if (stored?.origin === origin && stored.token && stored.expiresAt && stored.expiresAt - now() > RENEW_MS) return stored
+			if (inflight) return inflight
+			const run = signIn(origin, stored?.origin === origin ? stored : null).finally(() => {
+				if (inflight === run) inflight = null
+			})
+			inflight = run
+			return run
 		}
-		save(stored)
-		// The session it replaces is ended, so T3 Code's list of sessions shows one for the service.
-		if (before?.token) void post('/oauth/mcp/revoke', { token: before.token }, true).catch(() => {})
-		return stored
+		async function callTool(name: string, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T3McpCallResult> {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				try {
+					const stored = await getSession()
+					return await invokeMcpTool(stored, name, args, timeoutMs)
+				} catch (error) {
+					if (error instanceof Unauthorized && attempt === 0) {
+						clearTokenIf(error.failedToken)
+						continue
+					}
+					if (error instanceof Unsupported) return { ok: false, error: error.message, unsupported: true }
+					return { ok: false, error: (error as Error).message }
+				}
+			}
+			return { ok: false, error: `T3 MCP ${name} unauthorized after re-sign-in` }
+		}
+		return { load, save, clearTokenIf, session: getSession, callTool }
 	}
+
+	const reader = createSession({
+		scope: SCOPE,
+		label: LABEL,
+		pairingScopes: ['orchestration:read'],
+		access: 'read-only',
+		onSave: (stored) => {
+			status = { ...status, signedInUntil: stored.token ? stored.expiresAt : null }
+		}
+	})
+	const writer = createSession({
+		scope: WRITER_SCOPE,
+		label: WRITER_LABEL,
+		pairingScopes: ['orchestration:read', 'orchestration:operate'],
+		access: 'full-access'
+	})
+	const { load, save, clearTokenIf, session } = reader
 
 	/** One MCP request on the stateless protocol revision, which T3 Code requires for events. */
 	const mcpPost = (stored: Stored, method: string, name: string, params: Record<string, unknown>, capabilities: Record<string, unknown>, signal: AbortSignal) =>
@@ -297,12 +340,12 @@ export function createT3Events(options: T3EventsOptions) {
 			}
 		}
 		alive()
-		const reader = res.body.getReader()
+		const stream = res.body.getReader()
 		const decoder = new TextDecoder()
 		let buffer = ''
 		try {
 			for (;;) {
-				const { value, done } = await reader.read()
+				const { value, done } = await stream.read()
 				if (done) return
 				buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n')
 				for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
@@ -351,7 +394,7 @@ export function createT3Events(options: T3EventsOptions) {
 			}
 		} finally {
 			clearTimeout(watchdog)
-			void reader.cancel().catch(() => {})
+			void stream.cancel().catch(() => {})
 		}
 	}
 
@@ -421,24 +464,6 @@ export function createT3Events(options: T3EventsOptions) {
 		return { ok: true, data: toolPayload(json.result) }
 	}
 
-	/** Calls a read-only T3 MCP tool via the shared single-flight OAuth session; works even when start() was not called. */
-	async function callTool(name: string, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T3McpCallResult> {
-		for (let attempt = 0; attempt < 2; attempt++) {
-			try {
-				const stored = await session()
-				return await invokeMcpTool(stored, name, args, timeoutMs)
-			} catch (error) {
-				if (error instanceof Unauthorized && attempt === 0) {
-					clearTokenIf(error.failedToken)
-					continue
-				}
-				if (error instanceof Unsupported) return { ok: false, error: error.message, unsupported: true }
-				return { ok: false, error: (error as Error).message }
-			}
-		}
-		return { ok: false, error: `T3 MCP ${name} unauthorized after re-sign-in` }
-	}
-
 	return {
 		start() {
 			if (!stopped) return
@@ -454,7 +479,8 @@ export function createT3Events(options: T3EventsOptions) {
 			setState('off')
 		},
 		status: () => status,
-		callTool
+		callTool: reader.callTool,
+		callWriteTool: writer.callTool
 	}
 }
 

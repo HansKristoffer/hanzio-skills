@@ -37,6 +37,8 @@ export type SelfUpdateOptions = {
 	resolveAgentgate?: () => string | null
 	runUpdate?: (ctx: { bin: string; timeoutMs: number }) => Promise<void>
 	runReload?: (ctx: { targetRev: string; timeoutMs: number }) => Promise<boolean>
+	/** Runs when `.agentgate-rev` changed and no server restart happened (e.g. workflow-only updates). */
+	onRevApplied?: () => Promise<void> | void
 }
 
 export type SelfUpdater = {
@@ -224,6 +226,7 @@ export function createSelfUpdater(options: SelfUpdateOptions): SelfUpdater {
 			let ok = false
 			try {
 				ok = await runReload({ targetRev, timeoutMs: reloadTimeoutMs })
+				if (ok && options.onRevApplied) await options.onRevApplied()
 			} catch {
 				ok = false
 			}

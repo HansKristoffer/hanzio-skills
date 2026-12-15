@@ -18,7 +18,9 @@ const ACTIVE = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']
 
 export const isActiveStatus = (status: string) => ACTIVE.has(status)
 
-const t3Home = () => process.env.T3CODE_HOME || join(homedir(), '.t3')
+export const t3Home = () => process.env.T3CODE_HOME || join(homedir(), '.t3')
+
+export const t3WorkflowsDir = () => process.env.T3CODE_WORKFLOWS || join(t3Home(), 'workflows')
 
 export function t3Binary() {
 	if (process.env.FACTORY_T3) return process.env.FACTORY_T3
@@ -115,18 +117,9 @@ export async function threadShow(threadId: string, messages = 0): Promise<Thread
 
 export const isWorking = (state: ThreadState) => isActiveStatus(state.status)
 
-/** The turn ended, but the thread still waits on something that will wake it: a nudge would only interrupt. */
+/** The turn ended, but the thread still waits on something that will wake it. */
 export const isWaiting = (state: ThreadState) =>
 	state.pendingRequests > 0 || state.backgroundTasks > 0 || state.waitsOnThread || state.snoozed
-
-const squash = (text: string) => text.replace(/\s+/g, ' ').trim()
-
-/** Whether a message the service sent shows among the thread's messages, matched on its start. */
-export const showsMessage = (state: ThreadState, head: string) => {
-	const start = squash(head).slice(0, 80)
-	if (!start) return false
-	return state.messages.some((m) => m.role === 'user' && squash(m.text).startsWith(start))
-}
 
 /**
  * Where the running T3 Code server listens, such as `http://127.0.0.1:3773`, or null when none runs here.
@@ -145,11 +138,12 @@ export function t3Origin(): string | null {
 }
 
 /**
- * A one-time code that approves one read-only MCP sign-in, from `t3 auth pairing create`. Only the host can mint
+ * A one-time code that approves one MCP sign-in, from `t3 auth pairing create`. Only the host can mint
  * one, so a service on the host can sign itself in with no browser.
  */
-export async function pairingCode(label: string) {
-	const result = await run(['auth', 'pairing', 'create', '--scope', 'orchestration:read', '--ttl', '5m', '--label', label, '--json'])
+export async function pairingCode(label: string, scopes: readonly string[] = ['orchestration:read']) {
+	const scopeArgs = scopes.flatMap((scope) => ['--scope', scope])
+	const result = await run(['auth', 'pairing', 'create', ...scopeArgs, '--ttl', '5m', '--label', label, '--json'])
 	if (!result.ok) throw new Error(result.err || result.out || 't3 auth pairing create failed')
 	const credential = (JSON.parse(result.out) as { credential?: unknown }).credential
 	if (typeof credential !== 'string' || !credential) throw new Error('t3 auth pairing create printed no credential')

@@ -336,18 +336,22 @@ const SECTIONS: Section[] = [
 			},
 			{ usage: ['status [--full]'], run: (v) => post('/api/issue/status', { full: v.full }) },
 			{
-				usage: ['run --stage research|plan|implement|review|land [--on plan|pr] [--context-file <path>] [--head <sha>] [--fallback]'],
+				usage: ['run --stage research|plan|implement|review|land [--on plan|pr] [--context-file <path>] [--head <sha>]'],
 				about: [
 					'Prints the run, its target, and the task to hand the child, which names the file the brief is in.',
-					'The service adds what the stage needs from stored results; a review takes no --context-file.',
-					'--fallback runs the stage on the next fallback target in stages.<stage>.fallback after a provider refusal.'
+					'The service adds what the stage needs from stored results; a review takes no --context-file.'
 				],
 				run: async (v) => {
 					if (!v.stage) throw new UsageError('run: --stage is required')
 					const context = readFile(v['context-file'], '--context-file')
 					// A review of the PR reviews the commit this worktree is on, unless told another.
 					const reviewed = v.head ?? (v.stage === 'review' && v.on !== 'plan' ? head() : undefined)
-					const { brief, ...started } = await post('/api/issue/run', { stage: v.stage, on: v.on, context, head: reviewed, fallback: v.fallback })
+					const { brief, ...started } = await post('/api/issue/run', {
+						stage: v.stage,
+						on: v.on,
+						context,
+						head: reviewed
+					})
 					if (typeof brief !== 'string') return started
 					const task = briefInFile(`/tmp/factory-brief-${started.run}.md`, brief, 'You run one stage of a factory issue.')
 					return { ...started, ...task, task: `${task.task} It ends with how to report your result.` }
@@ -1088,6 +1092,29 @@ const SECTIONS: Section[] = [
 					console.log(`factory ${server.version} listening on 127.0.0.1:${port}`)
 					return undefined
 				}
+			},
+			{
+				usage: ['workflows sync [--target <dir>]'],
+				about: ['bundle workflows/ into ~/.t3/workflows/ for T3 hot-reload'],
+				run: (v) => call('POST', '/api/workflows/sync', { ...(v.target && { targetDir: v.target }) })
+			},
+			{
+				usage: ['workflows status'],
+				about: ['show workflow config, synced directory and active workflow runs'],
+				run: () => call('GET', '/api/workflows/status')
+			},
+			{
+				usage: ['workflows start [--entry research|plan|implement|review] [--scope build|review]'],
+				about: ['hand the current Factory issue over to a durable T3 workflow'],
+				run: (v) => {
+					if (!threadId) throw new UsageError('workflows start: run inside a registered Factory T3 thread (T3CODE_THREAD_ID)')
+					return post('/api/issue/workflow/start', { entry: v.entry, scope: v.scope })
+				}
+			},
+			{
+				usage: ['workflows cancel [--issue <id>] [--reason <text>]'],
+				about: ['cancel an active T3 workflow and return ownership to the thread'],
+				run: (v) => call('POST', '/api/issue/workflow/cancel', { issue: v.issue ?? threadId, reason: v.reason })
 			},
 			{
 				usage: ['service install|uninstall'],

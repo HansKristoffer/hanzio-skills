@@ -5,14 +5,12 @@ import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 let h: Harness
 let t3: ReturnType<typeof fakeT3Server>
 let work: string
-const GRACE_MS = 300
-const ended = { code: 0, out: JSON.stringify({ thread: { status: 'completed', pendingRequestCount: 0 } }) }
 const working = { code: 0, out: JSON.stringify({ thread: { status: 'running', pendingRequestCount: 0 } }) }
 
 function boot(server = fakeT3Server()) {
 	t3 = server
 	process.env.FACTORY_T3_URL = t3.url
-	h = setup({ t3Events: true, settleGraceMs: GRACE_MS })
+	h = setup({ t3Events: true })
 	work = scratchRepo(h.dir).work
 }
 beforeEach(() => boot())
@@ -31,7 +29,6 @@ async function until(check: () => boolean | Promise<boolean>, ms = 5000) {
 	}
 }
 const live = async () => (await h.call('GET', '/api/mcp')).body.t3Events.state === 'live'
-const nudges = () => h.calls().filter((c) => c.args[1] === 'send' && (c.stdin ?? '').includes('Run factory status'))
 const start = (thread: string) => h.as(thread)('POST', '/api/issue/start', { cwd: work, title: 'Exports time out' })
 
 test('the service signs itself in with a read-only pairing code, no browser, and streams the turns that end', async () => {
@@ -44,58 +41,6 @@ test('the service signs itself in with a read-only pairing code, no browser, and
 	expect(params._meta['io.modelcontextprotocol/protocolVersion']).toBe('2026-07-28')
 	const info = (await h.call('GET', '/api/mcp')).body.t3Events
 	expect(Date.parse(info.expiresAt) || info.expiresAt).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000)
-})
-
-test('a turn that ends with nothing running is nudged after the grace, not after 20 minutes', async () => {
-	await start('t1')
-	await until(live)
-	h.replies({ showByThread: { t1: ended } })
-	t3.settle('t1')
-	await until(() => nudges().length === 1)
-	expect(nudges()[0]!.stdin).toContain('ended its turn with nothing running')
-	// The row is written once the send returns, a moment after the fake t3 logged it.
-	const nudge = () => h.server.db.query(`select text from events where issue_id = 't1' and kind = 'nudge'`).get() as { text: string } | null
-	await until(() => nudge() !== null)
-	expect(nudge()!.text).toBe('Nudged: the turn ended with no next step')
-})
-
-test("a child's turn that ends while the issue's thread works again is left alone", async () => {
-	await start('t1')
-	await until(live)
-	h.replies({ showByThread: { t1: working } })
-	t3.settle('child-1', 't1')
-	await Bun.sleep(GRACE_MS * 3)
-	expect(nudges()).toHaveLength(0)
-})
-
-test('a turn that ends while a stage run is open keeps the 20 quiet minutes, since its child may not have reported yet', async () => {
-	await start('t1')
-	await h.as('t1')('POST', '/api/issue/run', { stage: 'research' })
-	await until(live)
-	h.replies({ showByThread: { t1: ended } })
-	t3.settle('t1')
-	await Bun.sleep(GRACE_MS * 3)
-	expect(nudges()).toHaveLength(0)
-})
-
-test('after one nudge, the next turn that ends waits for the 20 quiet minutes, so nothing is stuck within minutes', async () => {
-	await start('t1')
-	await until(live)
-	h.replies({ showByThread: { t1: ended } })
-	t3.settle('t1')
-	await until(() => nudges().length === 1)
-	t3.settle('t1')
-	await Bun.sleep(GRACE_MS * 3)
-	expect(nudges()).toHaveLength(1)
-})
-
-test('turns in threads the factory does not know are ignored', async () => {
-	await start('t1')
-	await until(live)
-	h.replies({ showByThread: { t1: ended, other: ended } })
-	t3.settle('other')
-	await Bun.sleep(GRACE_MS * 3)
-	expect(nudges()).toHaveLength(0)
 })
 
 test('a revoked session signs in again with the same client and streams again', async () => {
