@@ -1281,6 +1281,24 @@
 	@media (hover: hover) { .sc-score-badge:hover { transform: translateY(-0.5px); border-color: var(--border-strong); } }
 	.sc-score-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 8px; }
 	.sc-score-bars i { display: block; width: 5px; border-radius: 1.5px; min-height: 2px; opacity: 0.85; }
+	.sc-pillars-btn {
+		display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 6px;
+		border: 1px solid var(--border); background: var(--surface); cursor: help;
+		transition: border-color .12s var(--ease-out), transform .12s var(--ease-out);
+	}
+	.sc-pillars-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+	@media (hover: hover) { .sc-pillars-btn:hover { transform: translateY(-0.5px); border-color: var(--border-strong); } }
+	.sc-pillar-chip {
+		display: inline-flex; align-items: center; gap: 3px;
+		font: 600 10.5px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg);
+	}
+	.sc-pillar-chip i { display: inline-block; width: 6px; height: 6px; border-radius: 2px; flex: none; }
+	.sc-pillar-chip em { font-style: normal; font-weight: 500; color: var(--fg-subtle); }
+	.sc-acted-main { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 5px; }
+	.sc-acted-pct { font: 600 11px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+	.sc-acted-pct.ok { color: var(--ok); }
+	.sc-acted-pct.warn { color: var(--warn-dot); }
+	.sc-acted-pct.bad { color: var(--bad); }
 	.score-pop {
 		position: fixed; inset: auto; margin: 0; z-index: 1001; pointer-events: none;
 		width: min(352px, calc(100vw - 24px)); padding: 12px 14px; border-radius: 10px;
@@ -3531,6 +3549,7 @@ const dashState = {
 	teamView: 'table', // 'table' | 'wip' | 'output' | 'speed' | 'quality' | 'reviews' | 'code'
 	teamTableSort: 'score', // column key
 	teamTableDir: 'desc', // 'desc' | 'asc'
+	scoreDisplayMode: readStore('factory-dash-score-mode', 'score') === 'pillars' ? 'pillars' : 'score', // 'score' | 'pillars'
 	teamCmpView: 'table', // 'table' | 'delivery' | 'speed' | 'quality' | 'reviews'
 	teamCmpNorm: 'total', // 'total' | 'perDev'
 	teamCmpSort: 'prsMerged',
@@ -4243,6 +4262,8 @@ async function saveScopeList(name, repos) {
 async function deleteScopeList(ws) {
 	const localTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' } })()
 	const hasExtraConfig = (ws.linearTeams && ws.linearTeams.length > 0)
+		|| (ws.scoreExcludedRepos && ws.scoreExcludedRepos.length > 0)
+		|| (ws.botLogins && ws.botLogins.length > 0)
 		|| !!ws.linearOrg
 		|| !!ws.requireLinearOnPr
 		|| ws.requireReviewToMerge === false
@@ -5974,7 +5995,7 @@ async function triggerDashboardRefresh() {
 
 function dashboardViewSig(scope = repoScope || '') {
 	const tab = route().page === 'dashboard' ? route().tab : 'overview'
-	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.teamCmpView}|${dashState.teamCmpNorm}|${dashState.teamCmpSort}|${dashState.teamCmpDir}|${dashState.teamTrendSort}|${dashState.teamTrendScale}|${dashState.teamTrendNorm}|${dashState.teamTrendSelected ? [...dashState.teamTrendSelected].sort().join(',') : 'all'}|${dashState.teamOvMetric}|${dashState.teamOvNorm}|${dashState.scTeamFilter}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.scoreDisplayMode}|${dashState.teamCmpView}|${dashState.teamCmpNorm}|${dashState.teamCmpSort}|${dashState.teamCmpDir}|${dashState.teamTrendSort}|${dashState.teamTrendScale}|${dashState.teamTrendNorm}|${dashState.teamTrendSelected ? [...dashState.teamTrendSelected].sort().join(',') : 'all'}|${dashState.teamOvMetric}|${dashState.teamOvNorm}|${dashState.scTeamFilter}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -6444,12 +6465,12 @@ function buildPaceCard(data) {
 
 /** Overview hero right: both sides of code review at a glance (authored PRs received + peer reviews given). */
 const DASH_METRIC_TIPS = {
-	score: '0-100 composite score across 4 window-scaled pillars: Delivery & WIP (40%, distinct work units + per-PR capped code scope so stacked PRs cannot inflate volume), Review leverage (30%), Quality (15%), and Flow & hygiene (15%). Small samples are smoothed and scaled by shipped evidence. The +/- number beside each badge shows point change vs the previous period when history covers 2x the window. Hover any score pill to see that developer\'s exact breakdown.',
+	score: '0-100 composite score across 4 asymptotic window-scaled pillars: Delivery & WIP (35% base, led by distinct work units with a light scoped-line floor and window-scaled WIP), Review leverage (25% base, volume + acted-on comment depth + rate + weekday response), Quality (25%, first-pass approval + low rework, oversized >600-line & unreviewed penalties), and Flow & hygiene (15%, weekday review time + stale/queue hygiene without penalizing draft/stale cleanup). Heavy reviewer weeks automatically shift up to 10% weight from Delivery to Reviews. Hover any score to see the exact breakdown.',
 	inFlight: 'Currently open PRs (draft + in review), total lines changed, and latest push/update. Click a cell to inspect the open PRs. Drafts idle >7d or reviews waiting >4d are flagged stale.',
-	firstPass: 'Authored, peer-reviewed PRs approved on the first pass without CHANGES_REQUESTED, blocking comments, or a prior comment round. Unreviewed merges are excluded. Sub-line shows average review comments per reviewed PR.',
-	actedOn: "Inline review threads this developer started on other people's PRs: resolved or addressed (code changed or author replied) out of settled threads (resolved, addressed, or ignored on merge). Excludes open and closed-unmerged PRs.",
-	leadTime: 'Median time from PR opened to merged, for PRs merged in this window. Sub-line splits draft time and review time (entering review to merge).',
-	reviews: 'Distinct PRs by other authors reviewed in this window (multiple rounds on one PR count once). Sub-line (resp) is median time from PR ready-for-review (or opened) to first review.',
+	firstPass: 'Authored, peer-reviewed PRs approved on the first pass without CHANGES_REQUESTED, blocking comments, or a prior substantive revision round (non-blocking questions, nitpicks, and bare thread replies stay first-pass). Unreviewed merges are excluded from the rate. Sub-line shows average review comments per reviewed PR.',
+	actedOn: "Inline review threads this developer started on other people's PRs that were resolved or addressed (code changed or author replied), alongside the acceptance rate out of settled threads (resolved + addressed + ignored). Sorting ranks by impact (acted-on count x acceptance rate) so high-volume, high-signal reviewers rank above 1-comment 100% rates.",
+	leadTime: 'Median time from PR opened to merged, for PRs merged in this window. Sub-line splits draft time and review time (entering review to merge); Flow scoring uses weekday review time only so early draft PRs are never penalized.',
+	reviews: 'Distinct PRs by other authors with a substantive review in this window (approvals, change requests, or reviews with an inline thread or substantive summary; bare thread replies excluded). Sub-line (resp) measures time from review request (or PR ready for fresh unrequested PRs, excluding >24h backlog rescues).',
 	issueCycle: "Median time from when work started (In Progress, or assigned if never marked started) until the issue's PRs merged or the ticket completed."
 }
 
@@ -6715,6 +6736,28 @@ function renderScoreBadge(dev, { showBars = true, days = null, reserveDelta = fa
 		? h('span', { class: `sc-score-delta ${deltaInfo.cls}`, title: deltaInfo.title }, deltaInfo.text)
 		: h('span', { class: 'sc-score-delta flat', 'aria-hidden': 'true' }, '')
 	return h('span', { class: `sc-score-cell${showBars ? '' : ' compact'}` }, core, deltaEl)
+}
+
+const SCORE_PILLAR_SHORT = { delivery: 'D', reviews: 'R', quality: 'Q', speed: 'F' }
+
+function renderPillarBadges(dev, { days = null, teams = null, teamColors = null } = {}) {
+	const sc = dev?.score
+	if (!sc || !Array.isArray(sc.pillars) || !sc.pillars.length) return h('span', { class: 'sc-cell-sub' }, '-')
+	const label = `${dev.name || `@${dev.login}`} pillar scores: ${sc.pillars.map((p) => `${p.label} ${p.score}`).join(', ')}`
+	const btn = h('span', {
+		class: 'sc-pillars-btn',
+		tabindex: '0',
+		role: 'button',
+		'aria-label': label,
+		onclick: (e) => { e.preventDefault(); e.stopPropagation(); showScorePop(e.currentTarget) }
+	}, ...sc.pillars.map((p) => h('span', { class: 'sc-pillar-chip', title: `${p.label}: ${p.score}/100` },
+		h('i', { style: `background:${SCORE_PILLAR_COLOR[p.key] || 'var(--accent)'}` }),
+		h('em', {}, SCORE_PILLAR_SHORT[p.key] || p.key[0].toUpperCase()),
+		String(p.score ?? 0)
+	)))
+	const devTeams = Array.isArray(teams) ? teams : (Array.isArray(dev?.teams) ? dev.teams : [])
+	scoreBreakdownMap.set(btn, { name: dev.name || `@${dev.login}`, login: dev.login, score: sc, days, teams: devTeams, teamColors })
+	return btn
 }
 
 function formatOpenPrStatus(status) {
@@ -8084,10 +8127,58 @@ function buildTeamScorecardCard(data) {
 				` (${topReviewer.reviewsDone} rev${topReviewer.medianReviewResponseMs !== null ? ` · ${formatDashDuration(topReviewer.medianReviewResponseMs)}` : ''})`
 			))
 		}
+		if (data.days === 7) {
+			chips.push(h('button', {
+				type: 'button',
+				class: 'sc-sig-chip',
+				title: '7-day scores have higher PTO and merge-timing variance; click to switch to 14 days',
+				onclick: () => {
+					dashDays = 14
+					writeStore('factory-dash-days', '14')
+					drawDashboard()
+				}
+			}, '7d window · high variance (14d)'))
+		}
+		if (view === 'table') {
+			const pillarsOnly = dashState.scoreDisplayMode === 'pillars'
+			chips.push(h('button', {
+				type: 'button',
+				class: `sc-sig-chip${pillarsOnly ? ' on' : ''}`,
+				'aria-pressed': pillarsOnly ? 'true' : 'false',
+				title: pillarsOnly ? 'Show rank numbers and single composite score' : 'Hide rank numbers and show the 4 pillar scores instead of one composite number',
+				onclick: () => {
+					dashState.scoreDisplayMode = pillarsOnly ? 'score' : 'pillars'
+					writeStore('factory-dash-score-mode', dashState.scoreDisplayMode)
+					rebuildCard(card, () => buildTeamScorecardCard(data))
+				}
+			}, pillarsOnly ? 'Pillars only (no rank)' : 'Pillars only'))
+		}
 		return chips.length ? h('div', { class: 'sc-signals', role: 'region', 'aria-label': 'Team highlights' }, ...chips) : null
 	}
 
+	const actedStatsOf = (d) => {
+		const ignored = d.reviewCommentsIgnored || 0
+		const total = d.reviewCommentsTotal || 0
+		const pctVal = d.reviewCommentsActedOnPct
+		let actedOn = typeof d.reviewCommentsActedOn === 'number' ? d.reviewCommentsActedOn : null
+		let settled = typeof d.reviewCommentsSettled === 'number' ? d.reviewCommentsSettled : null
+		if (settled === null) {
+			if (actedOn !== null) settled = actedOn + ignored
+			else if (pctVal !== null && total > 0) settled = Math.max(ignored, total)
+			else settled = 0
+		}
+		if (actedOn === null) {
+			if (settled > 0) actedOn = Math.max(0, settled - ignored)
+			else actedOn = 0
+		}
+		const awaiting = Math.max(0, total - settled)
+		// Impact = actedOn * (actedOn / settled) so 103 @ 92% (94.8) beats both 1 @ 100% (1.0) and noisy spam (10 @ 20% = 2.0).
+		const impact = settled > 0 ? (actedOn * actedOn) / settled : null
+		return { actedOn, settled, ignored, total, awaiting, pct: pctVal, impact }
+	}
+
 	if (view === 'table') {
+		const pillarsOnly = dashState.scoreDisplayMode === 'pillars'
 		const sortCol = dashState.teamTableSort || 'score'
 		const dir = dashState.teamTableDir === 'asc' ? 'asc' : 'desc'
 		const openCountOf = (d) => (d.openDraftPrs || 0) + (d.openReviewPrs || 0)
@@ -8098,7 +8189,7 @@ function buildTeamScorecardCard(data) {
 			if (col === 'medianLeadTimeMs') return d.medianLeadTimeMs
 			if (col === 'firstPassApprovedPct') return d.firstPassApprovedPct
 			if (col === 'reviewsDone') return d.reviewsDone || 0
-			if (col === 'reviewCommentsActedOnPct') return d.reviewCommentsActedOnPct
+			if (col === 'reviewCommentsActedOnPct') return actedStatsOf(d).impact
 			if (col === 'issuesCompleted') return d.issuesCompleted || 0
 			return d.prsMerged || 0
 		}
@@ -8112,7 +8203,7 @@ function buildTeamScorecardCard(data) {
 			return diff || (b.score?.total ?? 0) - (a.score?.total ?? 0) || (b.prsMerged || 0) - (a.prsMerged || 0) || String(a.login).localeCompare(String(b.login))
 		})
 		const maxPrs = Math.max(1, ...ordered.map((d) => d.prsMerged || 0))
-		const colSpan = hasIssues ? 11 : 10
+		const colSpan = (hasIssues ? 11 : 10) - (pillarsOnly ? 1 : 0)
 
 		const sortTh = (col, label, defaultDir = 'desc', tip = null) => {
 			const on = sortCol === col
@@ -8134,7 +8225,9 @@ function buildTeamScorecardCard(data) {
 
 		card = chartCard({
 			title: 'Developer scorecard',
-			sub: 'Hover any score for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect',
+			sub: pillarsOnly
+				? 'Hover any pillar strip for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect'
+				: 'Hover any score for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect',
 			cls: 'dash-section',
 			badge: viewSeg
 		},
@@ -8144,9 +8237,9 @@ function buildTeamScorecardCard(data) {
 				h('table', { class: 'sc-table' },
 					h('thead', {},
 						h('tr', {},
-							h('th', {}, '#'),
+							pillarsOnly ? null : h('th', {}, '#'),
 							h('th', {}, 'Developer'),
-							sortTh('score', 'Score', 'desc', DASH_METRIC_TIPS.score),
+							sortTh('score', pillarsOnly ? 'Pillars' : 'Score', 'desc', DASH_METRIC_TIPS.score),
 							sortTh('prsMerged', 'PRs merged'),
 							sortTh('inFlight', 'In flight', 'desc', DASH_METRIC_TIPS.inFlight),
 							sortTh('mergedLines', 'Lines'),
@@ -8206,7 +8299,7 @@ function buildTeamScorecardCard(data) {
 
 						const dTeams = devTeamsOf(d, groups)
 						const mainRow = h('tr', {},
-							h('td', {}, h('span', { class: 'sc-idx' }, rank)),
+							pillarsOnly ? null : h('td', {}, h('span', { class: 'sc-idx' }, rank)),
 							h('td', {},
 								h('button', {
 									type: 'button',
@@ -8224,7 +8317,10 @@ function buildTeamScorecardCard(data) {
 									)
 								)
 							),
-							h('td', {}, renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta, teams: dTeams, teamColors: tColors })),
+							h('td', {}, pillarsOnly
+								? renderPillarBadges(d, { days: data.days, teams: dTeams, teamColors: tColors })
+								: renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta, teams: dTeams, teamColors: tColors })
+							),
 							h('td', {},
 								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
 								d.activeDays > 0 && d.activeWindowDays > 0
@@ -8256,10 +8352,26 @@ function buildTeamScorecardCard(data) {
 								h('span', { class: 'sc-cell-main' }, d.reviewsDone || 0),
 								d.medianReviewResponseMs !== null ? h('span', { class: 'sc-cell-sub' }, `${formatDashDuration(d.medianReviewResponseMs)} resp`) : null
 							),
-							h('td', {},
-								h('span', { class: `sc-cell-main${actedCls}` }, acted !== null ? `${acted}%` : '-'),
-								d.reviewCommentsTotal > 0 ? h('span', { class: 'sc-cell-sub' }, `${d.reviewCommentsIgnored || 0} ign / ${d.reviewCommentsTotal}`) : null
-							),
+							h('td', {}, (() => {
+								const st = actedStatsOf(d)
+								if (st.settled === 0) {
+									return [
+										h('span', { class: 'sc-cell-main' }, '-'),
+										st.total > 0 ? h('span', { class: 'sc-cell-sub' }, `${st.total} open`) : null
+									]
+								}
+								const subTxt = st.awaiting > 0
+									? `${st.ignored} ign / ${st.settled} · +${st.awaiting} open`
+									: `${st.ignored} ign / ${st.settled}`
+								const tip = `${st.actedOn} acted on (${st.pct}%) · ${st.ignored} ignored of ${st.settled} settled${st.awaiting > 0 ? ` · ${st.awaiting} open/closed` : ''}`
+								return [
+									h('span', { class: 'sc-acted-main', title: tip },
+										h('span', { class: 'sc-cell-main' }, st.actedOn),
+										st.pct !== null ? h('span', { class: `sc-acted-pct${actedCls}` }, `${st.pct}%`) : null
+									),
+									h('span', { class: 'sc-cell-sub', title: tip }, subTxt)
+								]
+							})()),
 							hasIssues ? h('td', {}, h('span', { class: 'sc-cell-main' }, d.issuesCompleted || 0)) : null
 						)
 
@@ -8432,25 +8544,27 @@ function buildTeamScorecardCard(data) {
 			)
 		})
 	} else if (view === 'reviews') {
-		ordered.sort((a, b) => (b.reviewsDone || 0) - (a.reviewsDone || 0) || (b.reviewCommentsActedOnPct ?? -1) - (a.reviewCommentsActedOnPct ?? -1))
+		ordered.sort((a, b) => (b.reviewsDone || 0) - (a.reviewsDone || 0) || (actedStatsOf(b).impact ?? -1) - (actedStatsOf(a).impact ?? -1))
 		const maxRev = Math.max(1, ...ordered.map((d) => d.reviewsDone || 0))
+		const maxActed = Math.max(1, ...ordered.map((d) => actedStatsOf(d).actedOn))
 		legendItems = [
 			{ label: 'Peer reviews given', color: 'var(--series-5)' },
-			{ label: 'Inline comments acted on %', color: 'var(--ok)' }
+			{ label: 'Comments acted on (colored by rate)', color: 'var(--ok)' }
 		]
 		rowEls = ordered.map((d) => {
 			const revW = d.reviewsDone > 0 ? Math.max(4, Math.round((d.reviewsDone / maxRev) * 100)) : 0
-			const acted = d.reviewCommentsActedOnPct
-			const actedColor = acted === null ? 'var(--chart-empty)' : acted >= 75 ? 'var(--ok)' : acted >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
+			const st = actedStatsOf(d)
+			const actedW = st.actedOn > 0 ? Math.max(4, Math.round((st.actedOn / maxActed) * 100)) : 0
+			const actedColor = st.pct === null ? 'var(--chart-empty)' : st.pct >= 75 ? 'var(--ok)' : st.pct >= 50 ? 'var(--warn-dot)' : 'var(--bad)'
 			return h('div', { class: 'dev-comp-row' },
 				whoBtn(d),
 				h('div', { class: 'dev-comp-bars' },
 					h('div', { class: 'dev-bar-track', title: `${d.reviewsDone || 0} peer reviews` }, h('div', { class: 'dev-bar-fill', style: `width:${revW}%;background:var(--series-5)` })),
-					h('div', { class: 'dev-bar-track', title: acted !== null ? `${acted}% inline comments acted on` : 'No settled comments' }, h('div', { class: 'dev-bar-fill', style: `width:${acted !== null ? Math.max(acted > 0 ? 4 : 0, acted) : 0}%;background:${actedColor}` }))
+					h('div', { class: 'dev-bar-track', title: st.settled > 0 ? `${st.actedOn} acted on (${st.pct}% · ${st.ignored} ignored of ${st.settled} settled)` : 'No settled comments' }, h('div', { class: 'dev-bar-fill', style: `width:${actedW}%;background:${actedColor}` }))
 				),
 				h('div', { class: 'dev-comp-nums' },
 					h('span', {}, h('strong', {}, d.reviewsDone || 0), ' rev'),
-					h('span', {}, acted !== null ? [h('strong', {}, `${acted}%`), ' acted'] : '- acted'),
+					h('span', {}, st.settled > 0 ? [h('strong', {}, st.actedOn), ` acted (${st.pct}%)`] : '- acted'),
 					h('span', {}, formatDashDuration(d.medianReviewResponseMs))
 				)
 			)
@@ -19515,6 +19629,8 @@ function renderWorkspacesSettings() {
 				name: ws.name,
 				repos: [...ws.repos],
 				extraRepos: '',
+				scoreExcludedRepos: (ws.scoreExcludedRepos || []).join(', '),
+				botLogins: (ws.botLogins || []).join(', '),
 				linearTeams: ws.linearTeams.join(', '),
 				linearOrg: ws.linearOrg || '',
 				requireLinearOnPr: !!ws.requireLinearOnPr,
@@ -19526,6 +19642,8 @@ function renderWorkspacesSettings() {
 				name: '',
 				repos: [],
 				extraRepos: '',
+				scoreExcludedRepos: '',
+				botLogins: '',
 				linearTeams: '',
 				linearOrg: '',
 				requireLinearOnPr: false,
@@ -19542,10 +19660,14 @@ function renderWorkspacesSettings() {
 		errEl.textContent = ''
 		const extra = wsDraft.extraRepos.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)
 		const repos = [...new Set([...wsDraft.repos, ...extra])]
+		const scoreExcludedRepos = [...new Set(wsDraft.scoreExcludedRepos.split(/[,\n\s]+/).map((s) => s.trim()).filter(Boolean))]
+		const botLogins = [...new Set(wsDraft.botLogins.split(/[,\n\s]+/).map((s) => s.trim().replace(/^@+/, '')).filter(Boolean))]
 		const linearTeams = wsDraft.linearTeams.split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
 		const payload = {
 			name: wsDraft.name.trim(),
 			repos,
+			scoreExcludedRepos,
+			botLogins,
 			linearTeams,
 			...(wsDraft.linearOrg.trim() ? { linearOrg: wsDraft.linearOrg.trim() } : { linearOrg: '' }),
 			requireLinearOnPr: !!wsDraft.requireLinearOnPr,
@@ -19608,6 +19730,8 @@ function renderWorkspacesSettings() {
 					h('input', { style: allRepos.length ? 'margin-top:8px' : '', value: wsDraft.extraRepos, placeholder: 'Additional owner/name slugs (comma-separated)', oninput: (e) => { wsDraft.extraRepos = e.target.value } })
 				)),
 				field('Linear team keys', h('input', { value: wsDraft.linearTeams, placeholder: 'TEAM, CORE', oninput: (e) => { wsDraft.linearTeams = e.target.value } }), workspacesMeta.linearTeams?.length ? `Connected Linear teams: ${workspacesMeta.linearTeams.map((t) => t.key).join(', ')}` : 'Uppercase Linear team keys belonging to this workspace.'),
+				field('Score-excluded repos', h('input', { value: wsDraft.scoreExcludedRepos, placeholder: 'org/auto-docs, org/generated-sdk', oninput: (e) => { wsDraft.scoreExcludedRepos = e.target.value } }), 'Repos kept in Cockpit/standup but excluded from Dashboard developer & team scoring (for example, bot-generated docs repos).'),
+				field('Automation / bot logins', h('input', { value: wsDraft.botLogins, placeholder: 'docs-automation, release-service', oninput: (e) => { wsDraft.botLogins = e.target.value } }), 'Extra GitHub usernames (human-account PATs used by bots) to exclude from human developer metrics.'),
 				h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' },
 					field('Standup time', h('input', { value: wsDraft.standupTime, placeholder: '09:40', oninput: (e) => { wsDraft.standupTime = e.target.value } })),
 					field('Standup timezone', h('input', { value: wsDraft.standupTimezone, placeholder: browserTimezone(), oninput: (e) => { wsDraft.standupTimezone = e.target.value } }))
@@ -19821,6 +19945,8 @@ function renderWorkspacesSettings() {
 								h('div', { style: 'font-weight:600;font-size:14px' }, ws.name),
 								h('div', { class: 'ws-chips' },
 									...ws.repos.map((r) => chip(r)),
+									...(ws.scoreExcludedRepos || []).map((r) => chip(`No score: ${r}`, 'warn')),
+									...(ws.botLogins || []).map((u) => chip(`Bot: @${u}`)),
 									...ws.linearTeams.map((t) => chip(`Linear: ${t}`, 'accent')),
 									ws.requireLinearOnPr ? chip('Require Linear', 'warn') : null,
 									!ws.requireReviewToMerge ? chip('Solo merge') : null,
@@ -21191,7 +21317,7 @@ function hideScorePop() {
 }
 function onScorePopEnter(e) {
 	if (scorePopFor && !scorePopFor.isConnected) hideScorePop()
-	const target = e.target?.closest?.('.sc-score-badge')
+	const target = e.target?.closest?.('.sc-score-badge, .sc-pillars-btn')
 	if (target === scorePopFor) return
 	const warm = !!scorePopFor || Date.now() - scorePopClosedAt < 350
 	hideScorePop()
@@ -21201,7 +21327,7 @@ function onScorePopEnter(e) {
 }
 document.addEventListener('mouseover', onScorePopEnter, { passive: true })
 document.addEventListener('focusin', (e) => {
-	const target = e.target?.closest?.('.sc-score-badge')
+	const target = e.target?.closest?.('.sc-score-badge, .sc-pillars-btn')
 	if (target) showScorePop(target)
 }, { passive: true })
 document.addEventListener('focusout', hideScorePop, { passive: true })

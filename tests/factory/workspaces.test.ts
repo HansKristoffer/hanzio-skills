@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { setup, type Harness } from './fixtures/harness.ts'
 import {
+	botLoginsForScope,
 	DEFAULT_COCKPIT_CONFIG,
 	formatScope,
 	isValidTimezone,
@@ -8,6 +9,7 @@ import {
 	normalizeWorkspaces,
 	parseScope,
 	scopeRepos,
+	scoreExcludedReposForScope,
 	teamsForScope,
 	validateCockpitConfigPatch,
 	validateNewWorkspace,
@@ -77,6 +79,23 @@ describe('workspaces pure validation and scope helpers', () => {
 		expect(patched.name).toBe('Renamed')
 		expect(patched.linearOrg).toBeUndefined()
 		expect(patched.repos).toEqual(['acme/app', 'acme/api'])
+		expect(patched.scoreExcludedRepos).toBeUndefined()
+		expect(patched.botLogins).toBeUndefined()
+
+		const withExclusions = validateWorkspacePatch(
+			{ scoreExcludedRepos: ['Acme/Auto-Docs', 'acme/auto-docs'], botLogins: ['@DocsBot', 'release-pat', 'docsbot'] },
+			patched,
+			[patched]
+		)
+		expect(withExclusions.scoreExcludedRepos).toEqual(['acme/auto-docs'])
+		expect(withExclusions.botLogins).toEqual(['docsbot', 'release-pat'])
+		expect([...scoreExcludedReposForScope({ kind: 'workspace', id: withExclusions.id }, [withExclusions])]).toEqual(['acme/auto-docs'])
+		expect([...scoreExcludedReposForScope({ kind: 'all' }, [withExclusions])]).toEqual(['acme/auto-docs'])
+		// Explicit single-repo selection keeps that repo inspectable instead of excluding it
+		expect([...scoreExcludedReposForScope({ kind: 'repo', repo: 'acme/auto-docs' }, [withExclusions])]).toEqual([])
+		expect([...botLoginsForScope({ kind: 'workspace', id: withExclusions.id }, [withExclusions])]).toEqual(['docsbot', 'release-pat'])
+		expect(() => validateNewWorkspace({ name: 'BadExcl', scoreExcludedRepos: ['not-a-slug'] }, [])).toThrow(WorkspaceValidationError)
+		expect(() => validateNewWorkspace({ name: 'BadBot', botLogins: ['bad login!'] }, [])).toThrow(WorkspaceValidationError)
 	})
 
 	test('validateCockpitConfigPatch enforces bounds and rejects URL or command keys', () => {

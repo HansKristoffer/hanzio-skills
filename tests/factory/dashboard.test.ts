@@ -8,6 +8,7 @@ import {
 	fetchT3DashboardSnapshot
 } from '../../.claude/skills/factory/app/dashboard-sources.ts'
 import {
+	businessDurationMs,
 	classifyIssueType,
 	classifyReviewComment,
 	computeDashboardStats,
@@ -2530,7 +2531,38 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 			medianReviewTimeMs: 22 * HOUR,
 			medianDraftTimeMs: 1 * HOUR
 		})
-		expect(heavyWithStale.total).toBeGreaterThan(tinySinglePr.total + 15)
+		// Heavy shipper with poor quality/reviews/hygiene still beats a single tiny PR, while cleaning stale PRs clearly boosts total
+		expect(heavyWithStale.total).toBeGreaterThan(tinySinglePr.total)
+		const heavyClean = computeDeveloperScore({
+			days: 7,
+			prsMerged: 10,
+			mergedWorkUnits: 10,
+			mergedLines: 15_900,
+			mergedScopedLines: 6500,
+			closedUnmergedPrs: 0,
+			activeDays: 7,
+			activeWindowDays: 5,
+			activeOpenPrs: 4,
+			openDraftPrs: 2,
+			openReviewPrs: 2,
+			openLines: 1200,
+			staleOpenPrs: 0,
+			reviewsDone: 3,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 10,
+			firstPassApprovedPct: 50,
+			avgCommentsPerPr: 3.5,
+			blockingCommentsPerPr: 0.5,
+			medianPrLines: 233,
+			leadTimeSamples: 10,
+			medianLeadTimeMs: 20 * DAY,
+			medianReviewTimeMs: 11 * DAY,
+			medianDraftTimeMs: 34 * HOUR
+		})
+		expect(heavyClean.total).toBeGreaterThan(heavyWithStale.total + 5)
 	})
 
 	test('computeDashboardStats collapses stacked and shared-Linear PRs into work units and caps per-PR diff scope for scoring', () => {
@@ -4584,5 +4616,480 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		page.run(`repoScope = 'ws:ws_11223344'; dashDevs = 'team:dg_11111111'; drawSidebar = () => {}; draw = () => {}; notifyHostState = () => {}`)
 		fn.setRepoScope('ws:ws_55667788')
 		expect(page.run('dashDevs')).toBe('me')
+	})
+
+	test('fair scoring algorithm: exclusions, asymptotic curves, surgical fixes, rubber-stamp resistance, weekday review time, stale cleanup, role balance, and UI controls', async () => {
+		// 1. businessDurationMs excludes Saturday/Sunday UTC cleanly
+		const fri16 = Date.parse('2026-12-04T16:00:00Z') // Friday
+		const mon09 = Date.parse('2026-12-07T09:00:00Z') // Monday (65h calendar, 17h weekday)
+		expect(businessDurationMs(fri16, mon09)).toBe(17 * HOUR)
+		expect(businessDurationMs(Date.parse('2026-12-05T10:00:00Z'), Date.parse('2026-12-06T18:00:00Z'))).toBe(0)
+		expect(businessDurationMs(Date.parse('2026-12-07T10:00:00Z'), Date.parse('2026-12-14T10:00:00Z'))).toBe(5 * DAY)
+
+		// 2. Top-end separation without clipping, concise surgical fixes beat verbose sloppy PRs, rubber-stamping penalized
+		const surgicalDev = computeDeveloperScore({
+			days: 7,
+			prsMerged: 6,
+			mergedWorkUnits: 6,
+			mergedLines: 1300,
+			mergedScopedLines: 1300,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 1,
+			openDraftPrs: 0,
+			openReviewPrs: 1,
+			openLines: 300,
+			staleOpenPrs: 0,
+			reviewsDone: 47,
+			medianReviewResponseMs: 3 * HOUR,
+			reviewCommentsActedOnPct: 98,
+			reviewCommentsActedOn: 50,
+			reviewCommentsSettled: 51,
+			reviewCommentsTotal: 60,
+			reviewedPrs: 6,
+			firstPassApprovedPct: 100,
+			avgCommentsPerPr: 0.1,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 115,
+			leadTimeSamples: 6,
+			medianLeadTimeMs: 1 * HOUR,
+			medianReviewTimeMs: 1 * HOUR,
+			medianDraftTimeMs: 48 * HOUR
+		})
+		const verboseSloppy = computeDeveloperScore({
+			days: 7,
+			prsMerged: 8,
+			mergedWorkUnits: 8,
+			mergedLines: 5600,
+			mergedScopedLines: 4500,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 8,
+			openDraftPrs: 1,
+			openReviewPrs: 7,
+			openLines: 2000,
+			staleOpenPrs: 0,
+			reviewsDone: 25,
+			medianReviewResponseMs: 12 * HOUR,
+			reviewCommentsActedOnPct: 87,
+			reviewCommentsActedOn: 13,
+			reviewCommentsSettled: 15,
+			reviewCommentsTotal: 20,
+			reviewedPrs: 9,
+			firstPassApprovedPct: 44,
+			avgCommentsPerPr: 3.0,
+			blockingCommentsPerPr: 0.7,
+			medianPrLines: 171,
+			leadTimeSamples: 8,
+			medianLeadTimeMs: 60 * HOUR,
+			medianReviewTimeMs: 40 * HOUR,
+			medianDraftTimeMs: 1 * HOUR
+		})
+		const rubberStamper = computeDeveloperScore({
+			days: 7,
+			prsMerged: 8,
+			mergedWorkUnits: 8,
+			mergedLines: 3500,
+			mergedScopedLines: 3500,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 2,
+			openDraftPrs: 0,
+			openReviewPrs: 2,
+			openLines: 600,
+			staleOpenPrs: 0,
+			reviewsDone: 25,
+			medianReviewResponseMs: 2 * HOUR,
+			reviewCommentsActedOnPct: null,
+			reviewCommentsActedOn: 0,
+			reviewCommentsSettled: 0,
+			reviewCommentsTotal: 0,
+			reviewedPrs: 8,
+			firstPassApprovedPct: 40,
+			avgCommentsPerPr: 3.0,
+			blockingCommentsPerPr: 0.5,
+			medianPrLines: 400,
+			leadTimeSamples: 8,
+			medianLeadTimeMs: 18 * HOUR,
+			medianReviewTimeMs: 18 * HOUR,
+			medianDraftTimeMs: null
+		})
+		expect(surgicalDev.total).toBeGreaterThan(verboseSloppy.total + 8)
+		expect(surgicalDev.pillars[1]!.score).toBeGreaterThan(verboseSloppy.pillars[1]!.score + 10)
+		expect(surgicalDev.pillars[2]!.score).toBeGreaterThan(verboseSloppy.pillars[2]!.score + 30)
+		expect(rubberStamper.pillars[1]!.score).toBeLessThan(60)
+		expect(surgicalDev.total).toBeGreaterThan(rubberStamper.total + 12)
+
+		// 3. Early draft PR time does NOT penalize Flow when review time is fast
+		const earlyDraft = computeDeveloperScore({
+			days: 7,
+			prsMerged: 5,
+			mergedLines: 1500,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 10,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: 90,
+			reviewCommentsSettled: 10,
+			reviewCommentsTotal: 10,
+			reviewedPrs: 5,
+			firstPassApprovedPct: 80,
+			avgCommentsPerPr: 1,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 300,
+			leadTimeSamples: 5,
+			medianLeadTimeMs: 7 * DAY,
+			medianReviewTimeMs: 6 * HOUR,
+			medianDraftTimeMs: 6.75 * DAY
+		})
+		const lateOpen = computeDeveloperScore({
+			days: 7,
+			prsMerged: 5,
+			mergedLines: 1500,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 0,
+			openDraftPrs: 0,
+			openReviewPrs: 0,
+			openLines: 0,
+			staleOpenPrs: 0,
+			reviewsDone: 10,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: 90,
+			reviewCommentsSettled: 10,
+			reviewCommentsTotal: 10,
+			reviewedPrs: 5,
+			firstPassApprovedPct: 80,
+			avgCommentsPerPr: 1,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 300,
+			leadTimeSamples: 5,
+			medianLeadTimeMs: 6 * HOUR,
+			medianReviewTimeMs: 6 * HOUR,
+			medianDraftTimeMs: null
+		})
+		expect(earlyDraft.pillars[3]!.score).toBe(lateOpen.pillars[3]!.score)
+
+		// 4. Role-balanced weighting shifts up to 10% from Delivery -> Reviews for heavy reviewer weeks, weights sum to 1.0
+		const staffReviewerWeek = computeDeveloperScore({
+			days: 7,
+			prsMerged: 2,
+			mergedLines: 800,
+			closedUnmergedPrs: 0,
+			activeDays: 5,
+			activeWindowDays: 5,
+			activeOpenPrs: 1,
+			openDraftPrs: 1,
+			openReviewPrs: 0,
+			openLines: 400,
+			staleOpenPrs: 0,
+			reviewsDone: 30,
+			medianReviewResponseMs: 4 * HOUR,
+			reviewCommentsActedOnPct: 95,
+			reviewCommentsActedOn: 35,
+			reviewCommentsSettled: 37,
+			reviewCommentsTotal: 40,
+			reviewedPrs: 2,
+			firstPassApprovedPct: 100,
+			avgCommentsPerPr: 0.5,
+			blockingCommentsPerPr: 0,
+			medianPrLines: 400,
+			leadTimeSamples: 2,
+			medianLeadTimeMs: 12 * HOUR,
+			medianReviewTimeMs: 12 * HOUR,
+			medianDraftTimeMs: null
+		})
+		expect(staffReviewerWeek.pillars[1]!.weight).toBeGreaterThan(0.25)
+		expect(staffReviewerWeek.pillars[0]!.weight).toBeLessThan(0.35)
+		expect(Number(staffReviewerWeek.pillars.reduce((s, p) => s + p.weight, 0).toFixed(2))).toBe(1)
+		expect(staffReviewerWeek.total).toBeGreaterThanOrEqual(72)
+
+		// 5. Workspace scoreExcludedRepos + botLogins filter bot PRs & reviews, non-blocking pre-approval comments stay first-pass,
+		//    stale/draft closures boost score, backlog rescues don't hurt resp, and bare COMMENTED replies don't count as reviews.
+		const wsWithExcl: Workspace = {
+			...WS_ACME,
+			repos: ['acme/app', 'acme/auto-docs'],
+			scoreExcludedRepos: ['acme/auto-docs'],
+			botLogins: ['release-pat'],
+			requireReviewToMerge: true
+		}
+		const basePrs: DashboardPr[] = [
+			// Excluded repo bot-authored PRs (must NOT pollute alice or org stale count)
+			makePr({ number: 901, repo: 'acme/auto-docs', author: 'alice', title: 'docs(app): auto', state: 'merged', createdAt: NOW - 2 * DAY, mergedAt: NOW - DAY, additions: 20, deletions: 2 }),
+			makePr({ number: 902, repo: 'acme/auto-docs', author: 'alice', title: 'docs(app): stale', state: 'open', createdAt: NOW - 20 * DAY, updatedAt: NOW - 15 * DAY, additions: 10, deletions: 1 }),
+			// Extra botLogin PR in main repo (must be excluded)
+			makePr({ number: 903, repo: 'acme/app', author: 'release-pat', title: 'chore: release', state: 'merged', createdAt: NOW - 2 * DAY, mergedAt: NOW - DAY, additions: 500, deletions: 100 }),
+			// Alice real PR with pre-approval non-blocking question + approval -> MUST remain first-pass!
+			makePr({
+				number: 904,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'fix: authz guard',
+				state: 'merged',
+				createdAt: NOW - 3 * DAY,
+				readyForReviewAt: NOW - 2 * DAY,
+				mergedAt: NOW - 1.5 * DAY,
+				additions: 80,
+				deletions: 20,
+				humanReviewCount: 2,
+				firstHumanReviewAt: NOW - 1.8 * DAY,
+				humanReviews: [
+					{ at: NOW - 1.8 * DAY, author: 'bob', state: 'COMMENTED', substantive: true },
+					{ at: NOW - 1.6 * DAY, author: 'bob', state: 'APPROVED', substantive: true }
+				],
+				reviewComments: [
+					{ at: NOW - 1.8 * DAY, type: 'question', blocking: false, reviewState: 'COMMENTED', resolved: true }
+				]
+			}),
+			// Alice giant unmerged draft prototype -> must NOT inflate medianPrLines when she has merged PRs!
+			makePr({
+				number: 905,
+				repo: 'acme/app',
+				author: 'alice',
+				title: 'feat: prototype draft',
+				state: 'open',
+				isDraft: true,
+				createdAt: NOW - 1 * DAY,
+				updatedAt: NOW - 1 * HOUR,
+				additions: 4500,
+				deletions: 50
+			})
+		]
+		const staleOpenList: DashboardPr[] = [1, 2, 3, 4].map((i) =>
+			makePr({
+				number: 910 + i,
+				repo: 'acme/app',
+				author: 'alice',
+				title: `wip: old ${i}`,
+				state: 'open',
+				createdAt: NOW - 20 * DAY,
+				updatedAt: NOW - 12 * DAY,
+				additions: 100,
+				deletions: 20
+			})
+		)
+		const staleClosedList: DashboardPr[] = staleOpenList.map((p) => ({
+			...p,
+			state: 'closed',
+			closedAt: NOW - 1 * DAY,
+			updatedAt: NOW - 1 * DAY
+		}))
+		const sampleReviews: DashboardReviewGiven[] = [
+			// Excluded docs repo review -> must NOT count toward alice's reviewsDone
+			{
+				repo: 'acme/auto-docs',
+				number: 901,
+				url: 'https://github.com/acme/auto-docs/pull/901',
+				title: 'docs(app): auto',
+				author: 'carol',
+				reviewer: 'alice',
+				prState: 'merged',
+				prCreatedAt: NOW - 2 * DAY,
+				prReadyAt: NOW - 2 * DAY,
+				myReviews: [{ at: NOW - 2 * DAY + 1 * HOUR, state: 'APPROVED', substantive: true }]
+			},
+			// Bare COMMENTED thread reply (substantive: false) -> must NOT count as a review
+			{
+				repo: 'acme/app',
+				number: 920,
+				url: 'https://github.com/acme/app/pull/920',
+				title: 'feat: thread reply only',
+				author: 'bob',
+				reviewer: 'alice',
+				prState: 'merged',
+				prCreatedAt: NOW - 2 * DAY,
+				prReadyAt: NOW - 2 * DAY,
+				myReviews: [{ at: NOW - 2 * DAY + 2 * HOUR, state: 'COMMENTED', substantive: false }]
+			},
+			// Unrequested rescue of a 5-day-old stale PR -> counts as review, does NOT hurt resp time
+			{
+				repo: 'acme/app',
+				number: 921,
+				url: 'https://github.com/acme/app/pull/921',
+				title: 'feat: old stuck PR',
+				author: 'bob',
+				reviewer: 'alice',
+				prState: 'merged',
+				prCreatedAt: NOW - 6 * DAY,
+				prReadyAt: NOW - 6 * DAY,
+				myReviews: [{ at: NOW - 1 * DAY, state: 'APPROVED', substantive: true }]
+			},
+			// Explicitly requested PR reviewed in 3h -> sets resp time cleanly to 3h
+			{
+				repo: 'acme/app',
+				number: 922,
+				url: 'https://github.com/acme/app/pull/922',
+				title: 'feat: requested review',
+				author: 'bob',
+				reviewer: 'alice',
+				prState: 'merged',
+				prCreatedAt: NOW - 4 * DAY,
+				prReadyAt: NOW - 4 * DAY,
+				requestedAt: NOW - 1 * DAY - 3 * HOUR,
+				myReviews: [{ at: NOW - 1 * DAY, state: 'APPROVED', substantive: true }],
+				threads: [{ at: NOW - 1 * DAY, resolved: true, outdated: false, authorReplied: false }]
+			}
+		]
+
+		const statsWithStale = computeDashboardStats({
+			scope: { kind: 'workspace', id: wsWithExcl.id },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [wsWithExcl],
+			snapshot: makeSnapshot({ prs: [...basePrs, ...staleOpenList], reviews: sampleReviews }),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const statsAfterCleanup = computeDashboardStats({
+			scope: { kind: 'workspace', id: wsWithExcl.id },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [wsWithExcl],
+			snapshot: makeSnapshot({ prs: [...basePrs, ...staleClosedList], reviews: sampleReviews }),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		const aliceBefore = statsWithStale.developerBreakdown.find((d) => d.login === 'alice')!
+		const aliceAfter = statsAfterCleanup.developerBreakdown.find((d) => d.login === 'alice')!
+		expect(statsWithStale.developerBreakdown.some((d) => d.login === 'release-pat')).toBe(false)
+		expect(aliceBefore.prsMerged).toBe(1) // auto-docs PR 901 excluded
+		expect(aliceBefore.staleOpenPrs).toBe(4) // auto-docs stale PR 902 excluded
+		expect(aliceBefore.reviewsDone).toBe(2) // excludes auto-docs 901 AND bare reply 920
+		expect(aliceBefore.medianReviewResponseMs).toBe(3 * HOUR) // uses requestedAt, ignores 5-day rescue 921
+		expect(aliceBefore.firstPassApprovedPct).toBe(100) // pre-approval non-blocking question stayed first-pass
+		expect(aliceBefore.medianPrLines).toBe(100) // merged PR 904 (80+20), not giant 4550-line unmerged draft 905
+		expect(aliceBefore.reviewCommentsActedOn).toBe(1)
+		expect(aliceBefore.reviewCommentsSettled).toBe(1)
+		// Closing stale PRs strictly improves Flow & total score!
+		expect(aliceAfter.staleOpenPrs).toBe(0)
+		expect(aliceAfter.score.pillars[3]!.score).toBeGreaterThan(aliceBefore.score.pillars[3]!.score)
+		expect(aliceAfter.score.total).toBeGreaterThan(aliceBefore.score.total)
+
+		// Explicit single-repo scope on an excluded repo STILL inspects it
+		const docsRepoOnly = computeDashboardStats({
+			scope: { kind: 'repo', repo: 'acme/auto-docs' },
+			days: 7,
+			devFilter: { mode: 'all', selected: [] },
+			workspaces: [wsWithExcl],
+			snapshot: makeSnapshot({ prs: basePrs, reviews: sampleReviews }),
+			factoryIssues: [],
+			factoryReviewedPrUrls: new Set(),
+			warm: true,
+			refreshing: false,
+			now: NOW
+		})
+		expect(docsRepoOnly.developerBreakdown.find((d) => d.login === 'alice')?.prsMerged).toBe(1)
+
+		// 6. UI: 7d variance chip, Pillars-only mode (hides rank # and renders 4 pillar chips with popover), and Workspace exclusions fields
+		const page = loadPage()
+		const fn = page.window
+		const uiSample = {
+			days: 7,
+			developerGroups: [],
+			developerBreakdown: [
+				{
+					login: 'alice', name: 'Alice', isMe: true, prsMerged: 6, additions: 800, deletions: 200, mergedLines: 1000,
+					reviewsDone: 25, medianLeadTimeMs: 4 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: null, medianPrLines: 160,
+					firstPassApprovedPct: 90, avgCommentsPerPr: 0.5, medianReviewResponseMs: 3 * HOUR,
+					reviewCommentsTotal: 20, reviewCommentsActedOnPct: 95, reviewCommentsIgnored: 1,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 5, openDraftPrs: 0, openReviewPrs: 1, openAdditions: 100, openDeletions: 20, openLines: 120,
+					openLastActivityAt: NOW - HOUR, staleOpenPrs: 0, openPrs: [],
+					score: surgicalDev
+				},
+				{
+					login: 'bob', name: 'Bob', isMe: false, prsMerged: 8, additions: 4000, deletions: 600, mergedLines: 4600,
+					reviewsDone: 10, medianLeadTimeMs: 24 * HOUR, medianReviewTimeMs: 24 * HOUR, medianDraftTimeMs: null, medianPrLines: 500,
+					firstPassApprovedPct: 44, avgCommentsPerPr: 3, medianReviewResponseMs: 12 * HOUR,
+					reviewCommentsTotal: 10, reviewCommentsActedOnPct: 80, reviewCommentsIgnored: 2,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 5, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [],
+					score: verboseSloppy
+				}
+			]
+		}
+		page.run(`dashState.scoreDisplayMode = 'score'; dashState.teamView = 'table'; dashState.scTeamFilter = ''`)
+		const sc7 = fn.buildTeamScorecardCard(uiSample)
+		fn.document.body.appendChild(sc7)
+		expect(sc7.textContent).toContain('7d window')
+		expect(sc7.querySelectorAll('.sc-idx')).toHaveLength(2)
+		const pillarsToggle = [...sc7.querySelectorAll('.sc-sig-chip')].find((b: any) => b.textContent.includes('Pillars only'))
+		expect(pillarsToggle).toBeDefined()
+		pillarsToggle.click()
+		const mountedSc = fn.document.querySelector('.dash-section')
+		expect(mountedSc.querySelectorAll('.sc-idx')).toHaveLength(0)
+		const pillarBtns = mountedSc.querySelectorAll('.sc-pillars-btn')
+		expect(pillarBtns).toHaveLength(2)
+		fn.showScorePop(pillarBtns[0])
+		expect(fn.document.querySelector('.score-pop').textContent).toContain('Alice')
+		expect(fn.document.querySelector('.score-pop').textContent).toContain('Delivery & WIP')
+
+		// Workspace settings editor exposes Score-excluded repos & Automation / bot logins and shows summary chips
+		page.run(`workspacesMeta = ${JSON.stringify({ workspaces: [{ ...wsWithExcl, teams: [] }], repos: wsWithExcl.repos, linearTeams: [], contributors: [] })}; board.workspaces = workspacesMeta.workspaces; wsEditorId = '${wsWithExcl.id}'; wsDraft = { name: '${wsWithExcl.name}', repos: ['acme/app', 'acme/auto-docs'], extraRepos: '', scoreExcludedRepos: 'acme/auto-docs', botLogins: 'release-pat', linearTeams: 'ENG', linearOrg: '', requireLinearOnPr: false, requireReviewToMerge: true, standupTime: '09:40', standupTimezone: 'UTC' }`)
+		const wsNodes = fn.renderWorkspacesSettings()
+		const wsWrap = fn.document.createElement('div')
+		for (const n of wsNodes) if (n) wsWrap.appendChild(n)
+		expect(wsWrap.textContent).toContain('Score-excluded repos')
+		expect(wsWrap.textContent).toContain('Automation / bot logins')
+		expect(wsWrap.textContent).toContain('No score: acme/auto-docs')
+		expect(wsWrap.textContent).toContain('Bot: @release-pat')
+
+		// Acted-on column shows volume + signal rate, settled denominator, and sorts by impact (actedOn * rate)
+		const impactSample = {
+			days: 14,
+			developerGroups: [],
+			developerBreakdown: [
+				{
+					login: 'tiny100', name: 'Tiny100', isMe: false, prsMerged: 2, additions: 100, deletions: 20, mergedLines: 120,
+					reviewsDone: 5, medianLeadTimeMs: 4 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: null, medianPrLines: 60,
+					firstPassApprovedPct: 100, avgCommentsPerPr: 0, medianReviewResponseMs: 2 * HOUR,
+					reviewCommentsTotal: 1, reviewCommentsActedOn: 1, reviewCommentsSettled: 1, reviewCommentsActedOnPct: 100, reviewCommentsIgnored: 0,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: surgicalDev
+				},
+				{
+					login: 'heavy92', name: 'Heavy92', isMe: true, prsMerged: 10, additions: 2000, deletions: 400, mergedLines: 2400,
+					reviewsDone: 49, medianLeadTimeMs: 12 * HOUR, medianReviewTimeMs: 12 * HOUR, medianDraftTimeMs: null, medianPrLines: 240,
+					firstPassApprovedPct: 80, avgCommentsPerPr: 1, medianReviewResponseMs: 4 * HOUR,
+					reviewCommentsTotal: 136, reviewCommentsActedOn: 103, reviewCommentsSettled: 112, reviewCommentsActedOnPct: 92, reviewCommentsIgnored: 9,
+					issuesCompleted: 0, activeDays: 10, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: surgicalDev
+				},
+				{
+					login: 'noisy20', name: 'Noisy20', isMe: false, prsMerged: 2, additions: 100, deletions: 20, mergedLines: 120,
+					reviewsDone: 15, medianLeadTimeMs: 4 * HOUR, medianReviewTimeMs: 4 * HOUR, medianDraftTimeMs: null, medianPrLines: 60,
+					firstPassApprovedPct: 80, avgCommentsPerPr: 1, medianReviewResponseMs: 2 * HOUR,
+					reviewCommentsTotal: 50, reviewCommentsActedOn: 10, reviewCommentsSettled: 50, reviewCommentsActedOnPct: 20, reviewCommentsIgnored: 40,
+					issuesCompleted: 0, activeDays: 5, activeWindowDays: 10, openDraftPrs: 0, openReviewPrs: 0, openAdditions: 0, openDeletions: 0, openLines: 0,
+					openLastActivityAt: null, staleOpenPrs: 0, openPrs: [], score: verboseSloppy
+				}
+			]
+		}
+		page.run(`dashState.scoreDisplayMode = 'score'; dashState.teamView = 'table'; dashState.teamTableSort = 'reviewCommentsActedOnPct'; dashState.teamTableDir = 'desc'; dashState.scTeamFilter = ''`)
+		const impactCard = fn.buildTeamScorecardCard(impactSample)
+		const rowNames = [...impactCard.querySelectorAll('tbody tr .sc-dev-name')].map((el: any) => el.textContent)
+		expect(rowNames[0]).toContain('Heavy92') // 103 @ 92% (impact 94.8) beats 1 @ 100% (1.0) and 10 @ 20% (2.0)
+		expect(rowNames[1]).toContain('Noisy20') // impact 2.0 > 1.0
+		expect(rowNames[2]).toContain('Tiny100')
+		expect(impactCard.textContent).toContain('9 ign / 112 · +24 open')
+		// Reviews tab renders acted-on volume with acceptance rate
+		page.run(`dashState.teamView = 'reviews'`)
+		const revCard = fn.buildTeamScorecardCard(impactSample)
+		expect(revCard.textContent).toContain('103 acted (92%)')
 	})
 })

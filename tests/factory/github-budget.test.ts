@@ -136,6 +136,62 @@ test('Dashboard reads comments only for real threads and keeps review summary co
 	expect(failed.authoredPrs).toEqual(snap.authoredPrs)
 })
 
+test('Dashboard parses per-reviewer requestedAt and flags bare COMMENTED thread replies as non-substantive', async () => {
+	const tReq = Date.parse('2026-12-03T10:00:00Z')
+	const tRev = Date.parse('2026-12-03T12:00:00Z')
+	const tReply = Date.parse('2026-12-03T13:00:00Z')
+	let calls = 0
+	github((query) => {
+		if (query.includes('nodes(ids:')) {
+			return Response.json({
+				data: {
+					nodes: [
+						{
+							id: 'th-1',
+							comments: {
+								nodes: [
+									{ author: { login: 'bob' }, body: 'Check null case', createdAt: new Date(tRev).toISOString(), pullRequestReview: { state: 'COMMENTED' } },
+									{ author: { login: 'dave' }, body: '+1', createdAt: new Date(tReply).toISOString(), pullRequestReview: { state: 'COMMENTED' } }
+								]
+							}
+						}
+					]
+				}
+			})
+		}
+		calls++
+		const node = {
+			number: 9,
+			title: 'feat: guard',
+			repository: { nameWithOwner: 'acme/app' },
+			createdAt: new Date(tReq - 24 * 3600_000).toISOString(),
+			updatedAt: new Date(tReply).toISOString(),
+			author: { login: 'alice' },
+			reviews: {
+				nodes: [
+					{ comments: { totalCount: 1 }, state: 'COMMENTED', body: '', submittedAt: new Date(tRev).toISOString(), author: { login: 'bob' } },
+					{ comments: { totalCount: 1 }, state: 'COMMENTED', body: '', submittedAt: new Date(tReply).toISOString(), author: { login: 'dave' } }
+				]
+			},
+			reviewThreads: { nodes: [{ id: 'th-1', isResolved: true }] },
+			timelineItems: {
+				nodes: [
+					{ __typename: 'ReviewRequestedEvent', createdAt: new Date(tReq).toISOString(), requestedReviewer: { login: 'bob' } }
+				]
+			}
+		}
+		return Response.json({ data: { search: { issueCount: calls === 1 ? 1 : 0, pageInfo: {}, nodes: calls === 1 ? [node] : [] } } })
+	})
+	const snap = await fetchGitHubDashboardSnapshot(options)
+	expect(snap.ok).toBe(true)
+	const bobRev = snap.reviewsGiven.find((r) => r.reviewer === 'bob')
+	const daveRev = snap.reviewsGiven.find((r) => r.reviewer === 'dave')
+	expect(bobRev?.requestedAt).toBe(tReq)
+	expect(bobRev?.myReviews[0]?.substantive).toBeUndefined() // started th-1 -> substantive
+	expect(daveRev?.requestedAt).toBeUndefined()
+	expect(daveRev?.myReviews[0]?.substantive).toBe(false) // bare reply in bob's thread -> non-substantive
+})
+
 test('hitting the reserve mid-page keeps the last successful data and delta cursor', async () => {
 	let requests = 0
 	const reset = String(Math.ceil(Date.now() / 1000) + 600)
