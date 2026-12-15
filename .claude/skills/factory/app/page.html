@@ -9510,9 +9510,45 @@ function buildTeamComparisonCard(data) {
 						const acted = t.reviewCommentsActedOnPct
 						const actedCls = acted === null ? '' : acted >= 75 ? ' ok' : acted < 50 ? ' bad' : ' warn'
 						const openTotal = (t.openDraftPrs || 0) + (t.openReviewPrs || 0)
-						const scoreTone = t.avgScore === null ? 'low' : t.avgScore >= 75 ? 'high' : t.avgScore >= 50 ? 'mid' : 'low'
-						const deltaInfo = typeof t.avgScoreDelta === 'number' ? formatScoreDelta(t.avgScoreDelta, null, data.days) : null
 						const dispName = teamDisplayName(t, ordered)
+						const teamScore = (() => {
+							if (t.avgScore === null) return null
+							const loginSet = new Set((t.logins || []).map((l) => String(l).toLowerCase()))
+							const scored = (data.developers || []).filter((d) =>
+								d?.score && typeof d.score.total === 'number' && Array.isArray(d.score.pillars) && d.score.pillars.length &&
+								loginSet.has(String(d.login || '').toLowerCase())
+							)
+							const template = scored[0]?.score?.pillars || []
+							const pillars = template.map((tpl) => {
+								const vals = scored.map((d) => d.score.pillars.find((p) => p.key === tpl.key)).filter(Boolean)
+								const avgScoreVal = vals.length ? Math.round(vals.reduce((s, p) => s + (p.score || 0), 0) / vals.length) : 0
+								const avgPts = vals.length ? Math.round((vals.reduce((s, p) => s + (p.points || 0), 0) / vals.length) * 10) / 10 : 0
+								const scores = vals.map((p) => p.score || 0)
+								const minS = scores.length ? Math.min(...scores) : 0
+								const maxS = scores.length ? Math.max(...scores) : 0
+								const range = scores.length > 1 ? ` · range ${minS}-${maxS}` : ''
+								return {
+									key: tpl.key,
+									label: tpl.label,
+									weight: tpl.weight,
+									score: avgScoreVal,
+									points: avgPts,
+									smoothed: false,
+									detail: `Avg across ${vals.length} scored ${vals.length === 1 ? 'member' : 'members'}${range}`
+								}
+							})
+							const prevTotals = scored.map((d) => d.score.prevTotal).filter((v) => typeof v === 'number')
+							const prevTotal = prevTotals.length
+								? Math.round(prevTotals.reduce((s, v) => s + v, 0) / prevTotals.length)
+								: (typeof t.avgScoreDelta === 'number' ? t.avgScore - t.avgScoreDelta : null)
+							return {
+								total: t.avgScore,
+								delta: typeof t.avgScoreDelta === 'number' ? t.avgScoreDelta : null,
+								prevTotal,
+								provisional: scored.length > 0 && scored.every((d) => d.score.provisional),
+								pillars
+							}
+						})()
 						return h('tr', {},
 							h('td', {}, h('span', { class: 'sc-idx' }, idx + 1)),
 							h('td', {},
@@ -9530,11 +9566,8 @@ function buildTeamComparisonCard(data) {
 								)
 							),
 							h('td', {},
-								t.avgScore !== null
-									? h('span', { class: 'sc-score-cell compact' },
-										h('span', { class: `sc-score-badge ${scoreTone}` }, String(t.avgScore)),
-										deltaInfo ? h('span', { class: `sc-score-delta ${deltaInfo.cls}`, title: deltaInfo.title }, deltaInfo.text) : null
-									)
+								teamScore
+									? renderScoreBadge({ name: dispName, login: t.id, score: teamScore }, { showBars: false, days: data.days })
 									: h('span', { class: 'sc-cell-sub' }, '-')
 							),
 							h('td', {},
