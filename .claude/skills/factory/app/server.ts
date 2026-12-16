@@ -198,6 +198,8 @@ export type ServerOptions = {
 	cockpitAutoCooldownMs?: number
 	cockpitManualCooldownMs?: number
 	cockpitSettleDebounceMs?: number
+	cockpitMergeabilitySettleMs?: readonly number[]
+	cockpitMergeReadinessPollMs?: readonly number[]
 	/** Override how old Cockpit sources must be before MCP tools auto-sync them (ms, default COCKPIT_POLL_MS). */
 	cockpitMcpStaleMs?: number
 	cockpitDigestSettingsPath?: string
@@ -3118,7 +3120,9 @@ export function startServer(options: ServerOptions) {
 			autoCooldownMs: options.cockpitAutoCooldownMs,
 			manualCooldownMs: options.cockpitManualCooldownMs,
 			digestSettingsPath: options.cockpitDigestSettingsPath,
-			agentgateFetcher: options.agentgateFetcher
+			agentgateFetcher: options.agentgateFetcher,
+			mergeabilitySettleMs: options.cockpitMergeabilitySettleMs,
+			mergeReadinessPollMs: options.cockpitMergeReadinessPollMs
 		}
 	})
 
