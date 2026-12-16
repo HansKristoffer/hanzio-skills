@@ -29,7 +29,7 @@ For grouped tickets, open the parent and every member. Check for a shared cause 
 
 - Search known issues, recurring chores and prior tickets by symptom, exact error and feature. Read the actual resolution. Check document status, match criteria and exclusions before following a playbook or runbook. Verify provisional guidance against code, tests, design decisions and related PRs. Cite the source that settles the expectation.
 - Trace a real example from input through each repository, service or job to the observed result. Distinguish the version serving the event, the version live now and the current default branch. If the event version is unknown, say so. For a repeat, compare the event time with the earlier fix's rollout to that environment. Investigate a post-rollout failure as a possible regression.
-- Compare a failing example with a working one. Check the effective configuration, permissions, flags and stored state the code reads. Correlate by time and request ID using approved, narrowly scoped read-only tools. Distinguish missing access or expired logs from evidence that nothing happened.
+- Compare a failing example with a working one. Check the effective configuration, permissions, flags and stored state the code reads. Correlate by time and request ID using approved, narrowly scoped read-only tools. Distinguish missing access or expired logs from evidence that nothing happened. When the decisive evidence lives in a system you cannot read (such as device management, restricted logs or an external store), stop looping on indirect checks and immediately draft the exact read-only check for the owning team plus a short status update for support, especially on an active incident or when a reply changes the reported symptom.
 
 **Choose a route per problem.** If one report contains independent problems, keep their approvals and outcomes separate. For investigation only, report findings and proposed next steps without making changes.
 
@@ -43,6 +43,14 @@ For grouped tickets, open the parent and every member. Check for a shared cause 
 | A code fix | Reproduce the defect in step 3. |
 | Recovery and a code fix | Follow [Manual changes](references/manual-changes.md) for affected cases and steps 3 to 5 for prevention. Determine whether new damage must stop before repair. Verify each outcome separately. |
 
+**Check ownership and scope before writing code.** Stop and hand off, or ask the owning team whether they want a PR or want to take it over, when any of these apply:
+
+- The fix adds a missing capability or new UX rather than restoring broken behaviour.
+- The fix requires a product, billing, policy or architecture decision the owning team should make.
+- The change has a wide blast radius (roughly over 300 to 400 changed lines, a multi-PR stack, a schema or multi-service rollout, or code the owning team is actively reworking).
+
+When handing off, provide the verified findings, minimal reproduction, any workaround and whether a customer is waiting, rather than building a large PR first.
+
 ## 3. Prove the fault before editing
 
 Recreate the reported journey on the unchanged revision in isolation, using synthetic data with the same relevant shape and state. Disable real outbound effects. Capture the steps, revision, expected result and actual failure. A setup error or a different failure doesn't count. For UI or device reports, match the role, viewport, input method and sequence, including first use. For a browser flow, call the Skill tool with `agent-browser`.
@@ -54,7 +62,7 @@ For a local app, check the exact checkout, role, active flags and services befor
 
 Reduce this to a repeatable failing check. Exercise the real producer and consumer where data changes shape. Fake the remote dependency at its boundary. For a difficult or intermittent failure, call the Skill tool with `debug` for the reproduction and probes. Keep this ticket’s scope and write permissions. When explanations compete, pick a probe where they predict different results. Vary one condition at a time until you can show **where the result first goes wrong** and why the working case escapes. For intermittent failures, control timing or ordering and record failures per attempt before and after.
 
-If the failure won't reproduce, try the affected release or replay a sanitised trace locally. Still blocked? Say what you tried, what remains unproven and the single observation that would distinguish the remaining explanations. Draft that question for support and hand back without a speculative patch.
+If the failure won't reproduce, try the affected release or replay a sanitised trace locally. Reproducing a plausible bug in code is not proving the reported incident: tie the local failure to live evidence (logs, stored state or confirmed symptoms) before editing. When the cause at the site is still unconfirmed, especially on payment, billing, auth or device paths, do not write a PR. Say what you tried, what remains unproven and the single observation that would distinguish the remaining explanations. Draft that question for support or the owning team and hand back without a speculative patch.
 
 ## 4. Make the smallest complete fix
 
@@ -69,7 +77,7 @@ Name the closest case that an overly broad fix would break. Turn the reproductio
 | Dates or totals | Test both sides of the cutoff or rounding boundary and compare the displayed result with the stored one. |
 | Shared UI | Try the original sequence and another caller, including a nested or reopened view. Check interaction as well as appearance. |
 
-Trace sibling paths and other callers before touching shared code. Choose the simplest change that restores the rule for all affected paths and preserves the protected case. Reuse an existing implementation or revert the offending change when that preserves later work. Keep a local exception local. Leave unrelated cleanup out. If a second workaround seems necessary, revisit the cause.
+Trace sibling paths and other callers before touching shared code. Choose the simplest change that restores the rule for all affected paths and preserves the protected case. **Separate the immediate bug fix from preventive features:** ship only the narrow change that fixes the reported defect (prefer one small PR), and file new warning flows, guardrails or structural improvements as a linked follow-up for the owning team instead of stacking them onto a support fix. Reuse an existing implementation or revert the offending change when that preserves later work. Keep a local exception local. Leave unrelated cleanup out. If a second workaround seems necessary, revisit the cause.
 
 ## 5. Verify and review changed code
 
