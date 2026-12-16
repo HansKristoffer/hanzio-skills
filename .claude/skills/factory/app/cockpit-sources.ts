@@ -198,6 +198,9 @@ export type CockpitReviewSearchHit = {
 	/** '' when no rule requires a review, so any approval counts. Hits saved before this field read as ''. */
 	reviewDecision?: CockpitPr['reviewDecision']
 	via: 'direct' | `team:${string}`
+	/** Optional help on a request GitHub routed to another member of the viewer's team. */
+	delegatedTo?: string[]
+	nodeId?: string
 	asCodeOwner: boolean
 }
 
@@ -274,6 +277,7 @@ export type GitHubCockpitSnapshot = {
 	mentions: CockpitMention[]
 	reviewsGiven: CockpitReviewGiven[]
 	reviewHits: CockpitReviewSearchHit[]
+	delegationScan?: { fullAt: number; readAt: number; scope: string; truncated: boolean }
 	/** Details of every thread in `options.follows` and of every candidate found in this sync. Absent on snapshots saved before 2026-12-04. */
 	followed?: CockpitFollowedThread[]
 	/** Threads found in this sync that are not in `options.follows`. The service decides which become follows. Absent
@@ -521,31 +525,75 @@ const REVIEWS_GIVEN_QUERY = `query($q: String!, $cursor: String) {
 	}
 }`
 
+const REVIEW_FIELDS = `
+	repository { nameWithOwner }
+	number title url state createdAt updatedAt baseRefName headRefName headRefOid isDraft reviewDecision
+	author { login }
+	additions deletions changedFiles
+	reviewRequests(first: 20) {
+		pageInfo { hasNextPage }
+		nodes {
+			asCodeOwner
+			requestedReviewer {
+				... on User { login }
+				... on Team { slug }
+			}
+		}
+	}
+	latestOpinionatedReviews(first: 20) {
+		nodes { state author { login __typename } }
+	}
+	commits(last: 1) {
+		nodes { commit { statusCheckRollup { state } } }
+	}
+`
+
 const COCKPIT_REVIEW_SEARCH_QUERY = `query($q: String!) {
 	rateLimit { remaining }
 	search(query: $q, type: ISSUE, first: 50) {
 		issueCount
+		nodes { ... on PullRequest { ${REVIEW_FIELDS} } }
+	}
+}`
+
+const DELEGATING_TEAMS_QUERY = `query($login: String!) {
+	rateLimit { remaining }
+	viewer {
+		organizations(first: 25) {
+			nodes {
+				login
+				teams(first: 20, userLogins: [$login]) {
+					nodes { slug reviewRequestDelegationEnabled members(first: 100) { nodes { login } } }
+				}
+			}
+		}
+	}
+}`
+
+const TEAM_CANDIDATES_QUERY = `query($q: String!, $cursor: String) {
+	rateLimit { remaining }
+	search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+		issueCount pageInfo { hasNextPage endCursor }
 		nodes {
 			... on PullRequest {
-				repository { nameWithOwner }
-				number title url state createdAt updatedAt baseRefName headRefName headRefOid isDraft reviewDecision
-				author { login }
-				additions deletions changedFiles
-				reviewRequests(first: 20) {
-					pageInfo { hasNextPage }
-					nodes {
-						asCodeOwner
-						requestedReviewer {
-							... on User { login }
-							... on Team { slug }
-						}
-					}
-				}
-				latestOpinionatedReviews(first: 20) {
-					nodes { state author { login __typename } }
-				}
-				commits(last: 1) {
-					nodes { commit { statusCheckRollup { state } } }
+				id number repository { nameWithOwner }
+				reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+			}
+		}
+	}
+}`
+
+const teamDetailsQuery = (ids: string[]) => `query {
+	rateLimit { remaining }
+	nodes(ids: ${JSON.stringify(ids)}) {
+		... on PullRequest {
+			id
+			${REVIEW_FIELDS}
+			timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) {
+				nodes {
+					__typename
+					... on ReviewRequestedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Team { slug } } }
+					... on ReviewRequestRemovedEvent { createdAt actor { login } requestedReviewer { ... on User { login } ... on Team { slug } } }
 				}
 			}
 		}
@@ -787,7 +835,7 @@ function viaFromRequests(node: Record<string, any>, viewer: string | null): 'dir
 	return `team:${team ? String(team).toLowerCase() : 'your-team'}`
 }
 
-function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${string}` | null, viewer: string | null): CockpitReviewSearchHit | null {
+function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${string}` | null, viewer: string | null, delegatedTo?: string[]): CockpitReviewSearchHit | null {
 	if (!via) return null
 	const repo = String(node.repository?.nameWithOwner ?? '').toLowerCase()
 	const number = Number(node.number ?? 0)
@@ -797,7 +845,7 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 	const viewerRequestedDirectly = Boolean(viewer && reqNodes.some((req: any) => req?.requestedReviewer?.login && sameLogin(req.requestedReviewer.login, viewer)))
 	// GitHub's search index can lag behind live PR state right after a review is submitted or a request is removed.
 	if (via === 'direct' && viewer && !requestsTruncated && !viewerRequestedDirectly) return null
-	if (via.startsWith('team:') && via !== 'team:your-team' && !requestsTruncated) {
+	if (via.startsWith('team:') && via !== 'team:your-team' && !requestsTruncated && !delegatedTo) {
 		const slug = via.slice(5)
 		const teamPresent = reqNodes.some((req: any) => {
 			const r = req?.requestedReviewer
@@ -842,8 +890,87 @@ function parseReviewHit(node: Record<string, any>, via: 'direct' | `team:${strin
 		humanReviewCount,
 		reviewDecision: parseReviewDecision(node.reviewDecision),
 		via,
+		...(delegatedTo && { delegatedTo, nodeId: node.id }),
 		asCodeOwner
 	}
+}
+
+type DelegatingTeam = { slug: string; members: Set<string> }
+
+// GitHub removes the team request and requests individual members in the same operation. History alone
+// cannot establish a pending review: require a current request whose latest assignment matches that handoff.
+function delegatedPick(node: Record<string, any>, viewer: string, teams: DelegatingTeam[]): CockpitReviewSearchHit | null {
+	if (node.reviewDecision !== 'REVIEW_REQUIRED' || node.reviewRequests?.pageInfo?.hasNextPage || sameLogin(node.author?.login, viewer)) return null
+	const requests = (node.reviewRequests?.nodes ?? []).map((r: any) => r?.requestedReviewer)
+	if (requests.some((r: any) => sameLogin(r?.login, viewer) || teams.some((t) => t.slug === r?.slug))) return null
+	const events = (node.timelineItems?.nodes ?? []).filter(Boolean).reverse()
+	const requested = (e: any) => e.__typename === 'ReviewRequestedEvent'
+	const together = (a: any, b: any) => sameLogin(a.actor?.login, b.actor?.login) && parseMs(a.createdAt) > 0 &&
+		Math.abs(parseMs(a.createdAt) - parseMs(b.createdAt)) <= 1000
+	for (const removed of events) {
+		if (removed.__typename !== 'ReviewRequestRemovedEvent') continue
+		const team = teams.find((t) => t.slug === removed.requestedReviewer?.slug)
+		if (!team || !events.some((e: any) => requested(e) && e.requestedReviewer?.slug === team.slug && together(e, removed))) continue
+		const delegatedTo: string[] = []
+		for (const r of requests) {
+			if (!r?.login || !team.members.has(r.login.toLowerCase())) continue
+			const latest = events.find((e: any) => sameLogin(e.requestedReviewer?.login, r.login))
+			if (latest && requested(latest) && together(latest, removed)) delegatedTo.push(r.login)
+		}
+		if (delegatedTo.length) return parseReviewHit(node, `team:${team.slug}`, viewer, delegatedTo)
+	}
+	return null
+}
+
+async function readDelegatedPicks(viewer: string, options: FetchGitHubOptions, now: number, call: GhCall) {
+	const repos = new Set(options.trackedRepos.map((r) => r.toLowerCase()))
+	if (!repos.size) return { hits: [], scan: undefined }
+	const orgs = new Map<string, DelegatingTeam[]>()
+	const data = await runGraphQl(DELEGATING_TEAMS_QUERY, { login: viewer }, call)
+	for (const org of data.viewer?.organizations?.nodes ?? []) {
+		const owner = org?.login?.toLowerCase()
+		if (!owner || ![...repos].some((r) => r.startsWith(owner + '/'))) continue
+		const teams: DelegatingTeam[] = []
+		for (const t of org.teams?.nodes ?? []) {
+			if (!t?.reviewRequestDelegationEnabled) continue
+			const members = new Set<string>()
+			for (const u of t.members?.nodes ?? []) if (u?.login && !sameLogin(u.login, viewer)) members.add(u.login.toLowerCase())
+			if (members.size) teams.push({ slug: t.slug, members })
+		}
+		if (teams.length) orgs.set(owner, teams)
+	}
+	if (!orgs.size) return { hits: [], scan: undefined }
+
+	// A full list can contain hundreds of PRs. Search changes with an overlap for index lag, recheck every
+	// previous pick live, and rescan hourly or whenever the viewer, repositories or team membership change.
+	const scope = Bun.hash(JSON.stringify([viewer, [...repos].sort(), [...orgs]], (_, v) => v instanceof Set ? [...v].sort() : v)).toString(36)
+	const prev = options.previous?.delegationScan
+	const incremental = prev?.scope === scope && now - prev.fullAt < 3600_000
+	const since = incremental ? ' updated:>=' + new Date(prev.readAt - 5 * 60_000).toISOString().slice(0, 19) + 'Z' : ''
+	const ids = new Set<string>()
+	if (incremental) for (const hit of options.previous?.reviewHits ?? []) if (hit.delegatedTo && hit.nodeId) ids.add(hit.nodeId)
+	let truncated = incremental && prev.truncated
+	await mapPool([...orgs], 2, async ([owner, teams]) => {
+		const q = `is:pr is:open draft:false org:${owner} review:required -author:@me sort:updated-desc${since}`
+		const page = await ghSearch(TEAM_CANDIDATES_QUERY, q, 400, (query, vars) => runGraphQl(query, vars, call))
+		truncated ||= page.truncated
+		for (const node of page.nodes) {
+			if (!repos.has(node.repository?.nameWithOwner?.toLowerCase()) || !node.id) continue
+			if (node.reviewRequests?.nodes?.some((r: any) => teams.some((t) => t.members.has(r?.requestedReviewer?.login?.toLowerCase())))) ids.add(node.id)
+		}
+	})
+	const batches = await mapPool(chunked([...ids], OPEN_PR_DETAIL_CHUNK), 4, async (chunk) => {
+		const details = await runGraphQl(teamDetailsQuery(chunk), {}, call)
+		const hits: CockpitReviewSearchHit[] = []
+		for (const node of details.nodes ?? []) {
+			const repo = node?.repository?.nameWithOwner?.toLowerCase()
+			if (!repos.has(repo)) continue
+			const hit = delegatedPick(node, viewer, orgs.get(repo.split('/')[0]) ?? [])
+			if (hit) hits.push(hit)
+		}
+		return hits
+	})
+	return { hits: batches.flat(), scan: { scope, fullAt: incremental ? prev.fullAt : now, readAt: now, truncated } }
 }
 
 // ---- Following: threads the viewer takes part in but does not own ----
@@ -1421,7 +1548,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 
 	const kept: string[] = []
 	// The lists are read side by side and fail in any order; name them in this one.
-	const KEPT_ORDER = ['some open PRs', 'merged PRs', 'reviews given', 'mentions', 'review requests', 'followed threads']
+	const KEPT_ORDER = ['some open PRs', 'merged PRs', 'reviews given', 'mentions', 'review requests', 'optional team picks', 'followed threads']
 	const byKeptOrder = (a: string, b: string) => KEPT_ORDER.indexOf(a) - KEPT_ORDER.indexOf(b)
 	let keptBecause: string | null = null
 	/** Runs one list's read; when it fails, the list is kept from the last sync and named in the snapshot's error. */
@@ -1637,16 +1764,20 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			}
 		}
 
-		const [openPrs, mergedPrs, reviewsGiven, mentions, reviewRequests, following] = await Promise.all([
+		const [openPrs, mergedPrs, reviewsGiven, mentions, reviewRequests, optional, following] = await Promise.all([
 			readOpenPrs(),
 			orKeep('merged PRs', readMergedPrs, previous?.mergedPrs ?? []),
 			reviewsGivenRead,
 			orKeep('mentions', readMentions, previous?.mentions ?? []),
-			orKeep('review requests', readReviewRequests, { hits: previous?.reviewHits ?? [], truncated: previous?.reviewsTruncated ?? false }),
+			orKeep('review requests', readReviewRequests, { hits: previous?.reviewHits.filter((h) => !h.delegatedTo) ?? [], truncated: previous?.reviewsTruncated ?? false }),
+			orKeep('optional team picks', () => readDelegatedPicks(viewer, options, fetchedAt, call), {
+				hits: previous?.reviewHits.filter((h) => h.delegatedTo) ?? [], scan: previous?.delegationScan
+			}),
 			// Kept whole when any part fails, and with no candidates at all (not an empty list), so the service writes
 			// nothing from a half read: no follows added, none ended, and the first sync not counted as done.
 			orKeep('followed threads', readFollowing, { followed: previous?.followed ?? [], candidates: undefined, notificationsReadAt: previous?.notificationsReadAt ?? null })
 		])
+		const requested = new Set(reviewRequests.hits.map((h) => h.url.toLowerCase()))
 		const partial = notificationsTruncated ? ['notifications stopped at their page limit; the oldest were not read'] : []
 
 		return {
@@ -1657,13 +1788,14 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 				null,
 			login,
 			rateRemaining: rate.remaining,
-			reviewsTruncated: reviewRequests.truncated,
+			reviewsTruncated: reviewRequests.truncated || !!optional.scan?.truncated,
+			delegationScan: optional.scan,
 			reviewsFetchedAt: kept.includes('review requests') ? previous?.reviewsFetchedAt ?? previous?.fetchedAt ?? 0 : fetchedAt,
 			openPrs,
 			mergedPrs,
 			mentions,
 			reviewsGiven,
-			reviewHits: reviewRequests.hits,
+			reviewHits: [...reviewRequests.hits, ...optional.hits.filter((h) => !requested.has(h.url.toLowerCase()))],
 			followed: following.followed,
 			...(following.candidates ? { followCandidates: following.candidates } : {}),
 			notificationsReadAt: following.notificationsReadAt

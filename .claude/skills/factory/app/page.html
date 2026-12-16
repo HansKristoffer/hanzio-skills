@@ -12054,7 +12054,10 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 			await api('POST', '/api/intake/reviews/skip', { repo: rev.repo, pr: basePr.number })
 			return `Skipped #${basePr.number}`
 		}
-		await api('POST', '/api/intake/reviews/start', { repo: rev.repo, pr: basePr.url, stack: rev.prs.length > 1 })
+		await api('POST', '/api/intake/reviews/start', {
+			repo: rev.repo, pr: basePr.url, stack: rev.prs.length > 1,
+			...(rev.prs.length > 1 && { allowedPrs: rev.prs.map((pr) => pr.number) })
+		})
 		return rev.prs.length > 1 ? `Started stack review (${rev.prs.length} PRs)` : `Started review for #${basePr.number}`
 	}, {
 		optimistic: skip ? (d) => {
@@ -13642,7 +13645,7 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 	const more = []
 	const pendingReview = rev.factoryIssueId && rev.factoryReviewState === 'pending'
 	const staleReview = isStaleReviewRow(rev)
-	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
+	if (!rev.delegatedTo && !rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
 	}
 	if (staleReview) {
@@ -13672,6 +13675,7 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 		: chip('Other / Untagged')
 	const alerts = [
 		queue && showOrigin ? originChip : null,
+		rev.delegatedTo ? h('span', { class: 'chip', title: 'Assigned to ' + rev.delegatedTo.map((login) => '@' + login).join(', ') }, 'Optional') : null,
 		queue && !showOrigin && rev.origin === 'cross-team' && rev.linearTeam ? chip(rev.linearTeam) : null,
 		queue && rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
 		rev.snooze ? chip(`Snoozed · ${rev.snooze.presetLabel}`, 'accent') : null,
@@ -13999,7 +14003,7 @@ function renderTopTeamPickRow(rev, { showRepo = false } = {}) {
 	const busyKey = `review:${rev.key}`
 	const busy = cockpitBusyKeys.has(busyKey)
 	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
-	const originLabel = rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? 'Cross-team' : 'Other'
+	const originLabel = rev.delegatedTo ? `Optional · ${rev.via.slice(5)}` : rev.origin === 'own-team' ? 'Own team' : rev.origin === 'cross-team' ? 'Cross-team' : 'Other'
 	return cockpitRow({
 		cls: 'ck-compact ck-c-row',
 		attrs: { 'data-review-key': rev.key },
@@ -14450,7 +14454,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 				staleReview
 					? h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, 'View review')
 					: null,
-				!item.snooze && !item.factoryIssueId && !item.skipped
+				!item.delegatedTo && !item.snooze && !item.factoryIssueId && !item.skipped
 					? h('button', { type: 'button', class: 'btn sm', onclick: () => { close(); startCockpitReview(item, { skip: true }) } }, 'Skip review')
 					: null
 			].filter(Boolean)
@@ -14659,7 +14663,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 	const idleLabel = rev.prs.length > 1 ? `Review (${rev.prs.length})` : 'Review'
 
 	const more = []
-	if (!rev.snooze && !rev.factoryIssueId && !rev.skipped) {
+	if (!rev.delegatedTo && !rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
 	}
 	if (staleReview) {
@@ -14683,7 +14687,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 			more: menu
 		})
 
-	const originChip = rev.origin === 'direct' ? chip('Direct', 'warn')
+	const originChip = rev.delegatedTo ? chip(`Optional · ${rev.via.slice(5)}`) : rev.origin === 'direct' ? chip('Direct', 'warn')
 		: rev.origin === 'own-team' ? chip('Own team', 'accent')
 		: rev.origin === 'cross-team' ? chip(rev.linearTeam || 'Cross-team')
 		: null
@@ -15060,7 +15064,7 @@ function filterReviewQueueItems(queue, filter) {
 
 function ensureCockpitReviewsShell() {
 	if (cockpitReviewsShell) return cockpitReviewsShell
-	const truncPill = h('span', { class: 'count-pill', title: 'GitHub returned more than 50 review hits; showing the first 50 per query', hidden: true }, '50+')
+	const truncPill = h('span', { class: 'count-pill', title: 'A GitHub review search reached its limit. Some reviews may be missing.', hidden: true }, 'Partial')
 	const scopePill = h('span', { class: 'count-pill', hidden: true })
 	const subEl = h('p', { class: 'sub' })
 	const agSlot = h('span', { style: 'display:contents' })
@@ -15238,7 +15242,7 @@ function patchCockpitReviewsResults(data, { live = false } = {}) {
 		if (byOrigin['own-team'].length) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'rev:own-team', {
 				title: 'Own team', dotColor: 'var(--accent)', countVal: byOrigin['own-team'].length,
-				hint: 'Linear ticket belongs to your workspace teams', collapsedHint: 'Collapsed · click to expand',
+				hint: 'Your Linear teams and optional reviews assigned to GitHub teammates', collapsedHint: 'Collapsed · click to expand',
 				specs: withRevHead('rev-own-team', byOrigin['own-team']), live
 			}))
 		}

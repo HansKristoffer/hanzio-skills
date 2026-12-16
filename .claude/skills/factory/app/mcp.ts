@@ -208,7 +208,7 @@ function cockpitSection(data: Awaited<ReturnType<FactoryApi['cockpit']>>, sectio
 		key: r.key, title: r.title, repo: r.repo, author: r.author, origin: r.origin, url: r.prs[0]?.url,
 		factoryIssueId: r.factoryIssueId, factoryReviewState: r.factoryReviewState, note: r.note?.body,
 		nextStep: r.factoryReviewAlert || (r.factoryReviewState === 'pending' ? 'Submit review' : r.factoryReviewState === 'running'
-			? 'Review running' : r.factoryReviewState === 'waiting' ? 'Waiting for an update' : 'Review requested')
+			? 'Review running' : r.factoryReviewState === 'waiting' ? 'Waiting for an update' : r.delegatedTo ? 'Optional team review' : 'Review requested')
 	})
 	const list = () => {
 		if (section === 'inbox' || section === 'mentions') return data[section]

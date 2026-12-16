@@ -7329,7 +7329,7 @@ export function startServer(options: ServerOptions) {
 			const input = await body()
 			const item = reviewReads.get(typeof input.repo === 'string' ? input.repo.toLowerCase() : '')?.items.find((i) => i.url === input.pr)
 			const out = await newThread(
-				{ repo: input.repo, pr: input.pr, body: input.stack === true ? undefined : stackNote(item?.stack), review: true, stack: input.stack === true, again: input.again === true },
+				{ repo: input.repo, pr: input.pr, body: input.stack === true ? undefined : stackNote(item?.stack), review: true, stack: input.stack === true, allowedPrs: input.allowedPrs, again: input.again === true },
 				false
 			)
 			emitCockpit()

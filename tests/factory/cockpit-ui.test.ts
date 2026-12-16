@@ -548,6 +548,13 @@ describe('Cockpit rows', () => {
 	})
 	const text = (el: FakeElement, sel: string) => el.querySelector(sel)?.textContent ?? null
 
+	test('the team card and review queue label a delegated pick as optional', () => {
+		const ui = loadCockpitUi().ctx
+		const item = review({ delegatedTo: ['bo'] })
+		expect(ui.renderTopTeamPickRow(item).textContent).toContain('Optional · web')
+		expect(ui.renderReviewRow(item, { queue: true }).textContent).toContain('Optional')
+	})
+
 	test('a review row says its CI state with one tone in Now and in Reviews, and Reviews adds where the request came from', () => {
 		const ui = loadCockpitUi().ctx
 		const now = ui.renderReviewRow(review()) as FakeElement

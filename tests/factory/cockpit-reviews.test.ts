@@ -35,6 +35,25 @@ function makeHit(over: Partial<CockpitReviewSearchHit> = {}): CockpitReviewSearc
 }
 
 describe('cockpit reviews: buildReviewQueue grouping, classification, truncation, and UI filters', () => {
+	test('optional layers stay in Pick up beside a direct request on the same stack without Linear configuration', () => {
+		const queue = buildReviewQueue({
+			reviewHits: [
+				makeHit({ number: 1, headRef: 'base', via: 'direct' }),
+				makeHit({ number: 2, baseRef: 'base', headRef: 'middle', delegatedTo: ['ana'] }),
+				makeHit({ number: 3, baseRef: 'middle', delegatedTo: ['bo'] })
+			],
+			scopeReposSet: null, workspaceLinearTeams: [], teamKeys: [], factoryIssues: [], reviewSkips: new Set(),
+			snoozesByAlias: new Map(), notesByAlias: new Map(), linearUrlById: new Map(), linearOrgSlug: null, now: NOW
+		})
+		expect(queue.map((r) => [r.origin, r.nowBucket, r.prs.map((p) => p.number)])).toEqual([
+			['direct', 'react', [1]], ['own-team', null, [2, 3]]
+		])
+		const { picks, react } = loadPage().window.nowReviews(queue, '', null)
+		expect(react).toEqual([queue[0]])
+		expect(picks).toEqual([queue[1]])
+		expect(picks[0].delegatedTo).toEqual(['ana', 'bo'])
+	})
+
 	test('groups stacked review requests bottom-up per repo, classifies all 4 origins, attaches Factory states, and applies skips/snoozes', () => {
 		const hits: CockpitReviewSearchHit[] = [
 			// 2-PR stack in acme/app (child #302 older timestamp than base #301 -> still ordered bottom-up [#301, #302])
