@@ -926,4 +926,202 @@ describe('the server keeps GitHub and Linear fresh with no page open', () => {
 		expect(t3Calls).toBe(t3Before)
 
 	})
+
+	test('keeps ready-to-merge PRs and split stacks stable when GitHub transiently returns UNKNOWN after another PR merges into main, then settles live changes or expires', async () => {
+		const passingChecks = (oid: string) => ({
+			nodes: [{
+				commit: {
+					oid,
+					committedDate: '2026-12-02T08:30:00Z',
+					messageHeadline: 'feat',
+					statusCheckRollup: {
+						state: 'SUCCESS',
+						contexts: {
+							pageInfo: { hasPreviousPage: false },
+							nodes: [{ context: 'Build', isRequired: true, state: 'SUCCESS' }]
+						}
+					}
+				}
+			}]
+		})
+		const head101 = '1'.repeat(40)
+		const head102 = '2'.repeat(40)
+		const head103 = '3'.repeat(40)
+		const head104 = '4'.repeat(40)
+		const readyPr = (num: number, head: string, title: string, over: Record<string, unknown> = {}) =>
+			prNode(num, {
+				title,
+				headRefName: `feat/pr-${num}`,
+				headRefOid: head,
+				baseRefName: 'main',
+				reviewDecision: 'APPROVED',
+				mergeable: 'MERGEABLE',
+				mergeStateStatus: 'CLEAN',
+				latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:00:00Z', author: { login: 'person-1', __typename: 'User' } }] },
+				commits: passingChecks(head),
+				...over
+			})
+		const stackedReviewPr = prNode(102, {
+			title: 'TEAM-10 stacked review PR',
+			headRefName: 'feat/pr-102',
+			headRefOid: head102,
+			baseRefName: 'feat/pr-101',
+			reviewDecision: 'REVIEW_REQUIRED',
+			mergeable: 'MERGEABLE',
+			mergeStateStatus: 'BLOCKED',
+			reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [{ requestedReviewer: { login: 'person-2' } }] },
+			commits: passingChecks(head102)
+		})
+
+		h = setup({
+			t3Events: false,
+			cockpitAutoCooldownMs: 0,
+			cockpitManualCooldownMs: 0,
+			cockpitMergeabilitySettleMs: [80, 40]
+		})
+		const baseReplies = {
+			user: { out: 'person-0' },
+			'cockpit-merged': empty,
+			'cockpit-mentions': empty,
+			'cockpit-given': empty,
+			'cockpit-reviews-direct': empty
+		}
+		type Overview = {
+			counts: { react: number; waiting: number }
+			buckets: {
+				react: { mergeReadyPr: { number: number } | null; reasons: string[]; prs: { number: number }[] }[]
+				waiting: { prs: { number: number }[] }[]
+			}
+		}
+		const waitUntil = async (fn: () => Promise<boolean>, timeoutMs = 2000) => {
+			const end = Date.now() + timeoutMs
+			while (Date.now() < end) {
+				if (await fn()) return true
+				await Bun.sleep(20)
+			}
+			return false
+		}
+
+		// Sync 1: PR #101 (with stacked in-review #102), PR #103, and PR #104 are ready to merge onto main.
+		h.gh.replies({
+			...baseReplies,
+			'cockpit-open': openReply([
+				readyPr(101, head101, 'TEAM-10 base ready PR'),
+				stackedReviewPr,
+				readyPr(103, head103, 'TEAM-20 merged PR'),
+				readyPr(104, head104, 'TEAM-30 stubborn unknown PR')
+			])
+		})
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+		const before = (await h.call('GET', '/api/cockpit')).body as Overview
+		expect(before.buckets.react.map((i) => i.mergeReadyPr?.number).sort()).toEqual([101, 103, 104])
+		expect(before.counts.waiting).toBe(1)
+
+		// Sync 2: PR #103 merged into main; GitHub temporarily returns UNKNOWN for #101 and #104.
+		const pr101Unknown = readyPr(101, head101, 'TEAM-10 base ready PR', { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
+		const pr104Unknown = readyPr(104, head104, 'TEAM-30 stubborn unknown PR', { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
+		h.gh.replies({
+			...baseReplies,
+			'cockpit-open': openReply([pr101Unknown, stackedReviewPr, pr104Unknown])
+		})
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+		const immediatelyAfter = (await h.call('GET', '/api/cockpit')).body as Overview
+		// Immediately after refresh, neither ready PR flickers out and the #102 stack stays split.
+		expect(immediatelyAfter.buckets.react.map((i) => i.mergeReadyPr?.number).sort()).toEqual([101, 104])
+		expect(immediatelyAfter.counts.waiting).toBe(1)
+
+		// Now GitHub finishes computing mergeability: #101 turns out to conflict (DIRTY), while #104 stays UNKNOWN.
+		h.gh.replies({
+			...baseReplies,
+			'cockpit-open': openReply([
+				readyPr(101, head101, 'TEAM-10 base ready PR', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }),
+				stackedReviewPr,
+				pr104Unknown
+			])
+		})
+
+		// Once background settle completes: #101 surfaces its real merge conflict (no longer ready), and #104 expires to UNKNOWN.
+		const settled = await waitUntil(async () => {
+			const cur = (await h!.call('GET', '/api/cockpit')).body as Overview
+			const p101 = cur.buckets.react.find((i) => i.prs.some((p) => p.number === 101))
+			const p104Waiting = cur.buckets.waiting.some((i) => i.prs.some((p) => p.number === 104))
+			return !!p101 && p101.mergeReadyPr === null && p101.reasons.includes('merge-conflict') && p104Waiting
+		})
+		expect(settled).toBe(true)
+	})
+
+	test('does not carry forward prior mergeStateStatus across UNKNOWN when the PR commit, base, review decision, or open threads changed', async () => {
+		const passingChecks = (oid: string) => ({
+			nodes: [{
+				commit: {
+					oid,
+					committedDate: '2026-12-02T08:30:00Z',
+					messageHeadline: 'feat',
+					statusCheckRollup: {
+						state: 'SUCCESS',
+						contexts: { pageInfo: { hasPreviousPage: false }, nodes: [{ context: 'Build', isRequired: true, state: 'SUCCESS' }] }
+					}
+				}
+			}]
+		})
+		const headA = 'a'.repeat(40)
+		const headB = 'b'.repeat(40)
+		const basePr = (num: number, over: Record<string, unknown> = {}) =>
+			prNode(num, {
+				headRefOid: headA,
+				baseRefName: 'main',
+				reviewDecision: 'APPROVED',
+				mergeable: 'MERGEABLE',
+				mergeStateStatus: 'CLEAN',
+				commits: passingChecks(headA),
+				...over
+			})
+		const reply = { author: { login: 'person-1', __typename: 'User' }, createdAt: '2026-12-02T09:00:00Z', body: 'Please fix' }
+		h = setup({ t3Events: false, cockpitAutoCooldownMs: 0, cockpitManualCooldownMs: 0, cockpitMergeabilitySettleMs: [] })
+		const baseReplies = {
+			user: { out: 'person-0' },
+			'cockpit-merged': empty,
+			'cockpit-mentions': empty,
+			'cockpit-given': empty,
+			'cockpit-reviews-direct': empty
+		}
+		h.gh.replies({
+			...baseReplies,
+			'cockpit-open': openReply([basePr(201), basePr(202), basePr(203), basePr(204)])
+		})
+		const first = await fetchGitHubCockpitSnapshot({
+			trackedRepos: ['acme/app'],
+			reviewTeamConfigs: [],
+			knownTeamKeys: ['TEAM'],
+			viewerLogin: 'person-0',
+			now: () => 1_000_000
+		})
+		expect(first.openPrs.every((p) => p.mergeStateStatus === 'CLEAN')).toBe(true)
+
+		// 201: new commit pushed, 202: base retargeted, 203: reviewDecision changed, 204: new unresolved thread -> NONE carry forward.
+		h.gh.replies({
+			...baseReplies,
+			'cockpit-open': openReply([
+				basePr(201, { headRefOid: headB, commits: passingChecks(headB), mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }),
+				basePr(202, { baseRefName: 'develop', mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }),
+				basePr(203, { reviewDecision: 'REVIEW_REQUIRED', mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }),
+				basePr(204, { reviewThreads: { nodes: [{ id: 'thread_new' }] }, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
+			]),
+			'thread-comments': { out: { data: { rateLimit: { remaining: 4700 }, nodes: [{ id: 'thread_new', comments: { nodes: [reply] } }] } } }
+		})
+		const next = await fetchGitHubCockpitSnapshot({
+			trackedRepos: ['acme/app'],
+			reviewTeamConfigs: [],
+			knownTeamKeys: ['TEAM'],
+			viewerLogin: 'person-0',
+			previous: first,
+			now: () => 1_005_000
+		})
+		expect(next.openPrs.map((p) => [p.number, p.mergeStateStatus])).toEqual([
+			[201, 'UNKNOWN'],
+			[202, 'UNKNOWN'],
+			[203, 'UNKNOWN'],
+			[204, 'UNKNOWN']
+		])
+	})
 })

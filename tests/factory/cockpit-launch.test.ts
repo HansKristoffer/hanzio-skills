@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { chmodSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { commitChecks, job } from './fixtures/ci.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
-import { DEFAULT_THREAD_FLAGS, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
+import { DEFAULT_THREAD_FLAGS, FAKE_GH, scratchRepo, setup, type Harness } from './fixtures/harness.ts'
 
 const HEAD_SHA = 'a'.repeat(40)
 const OTHER_SHA = 'b'.repeat(40)
@@ -22,6 +24,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		t3 = null
 		delete process.env.FACTORY_LINEAR_URL
 		delete process.env.FACTORY_T3_URL
+		process.env.FACTORY_GH = FAKE_GH
 	})
 
 	function setupBaseFixtures(opts: { workDir: string; includeRemoteThread?: boolean }) {
@@ -699,5 +702,67 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		const again = await h.call('POST', '/api/cockpit/thread/factory', { threadId: 'th-local-2', entry: 'plan', title: 'More' })
 		expect(again.status).toBe(409)
 		expect(sendsTo('th-local-2')).toBe(1)
+	})
+
+	test('pr/merge polls past transient UNKNOWN mergeStateStatus after a base-branch move, and still refuses persistent UNKNOWN', async () => {
+		h = setup({
+			t3Events: false,
+			cockpitManualCooldownMs: 0,
+			cockpitMergeabilitySettleMs: [],
+			cockpitMergeReadinessPollMs: [5, 5]
+		})
+		const { work } = scratchRepo(h.dir, 'acme/api')
+		h.projects([{ id: 'p1', title: 'api', root: work }])
+		setupBaseFixtures({ workDir: work })
+		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
+		const livePr = (node: Record<string, unknown>) => ({
+			out: { data: { repository: { pullRequest: { commits: commitChecks(HEAD_SHA), ...node } } } }
+		})
+		const unknownLive = livePr({
+			state: 'OPEN', isDraft: false, headRefOid: HEAD_SHA, baseRefName: 'main', reviewDecision: 'APPROVED',
+			mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN', isInMergeQueue: false, author: { login: 'person-0' }
+		})
+		const cleanLive = livePr({
+			state: 'OPEN', isDraft: false, headRefOid: HEAD_SHA, baseRefName: 'main', reviewDecision: 'APPROVED',
+			mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', isInMergeQueue: false, author: { login: 'person-0' }
+		})
+		h.gh.replies(baseGhReplies({ 'cockpit-merge-check': unknownLive }))
+		await h.call('POST', '/api/cockpit/refresh', { force: true })
+
+		// 1. Persistent UNKNOWN across every live poll is still refused with 409 (never merges UNKNOWN).
+		const refused = await h.call('POST', '/api/cockpit/pr/merge', {
+			repo: 'acme/api',
+			number: 101,
+			headOid: HEAD_SHA,
+			method: 'squash'
+		})
+		expect(refused.status).toBe(409)
+		expect(String(refused.body.error)).toContain('checking mergeability')
+
+		// 2. Transient UNKNOWN on the first live check that settles to CLEAN on retry merges smoothly.
+		const onceGh = join(h.dir, 'once-unknown-gh')
+		const unknownReplyFile = join(h.dir, 'unknown-live.json')
+		writeFileSync(unknownReplyFile, JSON.stringify(unknownLive.out))
+		writeFileSync(
+			onceGh,
+			`#!/bin/sh\nmark="${h.dir}/seen-merge-check"\nfor a in "$@"; do\n  case "$a" in *isInMergeQueue*headRefOid*)\n    if [ ! -e "$mark" ]; then : > "$mark"; cat "${unknownReplyFile}"; exit 0; fi\n  ;; esac\ndone\nexec bun "${FAKE_GH}" "$@"\n`
+		)
+		chmodSync(onceGh, 0o755)
+		process.env.FACTORY_GH = onceGh
+		h.gh.replies(
+			baseGhReplies({
+				'cockpit-merge-check': cleanLive,
+				'merge-async': { out: { status: 'merged', details: { message: 'Merged.', sha: 'd'.repeat(40) } } },
+				'cockpit-merge-result': livePr({ state: 'MERGED', isInMergeQueue: false, mergedAt: '2026-12-02T11:00:00Z' })
+			})
+		)
+		const merged = await h.call('POST', '/api/cockpit/pr/merge', {
+			repo: 'acme/api',
+			number: 101,
+			headOid: HEAD_SHA,
+			method: 'squash'
+		})
+		expect(merged.status, JSON.stringify(merged.body)).toBe(200)
+		expect(merged.body).toEqual({ ok: true, merged: true, queued: false, pending: false, childRebases: [] })
 	})
 })
