@@ -2188,6 +2188,11 @@ export function startServer(options: ServerOptions) {
 		return { ok: true }
 	}
 
+	// A refreshed proposal can follow a reply before the wall clock ticks.
+	function proposalTime(issue: IssueRow) {
+		return issue.pipeline === 'resolve' && ninjaKey(issue.source) ? Math.max(Date.now(), issue.source_seen ?? 0) : Date.now()
+	}
+
 	function issueAsk(issue: IssueRow, body: Record<string, unknown>) {
 		if (body.workflow === true) requireWorkflowOwner(issue, body)
 		const kind = oneOf(body.kind, DECISION_KINDS, 'kind')
@@ -2254,7 +2259,7 @@ export function startServer(options: ServerOptions) {
 				options: JSON.stringify(options),
 				head,
 				round,
-				now: Date.now()
+				now: proposalTime(issue)
 			})
 			if (issue.pipeline === 'resolve') {
 				const ticket = situation(db, issue.id)
@@ -5816,8 +5821,10 @@ export function startServer(options: ServerOptions) {
 					cursor.pending = closed ? [] : [...new Set([...cursor.pending, ...sources])]
 					const message = 'New Support replies on ' + sources.join(', ')
 					db.transaction(() => {
-						// Invalidate proposals before sending, even if the worker is temporarily unavailable.
-						db.query('update issues set source_seen = ? where id = ?').run(Math.max(Date.now(), (current.source_seen ?? 0) + 1), issue.id)
+						// Saving facts or asking a question touches updated_at. Order the reply
+						// strictly after both, even within one millisecond or if delivery fails.
+						const seenAt = Math.max(Date.now(), current.updated_at + 1, (current.source_seen ?? 0) + 1)
+						db.query('update issues set source_seen = ? where id = ?').run(seenAt, issue.id)
 						writeJsonSetting(db, scope, cursor)
 					})()
 					serviceEvent(issue.id, 'source', message, now)
@@ -7089,7 +7096,7 @@ export function startServer(options: ServerOptions) {
 		'POST /api/issue/run': cli((issue, input, req) => issueRun(req, issue, input)),
 		'POST /api/issue/situation': cli((issue, input) => {
 			if (issue.pipeline !== 'resolve') fail(409, 'Only resolution threads can update ticket facts')
-			const next = saveSituation(db, issue.id, input)
+			const next = saveSituation(db, issue.id, input, proposalTime(issue))
 			if (next.revision !== input.revision) addEvent(issue.id, 'situation', next.facts.finding!)
 			emit(issue.id)
 			emitCockpit()

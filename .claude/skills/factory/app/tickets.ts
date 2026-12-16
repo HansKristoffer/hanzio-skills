@@ -63,7 +63,7 @@ export function situation(db: Database, id: string): Situation {
 }
 
 // Only the owning thread can patch facts. Null explicitly retires one fact, omitted fields survive resumes.
-export function saveSituation(db: Database, id: string, patch: Record<string, unknown>) {
+export function saveSituation(db: Database, id: string, patch: Record<string, unknown>, changedAt: number) {
 	return db.transaction(() => {
 		const previous = situation(db, id)
 		if (patch.revision !== previous.revision) fail(409, 'Read factory status again and patch the current ticket revision')
@@ -83,7 +83,6 @@ export function saveSituation(db: Database, id: string, patch: Record<string, un
 		const json = JSON.stringify(facts)
 		if (json === JSON.stringify(previous.facts)) return previous
 		const revision = previous.revision + 1
-		const changedAt = Date.now()
 		db.query(`insert into ticket_facts values (?, ?, ?, ?) on conflict (issue_id) do update set
 			revision = excluded.revision, changed_at = excluded.changed_at, facts = excluded.facts`).run(id, revision, changedAt, json)
 		db.query('update issues set title = ? where id = ?').run(facts.symptom, id)
