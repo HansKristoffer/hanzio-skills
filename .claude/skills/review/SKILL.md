@@ -26,7 +26,7 @@ git diff -M --name-status "$BASE_SHA"
 git ls-files --others --exclude-standard
 ```
 
-If the user narrowed the review, use that range throughout, including in reviewer briefs and cleanup. For uncommitted changes use `git diff -M HEAD` plus untracked files. For just the last commit use `git diff -M HEAD~1 HEAD`. Keep `BASE_SHA` for the separate integration check. Preserve unrelated edits even in the same file. If the remote is unavailable, state the comparison you could verify and the gap. Stop before reviewers if nothing in scope changed.
+If the user narrowed the review, use that range throughout, including in reviewer briefs and cleanup. For uncommitted changes use `git diff -M HEAD` plus untracked files. For just the last commit use `git diff -M HEAD~1 HEAD`. Keep `BASE_SHA` for the separate integration check. On a local multi-PR stack, review each layer against its own parent branch (bottom-up) rather than combining all layers into one diluted diff, then check cross-layer contracts once. Preserve unrelated edits even in the same file. If the remote is unavailable, state the comparison you could verify and the gap. Stop before reviewers if nothing in scope changed.
 
 ### GitHub PR mode
 
@@ -80,7 +80,7 @@ Collect each report, browser result and release check. Verify the revision and s
 3. **Try to disprove each claim yourself.** Apply [the evidence checks](references/reviewer.md#4-check-each-finding) at the reviewed revision. For competing claims, find the input, guard, version or timing where they predict different outcomes and check that case. Use [the browser](references/browser.md#3-settle-the-reviewers-ui-findings) for UI claims and [the rollout check](references/rollout.md) for shared contracts. On deep reviews, use [a fresh verifier](references/team.md#challenge-potential-blockers) for remaining potential blockers. Resolve disagreements by evidence, never by votes.
 4. **Test the remedy.** Walk it through the failure, the closest working case and any interacting finding. Verify helpers, ownership and compatibility. When the defect is clear but the remedy is uncertain, state the outcome needed and leave the implementation open.
 
-Group proven claims by root cause. Rank them by the [consequence](references/reviewer.md#impact-and-confidence) you verified. Make one decision per cause for local edits and PR comments alike.
+Group proven claims by root cause. When you confirm a defect in a guard, state transition, filter or retry path, sweep its sibling paths and related inputs in the same round so the author gets one complete finding naming the shared invariant and every affected case rather than one case per round. Rank findings by the [consequence](references/reviewer.md#impact-and-confidence) you verified. Make one decision per cause for local edits and PR comments alike.
 
 | Outcome | When to use it |
 | --- | --- |

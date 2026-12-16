@@ -19,7 +19,7 @@ Read the repository’s `AGENTS.md` / `CLAUDE.md` first when applicable. Its ter
 - **Casual and direct.** Write the way a teammate writes on Slack: plain everyday words, short sentences, active voice.
 - **Start straight at the point.** Lead with one line of context or the headline. Skip greetings, small talk ("How is it going?", "Hope you're having a good week"), and sign-offs ("Let me know if you have any questions", "Best regards"): the user adds those themselves for whoever they are messaging.
 - **Write for the recipient, not the codebase.** Translate technical context into plain outcomes, user impact, and trade-offs (time, cost, risk). Leave out file paths, branch names, and implementation details unless the recipient is an engineer who needs them.
-- **Attach relevant context and links.** Whenever the message references a GitHub issue or PR, a Linear issue, a doc, a design, or a preview that the recipient can access, include both its identifier and a clickable link (such as `[#123](<url>)` or `[ENG-42](<url>)`) so they can open it in one click. Include only the context they need to act without digging; skip links to internal tools or private repos the recipient cannot open. When a screenshot or file from the thread helps, note it right below the draft so the user remembers to attach it.
+- **Attach relevant context and links.** Whenever the message references a GitHub issue or PR, a Linear issue, a doc, a design, or a preview that the recipient can access, include both its identifier and a clickable link (such as `[#123](<url>)` or `[ENG-42](<url>)`) so they can open it in one click. Inline the exact identifiers the recipient needs to act (such as serial numbers, order IDs or account IDs) so they do not have to open a tracker to look them up. Include only the context they need to act without digging; skip links to internal tools or private repos the recipient cannot open. When a screenshot or file from the thread helps, note it right below the draft so the user remembers to attach it.
 - **Easy to scan.** Short bullets, blank lines between items, one idea per line. When a rule or edge case could be misread, add a one-line concrete example with real numbers instead of a longer explanation.
 - **Plain language.** Avoid em dashes, corporate filler ("please don't hesitate", "additionally", "crucial"), decorative emojis, and defensive reassurance copy.
 
@@ -29,7 +29,7 @@ Use when sharing an update, summary, or heads-up.
 
 - **Headline:** one sentence saying what happened, what changed, or why you are writing.
 - **Short bullets** covering only what applies: what changed or was decided, what it means for them, and any next step or action needed from them. Drop anything that does not apply.
-- **When replying to someone's message:** answer their points in their order first, then add any follow-up questions below.
+- **When replying to someone's message:** assume they remember what they just wrote. Skip restating or explaining their own feedback back to them; go straight to your answer or decision in their order, then add any follow-up questions below.
 
 ## Questions layout
 

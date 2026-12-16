@@ -1822,12 +1822,12 @@ export function startServer(options: ServerOptions) {
 		const self = childTarget?.model ? childTarget : picked[0] ?? stageTarget(settings, 'review') ?? undefined
 		const selfKey = self ? `${self.provider}/${self.model}` : ''
 		const otherUsable = [...picked, ...spares].filter((t) => `${t.provider}/${t.model}` !== selfKey)
-		const second =
-			count === 2 && self
-				? otherUsable.find((t) => t.provider !== self.provider && t.provider !== implementer?.provider && !failed.has(`${t.provider}/${t.model}`)) ??
-					otherUsable.find((t) => t.provider !== self.provider && !failed.has(`${t.provider}/${t.model}`))
-				: undefined
-		const secondSpares = otherUsable.filter((t) => t !== second && (!self || t.provider !== self.provider))
+		const secondCandidate = self
+			? otherUsable.find((t) => t.provider !== self.provider && t.provider !== implementer?.provider && !failed.has(`${t.provider}/${t.model}`)) ??
+				otherUsable.find((t) => t.provider !== self.provider && !failed.has(`${t.provider}/${t.model}`))
+			: undefined
+		const second = count === 2 ? secondCandidate : undefined
+		const secondSpares = otherUsable.filter((t) => t !== secondCandidate && (!self || t.provider !== self.provider))
 		const line = (t: Target) => `- ${targetName(t)}`
 		const builtBy = implementer?.model ? `The implementer ran on ${targetName(implementer)}.` : 'The PR was opened outside the factory.'
 		if (count === 1) {
@@ -1835,8 +1835,18 @@ export function startServer(options: ServerOptions) {
 				'### Reviewers',
 				`Size ${size ?? 'S'}: single-model blind review. ${builtBy}`,
 				self
-					? `You are the reviewer, on ${targetName(self)}. Review the diff yourself with the \`review\` skill's \`references/reviewer.md\` and start no subagent reviewer.`
-					: 'No review model is configured in settings; review the diff yourself and note that in `notChecked`.'
+					? `You are Reviewer 1, on ${targetName(self)}. Review the diff yourself with the \`review\` skill's \`references/reviewer.md\` and start no subagent reviewer unless the diff triggers deep-risk criteria (data exposure, access/auth, money, stored-state loss, migrations or repeated external effects).`
+					: 'No review model is configured in settings; review the diff yourself and note that in `notChecked`.',
+				...(secondCandidate
+					? [
+							`Deep-risk escalation Reviewer 2 (start only when the diff triggers deep-risk criteria, with \`delegate_task\`, \`role: "review"\`, \`isolation: "worktree"\`):\n${line(secondCandidate)}`
+						]
+					: self
+						? ['Deep-risk escalation Reviewer 2: none (no usable second provider configured); if deep-risk criteria apply, finish single-model and note that in `notChecked`.']
+						: []),
+				...(secondCandidate && secondSpares.length
+					? [`Spares, in order, if the escalation Reviewer 2 hits a usage limit or will not start:\n${secondSpares.map(line).join('\n')}`]
+					: [])
 			].join('\n\n')
 		}
 		return [

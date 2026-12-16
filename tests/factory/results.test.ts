@@ -272,12 +272,14 @@ test('a review brief names its reviewers by size, the ask from stored results, a
 	expect(brief).toContain('App: web http://localhost:3100, running abc1234.')
 	expect(brief).not.toContain('IMPLEMENTER-CLAIM-TEXT')
 
-	// Size S runs as a single-model blind review on the child itself, with no duplicate grandchild reviewer.
+	// Size S runs as a single-model blind review by default, with a second provider listed only for deep-risk escalation.
 	await runWith('research', done({ ...research, size: 'S' }))
 	const runS = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
 	expect(runS.target.model).toBe('claude-opus-5-5')
 	expect(runS.brief).toContain('Size S: single-model blind review.')
-	expect(runS.brief).toContain('start no subagent reviewer')
+	expect(runS.brief).toContain('start no subagent reviewer unless the diff triggers deep-risk criteria')
+	expect(runS.brief).toContain('Deep-risk escalation Reviewer 2')
+	expect(runS.brief).toContain('- `gpt-6-astra` on `codex`')
 
 	const { res } = await runWith(
 		'review',
