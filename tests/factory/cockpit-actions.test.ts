@@ -291,6 +291,7 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 	})
 
 	test('inbox/ack rejects empty ids, syncs Linear readAt with 403 graceful fallback, and prunes closed-PR acks after refresh', async () => {
+		const now = Date.now()
 		lin = fakeLinearServer({
 			issues: [
 				{
@@ -308,7 +309,7 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 				{
 					id: 'n-1',
 					type: 'issueCommentMention',
-					createdAt: '2026-12-02T09:30:00Z',
+					createdAt: new Date(now - 3_600_000).toISOString(),
 					actorName: 'person-2',
 					issue: { identifier: 'TEAM-42', title: 'Invoice guard', url: 'https://linear.app/acme/issue/TEAM-42' },
 					comment: { body: 'Can we check edge case?', url: 'https://linear.app/acme/issue/TEAM-42#c1' }
@@ -316,7 +317,7 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 				{
 					id: 'n-2',
 					type: 'issueMention',
-					createdAt: '2026-12-02T09:40:00Z',
+					createdAt: new Date(now - 3_000_000).toISOString(),
 					actorName: 'person-3',
 					issue: { identifier: 'TEAM-42', title: 'Invoice guard', url: 'https://linear.app/acme/issue/TEAM-42' },
 					comment: { body: 'FYI', url: 'https://linear.app/acme/issue/TEAM-42#c2' }
