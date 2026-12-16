@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import { prAliasOf } from '../../.claude/skills/factory/app/cockpit.ts'
 import { joinCockpit } from './fixtures/cockpit.ts'
 import { parseOpenPrNode, type CockpitPr } from '../../.claude/skills/factory/app/cockpit-sources.ts'
@@ -36,7 +37,7 @@ function prNode(over: Record<string, unknown> = {}): Record<string, unknown> {
 		mergeStateStatus: 'CLEAN',
 		mergeable: 'MERGEABLE',
 		repository: { nameWithOwner: 'acme/app', defaultBranchRef: { name: 'main' }, squashMergeAllowed: true, viewerDefaultMergeMethod: 'SQUASH' },
-		commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+		commits: commitChecks('b'.repeat(40)),
 		latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-04T10:43:31Z', author: user('person-1') }] },
 		reviews: {
 			nodes: [

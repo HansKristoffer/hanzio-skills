@@ -1,5 +1,7 @@
 // cockpit_overview: the Cockpit page's data over the MCP server, for an agent that never opens the page.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import type { CiSummary } from '../../.claude/skills/factory/app/cockpit-checks.ts'
+import { commitChecks, job, quota } from './fixtures/ci.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
 import { setup, type Harness } from './fixtures/harness.ts'
@@ -35,7 +37,7 @@ const pr = {
 		viewerDefaultMergeMethod: 'SQUASH',
 		deleteBranchOnMerge: true
 	},
-	commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+	commits: commitChecks(),
 	reviewRequests: { nodes: [] },
 	latestOpinionatedReviews: { nodes: [] },
 	reviews: { nodes: [] },
@@ -258,4 +260,74 @@ test('follow_thread and unfollow_thread change what cockpit_overview lists under
 	expect(await callTool('unfollow_thread', { alias: 'pr:acme/decisions#7' })).toMatchObject({ ok: true })
 	expect((await overview({ sync: false })).following).toEqual([])
 	expect((await callTool('unfollow_thread', { alias: 'https://github.com/acme/decisions/pull/8' })).error).toContain('not following')
+})
+
+test('stack findings start at the first affected layer, keeping a ready base and independent failures visible', async () => {
+	const replies = baseReplies()
+	const nodes = Array.from({ length: 17 }, (_, i) => {
+		const n = 301 - i
+		const checks = ['App E2E', 'Admin E2E'].map((name) => ({ ...job(n, 'FAILURE'), name }))
+		return {
+			...pr, number: n, url: `https://github.com/acme/app/pull/${n}`, headRefName: 'layer/' + i, baseRefName: i ? 'layer/' + (i - 1) : 'main',
+			reviewDecision: 'APPROVED', mergeStateStatus: i ? 'BLOCKED' : 'CLEAN',
+			commits: i ? commitChecks(undefined, [...checks, ...(i === 1 ? [checks[0], quota] : []), ...(i === 15 ? [job(n, 'FAILURE')] : [])], 'FAILURE') : commitChecks()
+		}
+	})
+	h.gh.replies({ ...replies, 'cockpit-open': { out: { data: { search: { ...empty, nodes: nodes.reverse() } } } } })
+	const full = await overview()
+	const row = full.buckets.react[0]
+	expect(row.nextStep).toBe('Merge #301')
+	expect(row.mergeReadyPr.number).toBe(301)
+	expect(row.prs).toHaveLength(17)
+	expect(row.ci.next).toBe('Inspect #300 · App E2E · 16 layers')
+	expect(row.ci.findings.map((f: CiSummary['findings'][number]) => [f.name, f.layers, f.first])).toEqual([
+		['App E2E', 16, 300], ['Admin E2E', 16, 300], ['Test', 1, 286], ['Vercel - app', 1, 300]
+	])
+	expect(row.ci.findings[0].url).toBe(job(300, 'FAILURE').detailsUrl)
+	expect(row.prs.at(-1).ci.checks[0].url).toBe(job(285, 'FAILURE').detailsUrl)
+	const compact = await overview({ section: 'react', sync: false })
+	expect(compact.items[0].ci).toEqual(row.ci)
+	expect(compact.items[0].nextStep).toBe(row.nextStep)
+})
+
+test('MCP sections separate mixed failures, preview limits, optional failures, replacements and partial evidence', async () => {
+	const cases = [
+		[quota, job(1, 'FAILURE')], [quota], [{ ...job(2, 'FAILURE'), isRequired: false }],
+		[{ ...job(3, 'CANCELLED'), conclusion: 'FAILURE' }, job(4, null)], []
+	]
+	const nodes = cases.map((checks, i) => ({
+		...pr, title: 'Change ' + i, headRefName: 'feature/' + i, number: 200 + i, url: `https://github.com/acme/app/pull/${200 + i}`,
+		commits: commitChecks(undefined, checks, 'FAILURE')
+	}))
+	h.gh.replies({ ...baseReplies(), 'cockpit-open': { out: { data: { search: { ...empty, nodes } } } } })
+	const data = await overview()
+	for (const section of ['react', 'waiting', 'motion']) {
+		const compact = await overview({ section, sync: false })
+		const evidence = (w: { ci?: CiSummary }) => w.ci
+		expect(compact.items.map(evidence)).toEqual(data.buckets[section].map(evidence))
+	}
+	const byNumber = (n: number) => allRows(data).find((w) => w.prs[0]?.number === n)
+	expect(byNumber(200)).toMatchObject({ bucket: 'react', nextStep: 'Inspect #200 · Test' })
+	expect(byNumber(200).ci.findings[1].description).toBe(quota.description)
+	expect(byNumber(201)).toMatchObject({ bucket: 'waiting', nextStep: 'Preview quota · wait on #201' })
+	expect(byNumber(202)).toMatchObject({ bucket: 'waiting', nextStep: 'Optional failure · #202 Test' })
+	expect(byNumber(203)).toMatchObject({ bucket: 'motion', nextStep: 'Wait for replacement run · #203' })
+	expect(byNumber(204)).toMatchObject({ bucket: 'react', nextStep: 'Verify #204 · Check details unavailable' })
+})
+
+test('each sibling branch points at its own first failing ancestor and evidence', async () => {
+	const nodes = [0, 120, 120, 122].map((parent, i) => {
+		const number = 120 + i
+		return {
+			...pr, number, title: 'TEAM-' + number + ' task', url: pr.url.replace('101', String(number)),
+			headRefName: 'b' + number, baseRefName: parent ? 'b' + parent : 'main',
+			commits: i ? commitChecks(undefined, [job(number, 'FAILURE')], 'FAILURE') : commitChecks()
+		}
+	})
+	h.gh.replies({ ...baseReplies(), 'cockpit-open': { out: { data: { search: { ...empty, nodes } } } } })
+	const { items } = await overview({ section: 'react' })
+	const first = (n: number) => items.find((w: { url: string }) => w.url.endsWith('/' + n)).ci.findings[0]
+	expect(first(121)).toMatchObject({ first: 121, layers: 1 })
+	expect(first(122)).toMatchObject({ first: 122, layers: 2, url: job(122, 'FAILURE').detailsUrl })
+	expect(first(123)).toEqual(first(122))
 })

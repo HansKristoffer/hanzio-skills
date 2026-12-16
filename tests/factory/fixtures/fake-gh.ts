@@ -35,6 +35,7 @@ const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
 // The first key whose test holds. The review keys come before `reviews` and `compare`, which match more broadly.
 const isCockpitSearch = query.includes('search(') && query.includes('rateLimit')
 const detailIds = query.match(/\bnodes\(ids: \[([^\]]*)\]\)/)
+const prIds = [...query.matchAll(/pr(\d+): node\(id: "([^"]+)"\)/g)]
 const isFollowRead = !!detailIds && query.includes('viewerSubscription')
 const keys: [string, boolean][] = [
 	['cockpit-follow-details', isFollowRead && query.includes('timelineItems(')],
@@ -44,7 +45,7 @@ const keys: [string, boolean][] = [
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
 	['thread-comments', !!detailIds && query.includes('on PullRequestReviewThread')],
 	['review-nodes', !!detailIds && query.includes('on PullRequestReview')],
-	['cockpit-pr-details', !!detailIds],
+	['cockpit-pr-details', !!prIds.length],
 	['intake-issues', query.includes('issues(states: OPEN')],
 	['cockpit-rebase-check', query.includes('parent: pullRequest(')],
 	['cockpit-merge-check', query.includes('pullRequest(number:') && query.includes('isInMergeQueue') && query.includes('headRefOid')],
@@ -184,9 +185,9 @@ if (key === 'review-nodes' && !reply) {
 	process.exit(0)
 }
 if (key === 'cockpit-pr-details' && !reply) {
-	const wanted = JSON.parse(`[${detailIds![1]}]`) as string[]
 	const byId = new Map(openNodes().map((node) => [node.id as string, node]))
-	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, nodes: wanted.map((id) => byId.get(id) ?? null) } }))
+	const data = Object.fromEntries(prIds.map(([, i, id]) => [`pr${i}`, byId.get(id!) ?? null]))
+	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, ...data } }))
 	process.exit(0)
 }
 // `gh api user` prints the user as JSON; a test gives just the login.

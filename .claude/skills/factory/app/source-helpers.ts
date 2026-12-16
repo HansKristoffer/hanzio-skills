@@ -63,35 +63,29 @@ export const GITHUB_PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
 const LONG_LIVED_BRANCH_RE = /^(main|master|develop|development|dev|staging|stage|production|prod|release\/.+|hotfix\/.+)$/i
 export const isLongLivedBranch = (branch: string | null | undefined) => !!branch && LONG_LIVED_BRANCH_RE.test(branch.trim())
 
-export type LatestCheckRun = { name: string; pending: boolean; conclusion: string; at: number }
-export type LatestStatus = { name: string; state: string; at: number }
+// Status contexts are a sequence per name. Keep ties and undated results:
+// ordering them arbitrarily can turn a failure green.
+export function latestStatuses(contexts: Record<string, any>[]) {
+	const newest = new Map<string, number>()
+	for (const c of contexts) newest.set(c.context, Math.max(newest.get(c.context) ?? 0, parseMs(c.createdAt)))
+	return contexts.filter((c) => !parseMs(c.createdAt) || parseMs(c.createdAt) === newest.get(c.context))
+}
 
-/**
- * The checks on a head commit, one check run per workflow and job name and one status per context. The newest wins,
- * and a pending run beats an older completed one, so a job re-run to green clears its old failure while another
- * workflow's job of the same name still shows. Reads `gh pr view`'s rollup (`workflowName`) and GraphQL's
- * (`checkSuite.workflowRun.workflow.name`).
- */
-export function latestChecks(contexts: Record<string, any>[]): { runs: LatestCheckRun[]; statuses: LatestStatus[] } {
-	const runs = new Map<string, LatestCheckRun>()
-	const statuses = new Map<string, LatestStatus>()
+// gh pr view lacks attempt numbers. Even jobs in the same Actions run can
+// share a name and finish at different times. Never discard a failure here.
+export function latestChecks(contexts: Record<string, any>[]) {
+	const statuses: Record<string, any>[] = []
+	const runs: { name: string; pending: boolean; conclusion: string }[] = []
 	for (const c of contexts) {
-		if (!c || typeof c !== 'object') continue
-		if (c.__typename === 'StatusContext' || (typeof c.context === 'string' && typeof c.name !== 'string')) {
-			const name = String(c.context ?? c.name ?? 'check')
-			const at = parseMs(c.createdAt)
-			const prev = statuses.get(name)
-			if (!prev || at >= prev.at) statuses.set(name, { name, state: String(c.state ?? '').toUpperCase(), at })
-			continue
-		}
-		const name = String(c.name ?? 'check')
-		const workflow = String(c.workflowName ?? c.checkSuite?.workflowRun?.workflow?.name ?? '')
-		const key = `${workflow}\0${name}`
-		const run = { name, pending: String(c.status ?? '').toUpperCase() !== 'COMPLETED', conclusion: String(c.conclusion ?? '').toUpperCase(), at: parseMs(c.completedAt ?? c.startedAt) }
-		const prev = runs.get(key)
-		if (!prev || (run.pending && !prev.pending)) runs.set(key, prev ? { ...run, at: Math.max(run.at, prev.at) } : run)
-		else if (!run.pending && prev.pending) continue
-		else if (run.at > prev.at || (run.at === prev.at && prev.conclusion === 'CANCELLED')) runs.set(key, run)
+		if (c?.__typename === 'StatusContext' || typeof c?.context === 'string') statuses.push(c)
+		else runs.push({
+			name: String(c?.name ?? 'check'),
+			pending: c?.status !== 'COMPLETED',
+			conclusion: String(c?.conclusion ?? '').toUpperCase()
+		})
 	}
-	return { runs: [...runs.values()], statuses: [...statuses.values()] }
+	return {
+		runs,
+		statuses: latestStatuses(statuses).map((c) => ({ name: String(c.context ?? 'check'), state: String(c.state ?? '').toUpperCase() }))
+	}
 }

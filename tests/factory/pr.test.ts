@@ -227,3 +227,22 @@ describe('who pr round asks again', () => {
 		expect(asked(rawPr({ reviews }), {}, { bots: ['copilot-like'] })).toEqual([])
 	})
 })
+
+test('unknown required buckets and pending namesakes never clear a failing gate', () => {
+	const required = [{ name: 'Test', bucket: 'other' }]
+	expect(normalize(rawPr({ required }), defaults).pr.checks.state).toBe('pending')
+	const failure = { workflowName: 'CI', name: 'Test', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-12-15T10:00:00Z' }
+	const old = { workflowName: 'CI', name: 'Test', status: 'IN_PROGRESS', startedAt: '2026-12-15T09:00:00Z' }
+	for (const statusCheckRollup of [[failure, old], [old, failure]]) {
+		expect(normalize(rawPr({ required: null, view: { statusCheckRollup } }), defaults).pr.checks.state).toBe('failing')
+	}
+})
+
+test('completion order cannot prove same-name jobs in one run are successive attempts', () => {
+	const statusCheckRollup = ['FAILURE', 'SUCCESS'].map((conclusion, i) => ({
+		name: 'Test', workflowName: 'CI', status: 'COMPLETED', conclusion,
+		detailsUrl: 'https://github.com/acme/app/actions/runs/50/job/' + i,
+		startedAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:0' + (i + 1) + ':00Z'
+	}))
+	expect(normalize(rawPr({ required: null, view: { statusCheckRollup } }), defaults).pr.checks.state).toBe('failing')
+})

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
@@ -74,7 +75,7 @@ describe('cockpit actions: inline Linear create/link/wrapup and inbox acks', () 
 												viewerDefaultMergeMethod: 'SQUASH',
 												deleteBranchOnMerge: true
 											},
-											commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+											commits: commitChecks(),
 											reviewRequests: { nodes: [] },
 											latestOpinionatedReviews: {
 												nodes: [

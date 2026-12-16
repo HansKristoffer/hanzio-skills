@@ -18,6 +18,7 @@ import {
 	type PrSize,
 	type MergeReadiness
 } from './cockpit-sources.ts'
+import { indexFailures, triage, type CiSummary } from './cockpit-checks.ts'
 import { buildStackGraph } from './review-intake.ts'
 import type { Pipeline } from './db.ts'
 import { isLongLivedBranch } from './source-helpers.ts'
@@ -32,6 +33,8 @@ export type ReactReason =
 	| 'needs-rebase'
 	| 'changes-requested'
 	| 'ci-failing'
+	| 'ci-incomplete'
+	| 'ci-waiting'
 	| 'merge-conflict'
 	| 'approval-dismissed'
 	| 'approval-with-comment'
@@ -44,12 +47,13 @@ export type ReactReason =
 	| 'missing-linear'
 	| 'post-merge-wrapup'
 
-type ReactNowReason = Exclude<ReactReason, 'post-merge-wrapup'>
+type ReactNowReason = Exclude<ReactReason, 'post-merge-wrapup' | 'ci-waiting'>
 
 /** What a row's React now reason needs, picked from to fill in its next step. */
 type ReasonContext = {
 	openPrs: CockpitPr[]
 	isStack: boolean
+	ci?: CiSummary
 	factory: CockpitFactoryIssue | null
 	mergeReadyPr: WorkItem['mergeReadyPr']
 	updateBranchPr: WorkItem['updateBranchPr']
@@ -100,7 +104,11 @@ const REASONS: Record<
 		tone: 'bad',
 		blocks: true,
 		standup: standupNext('CI failing'),
-		next: (c) => (c.isStack ? `Fix CI on #${c.openPrs.find((p) => p.checksState === 'failing')!.number}` : 'Fix failing CI')
+		next: (c) => c.ci?.next ?? 'Inspect failing CI'
+	},
+	'ci-incomplete': {
+		priority: 810, tone: 'warn', blocks: true, standup: standupNext('Verify CI'),
+		next: (c) => c.ci?.next ?? 'Verify CI on GitHub'
 	},
 	'needs-branch-update': { priority: 800, tone: 'warn', next: (c) => `Update branch on #${c.updateBranchPr!.number} to merge` },
 	'approval-with-comment': {
@@ -175,6 +183,7 @@ export type StackPrPill = {
 	approvedCount: number
 	changesRequestedCount: number
 	failingChecks: string[]
+	ci?: CockpitPr['ci']
 	baseMerged: boolean
 	unresolvedThreads: number
 	dismissedApprovals: string[]
@@ -388,6 +397,7 @@ export type WorkItem = {
 	priorityScore: number
 	reasons: ReactReason[]
 	nextStep: string
+	ci?: CiSummary
 	waitingOn: { who: string[]; since: number | null; overdue: boolean; reason: string } | null
 	missingLinear: 'required' | 'draft' | null
 	needsWrapUp: { mergedAt: number; linearState: string | null; reason: string } | null
@@ -681,6 +691,9 @@ export function computeMergeReadiness(
 	if (opts.hasOpenStackParent) {
 		return { readiness: 'waiting-on-base', warning: null, blockedReason: 'Waiting on base PR in stack' }
 	}
+	if (pr.ci?.incomplete || pr.checksState === 'none') {
+		return { readiness: 'blocked', warning: null, blockedReason: pr.ci?.incomplete ?? 'Check results unavailable' }
+	}
 	if (pr.checksState === 'failing') {
 		const checks = pr.failingChecks.slice(0, 2).join(', ')
 		return { readiness: 'blocked', warning: null, blockedReason: checks ? `Failing checks: ${checks}` : 'Failing checks' }
@@ -709,9 +722,11 @@ export function computeMergeReadiness(
 
 	if (pr.mergeStateStatus === 'UNKNOWN') return { readiness: 'blocked', warning: null, blockedReason: 'GitHub checking mergeability' }
 	if (approved && pr.mergeStateStatus === 'BLOCKED') {
+		// Only call a pending check required when the current snapshot says so.
+		const requiredPending = pr.ci?.checks.some((c) => c.result === 'pending' && c.requirement === 'required') ?? true
 		const reason =
 			pr.checksState === 'pending'
-				? 'Required checks running'
+				? requiredPending ? 'Required checks running' : 'Optional checks running'
 				: pr.unresolvedHumanThreads > 0
 					? `${pr.unresolvedHumanThreads} unresolved thread${pr.unresolvedHumanThreads === 1 ? '' : 's'}`
 					: 'Blocked by branch rules'
@@ -720,11 +735,13 @@ export function computeMergeReadiness(
 
 	if (reviewSatisfied) {
 		if (pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'HAS_HOOKS') {
-			if (!unprotected || pr.checksState !== 'pending') {
+			if (pr.checksState === 'passing') {
 				return { readiness: 'ready', warning: null, blockedReason: null }
 			}
 		}
-		if (approved && pr.mergeStateStatus === 'UNSTABLE') {
+		if (approved && pr.mergeStateStatus === 'UNSTABLE' && pr.checksState === 'pending' &&
+			pr.ci?.checks.some((c) => c.result === 'pending') &&
+			pr.ci.checks.every((c) => c.result === 'skipped' || (c.result === 'pending' && c.requirement === 'optional'))) {
 			return { readiness: 'ready', warning: 'Optional check pending', blockedReason: null }
 		}
 	}
@@ -788,6 +805,7 @@ function toPrPill(
 		approvedCount: pr.approvedBy.length,
 		changesRequestedCount: pr.changesRequestedBy.length,
 		failingChecks: pr.failingChecks,
+		ci: pr.ci,
 		baseMerged,
 		unresolvedThreads: pr.unresolvedHumanThreads,
 		dismissedApprovals: pr.dismissedApprovals.map((d) => d.login),
@@ -1502,6 +1520,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// is not one piece of work. Each PR joins the Linear issue its own title, branch or attachment names, so a stack that
 	// moves from one issue to the next shows each issue's PRs on that issue's row. A PR naming none stays with the PR
 	// below it, or with the issue the rest of the stack names.
+	const failures = indexFailures(stacks, (p) => openParentOf.get(prAliasOf(p.repo, p.number)))
 	const prStackId = new Map<string, string>()
 	for (const stack of stacks) {
 		const repo = stack[0]!.repo
@@ -1952,6 +1971,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 		// Keep the last snapshot for context. Only a current read can assign a fix or say CI is running.
 		const currentPrs = openPrs.filter((p) => !p.stale)
+		const ci = triage(currentPrs, failures)
 		const ready = currentPrs.filter((p) => p.mergeReadiness === 'ready')
 		const readyPr = ready.find((p) => !heldByPr.has(prUrlKey(p.url))) ?? null
 		const hold = !readyPr && ready.length ? heldByPr.get(prUrlKey(ready[0]!.url)) : null
@@ -2046,7 +2066,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		if (updateBranchPr) reasons.push('needs-branch-update')
 		if (rebasePr) reasons.push('needs-rebase')
 		if (currentPrs.some(changesRequested)) reasons.push('changes-requested')
-		if (currentPrs.some((p) => p.checksState === 'failing')) reasons.push('ci-failing')
+		if (ci?.waiting) reasons.push('ci-waiting')
+		else if (ci?.findings[0]?.result === 'unknown') reasons.push('ci-incomplete')
+		else if (currentPrs.some((p) => p.checksState === 'failing')) reasons.push('ci-failing')
 		if (currentPrs.some((p) => p.hasConflict)) reasons.push('merge-conflict')
 		if (currentPrs.some((p) => p.dismissedApprovals.length > 0)) reasons.push('approval-dismissed')
 		if (unreadUpdates.some((u) => u.kind === 'approved-with-comment')) reasons.push('approval-with-comment')
@@ -2071,7 +2093,9 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const blockedLinear = openTicket?.blockedBy.length ? openTicket : null
 
 		let waitingOn: WorkItem['waitingOn'] = null
-		if (!queued && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
+		if (!queued && ci?.waiting) {
+			waitingOn = { who: [], since: null, overdue: false, reason: ci.next }
+		} else if (!queued && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
 			if (c.factory?.waitingOn) {
 				waitingOn = c.factory.waitingOn
 			} else if (c.linear?.stateName.toLowerCase() === 'waiting for reply') {
@@ -2112,25 +2136,25 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 
 		const [top] = reactNowReasons(reasons)
 		const isRunning = hasRunningThread || !!c.factory?.running
-		const runningStep = c.factory?.running ? `Factory running (${c.factory.stage})` : hasRunningThread ? 'T3 thread running' : 'CI checks running'
+		const runningStep = c.factory?.running ? `Factory running (${c.factory.stage})` : hasRunningThread ? 'T3 thread running' : ci?.next ?? 'CI checks running'
 		if (top) {
 			bucket = 'react'
 			tone = REASONS[top].tone
 			priorityScore = REASONS[top].priority
-			nextStep = REASONS[top].next({ openPrs: currentPrs, isStack: c.prs.length > 1, factory, mergeReadyPr, updateBranchPr, rebasePr, partialPr })
+			nextStep = REASONS[top].next({ openPrs: currentPrs, isStack: c.prs.length > 1, ci, factory, mergeReadyPr, updateBranchPr, rebasePr, partialPr })
 		} else if (needsWrapUp) {
 			bucket = 'wrapup'
 			tone = 'ok'
 			priorityScore = 600
 			nextStep = needsWrapUp.reason
-		} else if (queued || isRunning || currentPrs.some((p) => p.checksState === 'pending')) {
+		} else if (queued || isRunning || (!ci?.waiting && currentPrs.some((p) => p.checksState === 'pending'))) {
 			bucket = 'motion'
 			tone = 'live'
 			priorityScore = 500
 			nextStep = queued ? `In merge queue (#${queued.number})` : runningStep
 		} else if (waitingOn) {
 			bucket = 'waiting'
-			tone = waitingOn.overdue ? 'warn' : 'idle'
+			tone = waitingOn.overdue || ci?.waiting ? 'warn' : 'idle'
 			priorityScore = waitingOn.overdue ? 420 : 350
 			nextStep = waitingOn.reason
 		} else {
@@ -2211,6 +2235,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			priorityScore,
 			reasons,
 			nextStep,
+			ci,
 			waitingOn,
 			missingLinear,
 			needsWrapUp,
@@ -3304,7 +3329,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		// Deterministic factual activity label + 1-line summary (overridden by AI digest.did when available).
 		let activityLabel: StandupItem['activityLabel'] = null
 		let deterministicDid: string | null = null
-		const ciPassing = openPrs.length > 0 && openPrs.every((p) => p.checksState === 'passing')
+		const ciPassing = openPrs.length > 0 && openPrs.every((p) => p.checksState === 'passing' && !p.ci?.checks.length)
 
 		if (mergedInWindowNums.length > 0) {
 			activityLabel = 'Merged'
@@ -3402,6 +3427,8 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		} else if (item.needsWrapUp) {
 			next = 'Wrap up'
 			nextSub = item.linear ? `Linear still ${item.linear.stateName}` : 'Check your note'
+		} else if (item.ci?.waiting) {
+			next = item.ci.next
 		} else if (asks.length > 0) {
 			const hasExtBlocker = externalBlockers.length > 0
 			next = hasExtBlocker ? `Blocked by ${externalBlockers[0]!.identifier}` : 'Waiting on review'
@@ -3422,7 +3449,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 			nextSub = item.waitingOn?.who?.length ? item.waitingOn.who.join(', ') : null
 		}
 
-		const isBlocked = asks.length > 0 || rules.some((r) => r.blocks)
+		const isBlocked = asks.length > 0 || !!item.ci?.waiting || rules.some((r) => r.blocks)
 		const tone: WorkTone = rules.some((r) => r.tone === 'bad')
 			? 'bad'
 			: isBlocked

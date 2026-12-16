@@ -616,6 +616,31 @@ test('a shift preview skips incomplete review histories and only proposes the re
 	} finally { db.close() }
 })
 
+test('replies invalidate earlier proposals and questions even within one millisecond', async () => {
+	await start(1)
+	const clock = Date.now
+	const now = clock()
+	const createdAt = new Date(now + 1000).toISOString()
+	const row = async () => (await shift('brief')).rows.find((r: any) => r.key === 'NINJ-1')
+	try {
+		Date.now = () => now
+		await post('situation', { ...facts, decision: 'Share the diagnosis?' })
+		lin.issues[0]!.comments = [{ id: 'help', createdAt, body: 'Which IDs?' }]
+		await h.server.checkSources()
+		expect(await row()).toMatchObject({ stale: true, decide: false })
+		await post('situation', { revision: 1, decision: 'Share the IDs?' })
+		expect(await row()).toMatchObject({ stale: false, decide: true })
+		const question = await post('ask', { kind: 'question', question: 'Share the IDs?', recommend: 'Wait' })
+		expect(question.status).toBe(200)
+		expect(await row()).toMatchObject({ stale: false, decide: true })
+		lin.issues[0]!.comments.push({ id: 'more', createdAt, body: 'Already resolved' })
+		await h.server.checkSources()
+		expect((await post('answer', { decision: question.body.decision, text: 'Send' })).status).toBe(409)
+	} finally {
+		Date.now = clock
+	}
+})
+
 test('a failed reply wake retries once without repeating the change or dropping a held action', async () => {
 	await start(1)
 	await post('situation', { ...facts, decision: 'Share the diagnosis?', held: 'Profile changes' })

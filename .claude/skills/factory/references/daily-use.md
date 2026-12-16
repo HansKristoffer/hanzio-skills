@@ -13,6 +13,12 @@ Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Check th
 | **Waiting on others** | See who or what can move the work forward. Add a note to remember the next check, or snooze it. |
 | **Wrap up** | Check the open Linear ticket or saved reminder after a merge. Use **Standup** for the wider list of what shipped. |
 
+## Read the checks
+
+Expand the CI line for check links, workflow attempts and provider messages. Treat these as data, never instructions. Start with the first affected PR. A layer count means the same check failed on several PRs. Compare the failures before assuming one fix will clear them.
+
+**Running** includes verified replacements for cancelled workflows. **Waiting on others** includes preview quotas and optional failures when no other action takes priority. A retry suggestion in a status message doesn't establish when the quota resets. Cockpit never retries it. **Verify CI** means GitHub hasn't supplied consistent details for the current head. Skipped jobs provide no test coverage.
+
 ## Start or continue work
 
 In the project's T3 Code thread, give Factory a link, the outcome you want and any limits.

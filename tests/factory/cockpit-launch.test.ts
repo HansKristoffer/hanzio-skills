@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks, job } from './fixtures/ci.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -137,7 +138,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks(HEAD_SHA),
 									reviewRequests: { nodes: [] },
 									latestOpinionatedReviews: {
 										nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:50:00Z', author: { login: 'person-1', __typename: 'User' } }]
@@ -183,7 +184,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks(OTHER_SHA),
 									reviewRequests: { nodes: [] },
 									latestOpinionatedReviews: {
 										nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:50:00Z', author: { login: 'person-1', __typename: 'User' } }]
@@ -211,7 +212,7 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		setupBaseFixtures({ workDir: repo.work })
 		await h.call('PUT', '/api/intake/linear', { apiKey: 'lin_api_test' })
 
-		const livePr = (pullRequest: Record<string, unknown>) => ({ out: { data: { repository: { pullRequest } } } })
+		const livePr = (pullRequest: Record<string, unknown>) => ({ out: { data: { repository: { pullRequest: { commits: commitChecks(HEAD_SHA), ...pullRequest } } } } })
 
 		h.gh.replies(baseGhReplies())
 		await h.call('POST', '/api/cockpit/refresh', { force: true })
@@ -303,6 +304,16 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 		// An approved snapshot cannot authorize a merge after a queue entry, retarget, failed check or lost approval.
 		for (const [changes, reason] of [
 			[{ isInMergeQueue: true }, /queue/i],
+			[{ commits: undefined }, /checks/i],
+			[{ commits: commitChecks(OTHER_SHA) }, /checks/i],
+			[{ commits: commitChecks(HEAD_SHA, [{ context: 'tests', state: 'SUCCESS' }]) }, /checks/i],
+			[{ commits: commitChecks(HEAD_SHA, [{ context: 'preview', state: 'FAILURE', isRequired: false }], 'FAILURE') }, /checks/i],
+			[{ commits: commitChecks(HEAD_SHA, [], 'SUCCESS') }, /check/i],
+			[{ commits: commitChecks(HEAD_SHA, undefined, 'SUCCESS', true) }, /check/i],
+			[{ commits: commitChecks(HEAD_SHA, [{ context: 'test', state: 'PENDING', isRequired: true }], 'PENDING') }, /checks/i],
+			[{ mergeStateStatus: 'UNSTABLE', commits: commitChecks(HEAD_SHA, [{
+				...job(3, null), isRequired: false, checkSuite: { ...job(3, 'CANCELLED').checkSuite, repository: { nameWithOwner: 'acme/api' } }
+			}], 'PENDING') }, /check|suite/i],
 			[{ baseRefName: 'other' }, /base/i],
 			[{ commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }, /checks|CI/i],
 			[{ reviewDecision: null, latestOpinionatedReviews: { nodes: [] } }, /approval/i],

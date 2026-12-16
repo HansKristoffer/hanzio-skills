@@ -1,3 +1,4 @@
+import { checkFields, checksFromRollup, type CheckCommit } from './cockpit-checks.ts'
 import { readJsonSetting, writeJsonSetting } from './db.ts'
 import type { Database } from 'bun:sqlite'
 import { tmpdir } from 'node:os'
@@ -19,7 +20,6 @@ import {
 	searchLinearIssues,
 	startLinearCockpitPrefetch,
 	wrapupLinearIssue,
-	checksFromRollup,
 	reviewOpinions,
 	type CockpitGitHubSearchHit,
 	type CockpitLinearIssue,
@@ -132,7 +132,7 @@ const SHA40_RE = /^[0-9a-f]{40}$/i
 
 type LiveMergePr = {
 	latestOpinionatedReviews?: { nodes: Record<string, any>[] }
-	commits?: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
+	commits?: { nodes: { commit: CheckCommit }[] }
 	state?: string
 	isDraft?: boolean
 	headRefOid?: string
@@ -355,6 +355,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const parsed = JSON.parse(row.payload_json)
 			if (row.source === 'github') {
 				cache.github = parsed as GitHubCockpitSnapshot
+				// Pre-triage snapshots contain no head-scoped check evidence.
+				for (const pr of cache.github?.openPrs ?? []) if (!pr.ci) pr.stale = true
 				if (cache.github?.ok) lastSynced.github = cache.github.fetchedAt || row.fetched_at
 				updatePreviousPrs()
 			} else if (row.source === 'linear') {
@@ -1448,7 +1450,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 				number,
 				`state isDraft headRefOid headRefName baseRefName baseRefOid reviewDecision mergeStateStatus mergeable isInMergeQueue author { login }
 				latestOpinionatedReviews(first: 100) { nodes { state submittedAt author { login __typename } } }
-				commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`
+				commits(last: 1) { nodes { commit { ${checkFields('pullRequestNumber: ' + number)} } } }`
 			)
 		} catch (error) {
 			fail(502, `Could not read ${prUrl}: ${(error as Error).message}`)
@@ -1477,13 +1479,14 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		const liveMergeState = String(live.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
 		const liveHasConflict = String(live.mergeable ?? '').toUpperCase() === 'CONFLICTING' || liveMergeState === 'DIRTY'
 
-		const checks = checksFromRollup(live.commits?.nodes?.[0]?.commit.statusCheckRollup)
+		const checks = checksFromRollup(live.commits?.nodes?.[0]?.commit, repo, liveHead)
 		const livePr: CockpitPr = {
 			...cachedPr,
 			stale: false,
 			...reviewOpinions(live, viewerLogin),
 			checksState: checks.state,
 			failingChecks: checks.failing,
+			ci: checks.ci,
 			isDraft: false,
 			baseRef,
 			...(baseOid ? { baseOid } : {}),

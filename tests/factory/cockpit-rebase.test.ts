@@ -1,6 +1,7 @@
 // A stacked PR whose base PR squash-merged still carries that PR's commits. Cockpit stops offering Merge for it,
 // rebases it and the stack above onto the default branch (dropping the merged commits), and hands conflicts to T3.
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CockpitResponse } from '../../.claude/skills/factory/app/cockpit.ts'
@@ -243,7 +244,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 		viewerCanUpdateBranch: false,
 		autoMergeRequest: null,
 		repository: repoMeta,
-		commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+		commits: commitChecks(headRefOid),
 		reviewRequests: { nodes: [] },
 		latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:50:00Z', author: { login: 'person-1', __typename: 'User' } }] },
 		reviews: { nodes: [] },
@@ -396,6 +397,7 @@ describe('cockpit: a PR whose base PR merged', () => {
 									state: 'OPEN',
 									isDraft: false,
 									headRefOid: s.parentHead,
+									commits: commitChecks(s.parentHead),
 									headRefName: 'feat/parent',
 									baseRefName: 'main',
 									reviewDecision: 'APPROVED',

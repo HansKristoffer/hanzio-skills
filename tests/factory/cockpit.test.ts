@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks, head, job } from './fixtures/ci.ts'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { buildStandup, computeMergeReadiness, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import { joinCockpit } from './fixtures/cockpit.ts'
 import {
 	extractLinearIds,
-	summarizeChecks,
+	parseOpenPrNode,
 	type CockpitLinearIssue,
 	type CockpitPr,
 	type CockpitReviewSearchHit,
@@ -103,19 +104,19 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(extractLinearIds('UTF-8 only', ['TEAM'])).toEqual([])
 	})
 
-	test('summarizeChecks deduplicates CheckRuns and ignores cancelled duplicates superseded by success', () => {
-		const res = summarizeChecks([
-			{ name: 'ci/test', status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2026-12-02T09:00:00Z' },
-			{ name: 'ci/test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-02T09:05:00Z' },
-			{ name: 'ci/lint', status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2026-12-02T09:00:00Z' }
-		])
-		expect(res).toEqual({ state: 'passing', failing: [] })
-
-		const failing = summarizeChecks([
-			{ name: 'ci/e2e', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-12-02T09:06:00Z' },
-			{ name: 'ci/e2e', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-02T09:00:00Z' }
-		])
-		expect(failing).toEqual({ state: 'failing', failing: ['ci/e2e'] })
+	test('a successful rerun clears only its own cancellation and leaves independent blockers visible', () => {
+		const checks = [
+			job(3, 'CANCELLED'), job(4, 'SUCCESS'),
+			{ ...job(3, 'CANCELLED'), name: 'Lint' },
+			{ ...job(6, 'FAILURE', 'browser'), name: 'E2E' },
+			{ ...job(5, 'SUCCESS', 'browser'), name: 'E2E' }
+		]
+		const pr = parseOpenPrNode({
+			repository: { nameWithOwner: 'acme/app' }, number: 101, headRefOid: head,
+			commits: commitChecks(head, checks, 'FAILURE')
+		}, null, [])
+		expect(pr.checksState).toBe('failing')
+		expect(pr.failingChecks).toEqual(['E2E', 'Lint'])
 	})
 
 	test('computeMergeReadiness handles multi-reviewer partial approvals, BLOCKED checks, UNSTABLE warning, UNKNOWN status, stack parents, and solo repos', () => {
@@ -143,9 +144,9 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			}).readiness
 		).toBe('ready')
 
-		// APPROVED + UNSTABLE with 0 failing checks -> ready with warning
+		// Only an explicitly optional pending check permits the UNSTABLE warning.
 		const unstable = computeMergeReadiness(
-			makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'UNSTABLE', checksState: 'pending' }),
+			makePr({ reviewDecision: 'APPROVED', mergeStateStatus: 'UNSTABLE', checksState: 'pending', ci: { aggregate: 'PENDING', passed: { required: 0, optional: 0, unknown: 0 }, checks: [{ name: 'preview', result: 'pending', requirement: 'optional' }] } }),
 			{ hasOpenStackParent: false, requireReviewToMerge: true }
 		)
 		expect(unstable.readiness).toBe('ready')
@@ -1156,7 +1157,7 @@ describe('cockpit server routes, cockpit_cache warm restart, SSE isolation, and 
 									latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: '2026-12-02T09:00:00Z', author: { login: 'person-1', __typename: 'User' } }] },
 									reviews: { nodes: [] },
 									reviewThreads: { nodes: [] },
-									commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [] } } } }] }
+									commits: commitChecks('1'.repeat(40))
 								}
 							]
 						}

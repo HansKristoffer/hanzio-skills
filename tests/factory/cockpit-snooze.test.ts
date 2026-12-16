@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { commitChecks } from './fixtures/ci.ts'
 import {
 	prAliasOf,
 	resolveSnoozePreset,
@@ -558,7 +559,7 @@ describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake lat
 										viewerDefaultMergeMethod: 'SQUASH',
 										deleteBranchOnMerge: true
 									},
-									commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+									commits: commitChecks(),
 									reviewRequests: { nodes: [] },
 									latestOpinionatedReviews: {
 										nodes: approved ? [{ state: 'APPROVED', submittedAt: '2026-12-02T10:30:00Z', author: { login: 'person-1', __typename: 'User' } }] : []
@@ -738,7 +739,7 @@ describe('cockpit snooze: server snooze/unsnooze, atomic re-snooze, and wake lat
 				viewerDefaultMergeMethod: 'SQUASH',
 				deleteBranchOnMerge: true
 			},
-			commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] },
+			commits: commitChecks(String(number).padEnd(40, 'a')),
 			reviewRequests: { nodes: [] },
 			latestOpinionatedReviews: { nodes: [] },
 			reviews: { nodes: [] },
