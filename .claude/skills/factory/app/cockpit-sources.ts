@@ -46,6 +46,8 @@ export type CockpitPr = {
 	mergedAt: number | null
 	reviewDecision: '' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED'
 	mergeStateStatus: string
+	/** Set while carrying forward a prior mergeStateStatus across GitHub's transient UNKNOWN recompute window. */
+	mergeStatePendingSince?: number
 	isInMergeQueue: boolean
 	viewerCanUpdateBranch: boolean
 	deleteBranchOnMerge: boolean
@@ -409,7 +411,21 @@ const OPEN_PR_FIELDS = `
 /** Ten per request read 58 pull requests in about 3 s; 20 took 4.5 s and 30 took 6.9 s (2026-12-03). */
 const OPEN_PR_DETAIL_CHUNK = 10
 const OPEN_PR_DETAIL_CONCURRENCY = 8
+const MERGEABILITY_CHUNK = 20
 const NODE_ID_RE = /^[A-Za-z0-9_=+/-]{4,200}$/
+
+/** How long Cockpit carries forward a PR's last known mergeStateStatus while GitHub recomputes transient UNKNOWN. */
+export const MERGE_STATE_GRACE_MS = 30_000
+
+const openPrMergeabilityQuery = (ids: string[]) => `query {
+	rateLimit { remaining }
+	${ids.map((id, i) => `m${i}: node(id: ${JSON.stringify(id)}) {
+		... on PullRequest {
+			id state isDraft baseRefName baseRefOid headRefOid
+			reviewDecision mergeable mergeStateStatus isInMergeQueue viewerCanUpdateBranch
+		}
+	}`).join('\n')}
+}`
 
 // Each alias passes its own PR id to isRequired, still in one request per chunk.
 const openPrDetailsQuery = (ids: string[]) => `query {
@@ -1327,6 +1343,74 @@ export type FetchGitHubOptions = {
  * the sync worked: without their list the snapshot is `ok: false`. Any other list that fails is kept from
  * `previous` and named in `error`, so one slow search does not empty the page.
  */
+/**
+ * After a PR merges into the base branch, GitHub resets mergeability on every other open PR targeting that branch to
+ * UNKNOWN and recomputes lazily on read. Carrying forward the last concrete mergeStateStatus for an unchanged PR during
+ * the brief recompute window avoids dropping ready-to-merge rows (and collapsing split stacks) while a follow-up check
+ * settles the live state. Any change to the PR's head, base, draft, review decision or unresolved threads opts out.
+ */
+function carryForwardMergeState(pr: CockpitPr, previous: CockpitPr | undefined, now: number): CockpitPr {
+	if (pr.mergeStateStatus !== 'UNKNOWN' || pr.isDraft || !previous) return pr
+	if (previous.stale || previous.mergeStateStatus === 'UNKNOWN') return pr
+	if (previous.headOid.toLowerCase() !== pr.headOid.toLowerCase()) return pr
+	if (previous.baseRef !== pr.baseRef || previous.isDraft !== pr.isDraft) return pr
+	if (previous.reviewDecision !== pr.reviewDecision) return pr
+	if (pr.unresolvedHumanThreads > previous.unresolvedHumanThreads) return pr
+	const pendingSince = previous.mergeStatePendingSince ?? now
+	if (now - pendingSince > MERGE_STATE_GRACE_MS) return pr
+	return {
+		...pr,
+		mergeStateStatus: previous.mergeStateStatus,
+		hasConflict: previous.hasConflict,
+		mergeStatePendingSince: pendingSince
+	}
+}
+
+export type PrMergeabilityUpdate = {
+	nodeId: string
+	state: string
+	isDraft: boolean
+	baseRef: string
+	baseOid?: string
+	headOid: string
+	reviewDecision: CockpitPr['reviewDecision']
+	mergeStateStatus: string
+	hasConflict: boolean
+	isInMergeQueue: boolean
+	viewerCanUpdateBranch: boolean
+}
+
+/** Lightweight GraphQL read of only mergeability fields for PRs whose last read returned transient UNKNOWN. */
+export async function fetchGitHubMergeability(nodeIds: string[]): Promise<Map<string, PrMergeabilityUpdate>> {
+	const ids = [...new Set(nodeIds.filter((id) => NODE_ID_RE.test(id)))]
+	const out = new Map<string, PrMergeabilityUpdate>()
+	if (!ids.length) return out
+	const call: GhCall = { rate: { remaining: null } }
+	await mapPool(chunked(ids, MERGEABILITY_CHUNK), 4, async (chunk) => {
+		const data = await runGraphQl(openPrMergeabilityQuery(chunk), {}, call)
+		for (let i = 0; i < chunk.length; i++) {
+			const node = data[`m${i}`]
+			if (!node || typeof node !== 'object' || node.id !== chunk[i]) continue
+			const mergeStateStatus = String(node.mergeStateStatus ?? 'UNKNOWN').toUpperCase()
+			const hasConflict = String(node.mergeable ?? '').toUpperCase() === 'CONFLICTING' || mergeStateStatus === 'DIRTY'
+			out.set(String(node.id), {
+				nodeId: String(node.id),
+				state: String(node.state ?? 'OPEN').toUpperCase(),
+				isDraft: node.isDraft === true,
+				baseRef: String(node.baseRefName ?? ''),
+				...(typeof node.baseRefOid === 'string' && node.baseRefOid ? { baseOid: node.baseRefOid } : {}),
+				headOid: String(node.headRefOid ?? ''),
+				reviewDecision: parseReviewDecision(node.reviewDecision),
+				mergeStateStatus,
+				hasConflict,
+				isInMergeQueue: node.isInMergeQueue === true,
+				viewerCanUpdateBranch: node.viewerCanUpdateBranch === true
+			})
+		}
+	})
+	return out
+}
+
 export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): Promise<GitHubCockpitSnapshot> {
 	const now = options.now ?? Date.now
 	const fetchedAt = now()
@@ -1397,6 +1481,7 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			// beside the list, instead of after it. The list still decides what is open: one that closed since is
 			// read for nothing and dropped, and one that is new is read once the list names it.
 			const previousById = new Map((previous?.openPrs ?? []).filter((p) => p.nodeId && NODE_ID_RE.test(p.nodeId)).map((p) => [p.nodeId!, p]))
+			const previousByAlias = new Map((previous?.openPrs ?? []).map((p) => [`${p.repo}#${p.number}`, p]))
 			const early = readDetails([...previousById.keys()])
 			const listed = await paginateSearch(OPEN_PRS_LIST_QUERY, 'is:pr is:open author:@me', 200, call)
 			const ids = listed.map((n) => String(n.id ?? '')).filter((id) => NODE_ID_RE.test(id))
@@ -1407,7 +1492,8 @@ export async function fetchGitHubCockpitSnapshot(options: FetchGitHubOptions): P
 			for (const id of ids) {
 				const pr = read.get(id)
 				if (pr) {
-					open.push(pr)
+					const last = previousById.get(id) ?? previousByAlias.get(`${pr.repo}#${pr.number}`)
+					open.push(carryForwardMergeState(pr, last, fetchedAt))
 				} else if (failed.has(id)) {
 					// Its chunk failed: it stays as the last sync read it. One that is new since then is missing until the next sync.
 					anyKept = true

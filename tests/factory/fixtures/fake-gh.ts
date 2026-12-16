@@ -36,6 +36,7 @@ const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET'
 const isCockpitSearch = query.includes('search(') && query.includes('rateLimit')
 const detailIds = query.match(/\bnodes\(ids: \[([^\]]*)\]\)/)
 const prIds = [...query.matchAll(/pr(\d+): node\(id: "([^"]+)"\)/g)]
+const mergeabilityIds = [...query.matchAll(/m(\d+): node\(id: "([^"]+)"\)/g)]
 const isFollowRead = !!detailIds && query.includes('viewerSubscription')
 const keys: [string, boolean][] = [
 	['cockpit-follow-details', isFollowRead && query.includes('timelineItems(')],
@@ -45,6 +46,7 @@ const keys: [string, boolean][] = [
 	['cockpit-notifications', args[0] === 'api' && (args[1] ?? '').startsWith('notifications')],
 	['thread-comments', !!detailIds && query.includes('on PullRequestReviewThread')],
 	['review-nodes', !!detailIds && query.includes('on PullRequestReview')],
+	['cockpit-pr-mergeability', !!mergeabilityIds.length],
 	['cockpit-pr-details', !!prIds.length],
 	['intake-issues', query.includes('issues(states: OPEN')],
 	['cockpit-rebase-check', query.includes('parent: pullRequest(')],
@@ -182,6 +184,12 @@ if (key === 'cockpit-follow-resolve' && !reply) {
 if (key === 'review-nodes' && !reply) {
 	const node = (replies['review-detail']?.out as { data?: { node?: unknown } } | undefined)?.data?.node ?? null
 	console.log(JSON.stringify({ data: { nodes: (JSON.parse(`[${detailIds![1]}]`) as string[]).map(() => node) } }))
+	process.exit(0)
+}
+if (key === 'cockpit-pr-mergeability' && !reply) {
+	const byId = new Map(openNodes().map((node) => [node.id as string, node]))
+	const data = Object.fromEntries(mergeabilityIds.map(([, i, id]) => [`m${i}`, byId.get(id!) ?? null]))
+	console.log(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4800 }, ...data } }))
 	process.exit(0)
 }
 if (key === 'cockpit-pr-details' && !reply) {

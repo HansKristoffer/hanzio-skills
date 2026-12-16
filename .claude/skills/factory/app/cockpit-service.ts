@@ -9,10 +9,12 @@ import {
 	collectPrAndThreadTexts,
 	createLinearIssueWithPrLinks,
 	fetchGitHubCockpitSnapshot,
+	fetchGitHubMergeability,
 	fetchLinearCockpitSnapshot,
 	fetchLinearIssueByIdentifier,
 	linkLinearIssueToPrs,
 	markLinearNotificationRead,
+	MERGE_STATE_GRACE_MS,
 	parseFollowLink,
 	readFollowLink,
 	readLinearFollowedIssues,
@@ -163,6 +165,10 @@ export type StackRebaseOutcome = {
 
 /** Waits between polls of a background merge, about 30 seconds in all before Cockpit reports it as still running. */
 const MERGE_POLL_MS = [250, 500, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 5000, 5000, 5000]
+/** Waits between targeted mergeability checks after GitHub returns transient UNKNOWN (e.g. after a merge into main). */
+const MERGEABILITY_SETTLE_MS = [2500, 5000, 10_000]
+/** Waits between live readiness polls in `prMerge` when GitHub is recomputing mergeability after a base-branch move. */
+const MERGE_READINESS_POLL_MS = [1000, 2000, 3000]
 
 export type CockpitServiceDeps = {
 	db: Database
@@ -222,6 +228,8 @@ export type CockpitServiceDeps = {
 		manualCooldownMs?: number
 		digestSettingsPath?: string
 		agentgateFetcher?: AgentgateFetch
+		mergeabilitySettleMs?: readonly number[]
+		mergeReadinessPollMs?: readonly number[]
 	}
 }
 
@@ -246,6 +254,8 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 	let activeRefresh: RefreshRun | null = null
 	let pendingRefresh: RefreshRun | null = null
 	let settleTimer: Timer | undefined
+	let mergeSettleTimer: Timer | undefined
+	let mergeSettleGen = 0
 	let stopped = false
 	const morningDigestLastAttempt = new Map<string, number>()
 	const dashboardSnapshots = new Map<string, DashboardSnapshot>()
@@ -355,8 +365,16 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			const parsed = JSON.parse(row.payload_json)
 			if (row.source === 'github') {
 				cache.github = parsed as GitHubCockpitSnapshot
-				// Pre-triage snapshots contain no head-scoped check evidence.
-				for (const pr of cache.github?.openPrs ?? []) if (!pr.ci) pr.stale = true
+				const hydratedAt = Date.now()
+				// Pre-triage snapshots contain no head-scoped check evidence; expired provisional merge states fall back to UNKNOWN.
+				for (const pr of cache.github?.openPrs ?? []) {
+					if (!pr.ci) pr.stale = true
+					if (pr.mergeStatePendingSince && hydratedAt - pr.mergeStatePendingSince > MERGE_STATE_GRACE_MS) {
+						pr.mergeStateStatus = 'UNKNOWN'
+						pr.hasConflict = false
+						delete pr.mergeStatePendingSince
+					}
+				}
 				if (cache.github?.ok) lastSynced.github = cache.github.fetchedAt || row.fetched_at
 				updatePreviousPrs()
 			} else if (row.source === 'linear') {
@@ -1443,34 +1461,46 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		// Live-verify authorship, headRefOid, and merge readiness right before merging.
-		let live: LiveMergePr
-		try {
-			live = await readLivePr(
-				repo,
-				number,
-				`state isDraft headRefOid headRefName baseRefName baseRefOid reviewDecision mergeStateStatus mergeable isInMergeQueue author { login }
+		const liveFields = `state isDraft headRefOid headRefName baseRefName baseRefOid reviewDecision mergeStateStatus mergeable isInMergeQueue author { login }
 				latestOpinionatedReviews(first: 100) { nodes { state submittedAt author { login __typename } } }
 				commits(last: 1) { nodes { commit { ${checkFields('pullRequestNumber: ' + number)} } } }`
-			)
-		} catch (error) {
-			fail(502, `Could not read ${prUrl}: ${(error as Error).message}`)
+		const readLiveOrFail = async (): Promise<LiveMergePr> => {
+			try {
+				return await readLivePr(repo, number, liveFields)
+			} catch (error) {
+				fail(502, `Could not read ${prUrl}: ${(error as Error).message}`)
+			}
 		}
-		const authorLogin = String(live.author?.login ?? '')
-		if (!authorLogin || !sameLogin(authorLogin, viewerLogin)) {
-			fail(403, `Only PRs authored by ${viewerLogin} can be merged from Cockpit (author is ${authorLogin || 'unknown'}).`)
+		const verifyLiveTarget = (candidate: LiveMergePr) => {
+			const authorLogin = String(candidate.author?.login ?? '')
+			if (!authorLogin || !sameLogin(authorLogin, viewerLogin)) {
+				fail(403, `Only PRs authored by ${viewerLogin} can be merged from Cockpit (author is ${authorLogin || 'unknown'}).`)
+			}
+			if (String(candidate.state ?? '').toUpperCase() !== 'OPEN' || candidate.isDraft === true) {
+				fail(409, `PR #${number} is not open and ready (state: ${String(candidate.state ?? 'unknown')}${candidate.isDraft ? ', draft' : ''}).`)
+			}
+			const liveHead = String(candidate.headRefOid ?? '')
+			if (liveHead.toLowerCase() !== headOid.toLowerCase()) {
+				fail(409, `PR #${number} head commit moved from ${headOid.slice(0, 7)} to ${liveHead.slice(0, 7)}. Refresh Cockpit and verify before merging.`)
+			}
+			const baseRef = String(candidate.baseRefName ?? '')
+			if (!baseRef || baseRef !== cachedPr.baseRef) fail(409, `PR #${number} base branch changed. Refresh Cockpit and verify the target.`)
+			return { liveHead, baseRef }
 		}
-		if (String(live.state ?? '').toUpperCase() !== 'OPEN' || live.isDraft === true) {
-			fail(409, `PR #${number} is not open and ready (state: ${String(live.state ?? 'unknown')}${live.isDraft ? ', draft' : ''}).`)
-		}
-		const liveHead = String(live.headRefOid ?? '')
-		if (liveHead.toLowerCase() !== headOid.toLowerCase()) {
-			fail(409, `PR #${number} head commit moved from ${headOid.slice(0, 7)} to ${liveHead.slice(0, 7)}. Refresh Cockpit and verify before merging.`)
+		let live = await readLiveOrFail()
+		let { liveHead, baseRef } = verifyLiveTarget(live)
+		// Another PR merging into the same base branch briefly sets mergeStateStatus to UNKNOWN while GitHub recomputes it lazily.
+		if (String(live.mergeStateStatus ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN') {
+			for (const wait of deps.options.mergeReadinessPollMs ?? MERGE_READINESS_POLL_MS) {
+				await Bun.sleep(wait)
+				live = await readLiveOrFail()
+				;({ liveHead, baseRef } = verifyLiveTarget(live))
+				if (String(live.mergeStateStatus ?? 'UNKNOWN').toUpperCase() !== 'UNKNOWN') break
+			}
 		}
 
 		const requireReviewToMerge = requireReviewToMergeIn(repo, loadWorkspaces())
 		const repoOpenPrs = (cache.github?.openPrs ?? []).filter((p) => p.repo === repo)
-		const baseRef = String(live.baseRefName ?? '')
-		if (!baseRef || baseRef !== cachedPr.baseRef) fail(409, `PR #${number} base branch changed. Refresh Cockpit and verify the target.`)
 		const baseOid = typeof live.baseRefOid === 'string' && live.baseRefOid ? live.baseRefOid : cachedPr.baseOid
 		const hasOpenStackParent = !isLongLivedBranch(baseRef) && repoOpenPrs.some((other) => other.number !== number && other.headRef === baseRef)
 		const rawDecision = String(live.reviewDecision ?? '')
@@ -1570,6 +1600,12 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		emitCockpit()
+		if (merged) {
+			const siblingIds = (cache.github?.openPrs ?? [])
+				.filter((p) => !p.isDraft && !p.stale && p.nodeId && p.repo === repo && p.baseRef === baseRef)
+				.map((p) => p.nodeId!)
+			scheduleMergeabilitySettle(siblingIds)
+		}
 		return { ok: true, merged, queued, pending, childRebases }
 	}
 
@@ -1748,6 +1784,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			: ({ repo, number, url: prUrl, headOid: liveHead, headRef, baseRef, defaultBranch } as CockpitPr)
 		const outcome = await rebaseStack(pr, { number: parentNumber, headOid: parentHeadOid, onto, mergeCommitOid })
 		emitCockpit()
+		scheduleMergeabilitySettle()
 		if (outcome.error) fail(409, outcome.error)
 		return { ok: true, ...outcome }
 	}
@@ -1776,6 +1813,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 			saveCache('github', cache.github.fetchedAt, cache.github)
 		}
 		emitCockpit()
+		scheduleMergeabilitySettle()
 		return { ok: true }
 	}
 
@@ -2580,6 +2618,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		}
 
 		if (want.has('github')) {
+			cancelMergeabilitySettle()
 			jobs.push(
 				(async () => {
 					const readStartedAt = Date.now()
@@ -2597,6 +2636,7 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 						cache.github = withoutRequestsRemovedSince(snap, readStartedAt)
 						lastSynced.github = snap.fetchedAt
 						saveCache('github', snap.fetchedAt, cache.github)
+						scheduleMergeabilitySettle()
 						// Only a Following read that worked is written (a failed one carries no candidates).
 						if (snap.followCandidates) {
 							applyFollows('github', snap.followed ?? [], snap.followCandidates, snap.fetchedAt)
@@ -2893,10 +2933,120 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		return [...byLogin.values()].sort((a, b) => a.login.localeCompare(b.login))
 	}
 
+	function cancelMergeabilitySettle() {
+		mergeSettleGen++
+		clearTimeout(mergeSettleTimer)
+		mergeSettleTimer = undefined
+	}
+
+	/**
+	 * Re-reads mergeability for open PRs whose last read returned transient UNKNOWN (including those carrying forward
+	 * their prior status after a base-branch merge) and for sibling PRs targeting a freshly merged base branch.
+	 * Once GitHub finishes recomputing, real conflicts/behind states surface within seconds; if UNKNOWN persists past
+	 * every retry, any carried-forward status falls back to UNKNOWN instead of sticking indefinitely.
+	 */
+	function scheduleMergeabilitySettle(extraIds: string[] = []) {
+		cancelMergeabilitySettle()
+		if (stopped || !cache.github) return
+		const delays = deps.options.mergeabilitySettleMs ?? MERGEABILITY_SETTLE_MS
+		if (!delays.length) return
+		const extra = new Set(extraIds)
+		const targetIds = cache.github.openPrs
+			.filter((p) => !p.isDraft && !p.stale && p.nodeId && (p.mergeStatePendingSince !== undefined || p.mergeStateStatus === 'UNKNOWN' || extra.has(p.nodeId)))
+			.map((p) => p.nodeId!)
+		if (!targetIds.length) return
+		const gen = mergeSettleGen
+
+		const scheduleStep = (ids: string[], attempt: number) => {
+			mergeSettleTimer = setTimeout(async () => {
+				mergeSettleTimer = undefined
+				if (stopped || gen !== mergeSettleGen || !cache.github || githubPaused()) return
+				let updates
+				try {
+					updates = await fetchGitHubMergeability(ids)
+				} catch {
+					return
+				}
+				if (stopped || gen !== mergeSettleGen || !cache.github) return
+				const idSet = new Set(ids)
+				const exhausted = attempt + 1 >= delays.length
+				const stillUnknown: string[] = []
+				let changed = false
+				const nextOpenPrs = cache.github.openPrs.map((p) => {
+					if (!p.nodeId || !idSet.has(p.nodeId)) return p
+					const u = updates.get(p.nodeId)
+					if (!u || u.state !== 'OPEN' || u.headOid.toLowerCase() !== p.headOid.toLowerCase()) return p
+					if (u.mergeStateStatus !== 'UNKNOWN') {
+						const nextBaseRef = u.baseRef || p.baseRef
+						const nextBaseOid = u.baseOid ?? p.baseOid
+						if (
+							p.isDraft === u.isDraft &&
+							p.mergeStateStatus === u.mergeStateStatus &&
+							p.hasConflict === u.hasConflict &&
+							p.reviewDecision === u.reviewDecision &&
+							p.isInMergeQueue === u.isInMergeQueue &&
+							p.viewerCanUpdateBranch === u.viewerCanUpdateBranch &&
+							p.baseRef === nextBaseRef &&
+							p.baseOid === nextBaseOid &&
+							p.mergeStatePendingSince === undefined
+						) {
+							return p
+						}
+						changed = true
+						const { mergeStatePendingSince: _cleared, ...rest } = p
+						return {
+							...rest,
+							isDraft: u.isDraft,
+							baseRef: nextBaseRef,
+							...(nextBaseOid ? { baseOid: nextBaseOid } : {}),
+							reviewDecision: u.reviewDecision,
+							mergeStateStatus: u.mergeStateStatus,
+							hasConflict: u.hasConflict,
+							isInMergeQueue: u.isInMergeQueue,
+							viewerCanUpdateBranch: u.viewerCanUpdateBranch
+						}
+					}
+					const prChanged = u.isDraft !== p.isDraft || (!!u.baseRef && u.baseRef !== p.baseRef) || u.reviewDecision !== p.reviewDecision
+					if (!exhausted && !prChanged) {
+						stillUnknown.push(p.nodeId)
+						return p
+					}
+					if (p.mergeStatePendingSince !== undefined || prChanged) {
+						changed = true
+						const { mergeStatePendingSince: _expired, ...rest } = p
+						return {
+							...rest,
+							isDraft: u.isDraft,
+							baseRef: u.baseRef || p.baseRef,
+							...(u.baseOid ? { baseOid: u.baseOid } : {}),
+							reviewDecision: u.reviewDecision,
+							isInMergeQueue: u.isInMergeQueue,
+							viewerCanUpdateBranch: u.viewerCanUpdateBranch,
+							mergeStateStatus: 'UNKNOWN',
+							hasConflict: false
+						}
+					}
+					return p
+				})
+				if (changed) {
+					cache.github = { ...cache.github, openPrs: nextOpenPrs }
+					saveCache('github', cache.github.fetchedAt, cache.github)
+					emitCockpit()
+				}
+				if (stillUnknown.length && !exhausted && !stopped && gen === mergeSettleGen) {
+					scheduleStep(stillUnknown, attempt + 1)
+				}
+			}, delays[attempt])
+		}
+
+		scheduleStep(targetIds, 0)
+	}
+
 	function stop() {
 		stopped = true
 		clearTimeout(settleTimer)
 		settleTimer = undefined
+		cancelMergeabilitySettle()
 	}
 
 	return {
