@@ -1384,7 +1384,9 @@
 	.sc-pr-status.needs-review { background: var(--accent-soft); color: var(--accent-text); }
 	.sc-pr-status.changes-requested { background: var(--bad-soft); color: var(--bad); }
 	.sc-pr-status.approved { background: var(--ok-soft); color: var(--ok); }
+	.sc-pr-status.merged { background: color-mix(in srgb, var(--series-4, #a855f7) 16%, transparent); color: var(--series-4, #c084fc); }
 	.sc-pr-status.stale { background: var(--warn-soft); color: var(--warn); }
+	.sc-pr-more { font: 400 11px/1.3 var(--sans); color: var(--fg-subtle); padding: 2px 4px 0; }
 	.sc-pr-link {
 		color: var(--fg); font-weight: 500; text-decoration: none; min-width: 0; flex: 1;
 		overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -3572,6 +3574,7 @@ const dashState = {
 	teamOvNorm: 'total', // 'total' | 'perDev'
 	scTeamFilter: '', // '' = all, team id, or '__none__'
 	expandedDevs: new Set(), // lowercase logins with expanded open PR drawers in Scorecard
+	expandedMergedDevs: new Set(), // lowercase logins with expanded merged PR drawers in Scorecard
 	lbSort: 'prs', // 'score' | 'prs' | 'lines' | 'reviews' | 'issues'
 	lbScale: 'cumulative', // 'daily' | 'cumulative'
 	lbSelected: null, // null = top 6; Set<string> of lowercase logins (max 8)
@@ -6007,7 +6010,7 @@ async function triggerDashboardRefresh() {
 
 function dashboardViewSig(scope = repoScope || '') {
 	const tab = route().page === 'dashboard' ? route().tab : 'overview'
-	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.scoreDisplayMode}|${dashState.teamCmpView}|${dashState.teamCmpNorm}|${dashState.teamCmpSort}|${dashState.teamCmpDir}|${dashState.teamTrendSort}|${dashState.teamTrendScale}|${dashState.teamTrendNorm}|${dashState.teamTrendSelected ? [...dashState.teamTrendSelected].sort().join(',') : 'all'}|${dashState.teamOvMetric}|${dashState.teamOvNorm}|${dashState.scTeamFilter}|${[...dashState.expandedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
+	return `${dashState.rev}|${tab}|${scope}|${dashDays}|${dashDevs}|${dashState.returnDevs || ''}|${dashState.heroMode}|${dashState.devMenuOpen ? 1 : 0}|${dashState.devSearch}|${dashState.devSort}|${dashState.teamView}|${dashState.teamTableSort}|${dashState.teamTableDir}|${dashState.scoreDisplayMode}|${dashState.teamCmpView}|${dashState.teamCmpNorm}|${dashState.teamCmpSort}|${dashState.teamCmpDir}|${dashState.teamTrendSort}|${dashState.teamTrendScale}|${dashState.teamTrendNorm}|${dashState.teamTrendSelected ? [...dashState.teamTrendSelected].sort().join(',') : 'all'}|${dashState.teamOvMetric}|${dashState.teamOvNorm}|${dashState.scTeamFilter}|${[...dashState.expandedDevs].sort().join(',')}|${[...dashState.expandedMergedDevs].sort().join(',')}|${dashState.lbSort}|${dashState.lbScale}|${dashState.lbSelected ? [...dashState.lbSelected].sort().join(',') : 'top6'}|${dashState.flowFilter}|${dashState.pieMode}|${dashState.codeStage}|${[...dashState.hiddenSeries].sort().join(',')}|${dashState.manualSyncing ? 1 : 0}`
 }
 function syncDashboardCacheSig() {
 	const hit = viewCache.get('dashboard')
@@ -6772,22 +6775,29 @@ function renderPillarBadges(dev, { days = null, teams = null, teamColors = null 
 	return btn
 }
 
-function formatOpenPrStatus(status) {
+function formatOpenPrStatus(pr) {
+	const status = typeof pr === 'string' ? pr : pr?.status
 	if (status === 'draft') return 'Draft'
 	if (status === 'changes-requested') return 'Changes req'
 	if (status === 'approved') return 'Approved'
+	if (typeof pr === 'object' && pr && pr.approvalCount > 0) return `In review (${pr.approvalCount}✓)`
 	return 'In review'
 }
 
 function renderOpenPrItem(pr) {
-	const statusLbl = formatOpenPrStatus(pr.status)
+	const statusLbl = formatOpenPrStatus(pr)
+	const statusTip = pr.status === 'needs-review' && pr.approvalCount > 0
+		? `${pr.approvalCount} ${pr.approvalCount === 1 ? 'approval' : 'approvals'} received · additional review still required`
+		: pr.status === 'approved' && pr.approvalCount > 1
+			? `Approved (${pr.approvalCount} approvals)`
+			: undefined
 	const linkEl = extLink(pr.url, { class: 'sc-pr-link', title: `${pr.repo}#${pr.number} · ${pr.title}` },
 		h('span', { class: 'sc-pr-num' }, `#${pr.number}`),
 		pr.title || '(untitled PR)'
 	) || h('span', { class: 'sc-pr-link' }, h('span', { class: 'sc-pr-num' }, `#${pr.number}`), pr.title || '(untitled PR)')
 	const lastTs = pr.lastCommitAt || pr.lastActivityAt || pr.updatedAt
 	return h('div', { class: 'sc-pr-item' },
-		h('span', { class: `sc-pr-status ${pr.status}` }, statusLbl),
+		h('span', { class: `sc-pr-status ${pr.status}`, title: statusTip }, statusLbl),
 		pr.stale ? h('span', { class: 'sc-pr-status stale' }, 'Stale') : null,
 		repoChip(pr.repo),
 		linkEl,
@@ -6797,6 +6807,35 @@ function renderOpenPrItem(pr) {
 			typeof pr.commitCount === 'number' && pr.commitCount > 0 ? h('span', {}, `${pr.commitCount}c`) : null,
 			h('span', { title: `Opened ${ago(pr.createdAt)}` }, `${formatDashDuration(pr.ageMs)} old`),
 			lastTs ? h('span', { title: `Last activity ${ago(lastTs)}` }, `act ${ago(lastTs)}`) : null
+		)
+	)
+}
+
+function renderMergedPrItem(pr) {
+	const statusEl = pr.firstPass === true
+		? h('span', { class: 'sc-pr-status approved', title: 'Approved on first pass' }, 'First-pass')
+		: pr.firstPass === false
+			? h('span', { class: 'sc-pr-status changes-requested', title: 'Required revision before merge' }, 'Revised')
+			: h('span', { class: 'sc-pr-status merged', title: 'Merged without recorded review' }, 'Merged')
+	const linkEl = extLink(pr.url, { class: 'sc-pr-link', title: `${pr.repo}#${pr.number} · ${pr.title}` },
+		h('span', { class: 'sc-pr-num' }, `#${pr.number}`),
+		pr.title || '(untitled PR)'
+	) || h('span', { class: 'sc-pr-link' }, h('span', { class: 'sc-pr-num' }, `#${pr.number}`), pr.title || '(untitled PR)')
+	const timeLbl = pr.reviewTimeMs !== null && pr.reviewTimeMs !== undefined
+		? h('span', { title: pr.leadTimeMs !== null ? `Review time · total lead ${formatDashDuration(pr.leadTimeMs)}` : 'Review time' }, `${formatDashDuration(pr.reviewTimeMs)} rev`)
+		: pr.leadTimeMs !== null && pr.leadTimeMs !== undefined
+			? h('span', { title: 'Lead time from open to merge' }, `${formatDashDuration(pr.leadTimeMs)} lead`)
+			: null
+	return h('div', { class: 'sc-pr-item' },
+		statusEl,
+		repoChip(pr.repo),
+		linkEl,
+		h('span', { class: 'sc-pr-meta' },
+			h('span', { class: 'add' }, `+${formatShortLines(pr.additions || 0)}`),
+			h('span', { class: 'del' }, `-${formatShortLines(pr.deletions || 0)}`),
+			typeof pr.commentCount === 'number' && pr.commentCount > 0 ? h('span', { title: `${pr.commentCount} review comments` }, `${pr.commentCount} cmt`) : null,
+			timeLbl,
+			pr.mergedAt ? h('span', { title: `Merged ${ago(pr.mergedAt)}` }, `merged ${ago(pr.mergedAt)}`) : null
 		)
 	)
 }
@@ -8266,8 +8305,8 @@ function buildTeamScorecardCard(data) {
 		card = chartCard({
 			title: 'Developer scorecard',
 			sub: pillarsOnly
-				? 'Hover any pillar strip for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect'
-				: 'Hover any score for the per-user breakdown · click In flight to inspect open PRs · click a name to inspect',
+				? 'Hover any pillar strip for the per-user breakdown · click PRs merged or In flight to inspect PRs · click a name to inspect'
+				: 'Hover any score for the per-user breakdown · click PRs merged or In flight to inspect PRs · click a name to inspect',
 			cls: 'dash-section',
 			badge: viewSeg
 		},
@@ -8303,7 +8342,9 @@ function buildTeamScorecardCard(data) {
 						const openRev = d.openReviewPrs || 0
 						const openTotal = openDraft + openRev
 						const hasOpenList = Array.isArray(d.openPrs) && d.openPrs.length > 0
+						const hasMergedList = Array.isArray(d.mergedPrs) && d.mergedPrs.length > 0
 						const isExpanded = hasOpenList && dashState.expandedDevs.has(loginKey)
+						const isMergedExpanded = hasMergedList && dashState.expandedMergedDevs.has(loginKey)
 						const wipSubParts = []
 						if (d.openLines > 0) wipSubParts.push(`+${formatShortLines(d.openAdditions || 0)} -${formatShortLines(d.openDeletions || 0)}`)
 						if (d.staleOpenPrs > 0) wipSubParts.push(`${d.staleOpenPrs} stale`)
@@ -8314,6 +8355,37 @@ function buildTeamScorecardCard(data) {
 								? `${formatDashDuration(d.medianReviewTimeMs)} rev`
 								: null
 
+						const mergedSub = d.activeDays > 0 && d.activeWindowDays > 0
+							? h('span', {
+								class: 'sc-cell-sub',
+								title: d.activeDays > d.activeWindowDays
+									? `Active on ${d.activeDays} distinct days in the last ${data.days} days (~${d.activeWindowDays} workdays)`
+									: `Active on ${d.activeDays} of ~${d.activeWindowDays} workdays in window`
+							}, d.activeDays > d.activeWindowDays ? `${d.activeDays}d act` : `${d.activeDays}/${d.activeWindowDays}d act`)
+							: h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
+						const mergedCell = hasMergedList
+							? h('button', {
+								type: 'button',
+								class: `sc-wip-btn sc-merged-btn${isMergedExpanded ? ' open' : ''}`,
+								'aria-expanded': isMergedExpanded ? 'true' : 'false',
+								title: 'Click to inspect merged PRs',
+								onclick: () => {
+									if (dashState.expandedMergedDevs.has(loginKey)) dashState.expandedMergedDevs.delete(loginKey)
+									else {
+										dashState.expandedDevs.delete(loginKey)
+										dashState.expandedMergedDevs.add(loginKey)
+									}
+									rebuildCard(card, () => buildTeamScorecardCard(data))
+								}
+							},
+								h('span', { class: 'sc-wip-top' },
+									h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
+									icon('chevR', 'sm')
+								),
+								mergedSub
+							)
+							: [h('span', { class: 'sc-cell-main' }, d.prsMerged || 0), mergedSub]
+
 						const wipCell = openTotal > 0
 							? h('button', {
 								type: 'button',
@@ -8323,7 +8395,10 @@ function buildTeamScorecardCard(data) {
 								onclick: () => {
 									if (!hasOpenList) return
 									if (dashState.expandedDevs.has(loginKey)) dashState.expandedDevs.delete(loginKey)
-									else dashState.expandedDevs.add(loginKey)
+									else {
+										dashState.expandedMergedDevs.delete(loginKey)
+										dashState.expandedDevs.add(loginKey)
+									}
 									rebuildCard(card, () => buildTeamScorecardCard(data))
 								}
 							},
@@ -8361,17 +8436,7 @@ function buildTeamScorecardCard(data) {
 								? renderPillarBadges(d, { days: data.days, teams: dTeams, teamColors: tColors })
 								: renderScoreBadge(d, { showBars: true, days: data.days, reserveDelta: hasScoreDelta, teams: dTeams, teamColors: tColors })
 							),
-							h('td', {},
-								h('span', { class: 'sc-cell-main' }, d.prsMerged || 0),
-								d.activeDays > 0 && d.activeWindowDays > 0
-									? h('span', {
-										class: 'sc-cell-sub',
-										title: d.activeDays > d.activeWindowDays
-											? `Active on ${d.activeDays} distinct days in the last ${data.days} days (~${d.activeWindowDays} workdays)`
-											: `Active on ${d.activeDays} of ~${d.activeWindowDays} workdays in window`
-									}, d.activeDays > d.activeWindowDays ? `${d.activeDays}d act` : `${d.activeDays}/${d.activeWindowDays}d act`)
-									: h('span', { class: 'sc-mini-bar' }, h('i', { style: `width:${prBarPct}%;background:${c}` }))
-							),
+							h('td', {}, ...(Array.isArray(mergedCell) ? mergedCell : [mergedCell])),
 							h('td', {}, wipCell),
 							h('td', {},
 								h('span', { class: 'sc-lines' },
@@ -8415,10 +8480,18 @@ function buildTeamScorecardCard(data) {
 							hasIssues ? h('td', {}, h('span', { class: 'sc-cell-main' }, d.issuesCompleted || 0)) : null
 						)
 
-						if (!isExpanded) return [mainRow]
+						if (!isExpanded && !isMergedExpanded) return [mainRow]
+						const expandItems = isMergedExpanded
+							? [
+								...d.mergedPrs.map((pr) => renderMergedPrItem(pr)),
+								d.prsMerged > d.mergedPrs.length
+									? h('div', { class: 'sc-pr-more' }, `Showing latest ${d.mergedPrs.length} of ${d.prsMerged} merged PRs in window`)
+									: null
+							]
+							: d.openPrs.map((pr) => renderOpenPrItem(pr))
 						const expandRow = h('tr', { class: 'sc-expand-row' },
 							h('td', { colspan: colSpan },
-								h('div', { class: 'sc-pr-list' }, ...d.openPrs.map((pr) => renderOpenPrItem(pr)))
+								h('div', { class: 'sc-pr-list' }, ...expandItems)
 							)
 						)
 						return [mainRow, expandRow]
