@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { commitChecks } from './fixtures/ci.ts'
+import { commitChecks, job } from './fixtures/ci.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -311,6 +311,9 @@ describe('cockpit launch: PR merge, update-branch, untrusted-framed thread start
 			[{ commits: commitChecks(HEAD_SHA, [], 'SUCCESS') }, /check/i],
 			[{ commits: commitChecks(HEAD_SHA, undefined, 'SUCCESS', true) }, /check/i],
 			[{ commits: commitChecks(HEAD_SHA, [{ context: 'test', state: 'PENDING', isRequired: true }], 'PENDING') }, /checks/i],
+			[{ mergeStateStatus: 'UNSTABLE', commits: commitChecks(HEAD_SHA, [{
+				...job(3, null), isRequired: false, checkSuite: { ...job(3, 'CANCELLED').checkSuite, repository: { nameWithOwner: 'acme/api' } }
+			}], 'PENDING') }, /check|suite/i],
 			[{ baseRefName: 'other' }, /base/i],
 			[{ commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }, /checks|CI/i],
 			[{ reviewDecision: null, latestOpinionatedReviews: { nodes: [] } }, /approval/i],

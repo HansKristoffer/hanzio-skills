@@ -11,7 +11,7 @@ function pr(nodes: unknown[], state = 'FAILURE', hasPreviousPage = false) {
 	}, null, [])
 }
 const ready = (p: ReturnType<typeof pr>) => computeMergeReadiness(p, { hasOpenStackParent: false, requireReviewToMerge: true }).readiness
-const summary = (p: ReturnType<typeof pr>) => triage([p], indexFailures([[p]]))!
+const summary = (p: ReturnType<typeof pr>) => triage([p], indexFailures([[p]], () => undefined))!
 const cancelled = { ...job(3, 'CANCELLED'), conclusion: 'FAILURE' }
 
 test('a red aggregate in a cancelled suite can wait for a verified replacement, in either order', () => {
@@ -62,7 +62,7 @@ test('quota needs explicit evidence, preserves provider text and never invents a
 	expect(summary(p).next).toBe('Preview quota · wait on #31')
 	expect(summary(p).findings[0]).toMatchObject({ result: 'quota', url: quota.targetUrl, description: quota.description, requirement: 'required' })
 	expect(JSON.stringify(summary(p))).not.toContain('60 minutes')
-	for (const description of [undefined, 'Deployment failed', 'Retry in 5 minutes']) {
+	for (const description of [undefined, 'Deployment failed', 'Retry in 5 minutes', 'Build failed. No deployment quota exceeded.']) {
 		expect(summary(pr([{ ...quota, description }])).findings[0]?.result).toBe('failed')
 	}
 	const optional = pr([{ ...quota, isRequired: false }])
@@ -113,4 +113,79 @@ test('commit status ties do not turn green and an older pending status cannot ma
 	const earlier = { ...quota, state: 'PENDING', createdAt: '2026-12-15T09:00:00Z' }
 	expect(summary(pr([current, earlier])).findings.map((c) => c.result)).toEqual(['quota'])
 	expect(ready(pr([current, { ...current, state: 'SUCCESS' }], 'SUCCESS'))).toBe('blocked')
+})
+
+test('rate limiting inside a test is not a deployment quota', () => {
+	for (const name of ['Preview E2E', 'Vercel integration tests']) {
+		const p = pr([{ ...job(3, 'FAILURE'), name, title: 'Too many requests from the payment API during deployment' }])
+		expect(summary(p).next).toBe('Inspect #31 · ' + name)
+	}
+	expect(summary(pr([{ ...quota, description: 'Team deployment quota exceeded. Retry in 60 minutes.' }])).findings[0]?.result).toBe('quota')
+})
+
+test('verified successes leave only the current blocker actionable, without allowing an unexplained red aggregate', () => {
+	const success = job(4, 'SUCCESS')
+	const pending = { ...job(5, null), name: 'Lint', isRequired: false }
+	for (const old of [job(3, 'FAILURE'), cancelled]) {
+		const p = pr([old, success, quota])
+		expect(summary(p).next).toBe('Preview quota · wait on #31')
+		expect(ready(p)).toBe('blocked')
+		const waiting = pr([old, success, pending], 'PENDING')
+		expect(summary(waiting).next).toBe('CI running · #31')
+		expect(ready({ ...waiting, mergeStateStatus: 'UNSTABLE' })).toBe('blocked')
+		expect(ready(pr([old, success], 'FAILURE'))).toBe('blocked')
+		expect(summary(pr([old, { ...success, name: 'Other' }, quota])).next).not.toContain('Preview quota')
+	}
+})
+
+test('stack counts survive the compact cutoff and different branch requirements', () => {
+	const first = pr([...Array.from({ length: 5 }, (_, i) => ({ ...job(3, 'FAILURE'), name: 'Unit ' + i })), job(3, 'FAILURE')])
+	const second = { ...pr([{ ...job(4, 'FAILURE'), isRequired: false }]), number: 32 }
+	const stack = [first, second]
+	const index = indexFailures([stack], (p) => p === second ? first : undefined)
+	expect(triage(stack, index)?.findings).toContainEqual(expect.objectContaining({ name: 'Test', first: 31, layers: 2 }))
+	expect(triage([second], index)?.waiting).toBe(true)
+})
+
+test('a blocked PR with only optional work running does not claim required checks are running', () => {
+	const p = { ...pr([{ ...job(1, null), isRequired: false }], 'PENDING'), mergeStateStatus: 'BLOCKED' }
+	const info = computeMergeReadiness(p, { hasOpenStackParent: false, requireReviewToMerge: true })
+	expect(info.readiness).toBe('blocked')
+	expect(info.blockedReason).not.toBe('Required checks running')
+})
+
+test('a higher run number cannot date a different run relative to a rerun', () => {
+	const old = job(41, 'CANCELLED', 'ci', 2)
+	for (const nodes of [[old, job(42, null)], [job(42, null), old]]) {
+		expect(pr(nodes).checksState).toBe('failing')
+	}
+	expect(pr([old, job(41, null, 'ci', 3)]).checksState).toBe('pending')
+})
+
+test('terminal suites cannot authorize an optional pending merge', () => {
+	const pending = { ...job(3, null), isRequired: false }
+	for (const conclusion of ['CANCELLED', 'FAILURE', 'SUCCESS']) {
+		const p = pr([{ ...pending, checkSuite: job(3, conclusion).checkSuite }], 'PENDING')
+		expect(ready({ ...p, mergeStateStatus: 'UNSTABLE' })).toBe('blocked')
+		expect(summary(p).next).toContain('Verify')
+	}
+	expect(ready({ ...pr([pending], 'PENDING'), mergeStateStatus: 'UNSTABLE' })).toBe('ready')
+})
+
+test('identical status and check names from independent providers keep all evidence', () => {
+	const checks = ['one', 'two'].map((id) => ({
+		...job(1, 'FAILURE'), detailsUrl: 'https://example.com/' + id,
+		checkSuite: { ...job(1, 'FAILURE').checkSuite, workflowRun: null, app: { id } }
+	}))
+	const p = pr([...checks, { ...quota, context: 'Test', description: 'failed' }])
+	expect(summary(p).findings.map((f) => f.url)).toEqual([...checks.map((c) => c.detailsUrl), quota.targetUrl])
+})
+
+test('a passed job stays recovered while its replacement workflow runs another job', () => {
+	const lint = { ...job(4, null), name: 'Lint' }
+	const passed = { ...job(4, 'SUCCESS'), checkSuite: lint.checkSuite }
+	const p = pr([cancelled, passed, lint], 'PENDING')
+	expect(p.checksState).toBe('pending')
+	expect(summary(p).findings).toContainEqual(expect.objectContaining({ result: 'recovered', recoveredBy: passed.detailsUrl }))
+	expect(ready(pr([cancelled, passed], 'SUCCESS'))).toBe('blocked')
 })

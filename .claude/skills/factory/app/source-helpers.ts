@@ -71,28 +71,21 @@ export function latestStatuses(contexts: Record<string, any>[]) {
 	return contexts.filter((c) => !parseMs(c.createdAt) || parseMs(c.createdAt) === newest.get(c.context))
 }
 
-/** gh pr view lacks attempt numbers. Compare dated completions only within
- * the same Actions run. A pending namesake cannot clear a completed failure. */
+// gh pr view lacks attempt numbers. Even jobs in the same Actions run can
+// share a name and finish at different times. Never discard a failure here.
 export function latestChecks(contexts: Record<string, any>[]) {
 	const statuses: Record<string, any>[] = []
-	const runs: { name: string; pending: boolean; conclusion: string; key?: string; at: number }[] = []
-	const latestSuccess = new Map<string, number>()
+	const runs: { name: string; pending: boolean; conclusion: string }[] = []
 	for (const c of contexts) {
-		if (c?.__typename === 'StatusContext' || typeof c?.context === 'string') {
-			statuses.push(c)
-			continue
-		}
-		const name = String(c?.name ?? 'check')
-		const run = String(c?.detailsUrl ?? '').match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+(?=\/|$)/)?.[0]
-		const key = run && JSON.stringify([run, c.workflowName, name])
-		const at = parseMs(c?.completedAt)
-		const pending = c?.status !== 'COMPLETED'
-		const conclusion = String(c?.conclusion ?? '').toUpperCase()
-		if (key && !pending && conclusion === 'SUCCESS') latestSuccess.set(key, Math.max(at, latestSuccess.get(key) ?? 0))
-		runs.push({ name, pending, conclusion, key, at })
+		if (c?.__typename === 'StatusContext' || typeof c?.context === 'string') statuses.push(c)
+		else runs.push({
+			name: String(c?.name ?? 'check'),
+			pending: c?.status !== 'COMPLETED',
+			conclusion: String(c?.conclusion ?? '').toUpperCase()
+		})
 	}
 	return {
-		runs: runs.filter((r) => r.pending || !r.at || !r.key || r.at >= (latestSuccess.get(r.key) ?? 0)),
+		runs,
 		statuses: latestStatuses(statuses).map((c) => ({ name: String(c.context ?? 'check'), state: String(c.state ?? '').toUpperCase() }))
 	}
 }

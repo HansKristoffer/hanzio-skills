@@ -2674,6 +2674,7 @@
 	.ck-pr i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none; transition: transform 120ms var(--ease); }
 	.ck-pr.p-ok i { background: var(--ok); }
 	.ck-pr.p-review i { background: var(--accent); }
+	.ck-pr.p-warn i { background: var(--warn-dot); }
 	.ck-pr.p-fix i { background: var(--bad-solid); }
 	.ck-pr.p-draft i { background: transparent; box-shadow: inset 0 0 0 1.4px var(--accent); }
 	.ck-pr.p-merged i { background: var(--ok); opacity: 0.55; }
@@ -2819,6 +2820,7 @@
 	.ck-stack-branch a { color: var(--fg-muted); text-decoration: underline; text-underline-offset: 2px; }
 	.ck-ci, .ck-ci-evidence { font-size: var(--text-2xs); color: var(--fg-muted); overflow-wrap: anywhere; line-height: 1.6; }
 	.ck-ci summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.ck-ci[open] summary { margin-bottom: 4px; }
 	.ck-ci summary:hover, .ck-ci-evidence a { color: var(--fg); }
 	.ck-ci-evidence a { text-decoration: underline; text-underline-offset: 2px; }
 	.ck-stack-branch a:hover { color: var(--fg); }
@@ -3224,6 +3226,10 @@
 		font-size: 11.5px; font-weight: 500; color: var(--fg-muted);
 	}
 	.ck-kb-status span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ck-kb-status.ci-step span:last-child {
+		white-space: normal; overflow-wrap: anywhere;
+		display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+	}
 	.ck-kb-status .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--fg-subtle); }
 	.ck-kb-status.ok { color: var(--ok); }
 	.ck-kb-status.ok .dot { background: var(--ok); }
@@ -4343,6 +4349,7 @@ function cockpitRoute(rawHash) {
 
 function stackPillState(pr) {
 	if (!pr) return { cls: 'p-review', tip: 'Open on GitHub' }
+	const warning = !pr.hasConflict && !pr.changesRequestedCount && ciWarning(pr)
 	const [cls, status] =
 		pr.state === 'merged' ? ['p-merged', 'merged']
 		: pr.state === 'closed' ? ['p-closed', 'closed']
@@ -4350,6 +4357,7 @@ function stackPillState(pr) {
 		: pr.stale ? ['p-review', 'GitHub data out of date']
 		: pr.isInMergeQueue ? ['p-review', 'in merge queue']
 		: pr.factoryMergeHeld ? ['p-review', 'Factory merge gate']
+		: warning ? ['p-warn', warning]
 		: pr.state === 'fix' ? ['p-fix', 'needs attention']
 		: pr.mergeReadiness === 'ready' ? ['p-ok', 'ready to merge']
 		: pr.mergeReadiness === 'partial-approval' ? ['p-review', 'partially approved, more reviews required']
@@ -10616,9 +10624,10 @@ function dropSubmittedReviews(factoryIssueId, prUrls) {
 	setCockpitData(next, { live: true })
 }
 
-const cockpitDialog = { el: null, gen: 0 }
+const cockpitDialog = { el: null, gen: 0, card: null }
 /** A side sheet by default; `centered` opens it as a modal in the middle of the page, for a short choice. */
 function openCockpitDialog(title, subtitle, renderContent, { centered = false } = {}) {
+	cockpitDialog.card = null
 	const el = lazySheet(cockpitDialog, { class: 'sheet no-foot', 'aria-label': 'Cockpit action' }, () => { cockpitDialog.gen++ })
 	const myGen = ++cockpitDialog.gen
 	el.className = centered ? 'modal' : 'sheet no-foot'
@@ -12715,13 +12724,14 @@ function hasCiOrComment(item) {
 }
 
 function checkEvidence(p) {
-	if (p.stale || !p.ci) return null
+	if (p.stale || !p.ci || (!p.ci.incomplete && !p.ci.checks.length)) return null
 	const rows = p.ci.checks.map((c) => {
 		const run = c.workflow && [c.workflow, c.run && `run ${c.run}`, c.attempt && `attempt ${c.attempt}`].filter(Boolean).join(' ')
 		const link = extLink(c.url, {}, c.name) || c.name
 		const result = c.result === 'quota' ? 'preview quota' : c.result
 		const reported = c.cancelledJobResult && `job reported ${c.cancelledJobResult} in cancelled workflow`
-		return h('div', {}, ...dotted(`#${p.number}`, link, run, c.requirement, result, reported, c.description))
+		const recovered = extLink(c.recoveredBy, {}, 'Passed on rerun')
+		return h('div', {}, ...dotted(`#${p.number}`, link, run || c.source, c.requirement, result, reported, recovered, c.description))
 	})
 	return h('div', { class: 'ck-ci-evidence' }, p.ci.incomplete ? h('div', {}, `#${p.number} · ${p.ci.incomplete}`) : null, ...rows)
 }
@@ -12733,22 +12743,35 @@ function ciDetails(item) {
 	const label = (f) => f.result === 'quota' ? 'Preview quota'
 		: f.result === 'unknown' ? f.name
 		: f.result === 'replaced' ? 'Replacement running'
+		: f.result === 'recovered' ? 'Passed on rerun'
 		: f.result === 'skipped' ? 'Skipped'
 		: f.result === 'neutral' ? 'Neutral'
 		: f.result === 'pending' ? 'Running'
 		: f.result === 'cancelled' ? 'Cancelled'
 		: f.name
 	const lead = groups[0]
-	const secondary = groups.slice(1).find((f) => f.result !== lead.result && ['quota', 'replaced', 'cancelled'].includes(f.result))
+	const secondary = groups.slice(1).find((f) => f.result !== lead.result && ['quota', 'replaced', 'cancelled', 'failed'].includes(f.result))
 	const more = ci.more + groups.length - (secondary ? 2 : 1)
-	const summary = [lead.result !== 'unknown' && lead.requirement, label(lead), `#${lead.first}`,
-		lead.layers > 1 && `${lead.layers} layers`, secondary && label(secondary), more && `+${more}`].filter(Boolean).join(' · ')
+	const summary = [lead.mixedRequirements ? 'required + optional' : lead.result !== 'unknown' && lead.requirement, label(lead), `#${lead.first}`,
+		lead.layers > 1 && `${lead.layers} layers`, secondary && (secondary.result === 'failed' && secondary.requirement === 'optional' ? 'Optional failure' : label(secondary)), more && `+${more}`].filter(Boolean).join(' · ')
 	return foldLazy('ci:' + item.key, summary, () => [
 		...groups.filter((f) => f.layers > 1).map((f) => h('div', {}, ...dotted(
 			extLink(f.url || f.prUrl, {}, f.name) || f.name, `${f.layers} layers`, `first on #${f.first}`
 		))),
 		...item.prs.map(checkEvidence)
-	], { class: 'ck-ci', onclick: (e) => e.stopPropagation() })
+	], { class: 'ck-ci' })
+}
+
+function ciWarning(p) {
+	if (p.ci?.incomplete) return 'Verify CI'
+	if (p.checksState === 'failing' && p.ci) {
+		const red = p.ci.checks.filter((c) => ['failed', 'quota', 'cancelled'].includes(c.result))
+		if (!red.length) return
+		if (red.every((c) => c.result === 'quota')) return 'Preview quota'
+		if (red.every((c) => c.requirement === 'optional')) return 'Optional failure'
+		if (red.every((c) => c.result === 'cancelled')) return 'Cancelled'
+		if (red.every((c) => c.result === 'quota' || c.requirement === 'optional')) return 'Preview quota · optional failure'
+	}
 }
 
 function stackLayerStatus(p, prs = []) {
@@ -12761,14 +12784,9 @@ function stackLayerStatus(p, prs = []) {
 	if (p.mergeReadiness === 'ready') return { text: 'Ready to merge', tone: 'ok' }
 	if (p.hasConflict) return { text: 'Conflict', tone: 'bad' }
 	if (p.changesRequested || p.changesRequestedCount > 0) return { text: 'Changes requested', tone: 'bad' }
-	if (p.ci?.incomplete) return { text: 'Verify CI', tone: 'warn' }
+	const warning = ciWarning(p)
+	if (warning) return { text: warning, tone: 'warn' }
 	if (p.ci?.checks.some((c) => c.result === 'replaced') && p.checksState === 'pending') return { text: 'Replacement running', tone: 'live' }
-	if (p.checksState === 'failing' && p.ci) {
-		const red = p.ci.checks.filter((c) => ['failed', 'quota', 'cancelled'].includes(c.result))
-		if (red.length && red.every((c) => c.result === 'quota')) return { text: 'Preview quota', tone: 'warn' }
-		if (red.length && red.every((c) => c.requirement === 'optional')) return { text: 'Optional failure', tone: 'warn' }
-		if (red.length && red.every((c) => c.result === 'cancelled')) return { text: 'Cancelled', tone: 'warn' }
-	}
 	if (p.checksState === 'failing') return { text: 'CI failing', tone: 'bad' }
 	if (p.mergeReadiness === 'needs-update') return { text: 'Branch behind', tone: 'warn' }
 	if (p.state === 'draft') return { text: 'Draft', tone: '' }
@@ -12806,7 +12824,7 @@ function renderStackLayers(item, { reviewMode = false } = {}) {
 			const branchText = p.headRef && p.baseRef
 				? `${p.headRef} -> ${p.baseRef}`
 				: p.headRef || ''
-			const failSuffix = !p.ci && p.failingChecks?.length ? ` · failing: ${p.failingChecks.slice(0, 2).join(', ')}` : ''
+			const failSuffix = !p.stale && !p.ci && p.failingChecks?.length ? ` · failing: ${p.failingChecks.slice(0, 2).join(', ')}` : ''
 			const busyKey = `t3-pr:${p.repo}#${p.number}`
 			const updateKey = `update:${p.repo}#${p.number}`
 			const updateBusy = cockpitBusyKeys.has(updateKey)
@@ -13172,6 +13190,7 @@ function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {
 			if (spec.item) node._ckItem = spec.item
 		} else {
 			const hadFocus = prev && document.activeElement && prev.contains(document.activeElement)
+			const focusCi = hadFocus && document.activeElement.closest('.ck-ci, .ck-ci-evidence')
 			const focusDraft = hadFocus ? document.activeElement.dataset?.draft : null
 			const focusCaret = focusDraft && typeof document.activeElement.selectionStart === 'number'
 				? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
@@ -13188,7 +13207,7 @@ function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {
 				prev.replaceWith(node)
 				if (cursor === prev) cursor = node
 			}
-			if (hadFocus) restoreFocus = { focusDraft, focusCaret }
+			if (hadFocus) restoreFocus = { focusDraft, focusCaret, focusCi }
 		}
 		if (node !== cursor) {
 			const refNode = cursor || (footerEl && footerEl.parentNode === cardEl ? footerEl : null)
@@ -13200,7 +13219,7 @@ function reconcileKeyedRows(cardEl, specs, { live = false, footerEl = null } = {
 		if (restoreFocus) {
 			const target = restoreFocus.focusDraft
 				? node.querySelector(`[data-draft="${CSS.escape(restoreFocus.focusDraft)}"]`)
-				: node.querySelector('[data-row-open]')
+				: restoreFocus.focusCi ? node.querySelector('.ck-ci')?.querySelector('summary') : node.querySelector('[data-row-open]')
 			if (target) {
 				target.focus({ preventScroll: true })
 				if (restoreFocus.focusCaret && typeof target.setSelectionRange === 'function') target.setSelectionRange(restoreFocus.focusCaret[0], restoreFocus.focusCaret[1])
@@ -14161,7 +14180,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		if (showBucket('waiting') && (waitingItems.length || (!q && !cockpitFilter.quick))) {
 			children.push(getOrPatchCockpitSection(shell.sections, 'now:waiting', {
 				title: 'Waiting on others', dotColor: 'var(--fg-subtle)', countVal: waitingItems.length,
-				hint: 'Waiting on required reviews or Linear blockers',
+				hint: 'Waiting on reviews, CI or Linear blockers',
 				specs: waitingSpecs,
 				defaultCollapsed: true,
 				empty: 'Nothing is waiting on others. A PR that needs a reviewer and a blocked ticket land here.',
@@ -14294,7 +14313,7 @@ function kanbanWorkStatus(item) {
 		const prNum = item.prs?.[0]?.number
 		return { text: prNum ? `Merged #${prNum}` : 'Linear open', tone: 'ok' }
 	}
-	if (item.ci && (item.reasons || []).some((r) => r.startsWith('ci-'))) return { text: item.ci.next, tone: item.tone }
+	if (item.ci && (item.reasons || []).some((r) => r.startsWith('ci-'))) return { text: item.nextStep, tone: item.tone }
 	if ((item.reasons || []).includes('ci-failing')) return { text: 'CI failing', tone: 'bad' }
 	if ((item.reasons || []).includes('changes-requested')) return { text: 'Changes req.', tone: 'bad' }
 	if (item.missingLinear === 'required') return { text: 'No Linear', tone: 'warn' }
@@ -14388,7 +14407,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 										renderPrDiff(p.size)
 									),
 									branch ? h('div', { class: 'ck-stack-branch', title: branch }, branch) : null,
-									p.ci ? checkEvidence(p) : p.failingChecks?.length ? h('div', { class: 'ck-stack-branch', style: 'color:var(--bad)' }, `Failing: ${p.failingChecks.join(', ')}`) : null,
+									p.ci ? checkEvidence(p) : !p.stale && p.failingChecks?.length ? h('div', { class: 'ck-stack-branch', style: 'color:var(--bad)' }, `Failing: ${p.failingChecks.join(', ')}`) : null,
 									renderPrMentions(p)
 								)
 							)
@@ -14401,7 +14420,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 			h('div', { class: 'ck-kb-sheet-meta' },
 				status.text ? h('span', { class: `ck-kb-status ${status.tone}`, style: 'flex:none' }, h('span', { class: 'dot' }), h('span', {}, status.text)) : null,
 				!reviewMode && item.linear?.stateName ? chip(`Linear · ${item.linear.stateName}`) : null,
-				!reviewMode && item.waitingOn?.reason ? h('span', { class: 'subtle' }, item.waitingOn.reason) : null,
+				!reviewMode && item.waitingOn?.reason && item.waitingOn.reason !== status.text ? h('span', { class: 'subtle' }, item.waitingOn.reason) : null,
 				item.updatedAt || item.oldestCreatedAt ? h('span', { class: 'subtle', style: 'margin-left:auto' }, when(reviewMode ? item.oldestCreatedAt : item.updatedAt)) : null
 			),
 			h('div', { class: 'ck-kb-sheet-sec' },
@@ -14438,6 +14457,16 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 			h('div', { class: 'ck-kb-sheet-acts' }, ...primaryActs)
 		].filter(Boolean)
 	})
+	if (!reviewMode) cockpitDialog.card = item
+}
+
+// The sheet sits outside the board. Refresh its evidence and actions together.
+function refreshOpenCard() {
+	const card = cockpitDialog.card
+	if (!card || !cockpitDialog.el?.open) return
+	const current = findCockpitTargetByKey(card.key)
+	if (!current) cockpitDialog.el.close()
+	else if (current !== card && JSON.stringify(card.prs) !== JSON.stringify(current.prs)) openCockpitCardSheet(current)
 }
 
 function onKanbanCardClick(e, item, reviewMode) {
@@ -14494,11 +14523,12 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 				th.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), label)
 		})
 	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
+	const ciChipTone = item.reasons?.includes('ci-failing') ? 'bad' : item.reasons?.some((r) => r.startsWith('ci-')) ? 'warn' : ''
 	const alerts = [
 		renderStackedOnChip(item),
 		baseMergedPr && !item.rebasePr ? chip(`Rebase #${baseMergedPr.number}`, 'warn') : null,
 		(item.reasons || []).includes('changes-requested') && status.text !== 'Changes req.' ? chip('Changes requested', 'bad') : null,
-		item.ci && status.text !== item.ci.next ? chip(item.ci.next, 'warn') : !item.ci && (item.reasons || []).includes('ci-failing') && status.text !== 'CI failing' ? chip('CI failing', 'bad') : null,
+		item.ci && status.text !== item.ci.next ? chip(item.ci.next, ciChipTone) : !item.ci && (item.reasons || []).includes('ci-failing') && status.text !== 'CI failing' ? chip('CI failing', 'bad') : null,
 		item.mergeReadyPr?.warning ? chip(item.mergeReadyPr.warning, 'warn') : null,
 		unresolved > 0 ? chip(`${unresolved} open`, 'warn') : null,
 		showBadge ? chip(badgeLabel, badge.tone) : null,
@@ -14535,7 +14565,7 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 		) : null,
 		renderOwnNote(item),
 		h('div', { class: 'ck-kb-foot' },
-			h('div', { class: `ck-kb-status ${status.tone}`, title: status.text }, h('span', { class: 'dot' }), h('span', {}, status.text)),
+			h('div', { class: `ck-kb-status ${status.tone}${item.ci ? ' ci-step' : ''}`, title: status.text }, h('span', { class: 'dot' }), h('span', {}, status.text)),
 			h('div', { class: 'ck-kb-acts' }, ...actions)
 		),
 		stackCount > 1 && isStackOpen(stackKey) ? renderStackLayers(item) : null
@@ -16186,6 +16216,7 @@ function drawCockpit({ live = false } = {}) {
 		cockpitState.scope = repoScope || ''
 		cockpitState.rev++
 	}
+	refreshOpenCard()
 	if ((!read.data || read.dirty) && !read.inflight && !cockpitState.error) void loadCockpit()
 	if (!cockpitState.data) {
 		return render(h('div', { class: 'page-enter' },

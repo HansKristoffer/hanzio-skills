@@ -857,6 +857,24 @@ describe('Cockpit Kanban overview lens', () => {
 		}
 	}
 
+	test('an open card loses stale check links and shows fresh results without reopening', () => {
+		const { ctx, page } = loadCockpitUi({ hash: '#/kanban' })
+		const data = makeKanbanFixture()
+		const row = data.buckets.react[1]!
+		const check = { name: 'Webhook tests', url: 'https://example.com/run', requirement: 'required', result: 'failed' }
+		const pr = { number: 102, repo: row.repo, state: 'fix', checksState: 'failing', ci: { checks: [check] } }
+		const current = { ...row, prs: [pr] }
+		ctx.openCockpitCardSheet(current)
+		const sheet = page.document.querySelector('dialog')!
+		expect(sheet.textContent).toContain(check.name)
+		const refresh = (item: unknown) => ctx.setCockpitData({ ...data, buckets: { ...data.buckets, react: [item] } }, { live: true })
+		refresh({ ...row, nextStep: 'Verify CI', prs: [{ ...pr, stale: true, ci: undefined, failingChecks: [check.name] }] })
+		expect(sheet.textContent).not.toContain(check.name)
+		expect(sheet.textContent).toContain('GitHub data out of date')
+		refresh(current)
+		expect(sheet.textContent).toContain(check.name)
+	})
+
 	test('cockpitKanbanModel groups buckets, routes reviews into React/Running/Pick up, and filters cleanly', () => {
 		const { ctx } = loadCockpitUi()
 		const data = makeKanbanFixture()
@@ -1085,4 +1103,40 @@ test('CI details disclose layers and safe evidence links without interpreting pr
 	expect(el.textContent).toContain('optional · preview quota · <img src=x> Rate limited')
 	expect(el.querySelector('img')).toBeNull()
 	expect(el.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([check.url, check.url])
+})
+
+test('CI refresh never transfers Enter to a row action and stale drawers omit cached failures', () => {
+	const { ctx, page } = loadCockpitUi()
+	const host = page.document.createElement('div')
+	const check = { name: 'Build', requirement: 'required', result: 'failed', first: 1, layers: 1 }
+	const ci = { findings: [check], more: 0 }
+	const render = () => {
+		const title = page.document.createElement('div')
+		title.setAttribute('data-row-open', '1')
+		return ctx.cockpitRow({ title, body: [ctx.ciDetails({ key: 'row', ci, prs: [] })] })
+	}
+	const update = (sig: string) => ctx.reconcileKeyedRows(host, [{ key: 'row', sig, render }])
+	update('first')
+	host.querySelector('summary')!.focus()
+	update('second')
+	expect(page.document.activeElement === host.querySelector('summary')).toBe(true)
+	const p = { repo: 'acme/app', stale: true, state: 'fix', failingChecks: ['Cached failure'], headRef: 'topic' }
+	const stack = ctx.renderStackLayers({ prs: [{ ...p, number: 1 }, { ...p, number: 2 }] })
+	expect(stack.textContent).not.toContain('Cached failure')
+})
+
+test('Kanban keeps the primary step and labels waiting and incomplete checks', () => {
+	const { ctx } = loadCockpitUi()
+	const nextStep = 'Address requested changes'
+	expect(ctx.kanbanWorkStatus({ ci: { next: 'Inspect #118 · Test' }, reasons: ['changes-requested', 'ci-failing'], nextStep }).text).toBe(nextStep)
+	const quota = { state: 'fix', checksState: 'failing', ci: { checks: [{ result: 'quota' }] } }
+	expect(ctx.stackPillState(quota).cls).toBe('p-warn')
+	expect(ctx.stackPillState({ ...quota, hasConflict: true }).cls).toBe('p-fix')
+	expect(ctx.stackPillState({ ci: { incomplete: 'Partial check list' } }).cls).toBe('p-warn')
+})
+
+test('a required preview quota and optional test stay a warning together', () => {
+	const { ctx } = loadCockpitUi()
+	const checks = [{ result: 'quota', requirement: 'required' }, { result: 'failed', requirement: 'optional' }]
+	expect(ctx.stackLayerStatus({ checksState: 'failing', ci: { checks } })).toEqual({ text: 'Preview quota · optional failure', tone: 'warn' })
 })

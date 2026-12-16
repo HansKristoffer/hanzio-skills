@@ -1,5 +1,6 @@
 // cockpit_overview: the Cockpit page's data over the MCP server, for an agent that never opens the page.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import type { CiSummary } from '../../.claude/skills/factory/app/cockpit-checks.ts'
 import { commitChecks, job, quota } from './fixtures/ci.ts'
 import { fakeLinearServer } from './fixtures/fake-linear.ts'
 import { fakeT3Server } from './fixtures/fake-t3-server.ts'
@@ -279,7 +280,7 @@ test('stack findings start at the first affected layer, keeping a ready base and
 	expect(row.mergeReadyPr.number).toBe(301)
 	expect(row.prs).toHaveLength(17)
 	expect(row.ci.next).toBe('Inspect #300 · App E2E · 16 layers')
-	expect(row.ci.findings.map((f) => [f.name, f.layers, f.first])).toEqual([
+	expect(row.ci.findings.map((f: CiSummary['findings'][number]) => [f.name, f.layers, f.first])).toEqual([
 		['App E2E', 16, 300], ['Admin E2E', 16, 300], ['Test', 1, 286], ['Vercel - app', 1, 300]
 	])
 	expect(row.ci.findings[0].url).toBe(job(300, 'FAILURE').detailsUrl)
@@ -302,7 +303,8 @@ test('MCP sections separate mixed failures, preview limits, optional failures, r
 	const data = await overview()
 	for (const section of ['react', 'waiting', 'motion']) {
 		const compact = await overview({ section, sync: false })
-		expect(compact.items.map((w) => w.ci)).toEqual(data.buckets[section].map((w) => w.ci))
+		const evidence = (w: { ci?: CiSummary }) => w.ci
+		expect(compact.items.map(evidence)).toEqual(data.buckets[section].map(evidence))
 	}
 	const byNumber = (n: number) => allRows(data).find((w) => w.prs[0]?.number === n)
 	expect(byNumber(200)).toMatchObject({ bucket: 'react', nextStep: 'Inspect #200 · Test' })
@@ -311,4 +313,21 @@ test('MCP sections separate mixed failures, preview limits, optional failures, r
 	expect(byNumber(202)).toMatchObject({ bucket: 'waiting', nextStep: 'Optional failure · #202 Test' })
 	expect(byNumber(203)).toMatchObject({ bucket: 'motion', nextStep: 'Wait for replacement run · #203' })
 	expect(byNumber(204)).toMatchObject({ bucket: 'react', nextStep: 'Verify #204 · Check details unavailable' })
+})
+
+test('each sibling branch points at its own first failing ancestor and evidence', async () => {
+	const nodes = [0, 120, 120, 122].map((parent, i) => {
+		const number = 120 + i
+		return {
+			...pr, number, title: 'TEAM-' + number + ' task', url: pr.url.replace('101', String(number)),
+			headRefName: 'b' + number, baseRefName: parent ? 'b' + parent : 'main',
+			commits: i ? commitChecks(undefined, [job(number, 'FAILURE')], 'FAILURE') : commitChecks()
+		}
+	})
+	h.gh.replies({ ...baseReplies(), 'cockpit-open': { out: { data: { search: { ...empty, nodes } } } } })
+	const { items } = await overview({ section: 'react' })
+	const first = (n: number) => items.find((w: { url: string }) => w.url.endsWith('/' + n)).ci.findings[0]
+	expect(first(121)).toMatchObject({ first: 121, layers: 1 })
+	expect(first(122)).toMatchObject({ first: 122, layers: 2, url: job(122, 'FAILURE').detailsUrl })
+	expect(first(123)).toEqual(first(122))
 })

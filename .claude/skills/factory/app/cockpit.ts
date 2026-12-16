@@ -722,9 +722,11 @@ export function computeMergeReadiness(
 
 	if (pr.mergeStateStatus === 'UNKNOWN') return { readiness: 'blocked', warning: null, blockedReason: 'GitHub checking mergeability' }
 	if (approved && pr.mergeStateStatus === 'BLOCKED') {
+		// Only call a pending check required when the current snapshot says so.
+		const requiredPending = pr.ci?.checks.some((c) => c.result === 'pending' && c.requirement === 'required') ?? true
 		const reason =
 			pr.checksState === 'pending'
-				? 'Required checks running'
+				? requiredPending ? 'Required checks running' : 'Optional checks running'
 				: pr.unresolvedHumanThreads > 0
 					? `${pr.unresolvedHumanThreads} unresolved thread${pr.unresolvedHumanThreads === 1 ? '' : 's'}`
 					: 'Blocked by branch rules'
@@ -1518,7 +1520,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// is not one piece of work. Each PR joins the Linear issue its own title, branch or attachment names, so a stack that
 	// moves from one issue to the next shows each issue's PRs on that issue's row. A PR naming none stays with the PR
 	// below it, or with the issue the rest of the stack names.
-	const failures = indexFailures(stacks)
+	const failures = indexFailures(stacks, (p) => openParentOf.get(prAliasOf(p.repo, p.number)))
 	const prStackId = new Map<string, string>()
 	for (const stack of stacks) {
 		const repo = stack[0]!.repo

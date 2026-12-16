@@ -438,7 +438,7 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 		expect(revertStep.patch.head_seen_at).toBeNull()
 	})
 
-	test('normalize deduplicates re-run flaky checks by latest timestamp and aggregates multi-ruleset approvals', () => {
+	test('normalize deduplicates dated commit statuses and aggregates multi-ruleset approvals', () => {
 		const raw = {
 			view: {
 				url: 'https://github.com/acme/app/pull/55',
@@ -453,8 +453,8 @@ echo '{"data":{"viewer":{"login":"alice"},"search":{"nodes":[],"pageInfo":{"hasN
 				reviewDecision: '',
 				reviewRequests: [],
 				statusCheckRollup: [
-					{ __typename: 'CheckRun', detailsUrl: 'https://github.com/acme/app/actions/runs/50/job/1', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-01-01T00:01:00Z' },
-					{ __typename: 'CheckRun', detailsUrl: 'https://github.com/acme/app/actions/runs/50/job/2', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-01-01T00:02:00Z' }
+					{ __typename: 'StatusContext', context: 'test', state: 'FAILURE', createdAt: '2026-01-01T00:01:00Z' },
+					{ __typename: 'StatusContext', context: 'test', state: 'SUCCESS', createdAt: '2026-01-01T00:02:00Z' }
 				]
 			},
 			required: null,

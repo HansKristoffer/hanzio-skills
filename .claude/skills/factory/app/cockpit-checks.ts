@@ -13,7 +13,7 @@ export const checkFields = (pr: string) => `
 				... on CheckRun {
 					name status conclusion detailsUrl url title isRequired(${pr})
 					checkSuite {
-						status conclusion commit { oid } repository { nameWithOwner }
+						status conclusion app { id name } commit { oid } repository { nameWithOwner }
 						workflowRun { id event runNumber runAttempt workflow { id name } }
 					}
 				}
@@ -34,11 +34,14 @@ export type CheckCommit = {
 export type Check = {
 	name: string
 	requirement: 'required' | 'optional' | 'unknown'
-	result: 'failed' | 'cancelled' | 'pending' | 'skipped' | 'neutral' | 'unknown' | 'replaced' | 'quota'
+	result: 'failed' | 'cancelled' | 'pending' | 'skipped' | 'neutral' | 'unknown' | 'replaced' | 'recovered' | 'quota'
 	url?: string
 	description?: string
 	/** Preserve the job's own red result even when a cancelled workflow explains it. */
 	cancelledJobResult?: string
+	source?: string
+	appId?: string
+	recoveredBy?: string
 	workflow?: string
 	workflowId?: string
 	event?: string
@@ -79,14 +82,19 @@ function supersedes(next: Context, old: Context) {
 	if (!a?.workflow?.id || a.workflow.id !== b?.workflow?.id || !a.event || a.event !== b.event ||
 		!a.id || !b.id || old.name !== next.name || requirement(old) !== requirement(next) ||
 		![a.runNumber, b.runNumber, a.runAttempt, b.runAttempt].every((n) => Number.isInteger(n) && n > 0)) return false
-	return a.id === b.id ? b.runNumber === a.runNumber && b.runAttempt > a.runAttempt : b.runNumber > a.runNumber
+	// A rerun keeps its original number, even if a higher-numbered run started before it.
+	return a.id === b.id ? b.runNumber === a.runNumber && b.runAttempt > a.runAttempt : a.runAttempt === 1 && b.runNumber > a.runNumber
 }
 
 // Only a directly reported deployment limit warrants waiting. Keep retry
 // suggestions verbatim in the evidence. They are not a provider reset time.
-function previewQuota(name: string, description: string) {
-	if (!/\b(vercel|preview)\b/i.test(name) || /\bnot rate[ -]?limited\b/i.test(description)) return false
-	return /\brate[ -]?limited\b|\brate[ -]?limit(?:s)? (?:exceeded|reached)\b|\btoo many requests\b|\bquota (?:exceeded|reached|exhausted)\b|\b(?:exceeded|reached) .*\b(?:quota|rate limit)\b/i.test(description)
+function previewQuota(c: Context, description: string) {
+	if (c.checkSuite?.workflowRun) return false
+	const provider = /^vercel(?:$|\s*[-:])/i.test(c.context ?? '') || /^vercel$/i.test(c.checkSuite?.app?.name ?? '')
+	const deployment = /\b(?:deployment|deployments|deploying|deploy)\b/i.test(description)
+	if (!provider && !(deployment && /\b(?:vercel|preview)\b/i.test(c.context ?? c.name))) return false
+	if (/\b(?:no|not|never|without)\b/i.test(description)) return false
+	return /\brate[ -]?limited\b|\brate[ -]?limits? (?:exceeded|reached)\b|\btoo many requests\b|\bquota (?:exceeded|reached|exhausted)\b|\b(?:exceeded|reached) .*\b(?:quota|rate limit)\b/i.test(description)
 }
 
 function latestReplacement(old: Context, runs: Context[]) {
@@ -95,8 +103,9 @@ function latestReplacement(old: Context, runs: Context[]) {
 	if (latest.length !== 1) return
 	const next = latest[0]!
 	const suite = next.checkSuite
-	if (outcome(next) === 'pending' && running.has(suite.status) && !suite.conclusion) return 'pending'
-	if (outcome(next) === 'passed' && suite.status === 'COMPLETED' && suite.conclusion === 'SUCCESS') return 'passed'
+	const result = outcome(next)
+	if ((result === 'pending' || result === 'passed') && running.has(suite.status) && !suite.conclusion) return next
+	if (result === 'passed' && suite.status === 'COMPLETED' && suite.conclusion === 'SUCCESS') return next
 }
 
 export function checksFromRollup(commit: CheckCommit | undefined, repo: string, head: string) {
@@ -128,6 +137,9 @@ export function checksFromRollup(commit: CheckCommit | undefined, repo: string, 
 			continue
 		}
 		if (c.__typename && c.__typename !== (c.context ? 'StatusContext' : 'CheckRun')) ci.incomplete ??= 'Unknown check type'
+		if (!c.context && outcome(c) === 'pending' && (!running.has(suite.status) || suite.conclusion)) {
+			ci.incomplete ??= 'Pending check conflicts with suite status'
+		}
 		if (outcome(c) === 'unknown') ci.incomplete ??= 'Unknown check result'
 		if (requirement(c) === 'unknown') ci.incomplete ??= 'Required checks unknown'
 		if (c.context) {
@@ -144,6 +156,7 @@ export function checksFromRollup(commit: CheckCommit | undefined, repo: string, 
 		const run = suite?.workflowRun
 		const name = c.context ?? c.name
 		let result = outcome(c)
+		let recoveredBy: string | undefined
 		if (result === 'passed') {
 			ci.passed[requirement(c)]++
 			continue
@@ -151,19 +164,27 @@ export function checksFromRollup(commit: CheckCommit | undefined, repo: string, 
 		const description = String(c.description ?? c.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
 		if (run && (result === 'failed' || result === 'cancelled' || result === 'pending')) {
 			const replacement = !ci.incomplete ? latestReplacement(c, runs) : undefined
-			// A later green attempt can clear an older result only if GitHub also agrees.
-			if (replacement === 'passed' && aggregate === 'SUCCESS') continue
-			if (suite?.status === 'COMPLETED' && suite.conclusion === 'CANCELLED' && result !== 'pending') {
-				result = replacement === 'pending' ? 'replaced' : 'cancelled'
+			// Keep the evidence on a non-green head. An unrelated red or pending
+			// job should not send someone back to a check that has already passed.
+			if (replacement && outcome(replacement) === 'passed') {
+				if (aggregate === 'SUCCESS') {
+					if (replacement.checkSuite.conclusion !== 'SUCCESS') ci.incomplete ??= 'Replacement workflow still running'
+					continue
+				}
+				result = 'recovered'
+				recoveredBy = safeLink(replacement.detailsUrl) ?? safeLink(replacement.url)
+			} else if (suite?.status === 'COMPLETED' && suite.conclusion === 'CANCELLED' && result !== 'pending') {
+				result = replacement ? 'replaced' : 'cancelled'
 				if (result === 'replaced') replaced = true
 			}
 		}
-		if (result === 'failed' && previewQuota(name, description)) result = 'quota'
+		if (result === 'failed' && previewQuota(c, description)) result = 'quota'
 		if (result === 'failed' || result === 'quota' || result === 'cancelled') failing.add(name)
 		if (result === 'pending') pending = true
 		ci.checks.push({
 			name, result, requirement: requirement(c), url: safeLink(c.detailsUrl ?? c.targetUrl) ?? safeLink(c.url),
-			description: description || undefined,
+			description: description || undefined, recoveredBy,
+			source: c.context ? 'Status' : suite.app?.name ?? 'Check run', appId: suite?.app?.id,
 			...(suite?.conclusion === 'CANCELLED' && { cancelledJobResult: c.conclusion }),
 			...(run && { workflow: run.workflow?.name, workflowId: run.workflow?.id, event: run.event, run: run.runNumber, attempt: run.runAttempt })
 		})
@@ -182,23 +203,30 @@ type Finding = Check & {
 	first: number
 	prUrl: string
 	layers: number
+	mixedRequirements?: boolean
 }
 export type CiSummary = { next: string; waiting: boolean; findings: Finding[]; more: number }
 
 // Group observations, never inferred causes. The stack walk is bottom up.
 // A Linear row may combine independent stacks, or a stack may span several rows.
-export function indexFailures(stacks: CockpitPr[][]) {
+export function indexFailures(stacks: CockpitPr[][], parentOf: (p: CockpitPr) => CockpitPr | undefined) {
 	const index = new Map<Check, Finding>()
 	for (const stack of stacks) {
-		const groups = new Map<string, Finding>()
+		// Inherit only from ancestors. A bottom-up walk can include siblings.
+		const paths = new Map<CockpitPr, Map<string, Finding>>()
 		for (const p of stack) {
 			if (p.stale) continue
+			const parent = parentOf(p)
+			const groups = new Map(parent && paths.get(parent))
+			paths.set(p, groups)
 			const seen = new Set<string>()
 			for (const check of p.ci?.checks ?? []) {
-				const { name, result, requirement, workflow, workflowId, event } = check
+				const { name, result, workflowId, event, source, appId } = check
 				if (result !== 'failed' && result !== 'quota') continue
-				const key = JSON.stringify([p.repo, workflowId ?? workflow, event, name, result, requirement])
+				if (!workflowId && !appId && source !== 'Status') continue
+				const key = JSON.stringify([p.repo, source, appId, workflowId, event, name, result])
 				const group = groups.get(key) ?? { ...check, first: p.number, prUrl: p.url, layers: 0 }
+				if (group.requirement !== check.requirement) group.mixedRequirements = true
 				if (!seen.has(key)) group.layers++
 				seen.add(key)
 				groups.set(key, group)
@@ -211,13 +239,17 @@ export function indexFailures(stacks: CockpitPr[][]) {
 
 export function triage(prs: CockpitPr[], index: ReturnType<typeof indexFailures>): CiSummary | undefined {
 	const all = new Set<Finding>()
+	// Branch protections can differ across layers. Classify this row by its own checks.
+	const nonOptional = new Set<Finding>()
 	for (const p of prs) {
 		if (!p.ci) continue
 		const layer = { first: p.number, prUrl: p.url, layers: 1 }
 		if (p.ci.incomplete) all.add({ ...layer, name: p.ci.incomplete, result: 'unknown', requirement: 'unknown' })
 		for (const c of p.ci.checks) {
 			if (c.result === 'unknown') continue
-			all.add(index.get(c) ?? { ...layer, ...c })
+			const finding = index.get(c) ?? { ...layer, ...c }
+			all.add(finding)
+			if (c.requirement !== 'optional') nonOptional.add(finding)
 		}
 	}
 	const priority = (f: Finding) => {
@@ -226,20 +258,22 @@ export function triage(prs: CockpitPr[], index: ReturnType<typeof indexFailures>
 		if (f.result === 'pending') return 6
 		if (f.result === 'skipped') return 7
 		if (f.result === 'neutral') return 8
-		if (f.requirement === 'optional') return 4
+		if (f.result === 'recovered') return 9
+		if (!nonOptional.has(f)) return 4
 		return f.result === 'failed' ? 0 : f.result === 'cancelled' ? 1 : 3
 	}
 	const findings = [...all].sort((a, b) => priority(a) - priority(b))
 	const f = findings[0]
 	if (!f) return
 	const on = `#${f.first}`
-	const optional = f.requirement === 'optional'
+	const optional = !nonOptional.has(f)
 	const name = f.name.length > 42 ? f.name.slice(0, 40) + '…' : f.name
 	const actions = {
 		failed: optional ? `Optional failure · ${on} ${name}` : `Inspect ${on} · ${name}`,
 		cancelled: optional ? `Optional CI cancelled · ${on}` : `Check cancelled run · ${on}`,
 		quota: optional ? `Optional preview quota · ${on}` : `Preview quota · wait on ${on}`,
 		replaced: `Wait for replacement run · ${on}`,
+		recovered: `Check passed on rerun · ${on}`,
 		pending: `CI running · ${on}`,
 		skipped: `Checks skipped · ${on}`,
 		neutral: `Neutral checks · ${on}`,
@@ -250,7 +284,7 @@ export function triage(prs: CockpitPr[], index: ReturnType<typeof indexFailures>
 	// Preserve each kind of blocker even when one stack has many failed jobs.
 	const shown = findings.slice(0, 4)
 	for (const item of findings.slice(4)) {
-		if (!shown.some((s) => s.result === item.result)) shown.push(item)
+		if (item.layers > 1 || !shown.some((s) => s.result === item.result)) shown.push(item)
 	}
 	return { next, waiting, findings: shown, more: findings.length - shown.length }
 }
