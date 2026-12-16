@@ -277,9 +277,47 @@ test('a review brief names its reviewers by size, the ask from stored results, a
 	const runS = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body
 	expect(runS.target.model).toBe('claude-opus-5-5')
 	expect(runS.brief).toContain('Size S: single-model blind review.')
-	expect(runS.brief).toContain('start no subagent reviewer unless the diff triggers deep-risk criteria')
+	expect(runS.brief).toContain("start no subagent reviewer unless the diff triggers the `review` skill's Deep criteria")
+	expect(runS.brief).toContain('release or independently deployed consumer')
 	expect(runS.brief).toContain('Deep-risk escalation Reviewer 2')
 	expect(runS.brief).toContain('- `gpt-6-astra` on `codex`')
+
+	// Size S with a third provider lists remaining other-provider models under escalation spares and excludes Reviewer 1's provider.
+	await h.call('PUT', '/api/settings/global', {
+		stages: {
+			review: {
+				...defaults.stages.review,
+				fallback: [
+					{ provider: 'antigravity', model: 'gemini-4-neon' },
+					{ provider: 'antigravity', model: 'gemini-4-carbon' },
+					{ provider: 'claudeAgent', model: 'claude-sonnet-5-5' }
+				]
+			}
+		}
+	})
+	await as('/api/issue/start', {})
+	const runSSpare = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
+	expect(runSSpare).toContain('You are Reviewer 1, on `gemini-4-neon` on `antigravity`')
+	expect(runSSpare).toContain('Deep-risk escalation Reviewer 2')
+	expect(runSSpare).toContain('- `claude-sonnet-5-5` on `claudeAgent`')
+	expect(runSSpare).toContain('Spares, in order, if the escalation Reviewer 2 hits a usage limit or will not start:')
+	expect(runSSpare).toContain('- `gpt-6-astra` on `codex`')
+	expect(runSSpare).not.toContain('gemini-4-carbon')
+
+	// Size S with a single configured provider explains why no escalation reviewer is listed and omits spares.
+	const singleRes = await h.call('PUT', '/api/settings/global', {
+		stages: {
+			plan: defaults.stages.plan,
+			review: defaults.stages.plan
+		}
+	})
+	expect(singleRes.status).toBe(200)
+	await as('/api/issue/start', {})
+	const runSSingle = (await as('/api/issue/run', { stage: 'review', head: 'abc1234' })).body.brief as string
+	expect(runSSingle).toContain('Deep-risk escalation Reviewer 2: none (the settings offer no second provider)')
+	expect(runSSingle).not.toContain('Spares, in order')
+	await h.call('PUT', '/api/settings/global', { stages: { plan: defaults.stages.plan, review: defaults.stages.review } })
+	await as('/api/issue/start', {})
 
 	const { res } = await runWith(
 		'review',

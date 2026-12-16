@@ -121,4 +121,4 @@ Done when the review is saved, posted, or answered in chat as requested, any tem
 
 ## A stack with one child per PR
 
-As stack parent, follow [the shared app setup](references/browser.md#stack-parent) before starting children. Give each child its layer's scope and the shared app details when needed. Stop only your own app once all children return.
+As stack parent, follow [the shared app setup](references/browser.md#stack-parent) before starting children. Give each child its layer's scope and the shared app details when needed. When the parent deduplicates findings across layers before saving, children validate with `post-review.py --dry-run` and return their review JSON instead of saving drafts directly. Stop only your own app once all children return.
