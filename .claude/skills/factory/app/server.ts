@@ -1811,8 +1811,8 @@ export function startServer(options: ServerOptions) {
 	}
 
 	/** The reviewers for a PR review run. Because this review child is already a blind subagent in its own worktree,
-	 * it serves as Reviewer 1 on `childTarget`: size S needs no subagent reviewer, and size M/L starts only one
-	 * independent second reviewer on a different provider. */
+	 * it serves as Reviewer 1 on `childTarget`: size S runs single-model by default with an optional second-provider
+	 * escalation for deep-risk diffs, and size M/L starts one independent second reviewer on a different provider. */
 	function reviewersSection(issue: IssueRow, size: string | undefined, childTarget?: Target) {
 		const settings = parseResolved(issue).settings
 		const runs = runsOf(issue.id)
@@ -1824,22 +1824,35 @@ export function startServer(options: ServerOptions) {
 		const self = childTarget?.model ? childTarget : picked[0] ?? stageTarget(settings, 'review') ?? undefined
 		const selfKey = self ? `${self.provider}/${self.model}` : ''
 		const otherUsable = [...picked, ...spares].filter((t) => `${t.provider}/${t.model}` !== selfKey)
-		const second =
-			count === 2 && self
-				? otherUsable.find((t) => t.provider !== self.provider && t.provider !== implementer?.provider && !failed.has(`${t.provider}/${t.model}`)) ??
-					otherUsable.find((t) => t.provider !== self.provider && !failed.has(`${t.provider}/${t.model}`))
-				: undefined
-		const secondSpares = otherUsable.filter((t) => t !== second && (!self || t.provider !== self.provider))
+		const secondCandidate = self
+			? otherUsable.find((t) => t.provider !== self.provider && t.provider !== implementer?.provider && !failed.has(`${t.provider}/${t.model}`)) ??
+				otherUsable.find((t) => t.provider !== self.provider && !failed.has(`${t.provider}/${t.model}`))
+			: undefined
+		const second = count === 2 ? secondCandidate : undefined
+		const secondSpares = otherUsable.filter((t) => t !== secondCandidate && (!self || t.provider !== self.provider))
 		const line = (t: Target) => `- ${targetName(t)}`
 		const builtBy = implementer?.model ? `The implementer ran on ${targetName(implementer)}.` : 'The PR was opened outside the factory.'
+		const hasOtherProvider = self ? candidates.some((t) => t.provider !== self.provider) : false
 		if (count === 1) {
+			const escalation = secondCandidate
+				? `Deep-risk escalation Reviewer 2 (start only when the diff triggers Deep criteria, with \`delegate_task\`, \`role: "review"\`, \`isolation: "worktree"\`):\n${line(secondCandidate)}`
+				: self
+					? hasOtherProvider
+						? 'Deep-risk escalation Reviewer 2: none available (every other configured review provider has a prior failed run on this issue); if Deep criteria apply, finish single-model and note that in `notChecked`.'
+						: 'Deep-risk escalation Reviewer 2: none (the settings offer no second provider); if Deep criteria apply, finish single-model and note that in `notChecked`.'
+					: undefined
+			const spares = secondCandidate && secondSpares.length
+				? `Spares, in order, if the escalation Reviewer 2 hits a usage limit or will not start:\n${secondSpares.map(line).join('\n')}`
+				: undefined
 			return [
 				'### Reviewers',
 				`Size ${size ?? 'S'}: single-model blind review. ${builtBy}`,
 				self
-					? `You are the reviewer, on ${targetName(self)}. Review the diff yourself with the \`review\` skill's \`references/reviewer.md\` and start no subagent reviewer.`
-					: 'No review model is configured in settings; review the diff yourself and note that in `notChecked`.'
-			].join('\n\n')
+					? `You are Reviewer 1, on ${targetName(self)}. Review the diff yourself with the \`review\` skill's \`references/reviewer.md\` and start no subagent reviewer unless the diff triggers the \`review\` skill's Deep criteria (data exposure, access or money, stored-state loss, repeated external effects, or breaking a migration, release or independently deployed consumer).`
+					: 'No review model is configured in settings; review the diff yourself and note that in `notChecked`.',
+				escalation,
+				spares
+			].filter(Boolean).join('\n\n')
 		}
 		return [
 			'### Reviewers',

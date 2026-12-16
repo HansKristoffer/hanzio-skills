@@ -69,7 +69,9 @@ Name the closest case that an overly broad fix would break. Turn the reproductio
 | Dates or totals | Test both sides of the cutoff or rounding boundary and compare the displayed result with the stored one. |
 | Shared UI | Try the original sequence and another caller, including a nested or reopened view. Check interaction as well as appearance. |
 
-Trace sibling paths and other callers before touching shared code. Choose the simplest change that restores the rule for all affected paths and preserves the protected case. Reuse an existing implementation or revert the offending change when that preserves later work. Keep a local exception local. Leave unrelated cleanup out. If a second workaround seems necessary, revisit the cause.
+Trace sibling paths and other callers before touching shared code. Before branching on an existing flag or field, check every writer and meaning it carries across the codebase. Choose the simplest change that restores the rule for all affected paths and preserves the protected case. Reuse an existing implementation or revert the offending change when that preserves later work. Keep a local exception local. Leave unrelated cleanup out. If a second workaround seems necessary, revisit the cause.
+
+**Scope check before building a large fix.** Stop and reconsider before coding or opening PRs when a ticket fix starts adding new endpoints, new abstractions, cross-subsystem rewrites, a multi-PR stack, or more than roughly 300 non-test lines. First look for a smaller fix that reuses existing paths and delivers the same protection. When the smallest complete fix is still a feature-sized change owned by another team, stop and propose handing it off (step 2) instead of building a speculative stack.
 
 ## 5. Verify and review changed code
 

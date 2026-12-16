@@ -8,7 +8,7 @@ Stack when a change grows large enough to slow down review (roughly past 400 to 
 
 - **Slice bottom-up.** Every PR in the stack must compile, pass tests, and be safe to merge on its own. A lower PR never depends on code in a higher PR.
 - **Typical layer order:** schema/types or pure helpers -> backend routes/jobs/logic -> UI or entry-point wiring. Hide unfinished user-facing entry points until the top PR (or behind a feature flag).
-- **Keep the stack small.** Aim for 2 to 4 meaningful PRs rather than many tiny ones that split a single concept across five reviews.
+- **Keep the stack small and staged.** Aim for 2 to 4 meaningful PRs rather than many tiny ones that split a single concept across five reviews. Do not push or open upper layers past 4 PRs before layer 1 or its design decision (ADR/spec) is aligned: keep unvalidated upper layers local until the base shape settles so open PR queues stay clean and preview/CI providers are not rate-limited.
 
 ## Creating the stack
 
@@ -26,7 +26,7 @@ git checkout -b feat/billing-worker feat/billing-schema
    - Layer 1: `gh pr create --base main ...`
    - Layer 2: `gh pr create --base feat/billing-schema ...`
    - Layer 3: `gh pr create --base feat/billing-worker ...`
-3. **Draft vs ready:** open upper layers with `--draft` when layer 1 is still likely to change shape, or ready-for-review when reviewers should read the whole stack together.
+3. **Draft vs ready:** keep upper layers local or `--draft` while layer 1 or an upstream design decision is still open. Mark upper layers ready only once the base layer is aligned and reviews can proceed without re-stacking the whole chain.
 4. **Titles:** follow the repository's commit convention. If the repo has no stack title convention, adding `[1/3]`, `[2/3]`, `[3/3]` at the end of the title helps reviewers spot the order in PR lists.
 5. **Link the GitHub stack.** Verify every PR number and base first. Use the official `github/gh-stack` extension (`gh extension install github/gh-stack` if missing). Run `gh stack link <bottom-pr> ... <top-pr>` with existing PR numbers in merge order. For an existing stack, run `gh stack link <stack-number> <new-pr>`. Branch arguments can push code. Use verified numbers only.
 6. Verify the returned stack and order on GitHub. Put its link and full list in every PR body, including earlier layers. Report a failed link explicitly. A chain of base branches alone does not establish a GitHub stack.
