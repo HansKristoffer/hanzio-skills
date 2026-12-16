@@ -276,6 +276,7 @@ export type CockpitReviewQueueItem = {
 	aliases: string[]
 	origin: ReviewOrigin
 	via: 'direct' | `team:${string}`
+	delegatedTo?: string[]
 	asCodeOwner: boolean
 	repo: string
 	author: string
@@ -987,7 +988,8 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 	for (const hit of scoped) {
 		const repo = hit.repo.toLowerCase()
 		const fi = factoryByPrUrl.get(prUrlKey(hit.url))
-		const key = fi ? `factory:${fi.id}` : `${repo}:${hit.author.toLowerCase()}`
+		// An optional sibling must never expand a direct review into a larger assignment.
+		const key = fi ? `factory:${fi.id}` : `${repo}:${hit.author.toLowerCase()}${hit.delegatedTo ? ':' + hit.via : ''}`
 		const group = groups.get(key) ?? { repo, fi, hits: [] }
 		group.hits.push(hit)
 		groups.set(key, group)
@@ -1007,10 +1009,11 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			const linearUrl = linearId ? linearUrlFor(linearId, input.linearUrlById, input.linearOrgSlug) : null
 
 			const isDirect = chain.some((h) => h.via === 'direct')
+			const delegatedTo = chain.every((h) => h.delegatedTo) ? [...new Set(chain.flatMap((h) => h.delegatedTo!))] : null
 			const asCodeOwner = chain.some((h) => h.asCodeOwner)
 			const origin: ReviewOrigin = isDirect
 				? 'direct'
-				: linearTeam && ownTeams.has(linearTeam)
+				: delegatedTo || (linearTeam && ownTeams.has(linearTeam))
 					? 'own-team'
 					: linearTeam || asCodeOwner
 						? 'cross-team'
@@ -1077,6 +1080,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				aliases,
 				origin,
 				via,
+				...(delegatedTo && { delegatedTo }),
 				asCodeOwner,
 				repo,
 				author: bottom.author,
@@ -2354,7 +2358,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	}
 	const ownedAliases = new Set<string>([
 		...(input.github?.openPrs ?? []).map((p) => `pr:${p.repo.toLowerCase()}#${p.number}`),
-		...(input.github?.reviewHits ?? []).map((r) => `pr:${r.repo.toLowerCase()}#${r.number}`),
+		...(input.github?.reviewHits ?? []).filter((r) => !r.delegatedTo).map((r) => `pr:${r.repo.toLowerCase()}#${r.number}`),
 		...ownedLinearIds
 	])
 	const followedThreads = [...(input.github?.followed ?? []), ...(input.linear?.followed ?? [])]

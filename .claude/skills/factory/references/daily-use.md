@@ -9,7 +9,7 @@ Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Check th
 | **React now** | Answer a decision, investigate a failure, check a draft or merge a ready PR. A queued PR stays in **Running**. |
 | **Inbox** and **Following** | Catch mentions, approvals with comments and movement on work you joined. |
 | **Ninja** | See urgent Kanpla tickets, what's changed, who acts next and the cases that need your decision. Search across the shift. Pause pickups without stopping open cases. |
-| **Reviews** | Check your drafts and direct requests first. Pick up a team review when you have room. Search by PR number, author or ticket. |
+| **Reviews** | Check your drafts and direct requests first. An **Optional** pick still needs review and GitHub assigned it to a teammate. Start it if you have room. Search by PR number, author or ticket. |
 | **Waiting on others** | See who or what can move the work forward. Add a note to remember the next check, or snooze it. |
 | **Wrap up** | Check the open Linear ticket or saved reminder after a merge. Use **Standup** for the wider list of what shipped. |
 

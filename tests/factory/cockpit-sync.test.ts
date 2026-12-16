@@ -345,6 +345,61 @@ describe('the Cockpit reads GitHub', () => {
 		expect(queries().filter((q) => q.includes('reviewRequests(')).length).toBe(2)
 	})
 
+	test('only a live handoff from a delegating team to its member is an optional pick, and a later approval retires it', async () => {
+		const teams = [{ slug: 'platform', reviewRequestDelegationEnabled: true, members: { nodes: [{ login: 'Person-2' }] } }]
+		const org = { login: 'Acme', teams: { nodes: teams } }
+		const membership = { out: { data: { viewer: { organizations: { nodes: [org] } } } } }
+		const event = (requestedReviewer: object, removed = false, seconds = 0) => ({
+			__typename: removed ? 'ReviewRequestRemovedEvent' : 'ReviewRequestedEvent',
+			actor: { login: 'person-1' }, createdAt: `2026-12-15T12:45:0${seconds}Z`, requestedReviewer
+		})
+		const team = { slug: 'platform' }
+		const reviewer = { login: 'person-2' }
+		const request = (...users: object[]) => ({ nodes: users.map((requestedReviewer) => ({ requestedReviewer })) })
+		const pick = (n: number, over = {}) => prNode(n, {
+			id: 'PR_' + n, author: { login: 'person-1' }, reviewRequests: request(reviewer),
+			timelineItems: { nodes: [event(team), event(team, true), event(reviewer)] }, ...over
+		})
+		const direct = pick(2, { reviewRequests: request(reviewer, { login: 'person-0' }) })
+		const nodes = [
+			pick(1), direct, pick(3, { reviewDecision: 'CHANGES_REQUESTED' }), pick(4, { isDraft: true }),
+			pick(5, { reviewRequests: request({ login: 'another' }) }), pick(6, { author: { login: 'person-0' } }),
+			pick(7, { timelineItems: { nodes: [event(team), event(team, true), event(reviewer), event(reviewer, false, 8)] } }),
+			pick(8, { timelineItems: { nodes: [event(reviewer)] } }),
+			pick(9, { latestOpinionatedReviews: { nodes: [{ author: { login: 'person-0' }, state: 'APPROVED' }] } }),
+			pick(10, { state: 'CLOSED' }), pick(11, { reviewRequests: request(team, reviewer) }),
+			pick(12, { repository: { nameWithOwner: 'other/app' } })
+		]
+		const mock = (candidates: unknown[], details: unknown[]) => replies({
+			'cockpit-open': openReply([]), 'cockpit-delegating-teams': membership,
+			'cockpit-reviews-direct': openReply([direct]), 'cockpit-team-candidates': openReply(candidates),
+			'cockpit-team-details': { out: { data: { nodes: details } } }
+		})
+		mock(nodes, nodes)
+		const first = await sync()
+		expect(first.error).toBeNull()
+		expect(first.reviewHits.map((h) => [h.number, h.via, h.delegatedTo])).toEqual([
+			[2, 'direct', undefined], [1, 'team:platform', ['person-2']]
+		])
+		// Incremental search returned no changes. The previous pick still gets a live read.
+		mock([], [pick(1, { reviewDecision: 'APPROVED' })])
+		const second = await sync({ previous: first })
+		expect(second.error).toBeNull()
+		expect(second.reviewHits.map((h) => h.number)).toEqual([2])
+		expect(queries().filter((q) => q.includes('REVIEW_REQUEST_REMOVED_EVENT')).at(-1)).toContain('nodes(ids: ["PR_1"])')
+	})
+
+	test('optional discovery failure cannot freeze new direct requests', async () => {
+		const direct = prNode(1, { author: { login: 'person-1' }, reviewRequests: { nodes: [{ requestedReviewer: { login: 'person-0' } }] } })
+		replies({
+			'cockpit-open': openReply([]), 'cockpit-reviews-direct': openReply([direct]),
+			'cockpit-delegating-teams': { code: 1, err: 'team lookup failed' }
+		})
+		const snap = await sync()
+		expect(snap.error).toContain('optional team picks')
+		expect(snap.reviewHits.map((h) => h.via)).toEqual(['direct'])
+	})
+
 	test('drops stale direct review hits and already-approved PRs unless the viewer was re-requested directly', async () => {
 		const reviewNode = (
 			number: number,

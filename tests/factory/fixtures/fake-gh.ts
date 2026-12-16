@@ -66,6 +66,9 @@ const keys: [string, boolean][] = [
 	['cockpit-merged', isCockpitSearch && qParam.includes('is:merged author:@me')],
 	['cockpit-mentions', isCockpitSearch && qParam.includes('mentions:@me')],
 	['cockpit-given', isCockpitSearch && qParam.includes('reviewed-by:@me')],
+	['cockpit-delegating-teams', query.includes('reviewRequestDelegationEnabled')],
+	['cockpit-team-candidates', isCockpitSearch && qParam.includes('review:required')],
+	['cockpit-team-details', !!detailIds && query.includes('REVIEW_REQUEST_REMOVED_EVENT')],
 	['cockpit-reviews-direct', isCockpitSearch && qParam.includes('user-review-requested:@me')],
 	['cockpit-reviews-team', isCockpitSearch && qParam.includes('team-review-requested:')],
 	['cockpit-reviews-any', isCockpitSearch && qParam.includes('review-requested:@me')],
@@ -123,6 +126,7 @@ const defaults: Record<string, unknown> = {
 	repo: 'false',
 	compare: 'ahead',
 	// The broad review search finds nothing unless a test says otherwise.
+	'cockpit-delegating-teams': { data: { viewer: { organizations: { nodes: [] } } } },
 	'cockpit-reviews-any': { data: { rateLimit: { cost: 1, remaining: 4800 }, search: { issueCount: 0, nodes: [] } } },
 	// The viewer commented on nothing unless a test says otherwise.
 	'cockpit-my-comments': { data: { rateLimit: { cost: 1, remaining: 4800 }, viewer: { issueComments: { nodes: [] } } } },

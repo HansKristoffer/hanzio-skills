@@ -274,6 +274,15 @@ test('stacked PRs start as a single stack thread bottom-up even when the child P
 	expect(JSON.parse(row.pr_stack).map((s: { number: number }) => s.number)).toEqual([20, 10])
 })
 
+test('starting a Cockpit stack stays inside the selected layers when a direct request is adjacent', async () => {
+	const layers = [1, 2, 3].map((n) => ({ ...hit(n, TEAM, { baseRefName: n === 1 ? 'main' : 'b' + (n - 1), headRefName: 'b' + n }), state: 'OPEN' }))
+	h.gh.replies({ view: { out: layers[1] }, list: { out: layers } })
+	const res = await h.call('POST', '/api/intake/reviews/start', { repo: REPO, pr: prUrl(2), stack: true, allowedPrs: [2, 3] })
+	expect(res.status).toBe(200)
+	const row = h.server.db.query('select pr_stack from issues where id = $id').get({ id: res.body.issue }) as { pr_stack: string }
+	expect(JSON.parse(row.pr_stack).map((s: { number: number }) => s.number)).toEqual([2, 3])
+})
+
 test('POST /api/threads with review and stack creates one thread for all ready PRs, skips drafts, and deduplicates any PR in the stack', async () => {
 	const stackPr = (number: number, baseRefName: string, headRefName: string, isDraft = false) => ({
 		number,
