@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { isAbsolute, join } from 'node:path'
 import { buildBrief, buildOverviewBrief, fenced, stageFile } from './brief.ts'
 import { checkedTicket, clearTicketWait, evidenceDigest, isNewReply, proposalDigest, receipt, receipts, saveSituation, setTicketWait, situation, ticketWaits } from './tickets.ts'
-import { canonicalPrUrl, isResolveDecisionFresh, ninjaKey, readNinjaReplies, shiftControl, shiftSlice, shiftView, verifyNinjaOwner } from './ninja.ts'
+import { canonicalPrUrl, isResolveDecisionFresh, ninjaKey, readNinjaReplies, shiftControl, shiftSlice, shiftView, staleResolveProposals, verifyNinjaOwner } from './ninja.ts'
 import { fail, HttpError } from './http-error.ts'
 import {
 	normalizeCockpitConfig,
@@ -170,7 +170,7 @@ import { runReplay } from './replay.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
 import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
-import { isWorking, projectList, t3WorkflowsDir, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
+import { isWaiting, isWorking, projectList, t3WorkflowsDir, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
 import type { T3McpCaller } from './t3mcp.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
@@ -491,6 +491,7 @@ export function startServer(options: ServerOptions) {
 				})
 	/** Issues a check is looking at now, so overlapping sweeps never race on one issue. */
 	const checking = new Set<string>()
+	const reassessing = new Set<string>()
 
 	// ---- reads ----
 
@@ -1341,6 +1342,21 @@ export function startServer(options: ServerOptions) {
 		return Number.isInteger(raw) && raw > 0 ? raw : 30
 	}
 
+	// Include reassessment in an existing wake when possible. Only record it after T3 accepts the message.
+	function pendingReassessment(issue: IssueRow, now: number) {
+		if (reassessing.has(issue.id)) return null
+		const current = situation(db, issue.id)
+		const open = decisionsOf(issue.id).filter(isOpenDecision)
+		const { stale, draft } = staleResolveProposals(issue, current, open, cockpit.shiftSources().github, now)
+		const keys = draft ? ['draft-' + current.revision] : stale.map((d) => d.id)
+		if (!keys.length) return null
+		const scope = 'resolve:reassess:' + issue.id
+		const sent = readJsonSetting<string[]>(db, scope) ?? []
+		const pending = keys.filter((id) => !sent.includes(id))
+		if (!pending.length) return null
+		return { scope, keys, target: draft ? 'the ticket draft' : pending.join(', ') }
+	}
+
 	/** Gives the thread a message, and keeps its start so `checkDeliveries` can see it arrive.
 	 * Automated sends (nudges, PR sync pokes, comment updates, wakes) are capped per thread per 24h in SQLite
 	 * so a loop or restart storm can never spam a thread. */
@@ -1360,15 +1376,33 @@ export function startServer(options: ServerOptions) {
 			}
 		}
 		// The batched source check already verified ownership. Other automatic wakes can race a reassignment.
-		if (['nudge', 'wake', 'limit', 'poke'].includes(kind)) {
-			const issue = getIssue(issueId)
-			const ticket = issue?.pipeline === 'resolve' && ninjaKey(issue.source)
+		const automatic = ['nudge', 'wake', 'limit', 'poke', 'source'].includes(kind)
+		let resume = automatic ? getIssue(issueId) : null
+		if (resume?.pipeline === 'resolve' && kind !== 'source') {
+			const ticket = ninjaKey(resume.source)
 			if (ticket) {
 				await verifyNinjaOwner(db, linearKey(), ticket, 'resume')
-				openOnly(issueOr404(issueId))
+				resume = openOnly(issueOr404(issueId))
 			}
 		}
-		await threadSend(issueId, message)
+		const reassess = resume?.pipeline === 'resolve' && resume.state === 'open' ? pendingReassessment(resume, now) : null
+		if (kind === 'nudge') {
+			if (!reassess || (resume?.wake_at && !resume.waiting_on)) return
+			// A pending Support wake owns its retries and includes the linked report IDs.
+			if (readJsonSetting<{ pending: string[] }>(db, 'ninja:comments:' + issueId)?.pending.length) return
+		}
+		if (reassess) {
+			message += ` Reassess ${reassess.target} against the latest evidence. Update the ticket facts. Use --replaces for any revised question. Preserve holds, unrelated questions and waits. This grants no approval to act or resend.`
+			reassessing.add(issueId)
+			try {
+				await threadSend(issueId, message)
+				writeJsonSetting(db, reassess.scope, reassess.keys)
+			} finally {
+				reassessing.delete(issueId)
+			}
+		} else {
+			await threadSend(issueId, message)
+		}
 		db.query('insert into sends (issue_id, at, kind, head) values ($issueId, $now, $kind, $head)').run({
 			issueId,
 			now,
@@ -2929,9 +2963,14 @@ export function startServer(options: ServerOptions) {
 		const openSources = new Set(open.map((d) => d.issue.source?.toLowerCase()).filter(Boolean))
 		const openRows: CockpitFactoryIssue[] = open.map((d) => {
 			const { issue, runs, decisions } = d
-			const openDecs = decisions.filter(isOpenDecision)
+			const current = issue.pipeline === 'resolve' ? situation(db, issue.id) : null
+			const openQuestions = decisions.filter(isOpenDecision)
+			const outdated = current ? staleResolveProposals(issue, current, openQuestions, cockpit.shiftSources().github, Date.now()) : null
+			// Hide only the outdated prompts. Other reasons for intervention, including failed deliveries, still count.
+			const visible = outdated?.stale.length ? { ...d, decisions: decisions.filter((x) => !outdated.stale.includes(x)) } : d
+			const openDecs = visible.decisions.filter(isOpenDecision)
 			const prStack = trackedPrs(issue)
-			const derived = derivedFor(d)
+			const derived = derivedFor(visible)
 			const { pending, warning } = reviewWork(issue, d.prReviews)
 			const reviewAlert = warning ?? (pending.some((r) => r.head_seen && r.head_seen !== r.head)
 				? 'New commits since review'
@@ -2942,30 +2981,25 @@ export function startServer(options: ServerOptions) {
 			const planned = oneLine(latestResult(runs, 'plan')?.result.planned)
 			const hold = issue.pipeline === 'build' && prUrl ? factoryHold(prUrl, undefined, builds) : null
 			const waiting = issue.pipeline === 'resolve' ? waitingOf(d) : null
-			const currentSit = issue.pipeline === 'resolve' ? situation(db, issue.id) : null
-			const ticket = currentSit?.facts ?? null
-			const ticketDecision = ticket && (ticket.decision || (!ticket.held && (openDecs[0]?.question ||
-				(waiting?.on === 'review' && d.pr?.draft ? 'Move the draft to review or keep it in draft?' : null))))
+			const ticket = current?.facts
+			const draftPrompt = waiting?.on === 'review' && d.pr?.draft ? 'Move the draft to review or keep it in draft?' : null
+			const ticketDecision = outdated?.draft || outdated?.stale.length
+				? openDecs[0]?.question
+				: ticket && (ticket.decision || (!ticket.held && (openDecs[0]?.question || draftPrompt)))
 			const urgent = issue.pipeline === 'resolve' && !!ticket?.incident && !['recovered', 'transferred'].includes(ticket.incidentStatus ?? '')
-			const githubSnap = issue.pipeline === 'resolve' ? cockpit.shiftSources().github : null
-			const nowMs = Date.now()
 			const openDecisions = openDecs.map((dec) => {
 				let parsedOptions: string[] = []
 				try {
 					const raw = dec.options ? JSON.parse(dec.options) : []
 					if (Array.isArray(raw)) parsedOptions = raw.map(String)
 				} catch {}
-				const stale = issue.pipeline === 'resolve' && currentSit
-					? !isResolveDecisionFresh(dec, issue, currentSit, openDecs, githubSnap, nowMs)
-					: false
 				return {
 					id: dec.id,
 					kind: dec.kind,
 					question: dec.question,
 					recommendation: dec.recommendation,
 					options: parsedOptions,
-					provisional: !!dec.provisional,
-					...(stale && { stale: true })
+					provisional: !!dec.provisional
 				}
 			})
 			return {
@@ -2979,7 +3013,7 @@ export function startServer(options: ServerOptions) {
 				// setup ends, which can take many seconds; until then the cockpit would not tie the review row to it.
 				prUrl,
 				prStackUrls: prStack.map((p) => p.url),
-				needsYou: needsYouOf(d),
+				needsYou: needsYouOf(visible),
 				running: issue.pipeline === 'resolve' ? derived.running : runs.some((r) => r.state === 'running') || issue.round_started_at !== null,
 				...(urgent && { urgent: true }),
 				...(waiting && { waitingOn: { who: waiting.who, since: waiting.since, overdue: waiting.overdue, reason: [derived.label, waiting.note].filter(Boolean).join(' · ') } }),
@@ -4047,8 +4081,7 @@ export function startServer(options: ServerOptions) {
 		}
 	}
 
-	/** Wakes open issues whose scheduled `wake_at` time arrived (e.g. support ticket checks), and marks threads T3
-	 * Code can no longer find. Durable T3 Workflows own build execution, so legacy quiet-thread nudging is gone. */
+	/** Check scheduled waits, return stale proposals to their owners and flag missing threads. */
 	async function checkQuiet(now = Date.now()) {
 		const day = now - 24 * 60 * 60 * 1000
 		db.query('delete from sends where at < $day').run({ day })
@@ -4069,14 +4102,14 @@ export function startServer(options: ServerOptions) {
 
 	async function quietIssue(issue: IssueRow, now: number) {
 		if (issue.workflow_run_id) return
-		if (blockingOpen(issue.id) && !(issue.pipeline === 'resolve' && issue.wake_at)) return
-		if (issue.wake_at) {
-			if (now >= issue.wake_at) await wakeUp(issue, now)
-			return
-		}
+		if (issue.pipeline !== 'resolve' && blockingOpen(issue.id)) return
+		if (issue.wake_at && now >= issue.wake_at) return wakeUp(issue, now)
+		if (issue.wake_at && !issue.waiting_on) return
+		const reassess = issue.pipeline === 'resolve' && pendingReassessment(issue, now)
+		if (!reassess && (issue.wake_at || (issue.pipeline === 'resolve' && blockingOpen(issue.id)))) return
 		const last = Math.max(lastEvent(issue.id)?.at ?? issue.created_at, issue.round_started_at ?? 0)
 		// A thread already missing is looked for on every check, so its return clears the mark at once.
-		if (now - last < QUIET_MS && !issue.thread_missing) return
+		if (!reassess && now - last < QUIET_MS && !issue.thread_missing) return
 		const own = await threadShow(issue.id)
 		if (!own) {
 			const missing = Math.min(issue.thread_missing + 1, MISSING_LIMIT)
@@ -4095,6 +4128,13 @@ export function startServer(options: ServerOptions) {
 		if (issue.thread_missing) {
 			db.query('update issues set thread_missing = 0 where id = $id').run({ id: issue.id })
 			emit(issue.id)
+		}
+		if (reassess && !isWorking(own) && !isWaiting(own)) {
+			try {
+				await sendTo(issue.id, 'nudge', `Factory: an earlier proposal is outdated. ${RESUME_TICKET}`)
+			} catch {
+				// Retry on the next sweep after checking ownership again.
+			}
 		}
 	}
 

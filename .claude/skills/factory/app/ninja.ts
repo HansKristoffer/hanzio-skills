@@ -115,9 +115,11 @@ export function isPrDecisionFresh(
 	return now - local.syncedAt <= interval && local.state === 'open' && local.head === decision.head
 }
 
+type ProposalIssue = Pick<IssueRow, 'source' | 'source_seen' | 'pr_url' | 'pr_state' | 'pr_read_error'>
+
 export function isResolveDecisionFresh(
 	decision: Pick<DecisionRow, 'asked_at' | 'id' | 'head' | 'pr_url' | 'ticket_revision' | 'evidence_digest' | 'proposal_digest' | 'proposal_text'>,
-	issue: Pick<IssueRow, 'source' | 'source_seen' | 'pr_url' | 'pr_state' | 'pr_read_error'>,
+	issue: ProposalIssue,
 	current: { facts: TicketFacts; revision: number },
 	openDecisions: Pick<DecisionRow, 'id' | 'proposal_digest'>[],
 	github: GitHubCockpitSnapshot | null,
@@ -137,6 +139,19 @@ export function isResolveDecisionFresh(
 		}
 	}
 	return isPrDecisionFresh(decision, issue, github, now)
+}
+
+// Check each proposal against the complete set. Independent questions can share the latest ticket summary.
+export function staleResolveProposals(
+	issue: ProposalIssue,
+	current: ReturnType<typeof situation>,
+	open: DecisionRow[],
+	github: GitHubCockpitSnapshot | null,
+	now: number
+) {
+	const stale = open.filter((d) => !isResolveDecisionFresh(d, issue, current, open, github, now))
+	const draft = !!current.facts.decision && !open.length && (issue.source_seen ?? 0) > (current.changedAt ?? 0)
+	return { stale, draft }
 }
 
 type TicketReplies = {
@@ -414,9 +429,10 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		})
 		const openDecisionRows = issue && !closed ? (db.query(`select id, question, recommendation, asked_at, head, pr_url, ticket_revision, evidence_digest, proposal_digest, proposal_text from decisions
 			where issue_id = ? and answer is null and superseded_by is null order by asked_at`).all(issue.id) as DecisionRow[]) : []
+		const outdated = issue ? staleResolveProposals(issue, currentSit, openDecisionRows, github, now) : null
 		const questions = openDecisionRows.map((d) => ({
 			id: d.id, question: d.question, recommendation: d.recommendation, since: d.asked_at,
-			stale: !isResolveDecisionFresh(d, issue!, currentSit, openDecisionRows, github, now)
+			stale: !!outdated?.stale.includes(d)
 		}))
 		const support = ticket?.stateName.toLowerCase() === 'waiting for reply' || waits.some((w) => w.kind === 'reply')
 		const draft = changes.some((p) => p.draft && p.state === 'open')
@@ -440,8 +456,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const incident = !done && (urgent(ticket?.priority, ticket?.labels) || !!facts.incident) && !['recovered', 'transferred'].includes(facts.incidentStatus ?? '')
 		const untracked = !issue && !verifiedConflict && !!ticket?.assignedToMe && ticket.stateName === 'In Progress'
 		const deadlineStatus = done ? null : urgency(deadline, now)
-		const outdatedDraft = !!facts.decision && !questions.length && (issue?.source_seen ?? 0) > (changedAt ?? 0)
-		const stale = outdatedDraft || questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
+		const stale = !!outdated?.draft || questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
 		const risk = serviceFollowUp || incident || ownerMismatch || discrepancy || stalled || untracked || (!done && (stale || due ||
 			!!calendar || (deadline !== null && deadline <= now + day) || !!facts.impact))
 		// Held actions are excluded from implicit prompts. A different explicit proposal can still need a decision.

@@ -198,6 +198,56 @@ test('changing the proposal invalidates an unanswered decision even without a PR
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ decide: false, stale: true, group: 'watch' })
 })
 
+const reactCase = async () => (await h.call('GET', '/api/cockpit')).body.buckets.react.find((r: any) => r.linear?.identifier === 'NINJ-1')
+
+test('a stale decision goes back to its owner once without clearing a hold or advancing a scheduled reply check', async () => {
+	await start(1)
+	await post('situation', { ...facts, held: 'Profile changes', decision: 'Share the recovery steps?' })
+	const id = await question('Share the recovery steps?')
+	const until = Date.now() + 3_600_000
+	await post('wait', { on: 'reply', until: String(until), note: 'Verify recovery' })
+	expect((await reactCase()).factoryDecisions).toMatchObject([{ id }])
+	await post('situation', { revision: 1, finding: 'Recovery unconfirmed' })
+	expect(await reactCase()).toBeUndefined()
+	const sends = () => h.calls().filter((c) => c.args[1] === 'send')
+	const show = { out: JSON.stringify({ thread: { status: 'completed' } }) }
+	h.replies({ show: { out: JSON.stringify({ thread: { status: 'running' } }) } })
+	await h.server.checkQuiet()
+	expect(sends()).toHaveLength(0)
+	h.replies({ show })
+	lin.issues[0]!.assignedToMe = false
+	await h.server.checkQuiet()
+	expect(sends()).toHaveLength(0)
+	lin.issues[0]!.assignedToMe = true
+	h.replies({ show, send: { code: 1, out: 'T3 Code unavailable' } })
+	await h.server.checkQuiet()
+	h.replies({ show })
+	await h.server.checkQuiet()
+	h.restart()
+	await h.server.checkQuiet()
+	expect(sends()).toHaveLength(2)
+	expect(sends()[1]!.stdin).toContain(id)
+	expect(sends()[1]!.stdin).not.toContain('Recovery unconfirmed')
+	expect((await post('status', {})).body.ticket).toMatchObject({ facts: { held: 'Profile changes' }, waits: [{ kind: 'reply', until, notified: null }] })
+	expect((await post('answer', { decision: id, text: 'Send' })).status).toBe(409)
+	expect((await post('close', { outcome: 'resolved', summary: 'Done' })).status).toBe(409)
+	const replacement = await post('ask', { kind: 'question', replaces: [id], question: 'Verify with Support?', recommend: 'Ask' })
+	expect((await reactCase()).factoryDecisions).toMatchObject([{ id: replacement.body.decision }])
+})
+
+test('a fresh question stays actionable when another question on the case is stale', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Share the recovery steps?' })
+	const old = await question('Share the recovery steps?')
+	await post('situation', { revision: 1, finding: 'Recovery unconfirmed' })
+	const fresh = await question('Check with Support?')
+	const row = await reactCase()
+	expect(row.factoryDecisions.map((q: any) => q.id)).toEqual([fresh])
+	expect(row.nextStep).toBe('Check with Support?')
+	expect((await post('answer', { decision: old, text: 'Send' })).status).toBe(409)
+	expect((await post('answer', { decision: fresh, text: 'Check' })).status).toBe(200)
+})
+
 test('a draft waiting on review is a user decision, and changing its head invalidates the question', async () => {
 	await start(1)
 	await post('update', { pr: 'https://github.com/acme/api/pull/7' })
@@ -211,6 +261,7 @@ test('a draft waiting on review is a user decision, and changing its head invali
 	await snapshot('b'.repeat(40))
 	expect((await post('answer', { decision: ask.body.decision, text: 'Ready' })).status).toBe(409)
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').questions[0].stale).toBe(true)
+	expect(await reactCase()).toBeUndefined()
 })
 
 test('Merged state keeps active incident, recovery wait, handover row and verification wake, while Duplicate is terminal', async () => {
@@ -523,6 +574,8 @@ test('child and linked replies reach the owner once, invalidate the old question
 	h.restart()
 	lin.issues[0]!.comments = [answer]
 	await h.server.checkSources()
+	h.replies({ show: { out: JSON.stringify({ thread: { status: 'completed' } }) } })
+	await h.server.checkQuiet()
 	expect(sends()).toHaveLength(1)
 	expect((await shift('monitor')).rows).toEqual([])
 	lin.issues[2]!.comments = [{ ...answer, id: 'clarification', createdAt: new Date(Date.now() + 500).toISOString() }]
@@ -647,6 +700,10 @@ test('a failed reply wake retries once without repeating the change or dropping 
 	h.replies({ send: { code: 1, out: 'T3 Code is not running' } })
 	lin.issues[0]!.comments = [{ id: 'help', createdAt: new Date(Date.now() + 1000).toISOString(), body: 'Which IDs?' }]
 	await h.server.checkSources()
+	expect(await reactCase()).toBeUndefined()
+	h.replies({ show: { out: JSON.stringify({ thread: { status: 'completed' } }) } })
+	await h.server.checkQuiet()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
 	expect((await shift('brief')).rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ stale: true, decide: false, held: 'Profile changes' })
 	await control('checked', (await shift()).token)
 	h.replies({})
