@@ -4209,10 +4209,11 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 	})
 
 	test('/api/workspaces/:id/teams scopes multi-team dashboard stats by company/workspace without cross-company leaks', async () => {
+		const now = Date.now()
 		const ghServer = startFakeGitHubSearchServer([
-			makeGhPrNode({ repo: 'acme/app', number: 21, author: 'alice', createdAt: NOW - 2 * DAY }),
-			makeGhPrNode({ repo: 'acme/api', number: 22, author: 'carol', createdAt: NOW - 3 * DAY }),
-			makeGhPrNode({ repo: 'beta/app', number: 23, author: 'sam', createdAt: NOW - 2 * DAY })
+			makeGhPrNode({ repo: 'acme/app', number: 21, author: 'alice', createdAt: now - 2 * DAY }),
+			makeGhPrNode({ repo: 'acme/api', number: 22, author: 'carol', createdAt: now - 3 * DAY }),
+			makeGhPrNode({ repo: 'beta/app', number: 23, author: 'sam', createdAt: now - 2 * DAY })
 		])
 		const prevApiUrl = process.env.FACTORY_GH_API_URL
 		const prevToken = process.env.GH_TOKEN

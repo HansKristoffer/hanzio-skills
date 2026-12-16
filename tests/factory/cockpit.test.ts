@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { commitChecks } from './fixtures/ci.ts'
+import { commitChecks, head, job } from './fixtures/ci.ts'
 import { join } from 'node:path'
 import { APP_DIR } from '../../.claude/skills/factory/app/env.ts'
 import { buildStandup, computeMergeReadiness, prAliasOf, type StoredNoteRecord, type StoredSnoozeRecord } from '../../.claude/skills/factory/app/cockpit.ts'
 import { joinCockpit } from './fixtures/cockpit.ts'
 import {
 	extractLinearIds,
+	parseOpenPrNode,
 	type CockpitLinearIssue,
 	type CockpitPr,
 	type CockpitReviewSearchHit,
@@ -101,6 +102,21 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 	test('extractLinearIds matches only known team keys and ignores UTF-8 and ISO-8601', () => {
 		expect(extractLinearIds('fix UTF-8 and ISO-8601 parsing for TEAM-42 and PROJ-9', ['TEAM', 'PROJ'])).toEqual(['TEAM-42', 'PROJ-9'])
 		expect(extractLinearIds('UTF-8 only', ['TEAM'])).toEqual([])
+	})
+
+	test('a successful rerun clears only its own cancellation and leaves independent blockers visible', () => {
+		const checks = [
+			job(3, 'CANCELLED'), job(4, 'SUCCESS'),
+			{ ...job(3, 'CANCELLED'), name: 'Lint' },
+			{ ...job(6, 'FAILURE', 'browser'), name: 'E2E' },
+			{ ...job(5, 'SUCCESS', 'browser'), name: 'E2E' }
+		]
+		const pr = parseOpenPrNode({
+			repository: { nameWithOwner: 'acme/app' }, number: 101, headRefOid: head,
+			commits: commitChecks(head, checks, 'FAILURE')
+		}, null, [])
+		expect(pr.checksState).toBe('failing')
+		expect(pr.failingChecks).toEqual(['E2E', 'Lint'])
 	})
 
 	test('computeMergeReadiness handles multi-reviewer partial approvals, BLOCKED checks, UNSTABLE warning, UNKNOWN status, stack parents, and solo repos', () => {
