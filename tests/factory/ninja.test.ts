@@ -656,3 +656,96 @@ test('a failed reply wake retries once without repeating the change or dropping 
 	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(2)
 	expect((await shift('monitor')).rows).toEqual([])
 })
+
+const focus = async () => (await h.tool('ninja_shift', { ticket: 'NINJ-1', sync: false })).item
+const question = async (label: string) => (await post('ask', { kind: 'question', question: label, recommend: 'Ask first' })).body.decision
+const reconcile = (data: Record<string, unknown>) => h.tool('ninja_reconcile', { ticket: 'NINJ-1', ...data })
+
+test('a verified coordinator send retires the old draft, preserves unrelated work and never dispatches an answer', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Open a separate fix?', held: 'Hold production writes' })
+	const fix = await question('Open a separate fix?')
+	await post('situation', { revision: 1, decision: 'Send the longer draft?', recommendation: 'Send' })
+	const send = await question('Send the longer draft?')
+	await post('wait', { on: 'review' })
+	const digest = messageDigest('Can you check the IDs?')
+	const action = {
+		kind: 'message', token: (await focus()).actionToken, source: 'slack:1', mirror: 'linear:2', approval: 'user:3',
+		digest, readback: digest, summary: 'Asked for a private check', retire: [send], actor: 'Support',
+		next: 'Confirm the IDs', replyUntil: new Date(Date.now() + 900000).toISOString()
+	}
+	expect((await reconcile({ ...action, readback: messageDigest('Different wording') })).error).toContain('differs')
+	expect((await reconcile(action))).toMatchObject({ duplicate: false, retired: [send] })
+	h.restart()
+	const cli = Bun.spawn(['bun', import.meta.dir + '/../../.claude/skills/factory/app/cli.ts', 'ninja', 'reconcile', '-'], {
+		env: { ...process.env, FACTORY_HOME: h.home, FACTORY_PORT: String(h.port), T3CODE_THREAD_ID: '' },
+		stdin: new Blob([JSON.stringify({ ...action, ticket: 'NINJ-1', digest: undefined, readback: undefined,
+			approvedText: 'Can you check the IDs?', postedText: 'Can you  check the IDs?' })]), stdout: 'pipe'
+	})
+	expect(await cli.exited).toBe(0)
+	expect(await new Response(cli.stdout).json()).toMatchObject({ duplicate: true })
+	expect((await reconcile({ ...action, retire: [fix] })).error).toContain('Conflicting')
+	const row = await focus()
+	expect(row.questions).toEqual([expect.objectContaining({ id: fix, stale: false })])
+	expect(row.facts).toMatchObject({ actor: 'Support', next: action.next, held: 'Hold production writes' })
+	expect(row).toMatchObject({ decide: true, next: 'Open a separate fix?' })
+	expect(row.waits.map((w: any) => w.kind).sort()).toEqual(['reply', 'review'])
+	expect(row.readbacks).toEqual([expect.objectContaining({ digest, result: 'present', mirror: 'linear:2', approval: 'user:3' })])
+	expect(row.discrepancy).toBe(false)
+	const status = (await post('status', {})).body
+	expect(status.ticket.reports).toHaveLength(1)
+	expect(JSON.stringify(status)).not.toContain('Can you check the IDs?')
+	expect((await post('answer', { decision: send, text: 'Send' })).status).toBe(409)
+	await post('situation', { revision: status.ticket.revision, finding: 'New evidence' })
+	expect((await post('answer', { decision: fix, text: 'Open' })).status).toBe(409)
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(0)
+	expect(lin.mutations()).toEqual([])
+})
+
+test('verified deployment removes obsolete Cockpit prompts together and only completes the selected wait', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Deploy both functions?' })
+	const deploy = await question('Deploy both functions?')
+	const oldDraft = await question('Announce the pending deployment?')
+	const action = {
+		kind: 'deploy', source: 'print:v28', token: (await focus()).actionToken, retire: [deploy, oldDraft],
+		summary: 'Both functions active', actor: 'Support', next: 'Check the next PDF', completedWait: 'deploy',
+		replyUntil: new Date(Date.now() + 900000).toISOString()
+	}
+	await post('wait', { on: 'deploy' })
+	expect((await reconcile(action)).error).toContain('changed')
+	action.token = (await focus()).actionToken
+	expect((await reconcile({ ...action, replyUntil: 'yesterday' })).error).toContain('time')
+	expect((await focus()).questions).toHaveLength(2)
+	expect((await focus()).waits[0].kind).toBe('deploy')
+	expect(await reconcile(action)).toMatchObject({ retired: [deploy, oldDraft] })
+	const cockpit = await h.tool('cockpit_overview', { sync: false })
+	expect(cockpit.buckets.react.some((r: any) => r.key === 'linear:NINJ-1')).toBe(false)
+	expect(cockpit.buckets.waiting.find((r: any) => r.key === 'linear:NINJ-1')).toMatchObject({ nextStep: expect.stringContaining(action.next) })
+	expect((await focus()).questions).toEqual([])
+	expect((await focus()).waits.map((w: any) => w.kind)).toEqual(['reply'])
+})
+
+test('closure requires a verified terminal state and cannot retire a block or a different case’s question', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Send reminder?' })
+	const reminder = await question('Send reminder?')
+	const block = (await post('ask', { kind: 'blocked', question: 'Can you provide access?', recommend: 'Wait' })).body.decision
+	await start(2)
+	const other = (await post('ask', { kind: 'question', question: 'Send reminder?', recommend: 'Wait' }, 'thread-new-2')).body.decision
+	const action = {
+		kind: 'closure', source: 'linear:resolved', summary: 'Recovery confirmed', actor: 'Ninja', next: 'Review pending access',
+		token: (await focus()).actionToken, retire: [reminder]
+	}
+	expect((await reconcile(action)).error).toContain('terminal')
+	lin.issues[0]!.stateName = 'Resolved'
+	lin.issues[0]!.stateType = 'completed'
+	await sync()
+	action.token = (await focus()).actionToken
+	expect((await reconcile({ ...action, retire: [reminder, other] })).error).toContain('another issue')
+	expect((await reconcile({ ...action, retire: [block] })).error).toContain('blocking')
+	expect(await reconcile(action)).toMatchObject({ retired: [reminder] })
+	expect((await focus()).questions.map((q: any) => q.id)).toEqual([block])
+	expect((await focus()).closed).toBe(false)
+	expect(lin.mutations()).toEqual([])
+})

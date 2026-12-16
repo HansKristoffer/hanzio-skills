@@ -11,7 +11,7 @@ One issue has one T3 Code thread. As its orchestrator, use the factory service t
 
 | What the user wants | Where to start | Where to stop |
 | --- | --- | --- |
-| Run the Kanpla Ninja shift, review changes, pause pickups or prepare handover | Call the Skill tool with `ninja` | Use the existing case for follow-ups. |
+| Run the Kanpla Ninja shift, reconcile an action completed outside a case, review changes, pause pickups or prepare handover | Call the Skill tool with `ninja` | Use the existing case for follow-ups. |
 | Resolve a support ticket or pasted report, or resume a `--resolve` issue | [Ticket resolution](references/resolve-issue.md) | Keep one Factory thread through verification and handback. |
 | Review a teammate's GitHub PR or Linear review, or continue a `--review` thread | [Review pipeline](references/review-pipeline.md), including stacks | Save a private draft. The user decides what to submit. |
 | Continue a thread handed over from Cockpit (`issue.entry`) | [Handoff](references/handoff.md) | Join the build at the recorded stage. |
