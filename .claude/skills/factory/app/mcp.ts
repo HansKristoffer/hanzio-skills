@@ -71,6 +71,7 @@ export type FactoryApi = {
 	webhookPost: (id: string) => unknown
 	readNinja: (input: Json) => Promise<unknown>
 	controlNinja: (input: Json) => unknown
+	reconcileNinja: (input: Json) => unknown
 	cockpit: (scope: string | null, sync: boolean | undefined, standup: boolean, window?: string | null) => Promise<CockpitResponse & { syncNote?: string; syncError?: string }>
 	cockpitStandup: (scope: string | null, window: string | null, sync: boolean | undefined) => Promise<unknown>
 	dashboardStats: (scope: string | null, days: number | null, devs: string | null, sync: boolean | undefined) => Promise<unknown>
@@ -268,6 +269,23 @@ export function factoryTools(api: FactoryApi): Tool[] {
 				sync: { type: 'boolean', description: 'Omit for normal sync. False reads cached sources.' }
 			} },
 			run: api.readNinja
+		},
+		{
+			name: 'ninja_reconcile',
+			title: 'Record a verified Ninja action',
+			description: 'After verifying a completed action outside the case, reconcile that exact case in Factory. Retires only listed questions. Never executes, approves or repeats work. Use the single-ticket ninja_shift result. For messages provide the SHA-256 of the approved text and the verified readback, both trimmed with whitespace collapsed.',
+			inputSchema: { type: 'object', required: ['ticket', 'token', 'kind', 'source', 'summary', 'actor', 'next'], properties: {
+				ticket: str('NINJ identifier'), token: str('item.actionToken'),
+				kind: str('Verified outcome', { enum: ['message', 'deploy', 'closure', 'update'] }),
+				source: str('Stable message, deployment or tracker event ID'),
+				summary: str('Short verified outcome, no personal data'), actor: str('Who acts next'), next: str('Next check or action'),
+				retire: { type: 'array', items: { type: 'string' }, description: 'Exact obsolete question IDs only' },
+				completedWait: str('Only the completed wait', { enum: ['reply', 'deploy', 'review', 'merge'] }),
+				replyUntil: str('New reply check, ISO timestamp with offset'),
+				approval: str('Original approval ID for the sent wording'), mirror: str('Verified mirror ID'),
+				digest: str('Approved message hash'), readback: str('Posted message hash')
+			} },
+			run: api.reconcileNinja
 		},
 		{
 			name: 'ninja_control',

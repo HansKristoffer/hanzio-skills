@@ -62,7 +62,7 @@ export function situation(db: Database, id: string): Situation {
 	return row ? { facts: JSON.parse(row.facts), revision: row.revision, changedAt: row.changed_at } : { facts: {}, revision: 0, changedAt: null }
 }
 
-// Only the owning thread can patch facts. Null explicitly retires one fact, omitted fields survive resumes.
+// Null explicitly retires one fact. Omitted fields survive resumes.
 export function saveSituation(db: Database, id: string, patch: Record<string, unknown>, changedAt: number) {
 	return db.transaction(() => {
 		const previous = situation(db, id)

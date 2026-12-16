@@ -859,6 +859,19 @@ const SECTIONS: Section[] = [
 				}
 			},
 			{
+				usage: ['ninja reconcile -'],
+				about: ['record a verified external action from JSON on stdin. For a message, approvedText and postedText are hashed locally.'],
+				run: async (_, args) => {
+					const { approvedText, postedText, ...data } = JSON.parse(await textOf(args))
+					if (data.kind === 'message') {
+						if (!approvedText?.trim() || !postedText?.trim()) throw new UsageError('Give approvedText and postedText')
+						data.digest = messageDigest(approvedText)
+						data.readback = messageDigest(postedText)
+					}
+					return post('/api/ninja/reconcile', data)
+				}
+			},
+			{
 				usage: ['ninja [--view brief|changes|monitor|handover|all] [--ticket <ID>] [--reviewer <login>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
 				about: ['read the Ninja shift or change pickup and read markers explicitly'],
 				run: (v) => {

@@ -1,6 +1,6 @@
 # Record the resolution
 
-After pickup, before asking a question, and whenever a diagnosis, action, hold or release changes, read `factory status`. Patch `ticket.facts` with its numeric `ticket.revision`. Only the owning thread writes this record. Keep it short and sanitised. Raw reports stay in the evidence trail.
+After pickup, before asking a question, and whenever a diagnosis, action, hold or release changes, read `factory status`. Patch `ticket.facts` with its numeric `ticket.revision`. Only the owning thread patches facts directly. For a verified action completed by the Kanpla Ninja coordinator, use `ninja_reconcile` from the coordinating conversation. Read its report and receipts on resume before taking any action. Keep it short and sanitised. Raw reports stay in the evidence trail.
 
 ```bash
 factory situation - <<'EOF'

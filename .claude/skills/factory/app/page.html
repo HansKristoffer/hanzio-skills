@@ -18553,7 +18553,7 @@ function decisionRow(d) {
 		),
 		h('p', { style: 'font-weight:500;font-size:13.5px' }, splitQuestion(d.question)[0]),
 		h('p', { class: 'muted', style: 'font-size:12.5px' }, d.supersededBy
-			? `Replaced by a newer question (${d.supersededBy})`
+			? d.supersededBy.startsWith('action:') ? `Retired after external action (${d.supersededBy.slice(7)})` : `Replaced by a newer question (${d.supersededBy})`
 			: d.answer === null ? `Recommended: ${d.recommendation}` : `Answer (${d.answeredVia || 'page'}): ${d.answer}`)
 	)
 }

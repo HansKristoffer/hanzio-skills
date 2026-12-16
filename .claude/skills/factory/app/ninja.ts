@@ -370,7 +370,8 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const ownerMismatch = verifiedConflict || (!!issue && !closed && (
 			ineligibleTicket || (!ticket && !linearStale)
 		))
-		const waits = issue && !done ? ticketWaits(db, issue.id).filter((w) => !closed || w.kind === 'reply') : []
+		const obligations = issue ? ticketWaits(db, issue.id) : []
+		const waits = issue && !done ? obligations.filter((w) => !closed || w.kind === 'reply') : []
 		const history = issue ? receipts(db, issue.id) : []
 		// The last observation per source drives alerts. Rechecking an unchanged message adds evidence only.
 		const readbacks = [...new Map(history.reverse().map((r) => [r.source, r])).values()]
@@ -478,7 +479,10 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			threadId: issue?.id ?? null, thread: issue?.thread_link || thread?.link || null, threadSettled, canSettle, running, worker: thread?.status ?? null,
 			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, linearDone, trackerUnknown,
 			sourceStale: linearStale,
-			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null
+			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null,
+			// A timer or question can change without a new facts revision.
+			actionToken: issue && !closed ? fingerprint([issue.id, currentSit.revision, issue.source_seen, obligations, questions, readbacks,
+				ticket?.stateName, ticket?.assignedToMe, changes.map((p) => [p.url, p.head, p.state])]) : null
 		}
 		// Moving a routine check or reading a source again isn't a change to the user's work.
 		const version = {

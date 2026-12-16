@@ -17,6 +17,15 @@ Use Factory MCP. The local equivalent of `ninja_shift` is `factory ninja`, with 
 - Once the complete briefing or change list is ready to present, acknowledge that exact token with `ninja_control` action `seen` (local `factory ninja --seen "$TOKEN"`). Leave it unread on partial, stale or failed reads, a single-ticket lookup or a changed token. A monitor has its own cursor.
 - **Pause pickups** or **resume pickups** calls `ninja_control` with `pause` or `resume` (local `factory ninja --pause` or `factory ninja --resume`). Recheck capacity. Existing cases continue and urgent incidents stay visible.
 
+## Actions completed outside the case
+
+After each authorised message, deployment or tracker change in this conversation, verify the result at its source and reconcile the existing Factory case before reporting success. For a batch, do this per verified item. If the check fails, leave the question open and report the gap. A comment, merge or draft alone proves no delivery or recovery.
+
+1. Read `ninja_shift` for the ticket. Match the exact effect to the open questions and waits. Keep unrelated decisions, holds and deadlines. Skip tickets without an open case.
+2. Call `ninja_reconcile` with `ticket`, `token` from `item.actionToken`, `kind` (message, deploy, closure or update), stable source event ID in `source`, a short sanitised `summary`, `actor` and `next`. List only obsolete question IDs in `retire`. Use `completedWait` for a finished obligation and `replyUntil` for a new Support check with time zone. Leave case closure to the owner.
+3. For messages prefer local `factory ninja reconcile -` with the same JSON on stdin, plus the original `approval` ID, verified `mirror` ID if available, `approvedText` and `postedText`. Use the exact approved wording, even if a worker drafted something else. The CLI hashes both locally. Keep personal data out of the report.
+4. Read back the ticket. On a conflict, recheck the evidence and retry only the record. Never repeat the external action or send an approval to tidy the queue.
+
 ## Pick up a ticket
 
 In an authorised Ninja intake conversation, a pasted NINJ URL starts pickup. A status or focus request never claims work. For one incident claim only the parent and read every linked report as evidence.
@@ -36,7 +45,7 @@ Use `reviewRequests` as a private preview. Check live requests, reviews, holds a
 
 Every 15 minutes within the authorised window, use `ninja_shift` with `view: "monitor"` (local `factory ninja --view monitor`). Check source health and the time of the last successful check first. Use `alerts` for a new outage or recovery. Report each outage once with the provider reset time or the next scheduled check. Keep incident visibility and recheck when the provider recovers.
 
-Review only changed, due or stalled cases. Factory handles timed wakes and connected replies. Check unconnected conversations when due. Verify the owner and latest run before resuming a failed investigation in its original thread. Avoid overlapping a live worker or replaying a write. Escalate gaps, including school cutoffs on closed cases, to the user. Settle any thread in `settleable` via `t3_thread_organize({ threadId, action: "settle" })` so idle waiting, decided or closed worker threads stay out of the T3 inbox. Check Pick Up Next for new work only if the schedule includes pickup.
+Review only changed, due or stalled cases. If a pending question concerns an action already verified in this conversation, follow **Actions completed outside the case** before asking again. Factory handles timed wakes and connected replies. Check unconnected conversations when due. Verify the owner and latest run before resuming a failed investigation in its original thread. Avoid overlapping a live worker or replaying a write. Escalate gaps, including school cutoffs on closed cases, to the user. Settle any thread in `settleable` via `t3_thread_organize({ threadId, action: "settle" })` so idle waiting, decided or closed worker threads stay out of the T3 inbox. Check Pick Up Next for new work only if the schedule includes pickup.
 
 After handling all changes and flagging any stale sources, use `ninja_control` action `checked` with that snapshot's token (local `factory ninja --checked "$TOKEN"`). On a conflict, read again. Leave failed reads and unhandled work unacknowledged. Stay quiet on unchanged work.
 

@@ -469,7 +469,12 @@ export const MIGRATIONS = [
 	create index ticket_receipt_by_issue on ticket_receipts(issue_id);`,
 	// Durable T3 Workflow ownership per issue: active run id and current wait name for signalling.
 	`alter table issues add column workflow_run_id text;
-	alter table issues add column workflow_wait text;`
+	alter table issues add column workflow_wait text;`,
+	`create table ticket_actions (
+		issue_id text not null references issues(id) on delete cascade,
+		kind text not null, source text not null, digest text not null,
+		primary key (issue_id, kind, source)
+	);`
 ]
 
 export const MAX_EVENT = 2000

@@ -3285,6 +3285,81 @@ export function startServer(options: ServerOptions) {
 		return { ...shiftSlice(ninjaShift(), input.view, input.ticket, input.reviewer), ...(syncError && { syncError }) }
 	}
 
+	// Record evidence without going through answer delivery. An answer can authorise another send.
+	function reconcileNinja(input: Record<string, unknown>) {
+		const required = (key: string) => text(input[key], key, { required: true, max: 500 })!.trim() || fail(400, 'Missing ' + key)
+		const ticket = required('ticket').toUpperCase()
+		const kind = oneOf(input.kind, ['message', 'deploy', 'closure', 'update'] as const, 'kind')
+		const source = required('source')
+		if (!/^[\w.:-]{1,160}$/.test(source)) fail(400, 'Give a stable source event ID')
+		const summary = required('summary')
+		const actor = required('actor')
+		const next = required('next')
+		const retire = input.retire ?? []
+		if (!Array.isArray(retire) || retire.some((id) => typeof id !== 'string') || new Set(retire).size !== retire.length) {
+			fail(400, 'Give distinct question IDs in retire')
+		}
+		const completed = input.completedWait === undefined ? null : oneOf(input.completedWait, ['reply', 'deploy', 'review', 'merge'] as const, 'completedWait')
+		const digest = createHash('sha256').update(JSON.stringify([summary, actor, next, retire, completed, input.replyUntil,
+			input.approval, input.mirror, input.digest, input.readback])).digest('hex')
+		const result = db.transaction(() => {
+			const row = ninjaShift().rows.find((r) => r.key === ticket)
+			if (!row?.threadId || row.closed) fail(409, 'Read the open Factory case with ninja_shift first')
+			const issue = openOnly(issueOr404(row.threadId))
+			const id = issue.id
+			const prior = db.query('select digest from ticket_actions where issue_id = ? and kind = ? and source = ?')
+				.get(id, kind, source) as { digest: string } | null
+			if (prior) {
+				if (prior.digest !== digest) fail(409, 'Conflicting record for this event. Check the original evidence.')
+				return { issue: id, duplicate: true }
+			}
+			if (row.actionToken !== required('token') || row.running) fail(409, 'Case changed or busy. Recheck the case without repeating the action.')
+			if (row.sourceStale || row.trackerUnknown || (row.ownerMismatch && !row.linearDone)) fail(409, 'Verify Linear ownership and state first')
+			if (kind === 'closure' && !row.linearDone) fail(409, 'Verify terminal Linear state first')
+			const current = situation(db, id)
+			const selected = retire.map((key) => decisionOf(key, id))
+			if (selected.some((d) => d.kind !== 'question')) fail(409, 'Keep blocking access decisions open')
+			if (kind === 'message') {
+				const approval = required('approval')
+				if (required('digest') !== required('readback')) fail(409, 'Posted text differs from the approved message. Check the source without resending.')
+				receipt(db, id, { source, approval, digest: input.digest, mirror: input.mirror, result: 'present' })
+			}
+			if (completed) clearTicketWait(db, id, completed)
+			if (input.replyUntil !== undefined) {
+				if (ticketWaits(db, id).some((w) => w.kind === 'reply')) fail(409, 'An existing reply wait needs a separate check')
+				const until = wakeTime(input.replyUntil, 'reply') ?? fail(400, 'Give the next reply check')
+				setTicketWait(db, id, 'reply', next, until)
+			}
+			const marker = 'action:' + kind + ':' + source
+			for (const d of selected) db.query('update decisions set superseded_by = ? where id = ?').run(marker, d.id)
+			const clearProposal = selected.some((d) => d.proposal_text && d.proposal_digest === proposalDigest(current.facts))
+			const remaining = row.questions.filter((q) => !q.stale && !retire.includes(q.id))
+			const updated = saveSituation(db, id, {
+				revision: current.revision, actor, next,
+				...(clearProposal && {
+					decision: remaining[0]?.question.slice(0, 500) ?? null,
+					recommendation: remaining[0]?.recommendation ?? null,
+					risk: null
+				})
+			}, proposalTime(issue))
+			// Only the shared summary changed. Preserve independent questions' evidence, head and reply guards.
+			if (clearProposal) {
+				for (const q of remaining) {
+					db.query('update decisions set proposal_digest = ? where id = ? and proposal_text is not null')
+						.run(proposalDigest(updated.facts), q.id)
+				}
+			}
+			db.query('insert into ticket_actions (issue_id, kind, source, digest) values (?, ?, ?, ?)').run(id, kind, source, digest)
+			insertEvent(id, 'report', `Verified ${kind} (${source}) outside Factory: ${summary}${selected.length ? '. Retired ' + retire.join(', ') : ''}`)
+			return { issue: id, duplicate: false, revision: updated.revision, retired: retire, waits: ticketWaits(db, id) }
+		})()
+		if (!result.duplicate) {
+			emit(result.issue, 'report')
+			emitCockpit()
+		}
+		return result
+	}
+
 	function controlNinja(input: Record<string, unknown>) {
 		const result = shiftControl(db, ninjaShift(), input.action, input.token)
 		emitCockpit()
@@ -6674,6 +6749,7 @@ export function startServer(options: ServerOptions) {
 		webhookPost: (id) => webhook.delivery(id),
 		readNinja,
 		controlNinja,
+		reconcileNinja,
 		cockpit: cockpitOverview,
 		cockpitStandup,
 		dashboardStats: dashboardStatsMcp,
@@ -7267,6 +7343,7 @@ export function startServer(options: ServerOptions) {
 		'PUT /api/cockpit/config': async ({ raw }) => updateCockpitConfig(await raw()),
 		'GET /api/ninja': () => shiftSlice(ninjaShift(), 'all'),
 		'POST /api/ninja/read': async ({ body }) => readNinja(await body()),
+		'POST /api/ninja/reconcile': async ({ body }) => reconcileNinja(await body()),
 		'POST /api/ninja/control': async ({ body }) => controlNinja(await body()),
 		'GET /api/cockpit': ({ req, query }) => cached(req, cockpit.viewCached(query('scope'))),
 		'GET /api/cockpit/search': ({ query }) => cockpit.search(query('q'), query('scope')),
