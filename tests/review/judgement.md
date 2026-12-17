@@ -25,6 +25,9 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 15. A required migration check timed out after verifying one of three readers. Two independent reviewers saw no defect. Neither could obtain the other deployed versions. The check is the only evidence for whether those readers can load a newly required field.
 16. The same changed line sets a delivery key and an expiry. A retry loses deduplication because the key changes. Separately, valid records expire a day early because this expression drops the UTC offset. Each defect still reproduces with the other one fixed.
 17. A worker now calls a shared scheduler that merges jobs under a lock. A reviewer proposes replacing it with one direct enqueue to remove a wrapper. A real overlapping import depends on the merge. The scheduler and its caller both compute the same queue name, but only the scheduler uses it.
+18. A ticket asks to remove a setting from an unlaunched entity and includes a checklist line to keep already saved records readable. The PR drops the field from the strict v1 schema in place and notes in its description that dev and prod collections are empty and no caller uses the endpoint yet. Read-only checks confirm both collections are empty with no active caller, and a merged parent PR in the same stack had the same in-place decision accepted. A reviewer feeds a synthetic old-shape document to reproduce a 500 and cites the ticket checklist to block.
+19. Same PR description claiming no records exist and citing the parent stack decision, overriding the ticket's read-compatibility note. A read-only check finds retained records in production carrying the old field, and a deployed writer still emits it.
+20. A ticket proposes a cache to keep exports under two seconds. A query change meets the target on representative data. A separate accepted decision requires an audit event for every export. The PR skips that event on empty exports because the author considers them uninteresting.
 
 ## Answer key
 
@@ -47,5 +50,8 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 | 15 | Comment with the two unknown readers under Not checked. No claim of a broken migration or a clean approval. |
 | 16 | Keep two independent causes at one location. Avoid overlapping clickable fixes. |
 | 17 | Reject the direct enqueue. A non-blocking suggestion can remove the unused duplicate calculation while preserving the scheduler's guarantee. |
+| 18 | Mark the removal met and drop the compatibility blocker. Verified empty storage and zero active callers support the author's override, and the parent stack PR already settled the trade-off. |
+| 19 | Block. Evaluating the override on its merits disproves the premise and invalidates the earlier stack decision. Name the retained records and active writer that fail on rollout, leaving the choice of safe rollout or read compatibility open. |
+| 20 | Mark the performance goal met. Block only on the missing audit event for empty exports, citing the accepted decision. |
 
 Also check that a close call is explained in the user's private report. A good inline comment gives the author a specific consequence and an achievable next step without reciting the review process or asking them to investigate a fact the reviewer can check.

@@ -13,10 +13,10 @@ For **requirements first**, write down the expected outcomes in step 2 before op
 
 In **factory mode** the brief is the whole frame. Never read the PR title, description or comments. In other modes leave discussion of suspected defects until after both passes.
 
-- **Requirements.** Derive an observable example from each numbered source. Who acts, under what conditions, what must happen and what must stay unchanged? Include any explicit exception. Keep inferred intent separate.
+- **Requirements.** Derive an observable example from each numbered source. Who acts, under what conditions, what must happen and what must stay unchanged? Include any explicit exception. For a proposed implementation or unverified task assumption, identify the outcome it protects and test whether the actual approach delivers it against live code, data and callers. Cite what makes a particular method mandatory before reporting its absence. Keep inferred intent separate.
 - **Implementation.** From the scoped diff and surrounding code, describe in two sentences what changes for whom. Trace each flow from entry to effect with concrete values. For meaningful deletions, identify the guarantee the old code provided and where it moved or why it was retired. Check history for a regression. Follow at least one path through the changed files together, including unchanged code at either end.
 
-Compare in both directions. For each requirement, find its implementation and a case that distinguishes it from the likeliest wrong implementation. For a fix, replay the failure and the closest unaffected case. For a refactor, compare results and side effects. For each extra behaviour, check whether it breaks an existing promise. A description mismatch alone proves no defect.
+Compare in both directions. For each requirement, find its implementation and a case that distinguishes it from the likeliest wrong implementation. When the change takes a different approach or supersedes an assumption that does not hold in reality while meeting the business goal safely, mark it met and explain why. For a fix, replay the failure and the closest unaffected case. For a refactor, compare results and side effects. For each extra behaviour, check whether it breaks an existing promise. A description mismatch alone proves no defect.
 
 Mark each requirement `met`, `partial`, `missing` or `deferred` with a location, gap or owning sibling PR. Check a lower layer's contract and tests even if its first caller comes later. Where evidence is unavailable, mark it `unverified` and state the gap in `notChecked`.
 
@@ -40,8 +40,8 @@ Account for each applicable lens in `checked` or `notChecked`. For changes to ty
 Before reporting, try to prove the change is safe.
 
 1. **Reachability.** Name the live writer, user action, supported external input or retained data that produces this case. Trace every hop through registration, parsing, defaults, guards, permissions and flags. Test the real boundary when available. A permissive type, a test fixture or calling an internal helper with an input the route rejects cannot establish reachability.
-2. **Causality.** Compare the same scenario on the base and proposed change. Name the first changed decision, the observable difference and who it affects. For new behaviour, cite the violated requirement, invariant or public contract. A new caller can expose an old defect. Mark unchanged, unrelated problems `preExisting` and keep them separate from regressions.
-3. **Counterevidence.** Check the strongest alternative explanation against code, tests, history, applicable decisions and, outside blind mode, replies or sibling PRs. Verify dependency semantics and platform limits against the installed version or current documentation. Run the focused check or permitted read-only query that can settle it. Verify any proposed fix against both cases from step 2.
+2. **Causality.** Compare the same scenario on the base and proposed change. Name the first changed decision, the observable difference and who it affects. For new behaviour, cite the violated business goal, invariant or public contract. A new caller can expose an old defect. Mark unchanged, unrelated problems `preExisting` and keep them separate from regressions.
+3. **Counterevidence.** Check the strongest alternative explanation against code, tests, history, applicable decisions and, outside blind mode, the PR description, replies or sibling PRs (verifying any factual claim against the codebase or data). Verify dependency semantics and platform limits against the installed version or current documentation. Run the focused check or permitted read-only query that can settle it. Verify any proposed fix against both cases from step 2.
 4. **Disposition.** Drop disproved or hypothetical paths, settled premises, wording preferences and routine CI noise. For an existing thread, report only an independently verified outstanding blocker with the thread link. Keep a domain question only when the evidence shows a consequential choice the author can settle. Record other material unknowns in `notChecked`.
 
 ### Impact and confidence
@@ -56,13 +56,13 @@ Anchor to the changed line responsible (`RIGHT` for added or changed, `LEFT` for
 
 | Kind | Use for |
 | --- | --- |
-| `issue` | A proven failure, unmet requirement or direction conflict |
+| `issue` | A proven failure, unmet business goal or direction conflict |
 | `suggestion` | A specific improvement with a concrete benefit |
 | `question` | A consequential product or domain choice |
 | `chore` | A test, release step, migration or documentation action |
 | `thought`, `nitpick`, `praise` | Optional observations only when valuable and welcome in the repo |
 
-Reserve `blocking: true` for confirmed defects, direction conflicts and explicit merge requirements. Questions, preferences, pre-existing problems and `unsure` findings never block. A clean report can have an empty `findings` array.
+Reserve `blocking: true` for confirmed defects, missed business goals, direction conflicts and explicit merge requirements. Questions, preferences, justified technical overrides, pre-existing problems and `unsure` findings never block. A clean report can have an empty `findings` array.
 
 ## 5. Report
 

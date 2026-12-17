@@ -27,8 +27,8 @@ First pass: <requirements first | code first>
 Base tip: <SHA, or unavailable>
 Range: <from SHA>..<to SHA or working tree>
 Untracked files in scope: <paths, when applicable>
-The ask: <numbered requirements with sources, marking inferred intent>
-Stack / overlaps: <position, parent, siblings, requirements owned elsewhere>
+The ask: <numbered business goals and binding constraints with sources, marking inferred intent>
+Stack / overlaps: <position, parent, siblings, requirements owned elsewhere, trade-offs already accepted on parent layers>
 Already raised: <on re-review, path, concern, state, link, replies and verified decisions>
 Context: <gates, contracts, relevant ADRs, release and data checks, app context>
 Impact check: <owner, command, base and head, outcome or in progress>. Leave this run to its owner.
