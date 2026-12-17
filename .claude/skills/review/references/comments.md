@@ -6,7 +6,7 @@ Use the language, labels and directness of this team's helpful peer reviews. Tre
 
 Read the draft from the author's side. What would I change or decide after reading this? What did the reviewer find that I can't already see on the highlighted lines? Cut any comment without a good answer. A clean approval needs no inline comments.
 
-Group one cause into one thread on the line where a fix belongs. Link the other affected path or list the few places that need the same change. For an existing thread, link it in the summary only if the blocker still holds. If a team uses labels, match them. Otherwise use a short bold kind such as **issue**, **suggestion (non-blocking)** or **question (non-blocking)**. Be explicit about what can wait.
+Group one cause into one thread on the line where a fix belongs. Link the other affected path or list the few places that need the same change. For an existing human or own thread, link it in the summary only if the blocker still holds and skip a duplicate inline comment; when only an automated bot raised a confirmed blocker, place one concise inline comment on the changed line so the review is self-contained. If a team uses labels, match them. Otherwise use a short bold kind such as **issue**, **suggestion (non-blocking)** or **question (non-blocking)**. Be explicit about what can wait.
 
 ## Write the shortest useful comment
 
@@ -56,7 +56,7 @@ Examples show the level of detail. Use the actual evidence and the author's voca
 Make the first sentence useful on its own. A short specific acknowledgement is welcome. Keep the summary non-empty and proportional to the decision.
 
 - **Approve** in one or two sentences. Mention a useful verification if it saves the author a check. "Looks good. I tried switching straight from one order to another, and Back now takes me to the list."
-- **Request changes** by leading with what must work before merge. "I'd fix the scope of the bulk action before merging. With Wednesday selected, removing a product also removes Monday's offer." For multiple blockers, give one short bullet per cause. Link any **Still open** thread, including a confirmed bot blocker.
+- **Request changes** by leading with what must work before merge. "I'd fix the scope of the bulk action before merging. With Wednesday selected, removing a product also removes Monday's offer." For multiple blockers, give one short bullet per cause. Link any **Still open** human or own thread; give a bot-only blocker its own concise inline comment on the line.
 - **Comment** when a consequential choice remains. State what is known and the decision that changes the recommendation. "I'd settle who owns the category before shipping. The next sync overwrites an admin's rename. Should the import always win?"
 - **Re-review** in a sentence about what held or still fails. Link remaining blockers. Keep the resolved thread list private.
 
