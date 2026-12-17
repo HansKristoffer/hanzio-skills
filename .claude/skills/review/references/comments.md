@@ -68,7 +68,7 @@ Read the whole review once more. Remove repeats, unverified fixes and any reques
 
 Pass the single-line attribution footer in `review.json`'s `"footer"` field (so `post-review.py` appends it cleanly at the very bottom, even when loose comments move into the summary, and never duplicates it):
 
-- Two-model review: `<sub>*Reviewed with <first reviewer model> & <second reviewer model> at <short sha> · via <model> on behalf of <login>*</sub>`
-- Single-model review (quick or one reviewer unavailable): `<sub>*Reviewed with <reviewer model> at <short sha> on behalf of <login>*</sub>` (add `, <other reviewer> skipped` when an assigned reviewer could not complete the review)
+- Multiple reviewers use `<sub>*Reviewed with <reviewer models> at <short sha> · via <model> on behalf of <login>*</sub>`.
+- A single reviewer uses `<sub>*Reviewed with <reviewer model> at <short sha> on behalf of <login>*</sub>`.
 
-Credit models that reviewed the diff. Leave out browser-only testers and targeted verifiers. `<model>` is the human-readable model name the harness reports, and `<login>` is `gh api user --jq .login`. If `"footer"` is omitted and the body has no attribution line, `post-review.py` appends `<sub>*Via <model> on behalf of <login>*</sub>` automatically.
+List every model that completed the diff review (`A, B & C` or `A & B`). For either format, add `, <name> skipped` after the SHA for each assigned reviewer who could not finish. Leave out browser-only testers and targeted verifiers. `<model>` is the human-readable model name the harness reports, and `<login>` is `gh api user --jq .login`. If `"footer"` is omitted and the body has no attribution line, `post-review.py` appends `<sub>*Via <model> on behalf of <login>*</sub>` automatically.
