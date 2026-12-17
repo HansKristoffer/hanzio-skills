@@ -51,13 +51,13 @@ Honour an explicit quick, standard or deep review. Otherwise choose by the cost 
 
 | Depth | Choose automatically when | Investigation |
 | --- | --- | --- |
-| **Deep** | A mistake could expose data, change access or money, lose stored state, repeat an external effect or break a migration, release or independently deployed consumer. Even one line qualifies. | Use both reviewers. Trace affected paths across packages and releases to their final effects. Test the riskiest failure and recovery. Challenge potential blockers in step 3. |
+| **Deep** | A mistake could expose data, change access or money, lose stored state, repeat an external effect or break a migration, release or independently deployed consumer. Even one line qualifies. | Use all configured reviewers. Trace affected paths across packages and releases to their final effects. Test the riskiest failure and recovery. Challenge potential blockers in step 3. |
 | **Quick** | A low-risk change confined to one area, usually under 80 source lines, a pure move or docs alone. Changes to stored data, shared contracts, CI or infrastructure get at least standard. | Use one independent reviewer on a different model from yours. For a low-risk round 2+ fix under roughly 30 lines, check it yourself. |
-| **Standard** | Everything else. | Use both reviewers. Check affected callers, relevant history, tests and neighbouring behaviour. |
+| **Standard** | Everything else. | Use all configured reviewers. Check affected callers, relevant history, tests and neighbouring behaviour. |
 
 If risk emerges mid-review, deepen the affected checks. Respect explicit limits and report any material gap. For a PR **re-review**, apply the depth to the [incremental scope and outstanding concerns](references/github.md#re-review).
 
-Start independent reviewers in fresh contexts with [the reviewer brief](references/team.md). Give one the requirements first and the other the implementation first. Both cover the full scope. With one reviewer, give them the code first and take the requirements first yourself. When alone, write down expected outcomes before tracing the code.
+Start independent reviewers in fresh contexts with [the reviewer brief](references/team.md). Each covers the full scope. Give one reviewer the requirements first and the rest the code first. With one reviewer, give them the code first and take the requirements first yourself. When alone, write down expected outcomes before tracing the code.
 
 Before reading their conclusions, read the whole scoped diff yourself (`git diff -M "$BASE_SHA"` plus untracked files locally, `git -C "$tree" diff -M "$BASE_SHA" "$HEAD_OID"` for a full PR). Use the bounded range instead when specified. Follow each changed behaviour through surrounding code using [references/reviewer.md](references/reviewer.md) steps 2 to 4. On a large diff, track coverage by flow, then check interactions across flows. Inspect each changed contract end to end even when its callers span several packages.
 
