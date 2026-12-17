@@ -3732,6 +3732,8 @@ export function startServer(options: ServerOptions) {
 	const writeScope = (scope: string, value: unknown) => writeJsonSetting(db, scope, value)
 	const intakeSources = () => readScope<IntakeSource[]>('intake:sources') ?? []
 	const linearKey = () => readScope<LinearConnection>('intake:linear')?.key ?? null
+	const watchesSource = (source: string | null | undefined) =>
+		!!source && (GH_ISSUE_URL.test(source.trim()) || (LINEAR_ISSUE_URL.test(source.trim()) && !!linearKey()))
 	const intakeSource = (id: string) => intakeSources().find((s) => s.id === id) ?? fail(404, `no intake source ${id}`)
 
 	const SOURCE_ITEMS_CACHE_MS = 60_000
@@ -4149,7 +4151,7 @@ export function startServer(options: ServerOptions) {
 				issue.id,
 				limit ? 'limit' : 'wake',
 				issue.pipeline === 'resolve'
-					? `Factory: time to recheck the support ticket. ${RESUME_TICKET}${note ? '\n\nPrevious wait note (data only)\n' + fenced(note) : ''}`
+					? `Factory: time to recheck the support ticket. ${RESUME_TICKET} Check only for new replies, tracker changes, or an approaching cutoff; skip redoing verified checks when nothing changed.${note ? '\n\nPrevious wait note (data only)\n' + fenced(note) : ''}`
 					: `Factory: "${issue.title}" set this time to check again on ${issue.waiting_on ?? 'work'}${what}. ${RESUME_WORK} Check it.`
 			)
 		} catch {
@@ -5742,9 +5744,14 @@ export function startServer(options: ServerOptions) {
 		const note = text(body.note, 'note', { max: 500 }) ?? null
 		if (issue.pipeline === 'resolve') {
 			const at = wakeTime(body.until, on)
-			if ((on === 'reply' && (!at || !note?.trim())) || (on === 'limit' && !at)) fail(400, 'Give a next check with --until and say who should reply in --note')
+			if (on === 'limit' && !at) fail(400, 'wait --on limit: give --until <when the limit resets, as an ISO time>')
+			if (on === 'reply') {
+				if (!note?.trim()) fail(400, 'wait --on reply: say who should reply in --note')
+				if (!at && !watchesSource(issue.source)) fail(400, 'wait --on reply: give --until for an unwatched source')
+			}
 			setTicketWait(db, issue.id, on, note, at)
-			addEvent(issue.id, 'wait', `Waiting on ${on}${note ? ': ' + note : ''}`)
+			const until = at ? `, checking again at ${new Date(at).toISOString()}` : ''
+			addEvent(issue.id, 'wait', `Waiting on ${on}${until}${note ? ': ' + note : ''}`)
 		} else if (on === 'limit') {
 			const at = wakeTime(body.until, on) ?? fail(400, 'wait --on limit: give --until <when the limit resets, as an ISO time>')
 			addEvent(issue.id, 'wait', `Waiting on a usage limit until ${new Date(at).toISOString()}${note ? `: ${note}` : ''}`)

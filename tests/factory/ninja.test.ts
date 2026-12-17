@@ -806,3 +806,18 @@ test('closure requires a verified terminal state and cannot retire a block or a 
 	expect((await focus()).closed).toBe(false)
 	expect(lin.mutations()).toEqual([])
 })
+
+test('a connected Linear ticket can park on reply without --until and still wake on a real reply', async () => {
+	await start(1)
+	const waited = await post('wait', { on: 'reply', note: 'Support to confirm customer retry' })
+	expect(waited.status).toBe(200)
+	expect(waited.body.waiting).toMatchObject({ on: 'reply', until: null, note: 'Support to confirm customer retry' })
+	const row = await focus()
+	expect(row).toMatchObject({ active: false, due: false, checkAt: null, group: 'waiting' })
+	await h.server.checkQuiet(Date.now() + 86_400_000)
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(0)
+	lin.issues[0]!.comments = [{ id: 'reply-1', createdAt: new Date(Date.now() + 1_000).toISOString(), body: 'Customer confirmed it works now' }]
+	await h.server.checkSources()
+	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
+	expect(h.calls().filter((c) => c.args[1] === 'send')[0]!.stdin).toContain('NINJ-1')
+})

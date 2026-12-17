@@ -606,10 +606,10 @@ const SECTIONS: Section[] = [
 			{ usage: ['gate'], about: ['sync, then print the merge gate'], run: async () => (await sync()).gate },
 			{ usage: ['risk --head <sha> --none | --rule <text>'], run: (v) => post('/api/issue/risk', v) },
 			{
-				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear [--on <kind>]', 'wait --on reply --until <ISO time> --note <text>', 'wait --on limit --until <ISO time> [--note <text>]'],
+				usage: ['wait --on checks|bots|review|merge|deploy [--until <ISO time>] [--note <text>] | wait --clear [--on <kind>]', 'wait --on reply [--until <ISO time>] --note <text>', 'wait --on limit --until <ISO time> [--note <text>]'],
 				about: [
-					'--until: the service wakes this thread then. Ticket waits survive reports until cleared by kind. A stage',
-					'stopped by its provider\'s usage limit waits on limit: the service wakes this thread once the limit resets.'
+					'--until: the service wakes this thread then. Optional on reply when Factory watches the tracker source',
+					'(GitHub or connected Linear); required for unwatched sources and limit. Ticket waits survive reports until cleared by kind.'
 				],
 				run: (v) => post('/api/issue/wait', v)
 			},

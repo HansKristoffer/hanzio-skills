@@ -99,7 +99,11 @@ test('a reply wakes the same ticket without copying private comments, and a time
 	expect((await post('status')).body.issue).toMatchObject({ title: 'Resolve acme/api#42', source: url })
 	const note = 'Support to confirm the affected version'
 	const until = Date.now() + 3_600_000
-	expect((await post('wait', { on: 'reply', note })).status).toBe(400)
+	expect((await post('wait', { on: 'reply' })).status).toBe(400)
+	// Watched GitHub issue: --until is optional; Factory wakes on new comments without a timer.
+	expect((await post('wait', { on: 'reply', note })).body.waiting).toMatchObject({ on: 'reply', until: null, note })
+	await h.server.checkQuiet(until + 1)
+	expect(sends()).toHaveLength(0)
 	expect((await post('wait', { on: 'reply', note, until: String(until) })).body.waiting).toMatchObject({ on: 'reply', until, note })
 	const cockpit = await h.tool('cockpit_overview', { sync: false })
 	expect(cockpit.buckets.waiting[0]).toMatchObject({ factoryPipeline: 'resolve', nextStep: expect.stringContaining(note) })
@@ -115,9 +119,23 @@ test('a reply wakes the same ticket without copying private comments, and a time
 	expect(JSON.stringify([sends(), (await h.call('GET', '/api/issues/thread-new-1')).body])).not.toContain('private-')
 	await h.server.checkQuiet(until + 1)
 	expect(sends()[1]!.stdin).toContain('resolve-issue')
+	expect(sends()[1]!.stdin).toContain('skip redoing verified checks when nothing changed')
 	for (const { stdin } of sends()) expect(stdin).toMatch(/factory status.*recheck.*ownership.*resolve-issue/)
 	expect(sends()[1]!.stdin).toContain(note)
 	expect((await post('status')).body.waiting).toBeNull()
+})
+
+test('unwatched sources still require --until on reply waits', async () => {
+	// Standalone report (no source) cannot wake via checkSources.
+	await h.call('POST', '/api/threads', { cwd, resolve: true, title: 'Standalone issue', body: 'Details' })
+	const noSource = await post('wait', { on: 'reply', note: 'Support to confirm' })
+	expect(noSource.status).toBe(400)
+	expect(noSource.body.error).toContain('unwatched')
+	// Linear issue with no connected Linear API key is also unwatched.
+	await h.call('POST', '/api/threads', { cwd, resolve: true, source })
+	const noLinearKey = await h.as('thread-new-2')('POST', '/api/issue/wait', { on: 'reply', note: 'Support to confirm' })
+	expect(noLinearKey.status).toBe(400)
+	expect(noLinearKey.body.error).toContain('unwatched')
 })
 
 test('resolve rejects PR intake, build stages, automatic approval and build outcomes', async () => {
