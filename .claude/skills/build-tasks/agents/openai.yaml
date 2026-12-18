@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build Tasks"
+  short_description: "Split a plan into parallel tasks and integrate phases"
+  default_prompt: "Use $build-tasks to split this plan by file ownership, run independent tasks in parallel, and integrate each phase."

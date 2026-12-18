@@ -1,0 +1,4 @@
+interface:
+  display_name: "Retro"
+  short_description: "Audit recent sessions for recurring mistakes and skill fixes"
+  default_prompt: "Use $retro to review recent sessions and propose concrete improvements to checks, guidance and skills."

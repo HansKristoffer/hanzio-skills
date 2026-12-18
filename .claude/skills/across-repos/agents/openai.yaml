@@ -1,0 +1,4 @@
+interface:
+  display_name: "Across Repos"
+  short_description: "Roll out a change across multiple repositories"
+  default_prompt: "Use $across-repos to pilot this change in one repository, then roll it out and track the remaining PRs."

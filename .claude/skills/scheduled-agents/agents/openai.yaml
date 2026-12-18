@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scheduled Agents"
+  short_description: "Design, test and audit recurring agent prompts and jobs"
+  default_prompt: "Use $scheduled-agents to define write boundaries, replay past windows and audit this recurring agent or webhook job."

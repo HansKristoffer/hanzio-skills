@@ -10,7 +10,7 @@ Use the requested depth and the target repository's instructions. For a blind bu
 
 Reviewers named in the user's prompt or the repository's instructions replace these.
 
-- **T3 Code:** call `orchestrator_capabilities` once to confirm the targets, then `delegate_task` once per reviewer with `role: "review"` and the provider, model and `target.options` above. In **GitHub PR mode**, pass `isolation: "worktree"` so each reviewer checks out the PR head cleanly. In **Local code mode**, run without `isolation: "worktree"` (strictly read-only against the current checkout so all reviewers see uncommitted and untracked changes without touching the working tree). Follow each task's `next` without polling.
+- **T3 Code:** call `orchestrator_capabilities` once to confirm the targets, then `delegate_task` once per reviewer with `role: "review"` and the provider, model and `target.options` above. In **GitHub PR mode**, pass `isolation: "worktree"` so each reviewer checks out the PR head cleanly. In **Local code mode**, run without `isolation: "worktree"` (strictly read-only against the current checkout so all reviewers see uncommitted and untracked changes without touching the working tree). Verify findings against the code as reports arrive, and wait until every reviewer in the round finishes before editing files in the shared checkout. Follow each task's `next` without polling.
 - **Other harnesses without `delegate_task`:** use the harness's native subagent tool when it can run a listed reviewer, otherwise follow the fallback below.
 - Name unavailable reviewers in your reply and the PR footer. Only Factory can supply spares. With no reviewer available, follow [reviewer.md](reviewer.md) yourself and call the review single-model.
 

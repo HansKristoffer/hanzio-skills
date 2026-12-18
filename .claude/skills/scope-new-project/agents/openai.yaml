@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scope New Project"
+  short_description: "Turn client material into a priced scope and technical plan"
+  default_prompt: "Use $scope-new-project to scope this consulting project, build the priced technical plan and draft the client reply."

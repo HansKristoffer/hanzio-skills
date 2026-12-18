@@ -26,6 +26,8 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | [dispatched-run](.claude/skills/dispatched-run/SKILL.md) | Handle one unattended error or request and report back to its tracker. |
 | [scheduled-agents](.claude/skills/scheduled-agents/SKILL.md) | Define what a run can write, replay past windows and measure useful results. |
 | [handoff-thread](.claude/skills/handoff-thread/SKILL.md) | Move the current session to another machine and verify what arrived. |
+| [catch-up](.claude/skills/catch-up/SKILL.md) | Drop and clean up obsolete threads, or modernize them with a short summary. |
+| [takeover](.claude/skills/takeover/SKILL.md) | Finish an existing PR, branch or thread while preserving contributor credit. |
 
 ## Investigate and verify
 
@@ -48,6 +50,8 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | [preflight](.claude/skills/preflight/SKILL.md) | Audit finished work, a draft PR or a stack before human review for stale gates, intermediate stack layers, untouched sibling surfaces, proof vs claims and issue closure. |
 | [summarize-pr](.claude/skills/summarize-pr/SKILL.md) | Explain decisions with short diffs, a flow chart and tests. Adapted from MeLlamoPablo’s summarize-pr. |
 | [land-pr](.claude/skills/land-pr/SKILL.md) | Take a PR or stack through checks, review fixes and the authorized release steps. |
+| [modernize](.claude/skills/modernize/SKILL.md) | Rebase or update an aging PR and check whether it still belongs. |
+| [leaving-pr-comments](.claude/skills/leaving-pr-comments/SKILL.md) | Format and check agent-authored GitHub comments posted on your behalf. |
 | [docs-pr](.claude/skills/docs-pr/SKILL.md) | Check claims against the implementation and propose corrections for the docs bot. |
 | [retro](.claude/skills/retro/SKILL.md) | Look for recurring mistakes across sessions. Invoke manually. |
 

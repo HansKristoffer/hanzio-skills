@@ -47,6 +47,9 @@ Choose from **Post the review**, **Fix them**, and **Leave it**: recommend **Fix
 What changes from the rest of the skill:
 
 - **Every push is `factory pr push`**, never `git push`: the implementer's, your nit fixes, the review on GitHub's fixes and `land-pr`'s conflict fixes. It pushes HEAD to the PR's branch and never forces.
+- **Do not defend inherited code.** Treat the PR's description, earlier commits and handoff notes as context, not proof. Rework what is needed to meet the original goal rather than preserving a broken approach just because another contributor or agent wrote it.
+- **Preserve contributor credit.** Keep original Git authorship and existing `Co-authored-by:` trailers intact. When squashing or summarizing a PR someone else opened, preserve verified human contributor credit (never guess emails); model attribution is never a substitute for contributor credit.
+- **Recheck the source PR before pushing or finishing.** The author or a teammate may have pushed new commits or updates while you worked.
 - **Implement opens no PR.** It commits on the PR's head and pushes.
 - **The title and the body stay the author's** when `mine` is false: skip step 1.2 of `review-loop.md`. `factory pr ready` leaves a PR that is ready already as it is, and keeps its reviewer notes in a section of its own.
 - **The first internal review covers the whole PR**, the author's commits and the factory's alike.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Summarize PR"
+  short_description: "Generate a single-page HTML overview of a pull request"
+  default_prompt: "Use $summarize-pr to summarize this pull request's decisions, key diffs, flow chart and tests as a single-page HTML overview."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ninja"
+  short_description: "Run a Kanpla Ninja shift, pickup and handover"
+  default_prompt: "Use $ninja to run the Kanpla Ninja shift briefing, review changes, focus on a case, adjust pickups or draft a handover."

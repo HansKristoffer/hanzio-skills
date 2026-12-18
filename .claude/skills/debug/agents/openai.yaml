@@ -1,0 +1,4 @@
+interface:
+  display_name: "Debug"
+  short_description: "Reproduce bugs, test hypotheses and add regression checks"
+  default_prompt: "Use $debug to reproduce this failure, test competing causes with evidence, fix the root cause and keep a regression check."

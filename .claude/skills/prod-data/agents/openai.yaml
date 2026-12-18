@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prod Data"
+  short_description: "Rehearse and run production or staging data corrections"
+  default_prompt: "Use $prod-data to rehearse this data change read-only with counts and samples, get confirmation, and verify each write batch."

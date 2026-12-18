@@ -1,0 +1,4 @@
+interface:
+  display_name: "Leaving PR Comments"
+  short_description: "Format and check agent-authored GitHub comments"
+  default_prompt: "Use $leaving-pr-comments to format, secret-check and post this GitHub comment on my behalf."

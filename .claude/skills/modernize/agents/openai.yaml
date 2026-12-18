@@ -1,0 +1,4 @@
+interface:
+  display_name: "Modernize PR"
+  short_description: "Update an aging PR and verify whether it still belongs"
+  default_prompt: "Use $modernize to check this PR against the latest base for conceptual conflicts, update it when it still fits, or recommend rework or closure."

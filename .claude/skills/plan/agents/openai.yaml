@@ -1,0 +1,4 @@
+interface:
+  display_name: "Plan"
+  short_description: "Write a buildable spec with slices, criteria and review"
+  default_prompt: "Use $plan to write a concrete spec with decisions, interfaces, vertical slices, acceptance criteria and an independent review."

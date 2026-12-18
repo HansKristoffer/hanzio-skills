@@ -1,0 +1,4 @@
+interface:
+  display_name: "Factory"
+  short_description: "Run Factory builds, support resolutions and PR reviews"
+  default_prompt: "Use $factory to run or manage this Factory build, support ticket resolution, PR takeover or private review in T3 Code."

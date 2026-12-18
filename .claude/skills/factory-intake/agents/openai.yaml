@@ -1,0 +1,4 @@
+interface:
+  display_name: "Factory Intake"
+  short_description: "Triage issue trackers and start Factory threads safely"
+  default_prompt: "Use $factory-intake to check capacity and duplicates, then start Factory threads for eligible items within the cap."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Product Video"
+  short_description: "Produce a narrated 60 fps product film with browser footage"
+  default_prompt: "Use $product-video to capture real browser footage and render a 60 fps video with timed audio, captions and a review page."

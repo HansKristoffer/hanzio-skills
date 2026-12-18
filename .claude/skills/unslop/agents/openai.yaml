@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unslop"
+  short_description: "Clean up code, tests and prose after a working change"
+  default_prompt: "Use $unslop to simplify changed code, audit test quality and strip AI-sounding prose without changing intended behavior."

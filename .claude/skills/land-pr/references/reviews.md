@@ -28,7 +28,7 @@ Check every finding against the source before changing code, and reproduce it wh
 
 A finding is real when you can name the caller or input in this codebase that reaches it, what it does before and after, and what breaks for whom. Look for the evidence that the code is fine first: a guard upstream, a type that rules the input out, a test that covers it. A finding with no path that reaches it is declined with that reason.
 
-Keep the PR at the size its goal needs. Review loops grow a PR one cheap-looking fix at a time. Fix real bugs in the intended case with the smallest change, verified and pushed like a CI fix (it counts toward the same budget). Prefer the fix that deletes or narrows code. Decline the rest with a written reason: extra tests, guards for cases that do not matter here, extra compatibility or integration, small performance costs. List the declined items worth doing later as follow-ups in the finish message.
+Keep the PR at the size its goal needs. Review loops grow a PR one cheap-looking fix at a time. Fix real bugs in the intended case with the smallest change, verified and pushed like a CI fix (it counts toward the same budget). Prefer the fix that deletes or narrows code. Check `git diff --shortstat "origin/$BASE"` after fixes; if review changes start growing the PR meaningfully, stop immediately and check with the user before adding more. Decline the rest with a written reason: extra tests, guards for cases that do not matter here, extra compatibility or integration, small performance costs. List the declined items worth doing later as follow-ups in the finish message.
 
 Make clear changes a human reviewer requests as fixes. Answer their threads as in **A human's review** when the user asked to address or answer the review; otherwise leave the threads for them and name each in the finish message.
 
@@ -96,12 +96,14 @@ gh api graphql -F thread="$THREAD_ID" -f query='
   mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }'
 ```
 
-End every comment posted on the user's behalf with this footer, with the model name the harness reports (the harness name when it reports none) and the user's GitHub login:
+End every comment posted on the user's behalf with this footer, using the human-readable model name reported by the harness, runtime info or model catalog and the user's GitHub login (or call the Skill tool with `leaving-pr-comments`):
 
 ```md
 <reply>
 
 <sub>*Via <model> on behalf of <login>*</sub>
 ```
+
+Treat models reported by the harness as public by default; never omit or replace a known model name because it is newer than training cutoff or unfamiliar. Use the harness name alone only when the harness exposes no model identity, and never substitute another model's name.
 
 Lead the reply with the conclusion and cite the code, check or reproduction behind it, in a few sentences. Keep the tone casual and direct (no sycophancy like "Great catch!", no stiff filler, no em dashes), and include clickable links for any referenced commit, issue, or PR. Before posting, check the whole comment, quotes included, for secrets and private details. The footer goes on replies, review comments, a review's body and top-level comments; PR bodies and commit messages carry none.
