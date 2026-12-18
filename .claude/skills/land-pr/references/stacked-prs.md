@@ -26,7 +26,7 @@ git checkout -b feat/billing-worker feat/billing-schema
    - Layer 1: `gh pr create --base main ...`
    - Layer 2: `gh pr create --base feat/billing-schema ...`
    - Layer 3: `gh pr create --base feat/billing-worker ...`
-3. **Draft vs ready:** keep upper layers local or `--draft` while layer 1 or an upstream design decision is still open. Mark upper layers ready only once the base layer is aligned and reviews can proceed without re-stacking the whole chain.
+3. **Draft vs ready:** keep upper layers local or `--draft` while layer 1 or an upstream design decision is still open. Mark upper layers ready only once the base layer is aligned and reviews can proceed without re-stacking the whole chain. Before flipping a finished draft stack to ready, call the Skill tool with `preflight` when the user asked for a full readiness check; otherwise run **Check every open layer** below (expecting `not open and ready` on draft layers and checking all other issues).
 4. **Titles:** follow the repository's commit convention. If the repo has no stack title convention, adding `[1/3]`, `[2/3]`, `[3/3]` at the end of the title helps reviewers spot the order in PR lists.
 5. **Link the GitHub stack.** Verify every PR number and base first. Use the official `github/gh-stack` extension (`gh extension install github/gh-stack` if missing). Run `gh stack link <bottom-pr> ... <top-pr>` with existing PR numbers in merge order. For an existing stack, run `gh stack link <stack-number> <new-pr>`. Branch arguments can push code. Use verified numbers only.
 6. Verify the returned stack and order on GitHub. Put its link and full list in every PR body, including earlier layers. Report a failed link explicitly. A chain of base branches alone does not establish a GitHub stack.
