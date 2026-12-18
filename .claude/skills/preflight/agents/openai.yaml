@@ -1,0 +1,4 @@
+interface:
+  display_name: "Preflight"
+  short_description: "Audit finished work, PRs or stacks before human review"
+  default_prompt: "Use $preflight to audit stale gates, stack layers, untouched sibling surfaces, proof claims and issue closure before review."

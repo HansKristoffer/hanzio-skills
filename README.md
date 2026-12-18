@@ -47,6 +47,7 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | [review](.claude/skills/review/SKILL.md) | Review local changes or PRs. Choose quick, standard or deep, or let risk decide. Verify findings and keep PR feedback in draft until asked to submit. |
 | [unslop](.claude/skills/unslop/SKILL.md) | Simplify code and tests, then inspect the cleanup separately from the feature. |
 | [unslop-design](.claude/skills/unslop-design/SKILL.md) | Polish a screen while preserving the product. Adapted from Damir Sokolovsky's unslop (CC BY 4.0). |
+| [preflight](.claude/skills/preflight/SKILL.md) | Audit finished work, a draft PR or a stack before human review for stale gates, intermediate stack layers, untouched sibling surfaces, proof vs claims and issue closure. |
 | [summarize-pr](.claude/skills/summarize-pr/SKILL.md) | Explain decisions with short diffs, a flow chart and tests. Adapted from MeLlamoPablo’s summarize-pr. |
 | [land-pr](.claude/skills/land-pr/SKILL.md) | Take a PR or stack through checks, review fixes and the authorized release steps. |
 | [modernize](.claude/skills/modernize/SKILL.md) | Rebase or update an aging PR and check whether it still belongs. |
