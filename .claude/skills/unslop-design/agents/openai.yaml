@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unslop Design"
+  short_description: "Polish UI layout, typography, color, copy and motion"
+  default_prompt: "Use $unslop-design to refine this screen's layout, type, color, copy and motion while preserving the product identity."

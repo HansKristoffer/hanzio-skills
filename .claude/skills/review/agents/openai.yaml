@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review"
+  short_description: "Review local changes, PRs or stacks with independent models"
+  default_prompt: "Use $review to verify requirements, trace callers, test UI when relevant, and fix local defects or draft PR feedback."

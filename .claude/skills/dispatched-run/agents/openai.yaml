@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dispatched Run"
+  short_description: "Handle an unattended webhook or scheduled item"
+  default_prompt: "Use $dispatched-run to process this unattended item through a PR under the explicit merge rules and report back to its tracker."

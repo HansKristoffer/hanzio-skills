@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build Engine"
+  short_description: "Design and test typed TypeScript domain engines"
+  default_prompt: "Use $build-engine to design, implement and test typed commands, metrics, workflows, sync feeds or state transitions."

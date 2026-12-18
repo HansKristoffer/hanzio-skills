@@ -1,0 +1,4 @@
+interface:
+  display_name: "Handoff Thread"
+  short_description: "Move a T3 Code thread and worktree to another machine"
+  default_prompt: "Use $handoff-thread to prepare clean continuation notes, move this session to the target machine, and verify what arrived."

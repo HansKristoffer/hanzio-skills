@@ -94,7 +94,7 @@ Apply these limits before acting.
 
 - A pre-existing problem belongs here only if the change exposes or worsens it, or the ask specifically requires fixing it. Compare effect and reach, including newly exposed callers of unchanged code. Keep unrelated work out of local fixes and PR comments.
 - For an existing human or own thread, link a confirmed blocker in the summary with only fresh evidence and skip a duplicate inline comment. When only an automated review bot raised a confirmed blocker, write one concise inline comment anchored to the changed line with your verified evidence and remedy so the pending review carries the feedback directly (bot threads often collapse or go stale on the next push). Skip settled premises, including trade-offs already accepted on a parent PR in the same stack. A decision stays settled unless the evidence changed or it violates a business goal or safety constraint.
-- Avoid test requests for logger mocks, trivial wiring already covered by rule tests, or heavy e2e coverage where a focused test proves the behaviour. A small wiring change can still break a contract. Check what the actual caller sends.
+- Avoid test requests for logger mocks, trivial wiring already covered by rule tests, rare edge cases, UI polish with direct proof, or heavy e2e coverage where a focused test proves the behaviour. Treat a bare "add a test" ask as a non-blocking nit regardless of its label unless it names the realistic regression and why existing checks miss it. A small wiring change can still break a contract. Check what the actual caller sends.
 - File size and line counts guide review depth. Suggest a split only for an applicable repo rule or independently shippable concerns where separating them reduces concrete review or release risk. Name that boundary. Keep structural suggestions proportionate to this change.
 
 Done when each surviving point has one cause, a location, evidence and a decision. Zero comments is a valid result. A material gap that could change the verdict rules out a clean recommendation. Record the browser result as **not needed**, **tested** (flows and inspected captures), or **blocked** (specific hard blocker and command tried).
@@ -103,7 +103,7 @@ Done when each surviving point has one cause, a location, evidence and a decisio
 
 ### Local code mode
 
-On "review only", report the verified findings, checks, coverage gaps and reviewers, then stop without edits or cleanup. Otherwise follow [the local fix and cleanup steps](references/local.md). Recheck the working tree, reproduce and fix confirmed defects in scope, then verify the final result after cleanup.
+On "review only", report the verified findings, checks, coverage gaps and reviewers, then stop without edits or cleanup. Otherwise follow [the local fix and cleanup steps](references/local.md), including its opt-in iterative review loop when the user asked to iterate with reviewers until clean. Recheck the working tree, reproduce and fix confirmed defects in scope, then verify the final result after cleanup.
 
 ### GitHub PR mode
 

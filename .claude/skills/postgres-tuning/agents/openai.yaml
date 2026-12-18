@@ -1,0 +1,4 @@
+interface:
+  display_name: "Postgres Tuning"
+  short_description: "Audit PostgreSQL queries, indexes, EXPLAIN plans and pooling"
+  default_prompt: "Use $postgres-tuning to run a read-only PostgreSQL audit, rank findings by impact and verify fixes against real plans."

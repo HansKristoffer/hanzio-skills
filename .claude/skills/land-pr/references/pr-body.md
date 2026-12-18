@@ -143,11 +143,13 @@ Keep only the calls, files, props, states and boundaries a reviewer needs. One v
 Concrete proof that the change works, as a before and after. Only include what you actually ran or observed; never invent output or describe a run you did not see.
 
 - **Screenshots and videos** are best when the change is visual and the environment can produce them. Upload them with `gh` 2.99 or later: `gh pr edit "$PR" --repo "$REPO" --attach ./after.png --attach ./flow.mp4` (`gh pr create` and `gh pr comment` take `--attach` too). Without a body flag each upload is appended to the existing body; with `--body-file`, an image reference such as `![After](./after.png)` in the body is rewritten to the uploaded asset. A video arrives as a bare `https://github.com/user-attachments/assets/<id>` URL, which plays inline only on a line of its own, so move it under **Evidence** with a second `--body-file` edit. Only these uploads play: a `<video>` tag or a link to an mp4 in the repository, a release or another host shows no player. GitHub takes videos up to 10 MB, or 100 MB when the repository owner pays; re-encode a larger one with ffmpeg first. With an older `gh`, reuse an image the author already attached or link a CI artifact; otherwise fall back to output.
-- **Execution** is next best: the exact test that failed before and passes now (as pseudocode or its name), console output, or the failing and passing CI runs for the same check, linked.
+- **Execution** is next best: the exact test that failed before and passes now (as pseudocode or its name), console output, or the failing and passing CI runs for the same check, linked. When a temporary reproduction proved the change and no permanent test cleared the repository's testing bar, write `Tests kept: none` and include the proof.
 - **Measurements** for a change made to move a number: a table of the same run on the base and on the head, one row per thing measured, under one line that says what ran (the data, the machine, n and the statistic). Say how both sides were shown to return the same result.
 - No evidence available (a docs-only or config-only change): say what was checked, in one line.
 
 End with what was not checked, one line each, when there is any: the other entry point, the client that would not start, the path nobody forced.
+
+Before creating or updating the PR, scan the title, description, quoted output and attached screenshots or videos for secrets and private details.
 
 ## What to watch out for
 

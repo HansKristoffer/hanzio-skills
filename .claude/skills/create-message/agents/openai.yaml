@@ -1,0 +1,4 @@
+interface:
+  display_name: "Create Message"
+  short_description: "Draft a concise Slack, email or chat reply"
+  default_prompt: "Use $create-message to draft a short, copyable message with links, clear options and a recommendation."

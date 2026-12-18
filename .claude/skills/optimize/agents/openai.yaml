@@ -1,0 +1,4 @@
+interface:
+  display_name: "Optimize"
+  short_description: "Improve a measured latency, bundle, cost or score target"
+  default_prompt: "Use $optimize to capture a clean baseline and verify each optimization one change at a time against measured results."

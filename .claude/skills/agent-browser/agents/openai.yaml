@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Browser"
+  short_description: "Verify running apps and capture browser evidence"
+  default_prompt: "Use $agent-browser to exercise this flow in the running app and capture before and after evidence."

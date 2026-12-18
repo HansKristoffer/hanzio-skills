@@ -1,0 +1,4 @@
+interface:
+  display_name: "Docs PR"
+  short_description: "Verify bot-generated docs PRs against shipped code"
+  default_prompt: "Use $docs-pr to find the bot-generated docs PR, verify every claim against the shipped implementation and propose corrections."

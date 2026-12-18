@@ -1,0 +1,4 @@
+interface:
+  display_name: "Our Libs"
+  short_description: "Replace local code with our npm packages or check upgrades"
+  default_prompt: "Use $our-libs to find local code our shared packages can replace and verify version and peer compatibility."

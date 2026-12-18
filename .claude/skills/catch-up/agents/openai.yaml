@@ -1,0 +1,4 @@
+interface:
+  display_name: "Catch Up"
+  short_description: "Drop obsolete thread work or modernize and summarize it"
+  default_prompt: "Use $catch-up to check live GitHub and base-branch state, drop and clean up obsolete work, or modernize this branch and summarize where it stands."
