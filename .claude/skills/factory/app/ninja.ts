@@ -6,7 +6,7 @@ import { fail } from './http-error.ts'
 import { linearRequest, linearSource, type ItemComment } from './intake.ts'
 import type { PrState } from './pr.ts'
 import { chunked } from './source-helpers.ts'
-import type { T3CockpitSnapshot } from './t3mcp.ts'
+import { normalizeThreadLink, type T3CockpitSnapshot, type T3ThreadSummary } from './t3mcp.ts'
 import { evidenceDigest, proposalDigest, receipts, situation, ticketWaits, type TicketFacts, type TicketWait } from './tickets.ts'
 
 export const ninjaKey = (url?: string | null) => url?.match(/^https:\/\/linear\.app\/kanpla\/issue\/(NINJ-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
@@ -299,7 +299,29 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const canon = canonicalPrUrl(p.url)
 		if (canon) prs.set(canon, p)
 	}
-	const threads = new Map(t3?.threads.filter((t) => t.isLocal).map((t) => [t.threadId, t]))
+	const localThreads = (t3?.threads ?? []).filter((t) => t.isLocal)
+	const threads = new Map(localThreads.map((t) => [t.threadId, t]))
+	const threadsByKey = new Map<string, T3ThreadSummary[]>()
+	const threadsByPrUrl = new Map<string, T3ThreadSummary[]>()
+	for (const t of localThreads) {
+		const text = `${t.title} ${t.branch ?? ''} ${(t.linearUrls ?? []).join(' ')}`
+		const mentioned = [...new Set((text.toUpperCase().match(/\bNINJ-\d+\b/g) ?? []))]
+		// Skip multi-ticket coordinator threads (like a shared shift hub) from attaching to individual tickets.
+		if (mentioned.length >= 3) continue
+		for (const k of mentioned) {
+			const list = threadsByKey.get(k) ?? []
+			list.push(t)
+			threadsByKey.set(k, list)
+		}
+		for (const tp of t.pullRequests) {
+			const canon = canonicalPrUrl(tp.url)
+			if (!canon) continue
+			const list = threadsByPrUrl.get(canon) ?? []
+			list.push(t)
+			threadsByPrUrl.set(canon, list)
+		}
+	}
+	const localEnvId = t3?.environments.find((e) => e.local)?.id ?? null
 	const today = localDate.format(now)
 	const tomorrow = new Date(Date.parse(today) + day).toISOString().slice(0, 10)
 	const health: { name: string; lastSync: number | null; stale: boolean }[] = (['linear', 'github', 't3'] as const).map((name) => {
@@ -379,19 +401,19 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			? isTerminalState(ticket.stateType, ticket.stateName)
 			: closed && (!linearStale || (!!issue?.outcome && terminalOutcomes.has(issue.outcome)))
 		const done = linearDone && !serviceFollowUp
-		const ineligibleTicket = !!ticket && (!ticket.assignedToMe || !(ticket.stateType === 'started' || isMergedState(ticket.stateName)) ||
+		const ineligibleTicket = !!ticket && !linearDone && (!ticket.assignedToMe || !(ticket.stateType === 'started' || isMergedState(ticket.stateName)) ||
 			/^(triage|investigating)$/i.test(ticket.stateName))
 		// Keep last-known ownership facts during a Linear outage; surface one source warning instead of false reassignments.
-		const ownerMismatch = verifiedConflict || (!!issue && !closed && (
+		// Already-resolved/canceled Linear tickets belong under Done (with caseOpen if Factory is still open), not Owner mismatch.
+		const ownerMismatch = !done && (verifiedConflict || (!!issue && !closed && (
 			ineligibleTicket || (!ticket && !linearStale)
-		))
+		)))
 		const obligations = issue ? ticketWaits(db, issue.id) : []
 		const waits = issue && !done ? obligations.filter((w) => !closed || w.kind === 'reply') : []
 		const history = issue ? receipts(db, issue.id) : []
 		// The last observation per source drives alerts. Rechecking an unchanged message adds evidence only.
 		const readbacks = [...new Map(history.reverse().map((r) => [r.source, r])).values()]
 		const discrepancy = readbacks.some((r) => r.result !== 'present')
-		const thread = issue && threads.get(issue.id)
 		const pr = issue?.pr_state ? JSON.parse(issue.pr_state) as PrState : null
 		const urlByCanon = new Map<string, string>()
 		const addUrl = (u?: string | null) => {
@@ -401,6 +423,19 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		for (const u of ticket?.linkedPrUrls ?? []) addUrl(u)
 		addUrl(issue?.pr_url)
 		for (const p of prs.values()) if (p.linearIds.includes(key)) addUrl(p.url)
+		const matchedThreadMap = new Map<string, T3ThreadSummary>()
+		const ownerThread = issue ? threads.get(issue.id) : undefined
+		if (ownerThread) matchedThreadMap.set(ownerThread.threadId, ownerThread)
+		for (const t of threadsByKey.get(key) ?? []) if (!matchedThreadMap.has(t.threadId)) matchedThreadMap.set(t.threadId, t)
+		for (const canon of urlByCanon.keys()) {
+			for (const t of threadsByPrUrl.get(canon) ?? []) if (!matchedThreadMap.has(t.threadId)) matchedThreadMap.set(t.threadId, t)
+		}
+		const matchedThreads = [...matchedThreadMap.values()].sort((a, b) =>
+			Number(!!issue && b.threadId === issue.id) - Number(!!issue && a.threadId === issue.id) ||
+			Number(b.running) - Number(a.running) ||
+			b.updatedAt - a.updatedAt
+		)
+		const thread = ownerThread ?? matchedThreads[0]
 		const changes = [...urlByCanon.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([canon, url]) => {
 			const local = pr && canonicalPrUrl(pr.url) === canon ? pr : null
 			const cached = prs.get(canon)
@@ -427,20 +462,27 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 				stale: p ? !!p.stale || !github?.ok || now - github.fetchedAt > interval : !local || !!issue?.pr_read_error || now - local.syncedAt > interval
 			}
 		})
-		const openDecisionRows = issue && !closed ? (db.query(`select id, question, recommendation, asked_at, head, pr_url, ticket_revision, evidence_digest, proposal_digest, proposal_text from decisions
+		const openDecisionRows = issue && !closed ? (db.query(`select id, question, recommendation, options, asked_at, head, pr_url, ticket_revision, evidence_digest, proposal_digest, proposal_text from decisions
 			where issue_id = ? and answer is null and superseded_by is null order by asked_at`).all(issue.id) as DecisionRow[]) : []
 		const outdated = issue ? staleResolveProposals(issue, currentSit, openDecisionRows, github, now) : null
-		const questions = openDecisionRows.map((d) => ({
-			id: d.id, question: d.question, recommendation: d.recommendation, since: d.asked_at,
-			stale: !!outdated?.stale.includes(d)
-		}))
+		const questions = openDecisionRows.map((d) => {
+			let parsedOptions: string[] = []
+			try {
+				const raw = d.options ? JSON.parse(d.options) : []
+				if (Array.isArray(raw)) parsedOptions = raw.map(String)
+			} catch {}
+			return {
+				id: d.id, question: d.question, recommendation: d.recommendation, options: parsedOptions, since: d.asked_at,
+				stale: !!outdated?.stale.includes(d)
+			}
+		})
 		const support = ticket?.stateName.toLowerCase() === 'waiting for reply' || waits.some((w) => w.kind === 'reply')
 		const draft = changes.some((p) => p.draft && p.state === 'open')
-		const running = !!thread?.running && !closed
+		const running = matchedThreads.some((t) => t.running) && !closed
 		// A hold on one outbound action leaves unrelated active investigation work counted against routine capacity.
 		const active = !!issue && !closed && !done && (running || (!waits.length && !questions.length && !facts.decision && !support && !draft))
-		const stalled = !!issue && !closed && (thread?.status === 'failed' || issue.thread_missing > 0 ||
-			(active && !thread?.running && now - issue.updated_at > interval))
+		const stalled = !!issue && !closed && !done && (ownerThread?.status === 'failed' || issue.thread_missing > 0 ||
+			(active && !running && now - issue.updated_at > interval))
 		const waitDue = (w: TicketWait) => w.until !== null && w.until <= now
 		const due = waits.some(waitDue)
 		const nextUnnotified = waits.reduce<number | null>((at, w) => !w.notified && w.until && (at === null || w.until < at) ? w.until : at, null)
@@ -454,11 +496,11 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const deadlines = [sla, cutoff].filter((v): v is number => v !== null)
 		const deadline = deadlines.length ? Math.min(...deadlines) : null
 		const incident = !done && (urgent(ticket?.priority, ticket?.labels) || !!facts.incident) && !['recovered', 'transferred'].includes(facts.incidentStatus ?? '')
-		const untracked = !issue && !verifiedConflict && !!ticket?.assignedToMe && ticket.stateName === 'In Progress'
+		const untracked = !issue && !matchedThreads.length && !verifiedConflict && !!ticket?.assignedToMe && ticket.stateName === 'In Progress'
 		const deadlineStatus = done ? null : urgency(deadline, now)
 		const stale = !!outdated?.draft || questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
 		const risk = serviceFollowUp || incident || ownerMismatch || discrepancy || stalled || untracked || (!done && (stale || due ||
-			!!calendar || (deadline !== null && deadline <= now + day) || !!facts.impact))
+			!!calendar || (deadline !== null && deadline <= now + day)))
 		// Held actions are excluded from implicit prompts. A different explicit proposal can still need a decision.
 		const suggestDraft = draft && !support ? 'Move the draft to review or keep it in draft?' : null
 		const proposal = facts.decision || (!facts.held ? questions[0]?.question || suggestDraft : null)
@@ -481,17 +523,32 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			if (waits[0]) return [waits[0].kind === 'review' ? 'Reviewer' : 'Ninja', waits[0].note || 'Waiting on ' + waits[0].kind]
 			return running ? ['Factory', 'Investigation in progress'] : ['Ninja', 'Verify the next step']
 		}
-		const threadSettled = thread ? thread.settled : null
-		const canSettle = !!issue && !running && !stalled && !!thread && !thread.settled &&
+		const threadSettled = ownerThread ? ownerThread.settled : thread ? thread.settled : null
+		const canSettle = !!issue && !running && !stalled && !!ownerThread && !ownerThread.settled &&
 			(closed || done || ownerMismatch || waits.length > 0 || questions.length > 0 || decide)
 		const [actor, next] = nextMove()
-		const group = risk ? 'watch' : done ? 'done' : decide ? 'decide' : active ? 'working' : 'waiting'
+		const group = risk ? 'watch' : done ? 'done' : decide ? 'decide' : active || running ? 'working' : 'waiting'
+		const primaryThreadId = issue?.id ?? thread?.threadId ?? null
+		const primaryThreadHref = normalizeThreadLink(
+			issue?.thread_link || thread?.link,
+			thread?.environmentId ?? (localEnvId && localEnvId !== 'local' ? localEnvId : null),
+			primaryThreadId
+		) ?? issue?.thread_link ?? thread?.link ?? null
+		const linkedThreads = matchedThreads.map((t) => ({
+			threadId: t.threadId,
+			title: t.title,
+			link: t.link,
+			status: t.status,
+			running: t.running,
+			settled: t.settled,
+			isPrimary: t.threadId === primaryThreadId
+		}))
 		const row = {
 			key, title: facts.symptom || ticket?.title || issue?.title || key, source: linearSource(ticket?.url || issue!.source!),
 			owner: ticket?.assigneeName ?? null, linear: ticket?.stateName ?? null, priority: ticket?.priority ?? null,
 			sla, cutoff, dueDate, calendar, deadline, deadlineStatus, checkAt, incident, group, decide, active, stalled, due,
-			factory: issue ? pageUrl(issue.id) : null, closed, outcome: issue?.outcome ?? null,
-			threadId: issue?.id ?? null, thread: issue?.thread_link || thread?.link || null, threadSettled, canSettle, running, worker: thread?.status ?? null,
+			factory: issue ? pageUrl(issue.id) : null, factoryIssueId: issue?.id ?? null, closed, caseOpen: !!issue && !closed, outcome: issue?.outcome ?? null,
+			threadId: primaryThreadId, thread: primaryThreadHref, threads: linkedThreads, threadSettled, canSettle, running, worker: thread?.status ?? null,
 			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, linearDone, trackerUnknown,
 			sourceStale: linearStale,
 			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null,
@@ -601,7 +658,7 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown,
 		sla: r.sla, cutoff: r.cutoff, dueDate: r.dueDate, calendar: r.calendar,
 		changed: r.changed, actor: r.actor, next: r.next, deadline: r.deadline, checkAt: r.checkAt, verifiedAt: r.verifiedAt,
 		stalled: r.stalled, due: r.due, discrepancy: r.discrepancy, ownerMismatch: r.ownerMismatch,
-		source: r.source, factory: r.factory, threadId: r.threadId, thread: r.thread, threadSettled: r.threadSettled, canSettle: r.canSettle, prs: r.changes.map((p) => p.url), changes: r.changes
+		source: r.source, factory: r.factory, factoryIssueId: r.factoryIssueId, caseOpen: r.caseOpen, threadId: r.threadId, thread: r.thread, threads: r.threads, threadSettled: r.threadSettled, canSettle: r.canSettle, questions: r.questions, prs: r.changes.map((p) => p.url), changes: r.changes
 	})) }
 }
 

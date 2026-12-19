@@ -271,6 +271,13 @@ export type StoredSnoozeRecord = {
 	dismissedWokeAt: number | null
 }
 
+export type PendingReviewSummary = {
+	count: number
+	blocking: number
+	comments: number
+	recommend: 'approve' | 'request-changes' | 'comment'
+}
+
 export type CockpitReviewQueueItem = {
 	key: string
 	aliases: string[]
@@ -295,6 +302,11 @@ export type CockpitReviewQueueItem = {
 	factoryIssueId: string | null
 	factoryReviewState: 'pending' | 'running' | 'waiting' | 'attention' | null
 	factoryReviewAlert?: string
+	factoryReviewSummary?: PendingReviewSummary
+	threadId?: string | null
+	threadLink?: string | null
+	threadRunning?: boolean
+	threadIsLocal?: boolean
 	/** Where this request belongs on Now. A team request without a personal action stays in Reviews. */
 	nowBucket?: 'react' | 'motion' | null
 	skipped: boolean
@@ -361,6 +373,7 @@ export type CockpitFactoryIssue = {
 	repo: string
 	title: string
 	source?: string | null
+	threadLink?: string | null
 	pipeline: Pipeline
 	stage: string
 	prUrl: string | null
@@ -376,6 +389,7 @@ export type CockpitFactoryIssue = {
 	openDecisions?: CockpitDecisionPreview[]
 	pendingReviewRoundIds: string[]
 	pendingHeads?: { url: string; head: string; createdAt: number }[]
+	pendingReviewSummary?: PendingReviewSummary
 	reviewAlert?: string
 	hasMergeDecision: boolean
 	mergeGateHeld: boolean
@@ -447,6 +461,10 @@ export type WorkItem = {
 	factoryPipeline: Pipeline | null
 	factoryStage: string | null
 	factoryActionLabel: string | null
+	factoryThreadLink?: string | null
+	factoryPrUrl?: string | null
+	factoryReviewSummary?: PendingReviewSummary
+	sourceLinear?: { identifier: string; url: string } | null
 	factoryDecisions?: CockpitDecisionPreview[]
 	urgent?: boolean
 	staleReact?: boolean
@@ -950,6 +968,7 @@ export type BuildReviewQueueInput = {
 	workspaceLinearTeams: string[]
 	teamKeys: string[]
 	factoryIssues: CockpitFactoryIssue[]
+	threads?: T3ThreadSummary[]
 	reviewSkips: Set<string> // `repo#number`
 	snoozesByAlias: Map<string, StoredSnoozeRecord>
 	notesByAlias: Map<string, StoredNoteRecord>
@@ -974,12 +993,28 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 	const ownTeams = new Set(input.workspaceLinearTeams.map((k) => k.toUpperCase()))
 	const allKeys = [...new Set([...input.teamKeys, ...input.workspaceLinearTeams])]
 
-	// Index Factory review issues by PR URL.
+	// Index Factory review issues by PR URL and available T3 threads for direct review-thread links.
 	const factoryByPrUrl = new Map<string, CockpitFactoryIssue>()
 	for (const fi of input.factoryIssues) {
 		if (fi.pipeline !== 'review') continue
 		if (fi.prUrl) factoryByPrUrl.set(prUrlKey(fi.prUrl), fi)
 		for (const u of fi.prStackUrls) factoryByPrUrl.set(prUrlKey(u), fi)
+	}
+	const allThreads = input.threads ?? []
+	const threadById = new Map<string, T3ThreadSummary>()
+	for (const t of allThreads) {
+		const prev = threadById.get(t.threadId)
+		if (!prev || Number(t.isLocal) > Number(prev.isLocal) || t.updatedAt > prev.updatedAt) threadById.set(t.threadId, t)
+	}
+	const matchHitThread = (hit: CockpitReviewSearchHit, fi?: CockpitFactoryIssue): T3ThreadSummary | null => {
+		const urlKey = prUrlKey(hit.url)
+		const byPr = allThreads.filter((t) => t.pullRequests.some((p) => prUrlKey(p.url) === urlKey))
+		const byBranch = hit.headRef ? allThreads.filter((t) => t.repo === hit.repo.toLowerCase() && t.branch === hit.headRef) : []
+		const candidates = byPr.length ? byPr : byBranch
+		if (candidates.length) {
+			return [...candidates].sort((a, b) => Number(b.running) - Number(a.running) || Number(b.isLocal) - Number(a.isLocal) || b.updatedAt - a.updatedAt)[0] ?? null
+		}
+		return fi ? (threadById.get(fi.id) ?? null) : null
 	}
 
 	// A saved review belongs to one Factory thread. Two threads can cover adjacent layers, and a single
@@ -1046,34 +1081,44 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			const deletions = chain.reduce((acc, h) => acc + h.deletions, 0)
 			const changedFiles = chain.reduce((acc, h) => acc + h.changedFiles, 0)
 
-			const prs: StackPrPill[] = chain.map((h, idx) => ({
-				repo,
-				number: h.number,
-				url: h.url,
-				title: h.title,
-				headRef: h.headRef,
-				baseRef: h.baseRef,
-				headOid: h.headOid,
-				state: h.checksState === 'failing' ? 'fix' : reviewHitApproved(h) ? 'approved' : 'review',
-				mergeReadiness: 'blocked',
-				checksState: h.checksState,
-				canUpdateBranch: false,
-				hasConflict: false,
-				approvedCount: h.humanApprovals.length,
-				changesRequestedCount: 0,
-				failingChecks: [],
-				baseMerged: false,
-				unresolvedThreads: 0,
-				dismissedApprovals: [],
-				requestedReviewers: [],
-				isBottomOpen: idx === 0,
-				threadId: null,
-				threadLink: null,
-				threadIsLocal: false,
-				threadRunning: false,
-				size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles },
-				mentions: []
-			}))
+			const fiThread = fi ? (threadById.get(fi.id) ?? null) : null
+			const prs: StackPrPill[] = chain.map((h, idx) => {
+				const matched = matchHitThread(h, fi)
+				const tLink = matched?.link ?? fi?.threadLink ?? null
+				return {
+					repo,
+					number: h.number,
+					url: h.url,
+					title: h.title,
+					headRef: h.headRef,
+					baseRef: h.baseRef,
+					headOid: h.headOid,
+					state: h.checksState === 'failing' ? 'fix' : reviewHitApproved(h) ? 'approved' : 'review',
+					mergeReadiness: 'blocked',
+					checksState: h.checksState,
+					canUpdateBranch: false,
+					hasConflict: false,
+					approvedCount: h.humanApprovals.length,
+					changesRequestedCount: 0,
+					failingChecks: [],
+					baseMerged: false,
+					unresolvedThreads: 0,
+					dismissedApprovals: [],
+					requestedReviewers: [],
+					isBottomOpen: idx === 0,
+					threadId: matched?.threadId ?? fi?.id ?? null,
+					threadLink: tLink,
+					threadIsLocal: matched?.isLocal ?? !!fi,
+					threadRunning: matched?.running ?? !!fi?.running,
+					size: { additions: h.additions, deletions: h.deletions, changedFiles: h.changedFiles },
+					mentions: []
+				}
+			})
+			const primaryPrThread = prs.find((p) => p.threadLink) ?? null
+			const rowThreadId = fiThread?.threadId ?? fi?.id ?? primaryPrThread?.threadId ?? null
+			const rowThreadLink = fiThread?.link ?? fi?.threadLink ?? primaryPrThread?.threadLink ?? null
+			const rowThreadRunning = fiThread?.running ?? (fi ? !!fi.running : primaryPrThread?.threadRunning ?? false)
+			const rowThreadIsLocal = fiThread?.isLocal ?? (fi ? true : primaryPrThread?.threadIsLocal ?? false)
 
 			out.push({
 				key: `rev:${repo}#${bottom.number}`,
@@ -1099,6 +1144,10 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				factoryIssueId: fi?.id ?? null,
 				factoryReviewState,
 				...(alert && { factoryReviewAlert: alert }),
+				...(fi?.pendingReviewSummary && { factoryReviewSummary: fi.pendingReviewSummary }),
+				...(rowThreadId && { threadId: rowThreadId }),
+				...(rowThreadLink && { threadLink: rowThreadLink }),
+				...(rowThreadLink && { threadRunning: rowThreadRunning, threadIsLocal: rowThreadIsLocal }),
 				nowBucket,
 				skipped,
 				snooze,
@@ -1629,10 +1678,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	for (const fi of trackedIssues) {
 		let c: Cluster | undefined
 		if (fi.prUrl) c = clusterByPrUrl.get(prUrlKey(fi.prUrl))
-		if (!c) {
-			const urlId = fi.source?.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
-			const ids = urlId ? [urlId] : extractLinearIds(`${fi.source ?? ''} ${fi.title}`, teamKeys)
-			if (ids[0]) c = clusters.get(`linear:${ids[0]}`)
+		const urlId = fi.source?.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
+		const fiLinearIds = urlId ? [urlId] : extractLinearIds(`${fi.source ?? ''} ${fi.title}`, teamKeys)
+		if (!c && fiLinearIds[0]) {
+			c = clusters.get(`linear:${fiLinearIds[0]}`)
 		}
 		if (!c) {
 			// An issue's id is its thread's: a thread handed over before it had a PR of its own on record joins the row
@@ -1648,10 +1697,15 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		}
 		if (!c) {
 			if (fi.closed) continue
-			const k = `factory:${fi.id}`
-			c = { key: k, repo: fi.repo, linear: null, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
+			const matchedLinear = fiLinearIds[0] ? (linearById.get(fiLinearIds[0]) ?? null) : null
+			const k = fiLinearIds[0] ? `linear:${fiLinearIds[0]}` : `factory:${fi.id}`
+			c = { key: k, repo: fi.repo, linear: matchedLinear, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
 			clusters.set(k, c)
 		} else {
+			if (!c.linear && fiLinearIds[0]) {
+				const matchedLinear = linearById.get(fiLinearIds[0]) ?? null
+				if (matchedLinear) c.linear = matchedLinear
+			}
 			if (!c.factory) {
 				c.factory = fi
 			} else if (fi.closed && !c.factory.closed) {
@@ -1723,10 +1777,10 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			const hit = clusterByBranch.get(`${thread.repo}:${thread.branch}`)
 			if (hit) targets.add(hit)
 		}
-		// The issue a thread names in its title or branch is its own, even when its linked PRs are follow-ups on other rows.
-		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''}`, teamKeys)
-		if (titleIds[0]) {
-			const hit = clusters.get(`linear:${titleIds[0]}`)
+		// The issues a thread names in its title, branch, or recent Linear links join their rows (still excluding multi-cluster coordinators below).
+		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''} ${(thread.linearUrls ?? []).join(' ')}`, teamKeys)
+		for (const id of titleIds) {
+			const hit = clusters.get(`linear:${id}`)
 			if (hit) targets.add(hit)
 		}
 		if (!byFi && targets.size >= 3) {
@@ -1743,11 +1797,12 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		} else {
 			// A standalone thread (an idea not yet pushed as a PR) shows while it is active or snoozed in T3, never once settled.
 			if (thread.settled && !thread.snoozed && !thread.running) continue
+			const matchedLinear = titleIds.length === 1 ? (linearById.get(titleIds[0]!) ?? null) : null
 			const k = `thread:${thread.environmentId}:${thread.threadId}`
 			clusters.set(k, {
 				key: k,
 				repo: thread.repo,
-				linear: null,
+				linear: matchedLinear,
 				extraLinearIds: new Set(),
 				prs: [],
 				stackChildren: new Map(),
@@ -2285,6 +2340,15 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			factoryPipeline: factory?.pipeline ?? null,
 			factoryStage: factory?.stage ?? null,
 			factoryActionLabel: factory?.reviewAlert ? 'View review' : factory?.actionLabel ?? null,
+			...(factory?.threadLink ? { factoryThreadLink: factory.threadLink } : {}),
+			...(factory?.prUrl ? { factoryPrUrl: factory.prUrl } : {}),
+			...(factory?.pendingReviewSummary ? { factoryReviewSummary: factory.pendingReviewSummary } : {}),
+			...(!c.linear && factory?.source
+				? (() => {
+					const m = factory.source.match(/^https:\/\/linear\.app\/[^/?#]+\/issue\/([A-Za-z][A-Za-z0-9_-]*-\d+)(?:[/?#]|$)/i)
+					return m?.[1] ? { sourceLinear: { identifier: m[1].toUpperCase(), url: factory.source } } : {}
+				})()
+				: {}),
 			...(factoryDecisions.length ? { factoryDecisions } : {}),
 			...(urgent ? { urgent: true } : {}),
 			...(staleReact ? { staleReact: true } : {}),
@@ -2330,6 +2394,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		workspaceLinearTeams,
 		teamKeys,
 		factoryIssues: input.factoryIssues,
+		threads: input.t3?.threads ?? [],
 		reviewSkips: input.reviewSkips,
 		snoozesByAlias,
 		notesByAlias,

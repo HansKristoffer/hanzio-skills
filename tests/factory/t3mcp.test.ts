@@ -309,4 +309,67 @@ describe('t3events shared single-flight callTool and t3mcp snapshot reader', () 
 
 		expect(snap.threads.filter((t) => t.running).map((t) => t.status)).toEqual(['running', 'waiting', 'queued'])
 	})
+
+	test('paginates t3_thread_list past page 1, recovers older requiredThreadIds, and extracts linearUrls from messages', async () => {
+		const nowIso = new Date().toISOString()
+		const oldIso = new Date(Date.now() - 20 * 86_400_000).toISOString()
+		const pagesSeen: Array<string | undefined> = []
+		const readIds: string[] = []
+		t3 = fakeT3Server({
+			onTool(name, args) {
+				if (name === 't3_environment_links') return { local: { environmentId: 'env-local', label: 'Local' }, links: [] }
+				if (name === 't3_project_list') return { projects: [{ id: 'p1', workspaceRoot: '/tmp/acme-app', title: 'app' }] }
+				if (name === 't3_thread_list') {
+					pagesSeen.push(args.cursor ? String(args.cursor) : undefined)
+					if (!args.cursor) {
+						return {
+							threads: [{ id: 'th-484', projectId: 'p1', title: '484', branch: null, updatedAt: nowIso, status: 'idle', link: 't3-thread://v2/env-local/th-484' }],
+							nextCursor: 'page-2'
+						}
+					}
+					return {
+						threads: [{ id: 'th-page2', projectId: 'p1', title: 'NINJ-422 · Billing check', branch: null, updatedAt: nowIso, status: 'idle', link: 't3-thread://v2/env-local/th-page2' }],
+						nextCursor: null
+					}
+				}
+				if (name === 't3_thread_read') {
+					const tid = String(args.threadId)
+					readIds.push(tid)
+					if (tid === 'th-484') {
+						return {
+							items: [{ type: 'user_message', text: 'Please look at https://linear.app/acme/issue/NINJ-484/wrong-total' }],
+							activeWork: { pendingBackgroundTasks: 0, pendingRequestCount: 1 }
+						}
+					}
+					if (tid === 'th-older-factory') {
+						return {
+							thread: { id: 'th-older-factory', projectId: 'p1', title: 'NINJ-270 · Older open case', updatedAt: oldIso, status: 'idle', link: 't3-thread://v2/env-local/th-older-factory' },
+							items: [{ type: 'assistant_message', text: 'Waiting on your call (1A / 1B).' }],
+							activeWork: { pendingBackgroundTasks: 0, pendingRequestCount: 0 }
+						}
+					}
+					return { items: [], activeWork: { pendingBackgroundTasks: 0, pendingRequestCount: 0 } }
+				}
+				return {}
+			}
+		})
+		process.env.FACTORY_T3_URL = t3.url
+		h = setup({ t3Events: false })
+
+		const snap = await readT3CockpitSnapshot({
+			callTool: h.server.t3events.callTool,
+			includeLinkedMachines: false,
+			maxThreadReadsPerPass: 6,
+			requiredThreadIds: ['th-older-factory']
+		})
+		expect(pagesSeen).toEqual([undefined, 'page-2'])
+		expect(snap.threads.map((t) => t.threadId)).toEqual(expect.arrayContaining(['th-484', 'th-page2', 'th-older-factory']))
+		const t484 = snap.threads.find((t) => t.threadId === 'th-484')!
+		expect(t484.linearUrls).toEqual(['https://linear.app/acme/issue/NINJ-484'])
+		expect(t484.pendingRequestCount).toBe(1)
+		const tOld = snap.threads.find((t) => t.threadId === 'th-older-factory')!
+		expect(tOld.link).toBe('https://app.t3.codes/threads/env-local/th-older-factory')
+		expect(tOld.lastAssistantExcerpt).toContain('1A / 1B')
+		expect(readIds).toContain('th-older-factory')
+	})
 })

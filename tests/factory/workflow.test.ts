@@ -454,6 +454,30 @@ describe('workflow ownership, races, cancellation, signals and self-close', () =
 		expect(stFail.body.gate.blockers[0].code).toBe('pr-read-error')
 	})
 
+	test('answering a blocking decision in T3 via /api/issue/answer immediately signals the waiting workflow', async () => {
+		const mock = mockWriter()
+		const h = setup({ workflowWriter: mock.writer })
+		cleanups.push(() => h.close())
+		const repo = scratchRepo(h.dir, 'acme/api')
+		const as = h.as('th-t3-ans')
+		await as('POST', '/api/issue/start', { cwd: repo.work, title: 'T3 answer signal test', body: 'Details' })
+		const started = await as('POST', '/api/issue/workflow/start', { scope: 'build' })
+		const token = started.body.workflow.token as string
+		await as('POST', '/api/issue/status', { workflow: true, workflowToken: token, workflowWait: 'decision/wait/1' })
+		const asked = await as('POST', '/api/issue/ask', {
+			workflow: true,
+			workflowToken: token,
+			kind: 'question',
+			question: 'Keep legacy endpoint?',
+			recommend: 'Keep alias',
+			options: ['Drop alias']
+		})
+		expect(asked.status).toBe(200)
+		const answered = await as('POST', '/api/issue/answer', { decision: asked.body.decision, text: 'Keep alias' })
+		expect(answered.status).toBe(200)
+		expect(mock.calls.some((c) => c.name === 't3_workflow' && c.args.action === 'signal' && (c.args.value as Record<string, unknown> | undefined)?.event === 'decision')).toBe(true)
+	})
+
 	test('a signal the T3 writer refuses is written to the issue log instead of vanishing', async () => {
 		const mock = mockWriter({ 't3_workflow:signal': () => ({ ok: false, error: 'run not found' }) })
 		const h = setup({ workflowWriter: mock.writer })

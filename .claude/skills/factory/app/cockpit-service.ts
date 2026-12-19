@@ -2661,11 +2661,13 @@ export function createCockpitService(deps: CockpitServiceDeps) {
 		if (want.has('t3')) {
 			jobs.push(
 				(async () => {
+					const requiredThreadIds = deps.collectFactoryIssues().filter((fi) => !fi.closed).map((fi) => fi.id)
 					const snap = await readT3CockpitSnapshot({
 						callTool: deps.callT3Tool,
 						includeLinkedMachines: config.includeLinkedMachines,
 						maxThreadReadsPerPass: config.maxThreadReadsPerPass,
 						previousThreads: cache.t3?.threads ?? [],
+						requiredThreadIds,
 						localOnly
 					})
 					if (stopped) return

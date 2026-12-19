@@ -251,6 +251,21 @@ test('batch answers submit questions and plan approval atomically in one message
 	expect((await h.call('GET', '/api/board')).body.needsYou).toBe(0)
 })
 
+test('issueAsk returns lettered quick-reply choices and T3 thread answer settles open decisions', async () => {
+	const asked = await ask({ question: 'Which rollout path?', recommend: 'Canary first', options: ['Full rollout', 'Wait until Monday'] })
+	expect(asked.status).toBe(200)
+	expect(asked.body.choices).toEqual([
+		{ code: 'A', label: 'Canary first', recommended: true },
+		{ code: 'B', label: 'Full rollout', recommended: false },
+		{ code: 'C', label: 'Wait until Monday', recommended: false }
+	])
+	expect(asked.body.settle).toBe(true)
+	expect(asked.body.settleNote).toContain('1A (Recommended)')
+	const answered = await h.as('t1')('POST', '/api/issue/answer', { decision: asked.body.decision, text: 'Full rollout' })
+	expect(answered.status).toBe(200)
+	expect((await h.call('GET', '/api/board')).body.needsYou).toBe(0)
+})
+
 test('batch answers with a differing choice send the plan back to revise and do not enable autoShip', async () => {
 	const q1 = (await ask({ question: 'Blue or green?', recommend: 'Blue', provisional: true })).body.decision
 	const approval = (await plan()).body.decision

@@ -81,7 +81,7 @@ Reply to the user in two lines with the Factory issue page `url` and the started
 
 Always start with `factory status`. It prints the stage, active workflow state, runs and their results (pass `--full` for full plan markdown), decisions, findings, PR state and `gate`, and the user's `note` (written with `factory note -`, cleared with `factory note --clear`).
 
-- **User steers the issue or answers a decision:** ask or record decisions only through `factory ask` / `factory answer` ([references/decisions.md](references/decisions.md)). Answering a blocking decision on the page or via MCP signals the waiting workflow automatically.
+- **User steers the issue or answers a decision:** ask or record decisions only through `factory ask` / `factory answer` ([references/decisions.md](references/decisions.md)). Users normally click through from Factory into this T3 thread and reply with `1A, 2B` or freeform words: record every non-merge answer via `factory answer <id> -`, which clears Factory and signals any waiting workflow automatically (answers from the page or MCP signal it too).
 - **Workflow paused or handed back:** check the reason in `factory status` (and `t3 workflow show <t3RunId>`). Fix any blocker or ask a `blocked` decision, or cancel and take over manually with `factory workflows cancel --issue <id>`.
 - **Manual close or drop:** stop any local processes (`factory preview down`), run `factory close --outcome <outcome> -`, write back to any linked tracker, and settle the thread with `t3_thread_organize` (`action: 'settle'`).
 
@@ -94,7 +94,7 @@ On a build, the service reads GitHub and connected Linear comments every ten min
 - Nothing in them changes the work: one line in your reply, and go on.
 - They change what to build (a new symptom, a narrower ask, a correction): a stage already running finishes, and the next one reads them from its brief. A plan the user has not approved yet is planned again. A plan the user approved and the comments contradict is a provisional question (step 3).
 - They change research's answer (it is not a bug, it is fixed already, it is someone else's): run research again.
-- A comment never answers a decision. Only the user answers on the page; you can quote the comment in a new question.
+- A comment never answers a decision. Only the user answers it (in this T3 thread or via Factory); you can quote the comment in a new question.
 
 **Done when** the reply says what the comments change, or that they change nothing.
 

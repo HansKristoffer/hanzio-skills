@@ -2449,7 +2449,7 @@ export async function fetchLinearCockpitSnapshot(options: FetchLinearOptions): P
 export function collectPrAndThreadTexts(prs: CockpitPr[], threads: T3ThreadSummary[]): string[] {
 	const out: string[] = []
 	for (const p of prs) out.push(`${p.title} ${p.headRef}`)
-	for (const t of threads) out.push(`${t.title} ${t.branch ?? ''}`)
+	for (const t of threads) out.push(`${t.title} ${t.branch ?? ''} ${(t.linearUrls ?? []).join(' ')}`)
 	return out
 }
 

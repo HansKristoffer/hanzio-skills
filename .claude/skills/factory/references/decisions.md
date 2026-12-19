@@ -1,6 +1,6 @@
 # Asking the user
 
-Every question goes through `factory ask`. The page shows it under Needs you, and the answer comes back to this thread as a message that starts with `Factory decisions answered on the page:` (a line that ends `[through the MCP]` was answered by the user's agent through the factory's MCP server, and counts as the user's answer), or the user types it here (record that with `factory answer <id> -` and their words on stdin; a `merge` decision can only be approved on the page or through the MCP server, never via `factory answer` from its own thread). Answers on the page or through the MCP server can also save a standing ruling for the repository in the same step.
+Every question goes through `factory ask` so Factory's overview (Cockpit, Ninja and Board) flags that input is needed and links the user straight into this T3 thread, where the full investigation and chat context live. Normally the user answers here in T3 (often with shorthand like `1A, 2B` or in their own words): record every non-merge answer immediately via `factory answer <id> -` with their chosen option text on stdin so Factory clears it and wakes any waiting workflow. Answers can also arrive from the Factory page (`Factory decisions answered on the page:`) or via the MCP server (`[through the MCP]`), which can also save a standing ruling for the repository. A `merge` decision can only be approved on Cockpit, GitHub or through the MCP server, never via `factory answer` from its own thread.
 
 ## Blocking or provisional
 
@@ -32,7 +32,26 @@ The service refuses `--provisional` on `plan`, `merge` and `blocked`.
 - After a provisional ask, your message to the user says what is being built meanwhile, and that the answer holds only the merge.
 - The service writes every question with its answer, or its recommendation while unanswered, into the plan and implement briefs. Build on a recommendation as part of the change itself, in the commits the change needs anyway.
 
+## End the turn in T3 (1A, 2B quick replies)
+
+Because the user normally clicks through from Factory into this T3 thread to get full context before deciding, end every turn that leaves open blocking decisions with:
+
+1. **Short context summary** (2 to 4 bullets): what you found, current status, and clickable links to the Linear ticket, PR and Factory case.
+2. **Numbered choice list** matching the open `factory ask` decisions in order, with lettered options (`A` first for the recommendation):
+
+```markdown
+1. <Question headline?>
+   - **1A (Recommended):** <recommended option>
+   - **1B:** <alternative option>
+2. <Second question headline?>
+   - **2A (Recommended):** <recommended option>
+   - **2B:** <alternative option>
+
+Reply with `1A, 2B` (or your own words).
+```
+
 ## When the answer comes
 
-1. `factory status` shows every decision with its answer.
-2. For a provisional answer that differs from the recommendation, rework what you built on the guess before anything is merged. The gate stays blocked by `decisions` while any decision has no answer. An answer can arrive while your merge decision waits: when acting on it moves the head, ask the merge again with `--replaces <merge-id>`.
+1. When the user replies in T3 with shorthand like `1A, 2B` (or freeform words), run `factory status` to inspect the open decision IDs and options, map each code to its option text (ask if any code is ambiguous or does not match an open decision), record every non-merge answer via `factory answer <id> -`, and proceed with the authorized work.
+2. `factory status` shows every decision with its answer.
+3. For a provisional answer that differs from the recommendation, rework what you built on the guess before anything is merged. The gate stays blocked by `decisions` while any decision has no answer. An answer can arrive while your merge decision waits: when acting on it moves the head, ask the merge again with `--replaces <merge-id>`.
