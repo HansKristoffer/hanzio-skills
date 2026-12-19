@@ -10369,7 +10369,7 @@ function queueRow(i) {
 	const dotColor = s.tone === 'warn' ? 'var(--warn-dot)' : s.tone === 'bad' ? 'var(--bad)' : s.tone === 'live' ? 'var(--accent)' : s.tone === 'ok' ? 'var(--ok)' : 'var(--fg-subtle)'
 	const note = statusNote(s)
 	const hasThread = isThreadUrl(i.threadLink)
-	const t3ActionLabel = i.pipeline === 'review' ? 'Review in T3' : 'Answer in T3'
+	const answerInT3 = i.needsYou && i.pipeline !== 'review' && hasThread
 
 	return h('div', { class: 'q-row', 'data-list-row': '' },
 		h('div', { class: 'q-main' },
@@ -10409,11 +10409,11 @@ function queueRow(i) {
 				onclick: (e) => { e.stopPropagation(); copyText(issueCopyLine(i), 'Copied issue link') }
 			}, icon('copy', 'sm')),
 			out(i.prUrl, number ? `#${number}` : 'PR', 'pr', 'btn sm'),
-			i.needsYou
-				? hasThread
-					? [out(i.threadLink, t3ActionLabel, 'thread', 'btn primary sm', 'Open in T3 Code'), h('a', { class: 'btn sm', href: issueHref(i) }, 'Case')]
-					: h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)
-				: out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code')
+			answerInT3
+				? [out(i.threadLink, 'Answer in T3', 'thread', 'btn primary sm', 'Open in T3 Code'), h('a', { class: 'btn sm', href: issueHref(i) }, 'Case')]
+				: i.needsYou
+					? [out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code'), h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)]
+					: out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code')
 		)
 	)
 }
@@ -11553,9 +11553,6 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	const more = []
 	if (item.factoryIssueId && (item.factoryDecisions || []).length) {
 		more.push({ label: 'Quick answer in Factory...', onclick: () => openCockpitDecisionSheet(item) })
-	}
-	if (item.factoryIssueId && (item.reasons || []).includes('factory-review-submit')) {
-		more.push({ label: 'Inspect diff & submit in Factory...', onclick: () => openCockpitReviewSheet(item.factoryIssueId) })
 	}
 	if (item.missingLinear && primaryKind !== 'linear') {
 		more.push({ label: 'Attach Linear issue', onclick: () => openCreateLinkLinearModal(item) })
@@ -13482,9 +13479,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const reviewSummary = item.reasons.includes('factory-review-submit') ? formatReviewSummary(item.factoryReviewSummary) : ''
 	const openIssueBtn = item.factoryIssueId
 		? item.reasons.includes('factory-review-submit')
-			? threadUrl
-				? newTabLink(threadUrl, { class: 'btn ok-primary sm', 'data-review-t3': '1', 'data-tip': 'Open review context in T3 Code' }, icon('thread', 'sm'), 'Review in T3')
-				: h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
 			: staleWorkReview
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo review')
 			: decisions.length
@@ -13587,7 +13582,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 				h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Case')
 			) : reviewSummary ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, reviewSummary),
-				h('button', { type: 'button', class: 'btn sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Diff & submit')
+				threadUrl ? threadLink(threadUrl, { class: 'btn sm', 'data-tip': 'Open review thread in T3 Code' }, icon('thread', 'sm'), 'Open in T3') : null
 			) : null,
 			approvalNote ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${stripInlineMarkdown(approvalNote.excerpt)}"`),
@@ -13787,9 +13782,6 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 	if (reviewThreadUrl) {
 		more.push({ label: 'Open in T3 Code', href: reviewThreadUrl })
 	}
-	if (pendingReview) {
-		more.push({ label: 'Inspect diff & submit in Factory...', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) })
-	}
 	if (!rev.delegatedTo && !rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
 	}
@@ -13807,9 +13799,7 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 			primary: !rev.factoryIssueId
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: pendingReview
-					? reviewThreadUrl
-						? newTabLink(reviewThreadUrl, { class: 'btn ok-primary sm', 'data-primary-act': '1', 'data-review-t3': '1', 'data-tip': 'Open review context & 1A/1B choices in T3 Code' }, icon('thread', 'sm'), 'Review in T3')
-						: h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
+					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
 					: staleReview
 						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo review')
 						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
@@ -13846,10 +13836,8 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 				buildCockpitNoteChip(rev)
 			),
 			reviewSummary ? h('div', { class: 'ck-note' },
-				reviewThreadUrl
-					? newTabLink(reviewThreadUrl, { class: 'ck-note-txt', 'data-tip': 'Open review thread in T3 Code' }, reviewSummary)
-					: h('span', { class: 'ck-note-txt' }, reviewSummary),
-				h('button', { type: 'button', class: 'btn sm', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Diff & submit')
+				h('span', { class: 'ck-note-txt' }, reviewSummary),
+				reviewThreadUrl ? threadLink(reviewThreadUrl, { class: 'btn sm', 'data-tip': 'Open review thread in T3 Code' }, icon('thread', 'sm'), 'Open in T3') : null
 			) : null,
 			renderOwnNote(rev)
 		],
@@ -14594,9 +14582,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 
 		const openIssueBtn = !reviewMode && item.factoryIssueId
 			? item.reasons.includes('factory-review-submit')
-				? threadUrl
-					? newTabLink(threadUrl, { class: 'btn ok-primary sm', 'data-review-t3': '1' }, icon('thread', 'sm'), 'Review in T3')
-					: h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review')
+				? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review')
 				: isStaleWorkReview(item)
 					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitWorkReview(item) } }, 'Redo review')
 					: decisions.length
@@ -14613,8 +14599,8 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); startCockpitReview(item) } }, item.prs.length > 1 ? `Review stack (${item.prs.length})` : 'Start review')
 					: item.factoryReviewState === 'pending'
 						? [
-							threadUrl ? newTabLink(threadUrl, { class: 'btn ok-primary sm', 'data-review-t3': '1' }, icon('thread', 'sm'), 'Review in T3') : null,
-							h('button', { type: 'button', class: `btn${threadUrl ? '' : ' ok-primary'} sm`, onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, threadUrl ? 'Diff & submit' : 'Submit review')
+							h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review'),
+							threadUrl ? newTabLink(threadUrl, { class: 'btn sm' }, icon('thread', 'sm'), 'Open in T3') : null
 						]
 						: staleReview
 							? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitReview(item) } }, 'Redo review')
@@ -14745,9 +14731,7 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 	const lin = effectiveLinearOf(item)
 	const openIssueBtn = item.factoryIssueId
 		? (item.reasons || []).includes('factory-review-submit')
-			? threadUrl
-				? newTabLink(threadUrl, { class: 'btn ok-primary sm', 'data-review-t3': '1' }, icon('thread', 'sm'), 'Review in T3')
-				: h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
+			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
 			: staleWorkReview
 				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo')
 				: decisions.length
@@ -14862,9 +14846,6 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 	if (reviewThreadUrl) {
 		more.push({ label: 'Open in T3 Code', href: reviewThreadUrl })
 	}
-	if (pendingReview) {
-		more.push({ label: 'Inspect diff & submit in Factory...', onclick: () => openCockpitReviewSheet(rev.factoryIssueId) })
-	}
 	if (!rev.delegatedTo && !rev.snooze && !rev.factoryIssueId && !rev.skipped) {
 		more.push({ label: 'Skip review', disabled: busy, onclick: () => startCockpitReview(rev, { skip: true }) })
 	}
@@ -14881,9 +14862,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 			primary: !rev.factoryIssueId
 				? h('button', { type: 'button', class: `btn${teamPick ? '' : ' primary'} sm`, 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
 				: pendingReview
-					? reviewThreadUrl
-						? newTabLink(reviewThreadUrl, { class: 'btn ok-primary sm', 'data-primary-act': '1', 'data-review-t3': '1' }, icon('thread', 'sm'), 'Review in T3')
-						: h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit')
+					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit')
 					: staleReview
 						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo')
 						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Running' : 'View'),
@@ -18485,7 +18464,7 @@ function reviewView(data, status) {
 			h('div', { class: 'card-head' },
 				h('h2', {}, 'Stack review', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, `${stack.length} PRs`)),
 				h('div', { class: 'row', style: 'gap:6px' },
-					out(i.threadLink, canSubmit && pendingEntries.length ? 'Review in T3' : 'T3 Thread', 'thread', canSubmit && pendingEntries.length ? 'btn primary sm' : 'btn sm', 'Open review thread in T3 Code'),
+					out(i.threadLink, 'T3 Thread', 'thread', 'btn sm', 'Open review thread in T3 Code'),
 					i.state === 'open' && pendingEntries.length ? btn : null,
 					redoAll,
 					all
@@ -18533,7 +18512,7 @@ function reviewView(data, status) {
 			h('h2', {}, 'Review rounds', h('span', { class: 'count-pill', style: 'height:19px;font-size:11px' }, rounds.length)),
 			h('div', { class: 'row', style: 'gap:6px' },
 				out(i.prUrl && `${i.prUrl}/files`, 'Files on GitHub', 'github', 'btn sm'),
-				out(i.threadLink, canSubmit ? 'Review in T3' : 'T3 Thread', 'thread', canSubmit ? 'btn primary sm' : 'btn sm', 'Open review thread in T3 Code'),
+				out(i.threadLink, 'T3 Thread', 'thread', 'btn sm', 'Open review thread in T3 Code'),
 				canSubmit ? btn : null
 			)
 		),

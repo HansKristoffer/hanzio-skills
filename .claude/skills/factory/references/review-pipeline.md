@@ -1,6 +1,6 @@
 # The review pipeline
 
-A **review issue** is someone else's PR the user was asked to review. Its thread reviews the PR in **rounds**: each round runs the `review` skill in GitHub PR mode and ends in a **pending review**, which only the user's account sees and only the user submits: directly in this T3 thread (where Factory's **Review in T3** link opens with full context and quick-reply choices), from Factory's diff drawer (the service submits it under its own `gh` login, which must be the one that saved it), or on GitHub. The service records each round and wakes the thread when the next one is due. The thread pushes nothing, posts nothing to Linear, and submits nothing on its own.
+A **review issue** is someone else's PR the user was asked to review. Its thread reviews the PR in **rounds**: each round runs the `review` skill in GitHub PR mode and ends in a **pending review**, which only the user's account sees and only the user submits: from Factory's review drawer (the service submits it under its own `gh` login, which must be the one that saved it), on GitHub, or directly in this T3 thread with their word. The service records each round and wakes the thread when the next one is due. The thread pushes nothing, posts nothing to Linear, and submits nothing on its own.
 
 This file replaces steps 1 to 9 of `SKILL.md` for a review issue. What sits above those steps still holds: `factory` is the skill's CLI, text goes on stdin as `-` with a quoted heredoc, and the starting message wins.
 
