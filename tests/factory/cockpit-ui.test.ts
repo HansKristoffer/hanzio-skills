@@ -1193,7 +1193,7 @@ describe('T3-first overview hub and connector links', () => {
 		expect(menu.map((m) => m.label)).toContain('Quick answer in Factory...')
 	})
 
-	test('review rows, Kanban review cards, and Review Drawer link straight to T3 with draft summary and Diff & submit fallback', () => {
+	test('review rows, Kanban review cards, and Review Drawer keep Submit review in Factory while linking straight to T3', () => {
 		const { ctx, page } = loadCockpitUi()
 		const rev = {
 			key: 'pr:acme/app#42', repo: 'acme/app', title: 'Add caching (ENG-42)', author: 'maja',
@@ -1207,13 +1207,12 @@ describe('T3-first overview hub and connector links', () => {
 		}
 		const row = ctx.renderReviewRow(rev, { queue: true }) as FakeElement
 		expect(row.querySelector('.ck-live-chip')!.getAttribute('href')).toBe('https://app.t3.codes/threads/local/rev-42')
-		expect(row.querySelector('[data-primary-act]')!.textContent).toContain('Review in T3')
-		expect(row.querySelector('[data-primary-act]')!.getAttribute('href')).toBe('https://app.t3.codes/threads/local/rev-42')
+		expect(row.querySelector('[data-primary-act]')!.textContent).toBe('Submit review')
 		expect(row.querySelector('.ck-note')!.textContent).toContain('Draft ready · Approve · 2 comments')
-		expect(row.querySelector('.ck-note button')!.textContent).toBe('Diff & submit')
+		expect(row.querySelector('.ck-note a')!.getAttribute('href')).toBe('https://app.t3.codes/threads/local/rev-42')
 
 		const card = ctx.renderKanbanReviewCard(rev) as FakeElement
-		expect(card.querySelector('[data-primary-act]')!.textContent).toContain('Review in T3')
+		expect(card.querySelector('[data-primary-act]')!.textContent).toBe('Submit')
 		expect(card.querySelector('.ck-kb-status')!.textContent).toContain('Draft ready · Approve · 2 comments')
 
 		ctx.api = async () => ({ reviewId: 10, round: 1, state: 'PENDING', prState: 'OPEN', head: 'aaaaaaa', prHead: 'aaaaaaa', body: 'Looks good', comments: [], files: [] })
