@@ -862,6 +862,46 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(res.buckets.react[1]!.staleReact).toBeUndefined()
 		expect(res.buckets.react[2]!.staleReact).toBe(true)
 	})
+
+	test('PR-less Factory issues attach Linear + thread links, and bare-title T3 threads join via linearUrls', () => {
+		const lin484 = {
+			id: 'l-484', identifier: 'NINJ-484', teamKey: 'NINJ', title: 'Invoice VAT mismatch',
+			url: 'https://linear.app/acme/issue/NINJ-484', stateName: 'In Progress', stateType: 'started' as const,
+			priority: 'High', project: null, labels: [], assigneeName: 'You', assignedToMe: true,
+			updatedAt: NOW - 30_000, completedAt: null, linkedPrUrls: [], blockedBy: []
+		}
+		const th484 = {
+			environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-484', title: '484',
+			repo: 'acme/app', branch: null, link: 'https://app.t3.codes/threads/local/th-484', status: 'idle', running: false,
+			settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+			pullRequests: [], linearUrls: ['https://linear.app/acme/issue/NINJ-484/invoice-vat-mismatch'], updatedAt: NOW - 10_000
+		}
+		const res = joinCockpit({
+			scope: { kind: 'all' },
+			workspaces: [],
+			github: { ok: true, fetchedAt: NOW, error: null, login: 'me', rateRemaining: 1000, reviewsTruncated: false, openPrs: [], mergedPrs: [], reviewHits: [] },
+			linear: { ok: true, connected: true, fetchedAt: NOW, error: null, notificationsError: null, viewerId: 'v', viewer: 'You', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }], issues: [lin484], notifications: [] },
+			t3: { ok: true, fetchedAt: NOW, error: null, environments: [{ id: 'local', label: 'Local', local: true, reachable: true, error: null }], threads: [th484] },
+			factoryIssues: [{
+				id: 'f-483', repo: 'acme/app', title: 'Payment timeout', source: 'https://linear.app/acme/issue/NINJ-483',
+				threadLink: 'https://app.t3.codes/threads/local/f-483', pipeline: 'resolve', stage: 'resolve',
+				prUrl: null, prStackUrls: [], needsYou: true, running: false, actionLabel: 'Open case',
+				openDecisionIds: ['d-483'], openDecisions: [{ id: 'd-483', kind: 'question', question: 'Send reply?', recommendation: 'Send', options: ['Send', 'Hold'], provisional: false }],
+				pendingReviewRoundIds: [], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW - 20_000
+			}],
+			reviewSkips: new Set(), unconfiguredReviewRepos: [], ackedIds: new Set(), snoozes: [],
+			agentgate: null, digestEnabled: false, cold: false, refreshing: false, now: NOW
+		})
+		const row483 = res.buckets.react.find((w) => w.factoryIssueId === 'f-483')!
+		expect(row483).toMatchObject({
+			key: 'linear:NINJ-483',
+			factoryThreadLink: 'https://app.t3.codes/threads/local/f-483',
+			sourceLinear: { identifier: 'NINJ-483', url: 'https://linear.app/acme/issue/NINJ-483' }
+		})
+		const allRows = [...res.buckets.react, ...res.buckets.motion, ...res.buckets.waiting, ...res.buckets.pickup]
+		const row484 = allRows.find((w) => w.key === 'linear:NINJ-484')!
+		expect(row484.threads.map((t) => t.threadId)).toEqual(['th-484'])
+	})
 })
 
 describe('a tag on my own open PR', () => {

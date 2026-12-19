@@ -1,15 +1,15 @@
 # A day in Factory
 
-Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Check the source times at the bottom. If a read failed, Cockpit can still show the last snapshot. Refresh before relying on it, especially before assuming a queue is empty.
+Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Factory acts as your overview and connector hub: each row links its Linear issue, GitHub PR(s), T3 Code thread and Factory case so you can jump straight to the right place for full context. Check the source times at the bottom. If a read failed, Cockpit can still show the last snapshot. Refresh before relying on it, especially before assuming a queue is empty.
 
 ## What needs me?
 
 | Look here | What to do |
 | --- | --- |
-| **React now** | Answer a decision, investigate a failure, check a draft or merge a ready PR. A queued PR stays in **Running**. |
+| **React now** | Click **Answer in T3** or **Review in T3** to open the thread with full context and reply with `1A, 2B`, investigate a failure, check a draft or merge a ready PR. A queued PR stays in **Running**. |
 | **Inbox** and **Following** | Catch mentions, approvals with comments and movement on work you joined. |
-| **Ninja** | See urgent Kanpla tickets, what's changed, who acts next and the cases that need your decision. Search across the shift. Pause pickups without stopping open cases. |
-| **Reviews** | Check your drafts and direct requests first. An **Optional** pick still needs review and GitHub assigned it to a teammate. Start it if you have room. Search by PR number, author or ticket. |
+| **Ninja** | See urgent Kanpla tickets, what's changed, who acts next and direct links to Linear, PRs and T3 threads right on each row. Click **Answer in T3** for pending calls. Search across the shift. Pause pickups without stopping open cases. |
+| **Reviews** | Check your drafts and direct requests first. Click **Review in T3** to read the summary and approve/comment with `1A/1B`, or use **Diff & submit** to inspect and edit inline comments in Factory. An **Optional** pick still needs review and GitHub assigned it to a teammate. |
 | **Waiting on others** | See who or what can move the work forward. Add a note to remember the next check, or snooze it. |
 | **Wrap up** | Check the open Linear ticket or saved reminder after a merge. Use **Standup** for the wider list of what shipped. |
 
@@ -34,7 +34,7 @@ For ongoing work, reopen its Factory issue or thread. The issue shows the latest
 
 ## Before sending a review
 
-**Submit review** opens the draft. Read the verdict, comments and private notes before confirming. For a stack, check each layer. If the head moved, use **View review** to check which commit was reviewed. Ask the thread to redo the review if needed.
+**Review in T3** opens the review thread with the agent's summary, findings and `1A/1B` quick-reply options so you can approve, comment, redo or drop directly in chat. **Diff & submit** (in the row strip or overflow menu) opens Factory's diff drawer when you want to read or trim inline comments before submitting. For a stack, check each layer. If the head moved, use **View review** or **Open in T3** to check which commit was reviewed and redo if needed.
 
 If a PR merged with a private blocking finding, decide in the thread whether to follow up. **Mark handled** clears that reminder locally. It posts nothing and leaves other drafts available.
 

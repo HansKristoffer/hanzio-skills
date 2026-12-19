@@ -46,13 +46,21 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(list.textContent).toContain('Hold escalation')
 		expect(list.textContent).not.toContain('Publish draft?')
 		expect(list.querySelector('img')).toBeNull()
-		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([ticket.factory, ticket.source, 't3-thread://v2/environment/owner'])
+		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([
+			ticket.source,
+			'https://app.t3.codes/threads/environment/owner',
+			ticket.factory,
+			ticket.source,
+			'https://app.t3.codes/threads/environment/owner'
+		])
 		const yourCallBtn = root.querySelector('[data-nj-tab="decide"]')!
 		yourCallBtn.click()
 		// Filter buttons stay mounted so keyboard focus does not reset to the first tab.
 		expect(root.querySelector('[data-nj-tab="decide"]')).toBe(yourCallBtn)
 		expect(yourCallBtn.getAttribute('aria-pressed')).toBe('true')
 		expect(list.textContent).toContain('Publish draft?')
+		expect(list.querySelector('.nj-side a')!.textContent).toBe('Answer in T3')
+		expect(list.querySelector('.nj-side a')!.getAttribute('href')).toBe('https://app.t3.codes/threads/environment/owner')
 		expect(list.querySelector('.nj-pr-line')!.textContent).toContain('Merge conflict · CI passing · Missing human approval · Waiting')
 		expect(list.textContent).not.toContain('Hold escalation')
 		const search = root.querySelector('input')!
@@ -1146,4 +1154,96 @@ test('a required preview quota and optional test stay a warning together', () =>
 	const { ctx } = loadCockpitUi()
 	const checks = [{ result: 'quota', requirement: 'required' }, { result: 'failed', requirement: 'optional' }]
 	expect(ctx.stackLayerStatus({ checksState: 'failing', ci: { checks } })).toEqual({ text: 'Preview quota · optional failure', tone: 'warn' })
+})
+
+describe('T3-first overview hub and connector links', () => {
+	test('normalizeThreadUrl, linearIdFromUrl and out normalize legacy/markdown T3 links across surfaces', () => {
+		const { ctx, page } = loadCockpitUi()
+		expect(ctx.normalizeThreadUrl('[NINJ-483](t3-thread://v2/env-1/th-483)')).toBe('https://app.t3.codes/threads/env-1/th-483')
+		expect(ctx.normalizeThreadUrl('t3-thread://env-1/mcp%3A21a9')).toBe('https://app.t3.codes/threads/env-1/mcp%3A21a9')
+		expect(ctx.linearIdFromUrl('https://linear.app/kanpla/issue/NINJ-483/payment-error')).toBe('NINJ-483')
+		expect(ctx.linearIdFromUrl('https://github.com/acme/api/pull/7')).toBeNull()
+		const threadBtn = page.run('out')('[Title](t3-thread://v2/env-1/th-1)', 'T3 Thread', 'thread', 'btn sm') as FakeElement
+		expect(threadBtn.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/th-1')
+	})
+
+	test('work rows with a linked T3 thread make Answer in T3 primary, show sourceLinear fallback, and keep Factory quick-answer in overflow', () => {
+		const { ctx } = loadCockpitUi()
+		let menu: { label: string }[] = []
+		ctx.renderRowOverflowMenu = (_key: string, more: { label: string }[]) => { menu = more; return null }
+		const row = ctx.renderWorkItemRow({
+			key: 'factory:f-483', bucket: 'react', tone: 'warn', title: 'Investigate payment timeout', nextStep: 'Send update?',
+			reasons: ['factory-decision'], repo: 'acme/pos', updatedAt: Date.now() - 60_000,
+			prs: [], threads: [], linear: null,
+			sourceLinear: { identifier: 'NINJ-483', url: 'https://linear.app/acme/issue/NINJ-483' },
+			factoryIssueId: 'f-483', factoryStage: 'resolve', factoryActionLabel: 'Open case',
+			factoryThreadLink: 't3-thread://v2/env-1/f-483',
+			factoryDecisions: [
+				{ id: 'd-1', kind: 'question', question: 'Send support reply?', recommendation: 'Send now', options: ['Send now', 'Wait'], provisional: false },
+				{ id: 'd-2', kind: 'question', question: 'Close Linear after?', recommendation: 'Keep open', options: ['Keep open', 'Close'], provisional: false }
+			],
+			waitingOn: null, unreadUpdates: [], snooze: null, missingLinear: null, note: null
+		}) as FakeElement
+		expect(row.querySelector('.ck-id-link')!.textContent).toBe('NINJ-483')
+		const primary = row.querySelector('[data-primary-act]')!
+		expect(primary.textContent).toContain('Answer 2 in T3')
+		expect(primary.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/f-483')
+		expect(row.querySelector('.ck-dec-strip a.ck-note-txt')!.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/f-483')
+		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('2 questions waiting:')
+		expect(menu.map((m) => m.label)).toContain('Quick answer in Factory...')
+	})
+
+	test('review rows, Kanban review cards, and Review Drawer link straight to T3 with draft summary and Diff & submit fallback', () => {
+		const { ctx, page } = loadCockpitUi()
+		const rev = {
+			key: 'pr:acme/app#42', repo: 'acme/app', title: 'Add caching (ENG-42)', author: 'maja',
+			origin: 'direct', via: 'direct', checksState: 'passing', humanApprovals: [],
+			prs: [{ repo: 'acme/app', number: 42, url: 'https://github.com/acme/app/pull/42', state: 'review' }],
+			oldestCreatedAt: Date.now() - 3600_000, linearId: 'ENG-42', linearUrl: 'https://linear.app/acme/issue/ENG-42',
+			additions: 40, deletions: 10, changedFiles: 3, snooze: null, skipped: false, wokeFromSnooze: null, note: null,
+			factoryIssueId: 'rev-42', factoryReviewState: 'pending',
+			threadId: 'rev-42', threadLink: 'https://app.t3.codes/threads/local/rev-42', threadRunning: false, threadIsLocal: true,
+			factoryReviewSummary: { count: 1, blocking: 0, comments: 2, recommend: 'approve' }
+		}
+		const row = ctx.renderReviewRow(rev, { queue: true }) as FakeElement
+		expect(row.querySelector('.ck-live-chip')!.getAttribute('href')).toBe('https://app.t3.codes/threads/local/rev-42')
+		expect(row.querySelector('[data-primary-act]')!.textContent).toContain('Review in T3')
+		expect(row.querySelector('[data-primary-act]')!.getAttribute('href')).toBe('https://app.t3.codes/threads/local/rev-42')
+		expect(row.querySelector('.ck-note')!.textContent).toContain('Draft ready · Approve · 2 comments')
+		expect(row.querySelector('.ck-note button')!.textContent).toBe('Diff & submit')
+
+		const card = ctx.renderKanbanReviewCard(rev) as FakeElement
+		expect(card.querySelector('[data-primary-act]')!.textContent).toContain('Review in T3')
+		expect(card.querySelector('.ck-kb-status')!.textContent).toContain('Draft ready · Approve · 2 comments')
+
+		ctx.api = async () => ({ reviewId: 10, round: 1, state: 'PENDING', prState: 'OPEN', head: 'aaaaaaa', prHead: 'aaaaaaa', body: 'Looks good', comments: [], files: [] })
+		ctx.openReviewSheet(
+			{ id: 'rev-42', source: 'https://linear.app/acme/issue/ENG-42', threadLink: 't3-thread://v2/local/rev-42', prUrl: 'https://github.com/acme/app/pull/42' },
+			[{ name: '#42', number: 42, title: 'Add caching', r: { reviewId: 10, round: 1, prUrl: 'https://github.com/acme/app/pull/42', reviewUrl: 'https://github.com/acme/app/pull/42#r', recommend: 'approve', state: 'pending' } }],
+			{ multi: false, submit: async () => ({ ok: true }) }
+		)
+		const headLinks = page.document.body.querySelector('.rv-sheet .rv-sheet-head')!.querySelectorAll('a').map((a) => [a.textContent, a.getAttribute('href')])
+		expect(headLinks).toEqual([
+			['Open in T3', 'https://app.t3.codes/threads/local/rev-42'],
+			['ENG-42', 'https://linear.app/acme/issue/ENG-42'],
+			['Case', '#/issue/rev-42'],
+			['On GitHub', 'https://github.com/acme/app/pull/42#r']
+		])
+	})
+
+	test('Factory Board queueRow keeps PR, Linear, and T3 links visible on Needs you rows', () => {
+		const { ctx } = loadCockpitUi()
+		const row = ctx.queueRow({
+			id: 'f-1', repo: 'acme/app', title: 'Fix billing retry', pipeline: 'resolve', stage: 'resolve',
+			source: 'https://linear.app/acme/issue/NINJ-501', prUrl: 'https://github.com/acme/app/pull/88',
+			threadLink: 't3-thread://v2/local/f-1', needsYou: true, updatedAt: Date.now() - 10_000,
+			decisions: [{ id: 'd1', kind: 'question', question: 'Ship hotfix?', answer: null, supersededBy: null }],
+			derived: { tone: 'warn', group: 'needs', label: 'Decision needed', actionLabel: 'Answer' }
+		}) as FakeElement
+		const hrefs = row.querySelectorAll('a').map((a) => a.getAttribute('href'))
+		expect(hrefs).toContain('https://linear.app/acme/issue/NINJ-501')
+		expect(hrefs).toContain('https://github.com/acme/app/pull/88')
+		expect(hrefs).toContain('https://app.t3.codes/threads/local/f-1')
+		expect(row.querySelector('.q-act .primary')!.textContent).toContain('Answer in T3')
+	})
 })

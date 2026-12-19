@@ -821,3 +821,48 @@ test('a connected Linear ticket can park on reply without --until and still wake
 	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
 	expect(h.calls().filter((c) => c.args[1] === 'send')[0]!.stdin).toContain('NINJ-1')
 })
+
+test('Ninja links direct T3 threads (ignoring 3+ ticket coordinators), moves Resolved cases to done without ownerMismatch, and keeps calm impact out of Watch', async () => {
+	await start(1)
+	await post('situation', { ...facts, impact: 'One customer invoice rounded by 1 øre; no live outage.' })
+	const db = openDatabase(h.home)
+	try {
+		const now = Date.now()
+		const linear = {
+			ok: true, connected: true, fetchedAt: now, error: null, notificationsError: null,
+			viewerId: 'v1', viewer: 'Me', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }],
+			issues: [
+				{ id: 'item-1', identifier: 'NINJ-1', teamKey: 'NINJ', title: 'Resolved ticket with open case', url: issue(1).url,
+					stateName: 'Resolved', stateType: 'completed' as const, priority: null, project: null, labels: [],
+					assigneeName: 'Someone Else', assignedToMe: false, updatedAt: now, completedAt: now, linkedPrUrls: [], blockedBy: [] },
+				{ id: 'item-2', identifier: 'NINJ-2', teamKey: 'NINJ', title: 'Direct T3 thread ticket', url: issue(2).url,
+					stateName: 'In Progress', stateType: 'started' as const, priority: 'Medium', project: null, labels: [],
+					assigneeName: 'Me', assignedToMe: true, updatedAt: now, completedAt: null, linkedPrUrls: [], blockedBy: [] }
+			],
+			notifications: []
+		}
+		const t3 = {
+			ok: true, fetchedAt: now, error: null,
+			environments: [{ id: 'local', label: 'Local', local: true, reachable: true, error: null }],
+			threads: [
+				{ environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-direct-2', title: '485',
+					repo: 'acme/api', branch: null, link: 'https://app.t3.codes/threads/local/th-direct-2', status: 'running', running: true,
+					settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+					pullRequests: [], linearUrls: [issue(2).url], updatedAt: now },
+				{ environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-coord', title: 'Coordinator NINJ-1 NINJ-2 NINJ-3',
+					repo: 'acme/api', branch: null, link: 'https://app.t3.codes/threads/local/th-coord', status: 'idle', running: false,
+					settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+					pullRequests: [], updatedAt: now }
+			]
+		}
+		const view = shiftView(db, { linear, github: null, t3 }, (id) => `http://127.0.0.1:4440/#/issue/${id}`, now)
+		const row1 = view.rows.find((r) => r.key === 'NINJ-1')!
+		expect(row1).toMatchObject({ group: 'done', done: true, ownerMismatch: false, caseOpen: true, factoryIssueId: 'thread-new-1' })
+		const row2 = view.rows.find((r) => r.key === 'NINJ-2')!
+		expect(row2).toMatchObject({ ownerMismatch: false, running: true, group: 'working', next: 'Investigation in progress' })
+		expect(row2.threads.map((t) => t.threadId)).toEqual(['th-direct-2'])
+		expect(row2.thread).toBe('https://app.t3.codes/threads/local/th-direct-2')
+	} finally {
+		db.close()
+	}
+})

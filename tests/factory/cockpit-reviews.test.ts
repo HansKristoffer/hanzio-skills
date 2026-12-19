@@ -491,4 +491,45 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(stateOf(503)).toBe('approved')
 		expect(stateOf(504)).toBe('approved')
 	})
+
+	test('buildReviewQueue attaches Factory review T3 threadLink, running status, and pendingReviewSummary', () => {
+		const hit = makeHit({ number: 601, title: 'Fix billing cache' })
+		const queue = buildReviewQueue({
+			reviewHits: [hit],
+			scopeReposSet: null,
+			workspaceLinearTeams: [],
+			teamKeys: [],
+			factoryIssues: [{
+				id: 'rev-601', title: hit.title, repo: hit.repo, pipeline: 'review', stage: 'review',
+				prUrl: hit.url, prStackUrls: [], threadLink: 'https://app.t3.codes/threads/local/rev-601',
+				running: false, needsYou: true, actionLabel: 'Submit review',
+				openDecisionIds: [], pendingReviewRoundIds: ['r1'],
+				pendingReviewSummary: { count: 1, blocking: 1, comments: 3, recommend: 'request_changes' },
+				hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW
+			}],
+			threads: [{
+				environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'rev-601',
+				title: 'Review #601', repo: hit.repo, branch: null, link: 'https://app.t3.codes/threads/local/rev-601',
+				status: 'running', running: true, settled: false, snoozed: false,
+				pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+				pullRequests: [{ repository: hit.repo, number: 601, url: hit.url, state: 'open', watching: false }],
+				updatedAt: NOW
+			}],
+			reviewSkips: new Set(), snoozesByAlias: new Map(), notesByAlias: new Map(),
+			linearUrlById: new Map(), linearOrgSlug: null, now: NOW
+		})
+		expect(queue[0]).toMatchObject({
+			factoryIssueId: 'rev-601',
+			threadId: 'rev-601',
+			threadLink: 'https://app.t3.codes/threads/local/rev-601',
+			threadRunning: true,
+			threadIsLocal: true,
+			factoryReviewSummary: { count: 1, blocking: 1, comments: 3, recommend: 'request_changes' }
+		})
+		expect(queue[0]!.prs[0]).toMatchObject({
+			threadId: 'rev-601',
+			threadLink: 'https://app.t3.codes/threads/local/rev-601',
+			threadRunning: true
+		})
+	})
 })
