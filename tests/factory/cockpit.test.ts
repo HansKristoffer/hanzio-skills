@@ -863,6 +863,62 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(res.buckets.react[2]!.staleReact).toBe(true)
 	})
 
+	test('a case joins its release and PR chats without a team listing or GitHub status, never a remote namesake or coordinator', () => {
+		const pr = 'https://github.com/acme/app/pull/42'
+		const other = 'https://github.com/acme/app/pull/43'
+		const chatOnly = { repository: 'acme/app', number: 45, url: 'https://github.com/acme/app/pull/45', state: 'open', watching: false }
+		const ticket = makeLinear({ identifier: 'NINJ-14', linkedPrUrls: [pr + '/files', other + '#discussion', 'https://notgithub.com/acme/app/pull/44'] })
+		const chat = (threadId: string, title: string, fields: Partial<T3CockpitSnapshot['threads'][number]> = {}) => ({
+			threadId, title, environmentId: 'env', environmentLabel: 'Local', isLocal: true, repo: 'acme/app', projectId: 'project',
+			link: 'https://app.t3.codes/threads/env/' + threadId, status: 'completed', running: false, branch: null, snoozed: false,
+			settled: true, pinned: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false, pullRequests: [],
+			createdAt: NOW, updatedAt: NOW, latestRunRequestedAt: null, lastAssistantExcerpt: null, ...fields
+		})
+		const threads = [
+			chat('owner', 'Investigation', { prLinks: { count: 1, urls: [chatOnly.url] } }),
+			chat('owner', 'Unrelated', { isLocal: false, environmentId: 'remote', link: 'https://app.t3.codes/threads/remote/owner' }),
+			chat('release', 'Deploy the NINJ-14 fix'),
+			chat('review', 'Check the review', { pullRequests: [{ repository: 'acme/app', number: 43, url: other, state: 'open', watching: false }] }),
+			chat('verify', 'Check the worker', { prLinks: { count: 1, urls: [chatOnly.url] } }),
+			chat('direct', 'NINJ-15 and NINJ-16 investigation', { prLinks: { count: 1, urls: ['https://github.com/acme/app/pull/59'] } }),
+			chat('shift', 'NINJ-14, NINJ-15 and NINJ-16', { prLinks: { count: 1, urls: ['https://github.com/acme/app/pull/60'] } })
+		]
+		const joinCase = (github: GitHubCockpitSnapshot | null) => joinCockpit({
+			scope: { kind: 'all' }, workspaces: [], github,
+			linear: { ok: true, connected: true, fetchedAt: NOW, error: null, notificationsError: null, viewerId: 'v', viewer: 'You', teams: [],
+				issues: [ticket, makeLinear({ identifier: 'NINJ-15' }), makeLinear({ identifier: 'NINJ-16' })], notifications: [] },
+			t3: { ok: true, fetchedAt: NOW, error: null, environments: [], threads },
+			factoryIssues: [{
+				id: 'owner', repo: 'acme/app', title: 'Order missing', source: ticket.url, pipeline: 'resolve', stage: 'resolve',
+				prUrl: pr, prStackUrls: [], needsYou: false, running: false, actionLabel: 'Open case', openDecisionIds: [],
+				pendingReviewRoundIds: [], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW
+			}],
+			reviewSkips: new Set(), unconfiguredReviewRepos: [], ackedIds: new Set(), snoozes: [],
+			agentgate: null, digestEnabled: false, cold: false, refreshing: false, now: NOW
+		})
+		const row = joinCase(null).buckets.pickup.find((w) => w.factoryIssueId === 'owner')!
+		expect(row).toMatchObject({ nextStep: 'Resume case', factoryThreadLink: threads[0]!.link, additionalPrUrls: [pr, other, chatOnly.url], prs: [], mergeReadyPr: null })
+		expect(row.threads.map((t) => t.title)).toEqual(['Investigation', 'Deploy the NINJ-14 fix', 'Check the review', 'Check the worker'])
+		expect(joinCase(null).buckets.pickup.find((w) => w.key === 'linear:NINJ-15')).toMatchObject({
+			additionalPrUrls: ['https://github.com/acme/app/pull/59'], prs: [], mergeReadyPr: null
+		})
+		// If GitHub lists the PR separately, keep its link and verification chat available on the case.
+		const listed = joinCase({
+			ok: true, fetchedAt: NOW, error: null, login: 'me', rateRemaining: null, reviewsTruncated: false,
+			openPrs: [makePr({ number: 45, reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' }), makePr({ number: 59 })],
+			mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: []
+		})
+		const linked = listed.buckets.pickup.find((w) => w.factoryIssueId === 'owner')!
+		expect(linked).toMatchObject({ additionalPrUrls: [pr, other, chatOnly.url], prs: [], mergeReadyPr: null })
+		expect(linked.threads.map((t) => t.threadId)).toContain('verify')
+		expect(listed.buckets.react.filter((w) => w.mergeReadyPr?.number === 45)).toHaveLength(1)
+		// Two reports fixed by the same PR are still one investigation, even with a separate GitHub row.
+		for (const key of ['linear:NINJ-15', 'linear:NINJ-16']) {
+			const report = listed.buckets.pickup.find((w) => w.key === key)!
+			expect(report.threads.map((t) => t.threadId)).toEqual(['direct'])
+		}
+	})
+
 	test('PR-less Factory issues attach Linear + thread links, and bare-title T3 threads join via linearUrls', () => {
 		const lin484 = {
 			id: 'l-484', identifier: 'NINJ-484', teamKey: 'NINJ', title: 'Invoice VAT mismatch',

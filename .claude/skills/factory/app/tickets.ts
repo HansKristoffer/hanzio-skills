@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { fail } from './http-error.ts'
 import type { ItemComment } from './intake.ts'
+import { setTurns, slackRoot } from './support.ts'
 
 export type TicketWait = { kind: string; note: string | null; since: number; until: number | null; notified: number | null }
 
@@ -52,7 +53,7 @@ export function checkedTicket(db: Database, id: string, due: TicketWait[], now: 
 }
 
 const fields = ['symptom', 'reason', 'finding', 'workingOn', 'next', 'actor', 'cutoff', 'impact', 'coverage', 'recovery',
-	'prevention', 'followUp', 'decision', 'recommendation', 'risk', 'held', 'approvedPending', 'takenBy', 'handoff', 'docs', 'incident', 'incidentStatus', 'related'] as const
+	'prevention', 'followUp', 'decision', 'recommendation', 'risk', 'held', 'approvedPending', 'takenBy', 'handoff', 'docs', 'incident', 'incidentStatus', 'related', 'supportUrl'] as const
 export type TicketFacts = Partial<Record<typeof fields[number], string>>
 type Situation = { facts: TicketFacts; revision: number; changedAt: number | null }
 
@@ -68,21 +69,29 @@ export function saveSituation(db: Database, id: string, patch: Record<string, un
 		const previous = situation(db, id)
 		if (patch.revision !== previous.revision) fail(409, 'Read factory status again and patch the current ticket revision')
 		const facts = { ...previous.facts }
+		const changed = patch.turns !== undefined && setTurns(db, id, patch.turns)
 		for (const [key, value] of Object.entries(patch)) {
-			if (key === 'revision') continue
+			if (key === 'revision' || key === 'turns') continue
 			const field = fields.find((f) => f === key) ?? fail(400, 'Unknown ticket field ' + key)
 			if (value === null) delete facts[field]
 			else {
 				if (typeof value !== 'string' || !value.trim() || value.length > (field === 'symptom' ? 140 : 500)) fail(400, 'Invalid ' + field)
 				if (field === 'incidentStatus' && !['active', 'recovered', 'transferred'].includes(value)) fail(400, 'Give active, recovered or transferred')
+				if (field === 'supportUrl' && !slackRoot(value.trim())) fail(400, 'Give the original Slack message permalink')
 				if (field === 'cutoff' && (!Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d\d:\d\d)$/.test(value))) fail(400, 'Give the service cutoff with a time zone')
 				facts[field] = value.trim()
 			}
 		}
 		if (!facts.symptom || !facts.finding || !facts.actor || !facts.next) fail(400, 'Give symptom, finding, actor and next')
 		const json = JSON.stringify(facts)
-		if (json === JSON.stringify(previous.facts)) return previous
+		if (!changed && json === JSON.stringify(previous.facts)) return previous
 		const revision = previous.revision + 1
+		// Track the same proposal through changes to the next actor or conversation status.
+		// Changing the evidence, clearing the proposal or receiving a reply breaks continuity.
+		if (facts.decision) db.query(`update decisions set ticket_revision = ? where issue_id = ? and ticket_revision = ?
+			and proposal_digest = ? and evidence_digest = ? and superseded_by is null
+			and asked_at >= coalesce((select source_seen from issues where id = ?), 0)`)
+			.run(revision, id, previous.revision, proposalDigest(facts), evidenceDigest(facts), id)
 		db.query(`insert into ticket_facts values (?, ?, ?, ?) on conflict (issue_id) do update set
 			revision = excluded.revision, changed_at = excluded.changed_at, facts = excluded.facts`).run(id, revision, changedAt, json)
 		db.query('update issues set title = ? where id = ?').run(facts.symptom, id)
@@ -119,6 +128,8 @@ const proposalFields = ['decision', 'recommendation', 'risk'] as const
 
 export function evidenceDigest(facts: TicketFacts) {
 	const values = evidenceFields.map((k) => facts[k] ?? '')
+	// A different destination needs a fresh proposal. Preserve the digest of cases without a link.
+	if (facts.supportUrl) values.push(facts.supportUrl)
 	if (values.every((v) => !v)) return ''
 	return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24)
 }

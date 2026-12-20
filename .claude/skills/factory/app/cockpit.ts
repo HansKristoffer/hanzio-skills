@@ -21,8 +21,10 @@ import {
 import { indexFailures, triage, type CiSummary } from './cockpit-checks.ts'
 import { buildStackGraph } from './review-intake.ts'
 import type { Pipeline } from './db.ts'
-import { isLongLivedBranch } from './source-helpers.ts'
-import type { T3CockpitSnapshot, T3ThreadSummary } from './t3mcp.ts'
+import type { TicketFacts } from './tickets.ts'
+import { needsReply, type Conversation } from './support.ts'
+import { githubPrUrl, isLongLivedBranch, isMergedState, isTerminalState } from './source-helpers.ts'
+import { ninjaThreadKeys, threadPrUrls, type T3CockpitSnapshot, type T3ThreadSummary } from './t3mcp.ts'
 import { isValidTimezone, scopeRepos, workspaceForScope, type FollowPushMode, type ScopeSpec, type Workspace } from './workspaces.ts'
 
 export type WorkBucket = 'react' | 'motion' | 'waiting' | 'pickup' | 'wrapup' | 'done'
@@ -40,6 +42,7 @@ export type ReactReason =
 	| 'approval-with-comment'
 	| 'unresolved-comments'
 	| 'factory-decision'
+	| 'support-reply'
 	| 'factory-review-submit'
 	| 'factory-stuck'
 	| 'factory-gate'
@@ -76,14 +79,23 @@ const REASONS: Record<
 	ReactNowReason,
 	{ priority: number; tone: WorkTone; next: (c: ReasonContext) => string; needsYou?: true; blocks?: true; standup?: { next: string; sub: (item: WorkItem) => string | null } }
 > = {
+	'factory-review-submit': { priority: 900, tone: 'warn', needsYou: true, next: () => 'Submit review' },
+	'support-reply': { priority: 890, tone: 'warn', needsYou: true, next: () => 'Check Support replies' },
+	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.ticketDecision || c.factory?.actionLabel || 'Answer Factory decision' },
+	't3-pending-request': {
+		priority: 720,
+		tone: 'warn',
+		needsYou: true,
+		blocks: true,
+		standup: { next: 'Needs input', sub: () => 'Answer T3 thread' },
+		next: () => 'Answer pending T3 thread request'
+	},
 	'ready-to-merge': {
 		priority: 1000,
 		tone: 'ok',
 		needsYou: true,
 		next: ({ mergeReadyPr: pr }) => `Merge #${pr!.number}`
 	},
-	'factory-decision': { priority: 900, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.ticketDecision || c.factory?.actionLabel || 'Answer Factory decision' },
-	'factory-review-submit': { priority: 900, tone: 'warn', needsYou: true, next: (c) => c.factory?.actionLabel || 'Answer Factory decision' },
 	'needs-rebase': { priority: 870, tone: 'warn', next: (c) => `Rebase #${c.rebasePr!.number} onto ${c.rebasePr!.onto}` },
 	'changes-requested': {
 		priority: 850,
@@ -118,14 +130,6 @@ const REASONS: Record<
 	},
 	'approval-dismissed': { priority: 740, tone: 'warn', blocks: true, next: () => 'Re-request dismissed approval' },
 	'unresolved-comments': { priority: 740, tone: 'warn', blocks: true, next: () => 'Reply to review comments' },
-	't3-pending-request': {
-		priority: 720,
-		tone: 'warn',
-		needsYou: true,
-		blocks: true,
-		standup: { next: 'Needs input', sub: () => 'Answer T3 thread' },
-		next: () => 'Answer pending T3 thread request'
-	},
 	'missing-linear': { priority: 680, tone: 'warn', next: () => 'Create or link Linear issue' },
 	'factory-gate': { priority: 660, tone: 'warn', blocks: true, standup: { next: 'Factory merge gate', sub: (item) => item.nextStep }, next: (c) => c.factory?.mergeGateReason || 'Check Factory merge gate' },
 	'factory-stuck': { priority: 650, tone: 'warn', needsYou: true, blocks: true, standup: standupDecision, next: (c) => c.factory?.actionLabel || 'Check Factory issue' }
@@ -302,7 +306,11 @@ export type CockpitReviewQueueItem = {
 	factoryIssueId: string | null
 	factoryReviewState: 'pending' | 'running' | 'waiting' | 'attention' | null
 	factoryReviewAlert?: string
+	reviewInChat?: boolean
 	factoryReviewSummary?: PendingReviewSummary
+	factoryDecisions?: CockpitDecisionPreview[]
+	factoryThreadGone?: boolean
+	threadPendingInput?: boolean
 	threadId?: string | null
 	threadLink?: string | null
 	threadRunning?: boolean
@@ -368,6 +376,8 @@ export type CockpitCoordinatorThread = {
 	configured: boolean
 }
 
+type TicketContext = Pick<TicketFacts, 'finding' | 'workingOn' | 'actor' | 'next' | 'held' | 'approvedPending' | 'supportUrl'> & { waits?: string[]; conversations?: Conversation[] }
+
 export type CockpitFactoryIssue = {
 	id: string
 	repo: string
@@ -384,6 +394,9 @@ export type CockpitFactoryIssue = {
 	urgent?: boolean
 	actionLabel: string | null
 	ticketDecision?: string | null
+	ticketContext?: TicketContext
+	threadGone?: boolean
+	reviewInChat?: boolean
 	waitingOn?: WorkItem['waitingOn']
 	openDecisionIds: string[]
 	openDecisions?: CockpitDecisionPreview[]
@@ -461,8 +474,14 @@ export type WorkItem = {
 	factoryPipeline: Pipeline | null
 	factoryStage: string | null
 	factoryActionLabel: string | null
+	factoryReviewAlert?: string
+	reviewInChat?: boolean
 	factoryThreadLink?: string | null
+	factoryThreadGone?: boolean
+	ticketContext?: TicketContext
 	factoryPrUrl?: string | null
+	/** Links from Linear, Factory or the owner chat. Any PR actions stay on the PR's own row. */
+	additionalPrUrls?: string[]
 	factoryReviewSummary?: PendingReviewSummary
 	sourceLinear?: { identifier: string; url: string } | null
 	factoryDecisions?: CockpitDecisionPreview[]
@@ -627,7 +646,7 @@ export function prAliasOfUrl(url: string): string | null {
 	const m = url.match(/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i)
 	return m ? prAliasOf(m[1]!, Number(m[2])) : null
 }
-export const prUrlKey = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '')
+export const prUrlKey = (url: string) => githubPrUrl(url) ?? url.trim().toLowerCase().replace(/\/+$/, '')
 
 /** Long-lived integration/release branches that are never treated as a dead stacked-PR parent branch. */
 
@@ -1001,11 +1020,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 		for (const u of fi.prStackUrls) factoryByPrUrl.set(prUrlKey(u), fi)
 	}
 	const allThreads = input.threads ?? []
-	const threadById = new Map<string, T3ThreadSummary>()
-	for (const t of allThreads) {
-		const prev = threadById.get(t.threadId)
-		if (!prev || Number(t.isLocal) > Number(prev.isLocal) || t.updatedAt > prev.updatedAt) threadById.set(t.threadId, t)
-	}
+	const threadById = new Map(allThreads.filter((t) => t.isLocal).map((t) => [t.threadId, t]))
 	const matchHitThread = (hit: CockpitReviewSearchHit, fi?: CockpitFactoryIssue): T3ThreadSummary | null => {
 		const urlKey = prUrlKey(hit.url)
 		const byPr = allThreads.filter((t) => t.pullRequests.some((p) => prUrlKey(p.url) === urlKey))
@@ -1061,7 +1076,11 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			// A snapshot from before the review was saved cannot establish that its head moved.
 			const moved = fi?.pendingHeads?.some((p) => (input.reviewsFetchedAt ?? 0) > p.createdAt &&
 				chain.some((h) => prUrlKey(h.url) === prUrlKey(p.url) && h.headOid && !h.headOid.startsWith(p.head)))
+			const fiThread = fi && !fi.threadGone ? threadById.get(fi.id) : null
+			const questions = fi?.openDecisions?.filter((d) => d.kind !== 'merge' && !d.stale) ?? []
+			const request = !!fiThread?.pendingRequestCount && !fi?.pendingReviewRoundIds.length
 			const alert = fi?.reviewAlert || (moved ? 'New commits since review' : null) ||
+				(questions.length ? `${questions.length} question${questions.length === 1 ? '' : 's'} waiting` : request ? 'T3 request' : null) ||
 				(fi && (fi.openDecisionIds.length || (fi.needsYou && !fi.pendingReviewRoundIds.length)) ? fi.actionLabel || 'Check Factory review' : null)
 			const factoryReviewState = !fi ? null : alert ? 'attention' : fi.pendingReviewRoundIds.length ? 'pending' : fi.running ? 'running' : 'waiting'
 			const nowBucket = factoryReviewState === 'pending' || alert || (isDirect && !fi)
@@ -1081,7 +1100,6 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			const deletions = chain.reduce((acc, h) => acc + h.deletions, 0)
 			const changedFiles = chain.reduce((acc, h) => acc + h.changedFiles, 0)
 
-			const fiThread = fi ? (threadById.get(fi.id) ?? null) : null
 			const prs: StackPrPill[] = chain.map((h, idx) => {
 				const matched = matchHitThread(h, fi)
 				const tLink = matched?.link ?? fi?.threadLink ?? null
@@ -1116,7 +1134,7 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 			})
 			const primaryPrThread = prs.find((p) => p.threadLink) ?? null
 			const rowThreadId = fiThread?.threadId ?? fi?.id ?? primaryPrThread?.threadId ?? null
-			const rowThreadLink = fiThread?.link ?? fi?.threadLink ?? primaryPrThread?.threadLink ?? null
+			const rowThreadLink = fi?.threadGone ? null : fi ? fi.threadLink || fiThread?.link || null : primaryPrThread?.threadLink ?? null
 			const rowThreadRunning = fiThread?.running ?? (fi ? !!fi.running : primaryPrThread?.threadRunning ?? false)
 			const rowThreadIsLocal = fiThread?.isLocal ?? (fi ? true : primaryPrThread?.threadIsLocal ?? false)
 
@@ -1144,6 +1162,10 @@ export function buildReviewQueue(input: BuildReviewQueueInput): CockpitReviewQue
 				factoryIssueId: fi?.id ?? null,
 				factoryReviewState,
 				...(alert && { factoryReviewAlert: alert }),
+				...(fi?.reviewInChat && { reviewInChat: true }),
+				...(questions.length && { factoryDecisions: questions }),
+				...(request && { threadPendingInput: true }),
+				...(fi?.threadGone && { factoryThreadGone: true }),
 				...(fi?.pendingReviewSummary && { factoryReviewSummary: fi.pendingReviewSummary }),
 				...(rowThreadId && { threadId: rowThreadId }),
 				...(rowThreadLink && { threadLink: rowThreadLink }),
@@ -1435,7 +1457,7 @@ export const isOpenLinear = (issue: Pick<CockpitLinearIssue, 'stateType'>) => is
 
 /** The Linear team keys an id in a PR title or branch may start with: Linear's teams and every workspace's. */
 export function knownTeamKeys(linear: LinearCockpitSnapshot | null, workspaces: Workspace[]): string[] {
-	return [...new Set([...(linear?.teams.map((t) => t.key) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
+	return [...new Set([...(linear?.teams.map((t) => t.key) ?? []), ...(linear?.issues.map((i) => i.teamKey) ?? []), ...workspaces.flatMap((w) => w.linearTeams)])]
 }
 
 /** A repository needs an approval to merge unless the workspace listing it says otherwise. */
@@ -1549,6 +1571,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		stackChildren: Map<string, number[]> // prAlias -> child PR numbers
 		threads: T3ThreadSummary[]
 		factory: CockpitFactoryIssue | null
+		additionalPrUrls?: string[]
 		/** Set on a row split off a ready row: that row's key. */
 		splitFrom?: string
 		/** The rows split off this one, each with the open PRs it took. */
@@ -1673,7 +1696,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const hold = factoryHoldingPr(p, trackedIssues)
 		if (hold) heldByPr.set(prUrlKey(p.url), hold)
 	}
-	const threadById = new Map((input.t3?.threads ?? []).map((t) => [t.threadId, t]))
+	const threadById = new Map((input.t3?.threads ?? []).filter((t) => t.isLocal).map((t) => [t.threadId, t]))
 	const clusterByThreadId = new Map<string, Cluster>()
 	for (const fi of trackedIssues) {
 		let c: Cluster | undefined
@@ -1741,11 +1764,11 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 	// GitHub lists requests, not drafts. A pasted PR, a new round after a push, or a request that disappeared
 	// can still need the viewer. Keep one Factory row until the request joins the queue or the work ends.
 	const reviewThreads = new Set<string>()
-	const requested = new Set((input.github?.reviewHits ?? []).map((hit) => prUrlKey(hit.url)))
+	const requested = new Set((input.github?.reviewHits ?? []).filter((hit) => inScope(hit.repo.toLowerCase())).map((hit) => prUrlKey(hit.url)))
 	for (const fi of input.factoryIssues) {
 		if (fi.pipeline !== 'review' || !inScope(fi.repo)) continue
 		reviewThreads.add(fi.id)
-		if (!fi.needsYou && !fi.running && !fi.pendingReviewRoundIds.length) continue
+		if (!fi.needsYou && !fi.running && !fi.pendingReviewRoundIds.length && !threadById.get(fi.id)?.pendingRequestCount) continue
 		if ([fi.prUrl, ...fi.prStackUrls].some((url) => url && requested.has(prUrlKey(url)))) continue
 		const key = `factory:${fi.id}`
 		const row: Cluster = { key, repo: fi.repo, linear: null, extraLinearIds: new Set(), prs: [], stackChildren: new Map(), threads: [], factory: fi }
@@ -1753,24 +1776,61 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		clusterByThreadId.set(fi.id, row)
 	}
 
+	// A deployment chat may only mention a PR that is absent from GitHub or listed on a separate row.
+	// Preserve the link across refreshes without borrowing its merge action or joining unrelated cases.
+	const relatedByPr = new Map<string, Set<Cluster>>()
+	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !scopeReposSet || (t.repo && scopeReposSet.has(t.repo)))
+	const explicitCoordinatorId = input.coordinatorThreadId ?? null
+	const directLinks = new Map<string, string[]>()
+	for (const t of scopedThreads) {
+		if (!t.isLocal || t.threadId === explicitCoordinatorId || reviewThreads.has(t.threadId)) continue
+		const keys = ninjaThreadKeys(t)
+		if (keys.length > 2) continue
+		for (const id of keys) {
+			const key = `linear:${id}`
+			const owner = clusters.get(key)?.factory
+			if (owner?.id === t.threadId) continue
+			directLinks.set(key, [...(directLinks.get(key) ?? []), ...threadPrUrls(t)])
+		}
+	}
+	const threadKeys = new Set(teamKeys)
+	for (const c of clusters.values()) {
+		if (c.key.startsWith('linear:')) threadKeys.add(c.key.slice(7, c.key.lastIndexOf('-')))
+		if (c.factory?.pipeline === 'review') continue
+		const owner = c.factory?.pipeline === 'resolve' && !c.factory.threadGone ? threadById.get(c.factory.id) : null
+		const attached = [...(c.linear?.linkedPrUrls ?? []), ...(owner ? threadPrUrls(owner) : []), ...(directLinks.get(c.key) ?? [])]
+		for (const raw of [c.factory?.prUrl, ...(c.factory?.prStackUrls ?? []), ...attached]) {
+			const url = githubPrUrl(raw)
+			if (!url || !inScope(url.split('/').slice(3, 5).join('/'))) continue
+			const listed = clusterByPrUrl.get(url)
+			if (listed === c || (listed && c.factory?.pipeline !== 'resolve' && !c.key.startsWith('linear:NINJ-'))) continue
+			if (!c.additionalPrUrls?.includes(url)) (c.additionalPrUrls ??= []).push(url)
+			if (listed?.factory || listed?.key.startsWith('linear:')) continue
+			const targets = relatedByPr.get(url) ?? new Set<Cluster>()
+			targets.add(c)
+			relatedByPr.set(url, targets)
+		}
+	}
+
 	// Attach T3 Code threads conservatively: attach to matching clusters without merging unrelated clusters.
 	// Exclude configured coordinator threads (e.g. PA) and meta threads that reference 3+ unrelated clusters.
-	const scopedThreads = (input.t3?.threads ?? []).filter((t) => !scopeReposSet || (t.repo && scopeReposSet.has(t.repo)))
 	const autoCoordinatorIds = new Set<string>()
-	const explicitCoordinatorId = input.coordinatorThreadId ?? null
 	for (const thread of scopedThreads) {
-		if (explicitCoordinatorId && thread.threadId === explicitCoordinatorId) continue
+		if (thread.isLocal && explicitCoordinatorId && thread.threadId === explicitCoordinatorId) continue
 		const targets = new Set<Cluster>()
-		const byFi = clusterByThreadId.get(thread.threadId)
-		if (thread.isLocal && reviewThreads.has(thread.threadId) && !thread.pendingRequestCount) {
+		const alsoOnCase = new Set<Cluster>()
+		const byFi = thread.isLocal ? clusterByThreadId.get(thread.threadId) : undefined
+		if (thread.isLocal && reviewThreads.has(thread.threadId)) {
 			// A review is neither an idea to pick up nor the implementation of the ticket in its title.
 			byFi?.threads.push(thread)
 			continue
 		}
 		if (byFi) targets.add(byFi)
-		for (const tpr of thread.pullRequests) {
-			const hit = clusterByPrUrl.get(prUrlKey(tpr.url))
+		for (const key of threadPrUrls(thread)) {
+			const hit = clusterByPrUrl.get(key)
 			if (hit) targets.add(hit)
+			if (hit && relatedByPr.has(key)) alsoOnCase.add(hit)
+			for (const c of relatedByPr.get(key) ?? []) targets.add(c)
 		}
 		// The branch a thread has checked out is work it is on, even when its linked PRs sit on other rows.
 		if (thread.repo && thread.branch) {
@@ -1778,13 +1838,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			if (hit) targets.add(hit)
 		}
 		// The issues a thread names in its title, branch, or recent Linear links join their rows (still excluding multi-cluster coordinators below).
-		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''} ${(thread.linearUrls ?? []).join(' ')}`, teamKeys)
+		const titleIds = extractLinearIds(`${thread.title} ${thread.branch ?? ''} ${(thread.linearUrls ?? []).join(' ')}`, threadKeys)
 		for (const id of titleIds) {
 			const hit = clusters.get(`linear:${id}`)
 			if (hit) targets.add(hit)
 		}
-		if (!byFi && targets.size >= 3) {
-			autoCoordinatorIds.add(thread.threadId)
+		// One fix can cover two reports. Its independent PR row is not a third investigation.
+		if (!byFi && (targets.size - alsoOnCase.size >= 3 || ninjaThreadKeys(thread).length >= 3)) {
+			if (thread.isLocal) autoCoordinatorIds.add(thread.threadId)
 			continue
 		}
 		if (targets.size) {
@@ -2102,8 +2163,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		const openTicket = c.linear && input.linear?.ok && !c.linear.stale && isOpenLinear(c.linear) ? c.linear : null
 		const wrapupAcked = uniqueAliases.some((a) => input.ackedIds.has(`wrapup:${a}`))
 		const latestMerged = mergedPrs.reduce<CockpitPr | null>((best, p) => (!best || (p.mergedAt ?? 0) > (best.mergedAt ?? 0) ? p : best), null)
+		// Support owns its own follow-up. A merge alone cannot offer to post or close Linear.
+		const support = factory?.pipeline === 'resolve'
+		// On an outage keep showing the last observed closure check. No tracker change is offered here.
+		const observed = support ? c.linear : null
+		const checkClosure = observed && !factory?.closed && isTerminalState(observed.stateType, observed.stateName)
 		const needsWrapUp: WorkItem['needsWrapUp'] =
-			!openPrs.length && latestMerged && !wrapupAcked && (openTicket || (!c.linear && note))
+			!support && !openPrs.length && latestMerged && !wrapupAcked && (openTicket || (!c.linear && note))
 				? {
 						mergedAt: latestMerged.mergedAt ?? latestMerged.updatedAt,
 						linearState: openTicket?.stateName ?? null,
@@ -2138,12 +2204,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			if (t && (!openComment || t.at > openComment.at)) openComment = { prNumber: p.number, ...t }
 		}
 		if (currentPrs.some((p) => p.unresolvedHumanThreads > 0 && p.mergeReadiness !== 'ready')) reasons.push('unresolved-comments')
-		if (c.factory?.openDecisionIds.length) reasons.push('factory-decision')
+		if (c.factory?.openDecisionIds.length || (support && !checkClosure && !factory.closed && factory.ticketDecision)) reasons.push('factory-decision')
 		else if (c.factory?.reviewAlert) reasons.push('factory-stuck')
 		else if (c.factory?.pendingReviewRoundIds.length) reasons.push('factory-review-submit')
-		else if (c.factory?.needsYou) reasons.push('factory-stuck')
+		else if (!checkClosure && c.factory?.needsYou) reasons.push('factory-stuck')
 		else if (hold) reasons.push('factory-gate')
 		if (hasPendingThreadInput) reasons.push('t3-pending-request')
+		if (support && !factory.closed && !checkClosure && observed?.assignedToMe && factory.ticketContext?.conversations?.some(needsReply)) reasons.push('support-reply')
 		if (missingLinear === 'required') reasons.push('missing-linear')
 		if (needsWrapUp) reasons.push('post-merge-wrapup')
 
@@ -2154,7 +2221,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 		let waitingOn: WorkItem['waitingOn'] = null
 		if (!queued && ci?.waiting) {
 			waitingOn = { who: [], since: null, overdue: false, reason: ci.next }
-		} else if (!queued && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
+		} else if (!queued && !checkClosure && (!reasons.length || (reasons.length === 1 && reasons[0] === 'approval-with-comment'))) {
 			if (c.factory?.waitingOn) {
 				waitingOn = c.factory.waitingOn
 			} else if (c.linear?.stateName.toLowerCase() === 'waiting for reply') {
@@ -2216,6 +2283,14 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			tone = waitingOn.overdue || ci?.waiting ? 'warn' : 'idle'
 			priorityScore = waitingOn.overdue ? 420 : 350
 			nextStep = waitingOn.reason
+		} else if (support && !openPrs.length && (checkClosure || latestMerged || isMergedState(observed?.stateName))) {
+			bucket = 'wrapup'
+			tone = 'warn'
+			priorityScore = 600
+			nextStep = checkClosure ? 'Check case closure' : 'Verify deployment and follow-up'
+		} else if (support) {
+			priorityScore = 220
+			nextStep = factory.closed ? 'Check Linear follow-up' : 'Resume case'
 		} else {
 			bucket = 'pickup'
 			tone = 'idle'
@@ -2233,15 +2308,6 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			tone = 'live'
 			priorityScore = 500
 			nextStep = `${runningStep} · ${nextStep}`
-		}
-
-		if (c.factory?.pipeline === 'resolve' && !c.factory.closed && c.factory.ticketDecision && !top) {
-			bucket = 'react'
-			priorityScore = REASONS['factory-decision'].priority
-			reasons.push('factory-decision')
-			tone = 'warn'
-			nextStep = c.factory.ticketDecision
-			waitingOn = null
 		}
 
 		const title = (c.splitFrom && openPrs[0]?.title) || c.linear?.title || openPrs[0]?.title || mergedPrs[0]?.title || c.factory?.title || c.threads[0]?.title || c.key
@@ -2340,8 +2406,13 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			factoryPipeline: factory?.pipeline ?? null,
 			factoryStage: factory?.stage ?? null,
 			factoryActionLabel: factory?.reviewAlert ? 'View review' : factory?.actionLabel ?? null,
-			...(factory?.threadLink ? { factoryThreadLink: factory.threadLink } : {}),
+			...(factory?.reviewAlert && { factoryReviewAlert: factory.reviewAlert }),
+			...(factory?.reviewInChat && { reviewInChat: true }),
+			...(factory && { factoryThreadLink: factory.threadGone ? null : factory.threadLink || threadById.get(factory.id)?.link || null }),
+			...(factory?.threadGone && { factoryThreadGone: true }),
+			...(factory?.ticketContext && { ticketContext: factory.ticketContext }),
 			...(factory?.prUrl ? { factoryPrUrl: factory.prUrl } : {}),
+			...(c.additionalPrUrls && { additionalPrUrls: c.additionalPrUrls }),
 			...(factory?.pendingReviewSummary ? { factoryReviewSummary: factory.pendingReviewSummary } : {}),
 			...(!c.linear && factory?.source
 				? (() => {

@@ -423,8 +423,13 @@ const SECTIONS: Section[] = [
 					})
 			},
 			{
-				usage: ['answer <decision> <text | ->'],
-				run: async (_, [decision, ...words]) => {
+				usage: ['answer <decision> <text | ->', 'answer --codes -'],
+				about: ['Use the codes shown in status.quickReplies (for example 1A, 2B). The whole reply must match.'],
+				run: async (v, [decision, ...words]) => {
+					if (v.codes) {
+						if (!decision) throw new UsageError('answer --codes: give the reply or - for stdin')
+						return post('/api/issue/answer', { codes: await textOf([decision, ...words]) })
+					}
 					const text = await textOf(words)
 					if (!decision || !text) throw new UsageError('answer: give the decision id and the answer')
 					return post('/api/issue/answer', { decision, text })
@@ -872,7 +877,7 @@ const SECTIONS: Section[] = [
 				}
 			},
 			{
-				usage: ['ninja [--view brief|changes|monitor|handover|all] [--ticket <ID>] [--reviewer <login>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
+				usage: ['ninja [--view brief|changes|monitor|handover|conversations|all] [--ticket <ID>] [--reviewer <login>] [--cached]', 'ninja --pause | --resume | --seen <token> | --checked <token>'],
 				about: ['read the Ninja shift or change pickup and read markers explicitly'],
 				run: (v) => {
 					const actions = ['pause', 'resume', 'seen', 'checked'].filter((key) => v[key] !== undefined)
@@ -994,6 +999,11 @@ const SECTIONS: Section[] = [
 								stage: i.stage,
 								status: i.derived?.label ?? (i.stuck ? 'Stuck' : 'Needs you'),
 								url: i.url,
+								threadLink: i.threadLink,
+								requestThreadLink: i.requestThreadLink,
+								reviewInChat: i.reviewInChat,
+								source: i.source,
+								prUrl: i.prUrl,
 								decisions: openDecisions
 							}
 						})
@@ -1002,7 +1012,9 @@ const SECTIONS: Section[] = [
 						const lines = [`factory: ${items.length} open issue${items.length === 1 ? '' : 's'} need your attention.`]
 						for (const item of items.slice(0, 8)) {
 							const firstQ = item.decisions[0]?.question
-							lines.push(`- [${item.repo}] ${item.title}: ${firstQ ?? item.status} (${item.url})`)
+							const target = item.threadLink && (item.reviewInChat || item.status === 'Check Support replies' || item.decisions.some((d) => d.kind !== 'merge'))
+								? item.threadLink : item.status === 'T3 request' ? item.requestThreadLink || item.url : item.url
+							lines.push(`- [${item.repo}] ${item.title}: ${firstQ ?? item.status} (${target})`)
 						}
 						if (items.length > 8) lines.push(`- ...and ${items.length - 8} more`)
 						console.log(lines.join('\n'))

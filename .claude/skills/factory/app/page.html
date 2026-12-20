@@ -1675,7 +1675,7 @@
 	.q-group-title .cnt { font: 500 var(--text-xs)/1 var(--mono); color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
 	.q-group-hint { font-size: var(--text-xs); line-height: 1.35; color: var(--fg-subtle); }
 	.q-head, .q-row {
-		display: grid; grid-template-columns: minmax(0, 1fr) 156px minmax(175px, 225px) 136px;
+		display: grid; grid-template-columns: minmax(0, 1fr) 156px minmax(175px, 225px) 230px;
 		align-items: center; column-gap: 16px; padding: 0 16px;
 	}
 	.q-head {
@@ -1717,7 +1717,7 @@
 	.q-next-title.live { color: var(--accent-text); }
 	.q-next-title.ok { color: var(--ok); }
 	.q-next-detail { margin-top: 2px; padding-left: 12px; font-size: var(--text-xs); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.q-act { position: relative; z-index: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+	.q-act { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 	.row-copy { opacity: 0; transition: opacity .14s var(--ease); }
 	.q-row:hover .row-copy, .q-row:focus-within .row-copy { opacity: 1; }
 
@@ -1744,6 +1744,11 @@
 		.q-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 		.q-next { grid-column: 1 / -1; }
 		.row-copy { opacity: 1; }
+	}
+	@container (max-width: 620px) {
+		.q-row .q-act { grid-column: 1 / -1; justify-content: flex-start; }
+		.q-row .lanes:empty { display: none; }
+		.q-row .case-context.compact > div { -webkit-line-clamp: 2; }
 	}
 	.triage-nav { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); }
 	.triage-badge { padding: 2px 8px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); font: 600 var(--text-2xs)/1.4 var(--mono); border: 1px solid var(--warn-line); }
@@ -2256,7 +2261,14 @@
 	.cmd-item:not(.cmd-in-row):hover, .cmd-item:not(.cmd-in-row).sel { background: var(--hover); }
 	.cmd-item:not(.cmd-in-row).sel { background: var(--accent-soft); color: var(--accent-text); }
 	.cmd-item .cmd-meta { font-size: var(--text-xs); color: var(--fg-subtle); white-space: nowrap; }
+	.cmd-in-row { grid-template-columns: 16px minmax(0, 1fr); row-gap: 2px; }
+	.cmd-in-row .cmd-meta { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
 	.cmd-acts { display: inline-flex; align-items: center; gap: 4px; padding-right: 6px; flex: none; }
+	@media (max-width: 640px) {
+		.cmd-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+		.cmd-acts { padding: 0 8px 7px; flex-wrap: wrap; }
+		.cmd-in-row .cmd-lbl-txt { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+	}
 	.cmd-ext-btn {
 		display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px;
 		border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
@@ -2491,12 +2503,19 @@
 	.ws-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); cursor: pointer; }
 
 	/* Cockpit UI */
-	.nj-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-	.nj-tabs::-webkit-scrollbar { display: none; }
+	.nj-tabs { max-width: 100%; flex-wrap: wrap; }
 	.nj-tabs button:focus-visible { outline-offset: -2px; }
 	.ck-src.pending i { background: var(--fg-subtle); }
 	.nj-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 	.nj-list { overflow: hidden; }
+	.nj-conversation { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; overflow-wrap: anywhere; }
+	.nj-conversation.nj-row { padding: 12px 16px; }
+	.nj-conversation .nj-main { flex: 1 1 246px; }
+	.nj-conversation:not(.nj-row) + .nj-conversation { border-top: 1px solid var(--border); }
+	.nj-conversation strong { font-weight: 500; color: var(--fg); font-size: var(--text-sm); }
+	.nj-conversation strong.accent { color: var(--accent-text); }
+	a.chip.nj-slack { max-width: 100%; height: auto; min-height: 21px; padding-block: 2px; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+	.nj-conversation .nj-meta-bar { margin-top: 4px; }
 	.nj-empty { padding: 28px 16px; text-align: center; font-size: var(--text-sm); color: var(--fg-muted); }
 	.nj-row { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 	.nj-row:last-child { border-bottom: 0; }
@@ -2515,6 +2534,13 @@
 		.nj-row > summary:hover { background: var(--hover); }
 	}
 	.nj-main { min-width: 0; }
+	.nj-group { padding: 8px 16px; background: var(--muted); font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); border-bottom: 1px solid var(--border); }
+	.nj-main .ck-title-line { flex-wrap: wrap; }
+	.nj-main .ck-title { white-space: normal; overflow-wrap: anywhere; }
+	.nj-main .ck-title-alerts { flex: 0 1 auto; flex-wrap: wrap; }
+	.nj-main .ck-meta { margin-top: 7px; }
+	.nj-side .ck-next-h { max-width: 170px; }
+
 	.nj-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; display: inline-block; }
 	.nj-side { display: flex; align-items: center; gap: 8px; flex: none; }
 	.nj-chev { color: var(--t3-icon-muted); display: inline-flex; transition: transform 140ms var(--ease); }
@@ -2532,7 +2558,8 @@
 	.nj-pr-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-muted); }
 	.nj-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 	.nj-btn-warn { border-color: color-mix(in oklab, var(--warn) 40%, var(--border)); background: var(--warn-soft); color: var(--warn); }
-	@media (max-width: 640px) {
+	@container (max-width: 640px) {
+		.nj-tabs button { padding: 0 7px; }
 		.nj-row > summary { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 11px 12px; }
 		.nj-side { justify-content: space-between; }
 		.nj-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
@@ -2540,12 +2567,10 @@
 		.nj-k:first-child { margin-top: 0; }
 	}
 	.ck-head-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
-	/* Five lenses do not fit a phone: the switcher takes a line of its own, with tighter buttons, and scrolls sideways
-	   itself rather than the page if a count still pushes it past the edge. */
-	@media (max-width: 600px) {
-		.ck-head-r .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 0; }
-		.ck-head-r .seg::-webkit-scrollbar { display: none; }
-		.ck-head-r .seg button { flex: none; padding: 0 5px; gap: 3px; }
+	@container (max-width: 620px) {
+		.ck-head-r .seg { max-width: 100%; flex-wrap: wrap; gap: 0; order: 1; }
+		.ck-head-r .seg button { padding: 0 6px; gap: 3px; }
+		.ck-page-head { margin-bottom: 12px; }
 	}
 	.ck-inbox-wrap { position: relative; }
 	.ck-inbox-cnt {
@@ -2626,6 +2651,10 @@
 		font-size: var(--text-sm); font-weight: 500; line-height: 1.4;
 		overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px;
 	}
+	button.ck-title { border: 0; background: none; padding: 0; color: inherit; font-family: inherit; text-align: left; }
+	@media (hover: hover) {
+		button.ck-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+	}
 	.ck-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 	.ck-title-alerts { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 	.ck-title-alerts:empty { display: none; }
@@ -2700,18 +2729,12 @@
 		border: 1px solid color-mix(in oklab, var(--ok) 26%, var(--border));
 		display: flex; align-items: center; justify-content: space-between; gap: 8px;
 	}
-	.ck-note.ck-dec-strip {
-		background: color-mix(in oklab, var(--warn-soft) 60%, var(--surface));
-		border-color: color-mix(in oklab, var(--warn) 32%, var(--border));
-	}
-	.ck-dec-rec { color: var(--fg-muted); font-weight: 400; }
-	.ck-dec-card {
-		padding: 12px 14px; border-radius: var(--radius-ctrl); border: 1px solid var(--border);
-		background: var(--surface); display: flex; flex-direction: column; gap: 8px;
-	}
-	.ck-dec-q { font-size: var(--text-sm); font-weight: 600; color: var(--fg); line-height: 1.4; }
-	.ck-dec-meta { font-size: var(--text-xs); color: var(--fg-muted); }
-	.ck-dec-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+	.case-context { display: grid; gap: 2px; min-width: 0; margin-top: 5px; font-size: var(--text-xs); line-height: 1.45; color: var(--fg-muted); }
+	.case-context > div { overflow-wrap: anywhere; }
+	.case-context strong { font-weight: 500; color: var(--fg); }
+	.case-context .held, .case-context .held strong { color: var(--warn); }
+	.case-context.compact > div { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+	.ck-kb-card .case-context.compact > div, .nj-row .case-context.compact > div { -webkit-line-clamp: 2; }
 	.ck-older-toggle {
 		display: flex; align-items: center; justify-content: space-between; width: 100%;
 		padding: 8px 16px; border: 0; border-bottom: 1px solid var(--border);
@@ -3044,7 +3067,22 @@
 	.ck-kb-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
 	.ck-kb-tools { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 	.seg[data-ck-view-toggle] button { width: 28px; padding: 0; justify-content: center; }
-	[data-ck-lens="now"] .filter-row .search-box { flex: 0 1 268px; min-width: 180px; }
+	@container (min-width: 621px) {
+		[data-ck-lens="now"] .filter-row .search-box { flex: 0 1 268px; min-width: 180px; }
+	}
+	@container (max-width: 620px) {
+		[data-ck-lens="now"] .filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+		[data-ck-lens="now"] .tpills { grid-column: 1 / -1; grid-row: 2; }
+		:is([data-ck-lens="now"], .factory-board) .ck-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 12px; }
+		:is([data-ck-lens="now"], .factory-board) .ck-stats:not(.cols-4) .stat-tile:first-child { grid-column: auto; }
+		:is([data-ck-lens="now"], .factory-board) .ck-stats .stat-tile { align-items: center; justify-content: space-between; padding: 7px 2px; }
+		:is([data-ck-lens="now"], .factory-board) .stat-lbl { font-size: var(--text-2xs); white-space: normal; text-align: center; line-height: 1.15; }
+		:is([data-ck-lens="now"], .factory-board) .stat-lbl .dot { display: none; }
+		.ck-title-line, .ck-title-alerts { flex-wrap: wrap; }
+		.ck-title-alerts { flex-shrink: 1; }
+		.ck-title-line .ck-title { order: 1; flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+		.ck-row .case-context.compact > div { -webkit-line-clamp: 2; }
+	}
 	.ck-kb-board {
 		display: flex; align-items: stretch; gap: 12px;
 		overflow-x: auto; overscroll-behavior-x: contain;
@@ -3250,6 +3288,10 @@
 	.ck-kb-status.warn .dot { background: var(--warn-dot); }
 	.ck-kb-status.live { color: var(--accent-text); }
 	.ck-kb-status.live .dot { background: var(--accent); }
+	@container (max-width: 332px) {
+		.ck-kb-foot:has([data-dec-t3]) { flex-wrap: wrap; }
+		.ck-kb-foot:has([data-dec-t3]) .ck-kb-status { flex-basis: 100%; }
+	}
 	.ck-kb-acts { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 	.ck-kb-acts .ck-primary { min-width: 0; }
 	.ck-kb-acts .ck-slot { display: none; }
@@ -4459,68 +4501,86 @@ function effectiveLinearOf(item) {
 	return null
 }
 
-function primaryThreadUrlOf(item) {
-	const best = pickBestCockpitThread(item)
-	if (best?.link) return normalizeThreadUrl(best.link)
-	if (item?.factoryThreadLink && isThreadUrl(item.factoryThreadLink)) return normalizeThreadUrl(item.factoryThreadLink)
-	if (item?.threadLink && isThreadUrl(item.threadLink)) return normalizeThreadUrl(item.threadLink)
-	const prTh = (item?.prs || []).find((p) => isThreadUrl(p.threadLink))
-	if (prTh?.threadLink) return normalizeThreadUrl(prTh.threadLink)
+function caseThreadUrl(item) {
+	if (!item?.factoryIssueId || item.factoryThreadGone) return ''
+	if (isThreadUrl(item.factoryThreadLink)) return normalizeThreadUrl(item.factoryThreadLink)
+	const owner = item.threads?.find((t) => t.isLocal && t.threadId === item.factoryIssueId)
+	if (isThreadUrl(owner?.link)) return normalizeThreadUrl(owner.link)
+	if (item.threadId === item.factoryIssueId && item.threadIsLocal && isThreadUrl(item.threadLink)) return normalizeThreadUrl(item.threadLink)
 	return ''
+}
+
+function primaryThreadUrlOf(item) {
+	const owner = caseThreadUrl(item)
+	if (owner || (item?.factoryIssueId && item.factoryReviewState)) return owner
+	const best = pickBestCockpitThread(item)
+	if (best?.link) return best.link
+	if (isThreadUrl(item?.threadLink)) return normalizeThreadUrl(item.threadLink)
+	const prTh = (item?.prs || []).find((p) => isThreadUrl(p.threadLink))
+	return prTh ? normalizeThreadUrl(prTh.threadLink) : ''
 }
 
 function formatReviewSummary(s) {
 	if (!s || !s.count) return ''
-	const rec = s.recommend === 'approve' ? 'Approve' : s.recommend === 'request_changes' ? 'Request changes' : 'Comment'
+	const rec = s.recommend === 'approve' ? 'Approve' : s.recommend === 'request-changes' ? 'Request changes' : 'Comment'
 	const parts = [rec]
 	if (s.blocking > 0) parts.push(`${s.blocking} blocking`)
 	if (s.comments > 0) parts.push(count(s.comments, 'comment'))
 	return `Draft ready · ${parts.join(' · ')}`
 }
 
+function additionalPrUrls(item) {
+	if (item.additionalPrUrls) return item.additionalPrUrls
+	const url = item.factoryPrUrl
+	if (!isUrl(url)) return []
+	const key = (s) => String(s).replace(/[?#].*|\/+$/g, '').toLowerCase()
+	const known = [...(item.prs || []), ...(item.splitRows || []).flatMap((r) => r.prs)]
+	return known.some((p) => key(p.url) === key(url)) ? [] : [url]
+}
+
+// Keep a search hit visible in a short row. The case and the context panel always show every link.
+function visibleLinks(rows, max, label, searchText, render, preview) {
+	if (!preview || rows.length <= max) return rows.map(render).filter(Boolean)
+	const query = preview.query.trim().toLowerCase()
+	const matches = (entry) => searchText(entry).toLowerCase().includes(query)
+	const ranked = query ? [...rows].sort((a, b) => Number(matches(b)) - Number(matches(a))) : rows
+	const links = ranked.slice(0, max).map(render).filter(Boolean)
+	links.push(preview.more('+' + count(rows.length - max, label)))
+	return links
+}
+
+const prRepoName = (url) => url?.split('/')[4] || ''
+const prSearchText = (url) => url + ' ' + prRepoName(url) + '#' + prNumber(url)
+
+function prLabels(urls) {
+	const several = new Set(urls.filter(Boolean).map(prRepoName)).size > 1
+	return (url) => (several ? prRepoName(url) : '') + (prNumber(url) ? '#' + prNumber(url) : 'PR')
+}
+
+function linkedPrChips(item, preview) {
+	const urls = additionalPrUrls(item)
+	const label = prLabels([...urls, item.prUrl, ...(item.prs || []).map((p) => p.url)])
+	return visibleLinks(urls, 3, 'PR', prSearchText, (url) => extLink(url, {
+		class: 'chip mono', onclick: (e) => e.stopPropagation(), 'data-tip': 'Open linked PR on GitHub'
+	}, icon('pr', 'sm'), label(url)), preview)
+}
+
 function cockpitRowLinks(item) {
 	const links = []
 	const lin = effectiveLinearOf(item)
 	if (lin?.url) links.push({ kind: 'linear', label: lin.identifier, url: lin.url, external: true })
-	const seenPrUrls = new Set()
 	for (const pr of item.prs || []) {
-		if (pr.url) seenPrUrls.add(pr.url.toLowerCase())
 		links.push({ kind: 'pr', label: `#${pr.number}`, url: pr.url, external: true, state: stackPillState(pr) })
 	}
-	if (isUrl(item.factoryPrUrl) && !seenPrUrls.has(item.factoryPrUrl.toLowerCase())) {
-		links.push({ kind: 'pr', label: prNumber(item.factoryPrUrl) ? `#${prNumber(item.factoryPrUrl)}` : 'PR', url: item.factoryPrUrl, external: true, state: { cls: '', tip: 'Open PR on GitHub' } })
+	for (const url of additionalPrUrls(item)) {
+		links.push({ kind: 'pr', label: prNumber(url) ? `#${prNumber(url)}` : 'PR', url, external: true, state: { cls: '', tip: 'Open linked PR on GitHub' } })
 	}
-	const seenThreadUrls = new Set()
-	const seenThreadIds = new Set()
-	for (const th of item.threads || []) {
-		const url = normalizeThreadUrl(th.link)
-		if (url) seenThreadUrls.add(url.toLowerCase())
-		if (th.threadId) seenThreadIds.add(th.threadId)
+	for (const th of cockpitOpenableThreads(item)) {
 		links.push({
-			kind: 'thread',
-			label: shortThreadTitle(th, 32),
-			tip: threadTip(th),
-			url: url || th.link,
-			external: true,
-			isLocal: th.isLocal,
-			running: !!th.running,
-			threadId: th.threadId
+			kind: 'thread', label: th.owner ? 'Case thread' : shortThreadTitle(th, 32),
+			tip: threadTip(th), url: th.link, external: true,
+			isLocal: th.isLocal, running: !!th.running, threadId: th.threadId
 		})
-	}
-	if (isThreadUrl(item.factoryThreadLink)) {
-		const ftUrl = normalizeThreadUrl(item.factoryThreadLink)
-		if (!seenThreadUrls.has(ftUrl.toLowerCase()) && !(item.factoryIssueId && seenThreadIds.has(item.factoryIssueId))) {
-			links.push({
-				kind: 'thread',
-				label: 'T3 thread',
-				tip: 'Open Factory thread in T3 Code',
-				url: ftUrl,
-				external: true,
-				isLocal: true,
-				running: false,
-				threadId: item.factoryIssueId || ''
-			})
-		}
 	}
 	if (item.factoryIssueId) {
 		links.push({ kind: 'factory', label: item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory', url: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, external: false })
@@ -4555,15 +4615,41 @@ function reviewNowBucket(r) {
 function matchesCockpitSearch(item, q) {
 	if (!q) return true
 	return [item.title, item.repo, item.author, item.key, item.linear?.identifier, item.sourceLinear?.identifier, item.linearId, item.note?.body, item.factoryReviewAlert,
-		...(item.aliases || []).filter((a) => a.startsWith('pr:')), ...(item.prs || []).map((p) => `#${p.number}`)].join(' ').toLowerCase().includes(q)
+		item.nextStep, item.linear?.url, item.sourceLinear?.url, item.threadTitle, item.threadLink, item.factoryThreadLink,
+		...Object.values(item.ticketContext || {}), contacts(item.ticketContext), ...(item.threads || []).flatMap((t) => [t.title, t.link]),
+		...(item.aliases || []).filter((a) => a.startsWith('pr:')), ...(item.prs || []).flatMap((p) => [`#${p.number}`, p.url && prSearchText(p.url)]),
+		...additionalPrUrls(item).map(prSearchText)].join(' ').toLowerCase().includes(q)
+}
+
+function needsReply(item) {
+	if (item.factoryReviewState === 'pending' || isStaleReviewRow(item)) return false
+	return !!(caseNeedsInput(item) || item.threadPendingInput || item.reasons?.includes('t3-pending-request'))
+}
+
+function matchesWorkFilter(item, quick, q) {
+	if (quick === 'input' && !needsReply(item)) return false
+	if (quick === 'reviews' && item.factoryPipeline !== 'review') return false
+	if (quick === 'merge' && !item.mergeReadyPr) return false
+	if (quick === 'ci' && !hasCiOrComment(item)) return false
+	if (quick === 'missing-linear' && item.missingLinear !== 'required') return false
+	return matchesCockpitSearch(item, q)
+}
+
+function inputFilter(total, quick, toggle) {
+	const active = quick === 'input'
+	return total || active ? h('button', {
+		type: 'button', class: 'btn sm' + (active ? ' primary' : ''), 'aria-pressed': String(active),
+		onclick: () => toggle('input')
+	}, 'Needs input (' + total + ')') : null
 }
 
 function nowReviews(queue, q, quick) {
 	const active = queue.filter(reviewNowBucket)
-	const visible = (r) => (!quick || quick === 'reviews') && matchesCockpitSearch(r, q)
+	const visible = (r) => (!quick || quick === 'reviews' || (quick === 'input' && needsReply(r))) && matchesCockpitSearch(r, q)
 	const mine = active.filter(visible).sort((a, b) => Number(!!b.factoryIssueId) - Number(!!a.factoryIssueId))
 	return {
 		count: active.length,
+		input: active.filter(needsReply).length,
 		react: mine.filter((r) => reviewNowBucket(r) === 'react'),
 		motion: mine.filter((r) => reviewNowBucket(r) === 'motion'),
 		picks: queue.filter((r) => r.origin !== 'direct' && !r.skipped && !r.snooze && !r.factoryIssueId && visible(r))
@@ -4586,20 +4672,14 @@ function cockpitKanbanModel(data, filter = {}) {
 	const q = String(filter.query || '').trim().toLowerCase()
 	const showSnoozed = !!filter.showSnoozed
 
-	const matchesWork = (item) => {
-		if (quick === 'reviews' && item.factoryPipeline !== 'review') return false
-		if (quick === 'merge' && !item.mergeReadyPr) return false
-		if (quick === 'ci' && !hasCiOrComment(item)) return false
-		if (quick === 'missing-linear' && item.missingLinear !== 'required') return false
-		return matchesCockpitSearch(item, q)
-	}
+	const matchesWork = (item) => matchesWorkFilter(item, quick, q)
 
 	const allWork = [...reactAll, ...wrapupAll, ...motionAll, ...waitingAll, ...pickupAll]
 	const showRepo = new Set([...allWork.map((i) => i.repo), ...reviewQueue.map((r) => r.repo)].filter(Boolean)).size > 1
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
 	const ciCommentCount = allWork.filter((it) => hasCiOrComment(it)).length
 
-	const { count: reviewCount, react: reactDirect, motion: motionDirect, picks } = nowReviews(reviewQueue, q, quick)
+	const { count: reviewCount, input: reviewInput, react: reactDirect, motion: motionDirect, picks } = nowReviews(reviewQueue, q, quick)
 	const teamPicks = picks.slice(0, 6)
 
 	const reactWork = reactAll.filter(matchesWork)
@@ -4621,7 +4701,7 @@ function cockpitKanbanModel(data, filter = {}) {
 			id: 'react',
 			label: 'React now',
 			dot: 'var(--warn-dot)',
-			hint: 'Ready-to-merge pinned first',
+			hint: 'Decisions, reviews and PRs that need attention',
 			readyCount: reactWork.filter((it) => !!it.mergeReadyPr).length,
 			work: reactWork,
 			reviews: reactDirect,
@@ -4704,6 +4784,7 @@ function cockpitKanbanModel(data, filter = {}) {
 		totalVisible,
 		hasActiveFilters: !!(quick || q),
 		counts: {
+			input: allWork.filter(needsReply).length + reviewInput,
 			mergeReady: mergeReadyCount,
 			ciComments: ciCommentCount,
 			directReviews: reviewCount + allWork.filter((it) => it.factoryPipeline === 'review').length,
@@ -4805,7 +4886,7 @@ function route() {
 
 // ---- Status, classification, grouping ----
 
-const isOpenDec = (d) => d.answer === null && !d.supersededBy
+const isOpenDec = (d) => d.answer === null && !d.supersededBy && !d.stale
 const isOpenFinding = (f) => f.outcome === null || f.outcome === 'upheld'
 const inOrder = (decisions) => decisions.slice().sort((a, b) => {
 	const rank = (d) => (d.kind === 'question' ? (d.provisional ? 1 : 0) : d.kind === 'plan' ? 2 : d.kind === 'blocked' ? 3 : 4)
@@ -10359,6 +10440,18 @@ function issueCopyLine(i) {
 	return `${i.prUrl || location.origin + '/' + issueHref(i)} -> ${i.title}${pr ? ` (#${pr})` : ''}${sz}`
 }
 
+function relatedCaseLinks(data, preview) {
+	return [...linkedPrChips(data, preview), ...visibleLinks(data.relatedThreads || [], 2, 'chat', (t) => t.title + ' ' + t.link, (t) => threadLink(t.link, {
+		class: 'chip ck-live-chip', title: t.title, onclick: (e) => e.stopPropagation()
+	}, icon('thread', 'sm'), shortThreadTitle(t, 32)), preview)]
+}
+
+function matchesBoardSearch(i, q) {
+	return !q || [i.title, i.asked, i.built, i.repo, i.source, i.url, i.threadLink, i.requestThreadLink,
+		...Object.values(i.ticketContext || {}), contacts(i.ticketContext), ...(i.relatedThreads || []).flatMap((t) => [t.title, t.link]),
+		...[i.prUrl, ...(i.additionalPrUrls || [])].filter(Boolean).map(prSearchText)].join(' ').toLowerCase().includes(q)
+}
+
 function queueRow(i) {
 	const s = i.derived
 	const next = inOrder(i.decisions || []).find(isOpenDec)
@@ -10368,18 +10461,28 @@ function queueRow(i) {
 	const showSubtitle = subtitle && subtitle.toLowerCase() !== i.title.toLowerCase()
 	const dotColor = s.tone === 'warn' ? 'var(--warn-dot)' : s.tone === 'bad' ? 'var(--bad)' : s.tone === 'live' ? 'var(--accent)' : s.tone === 'ok' ? 'var(--ok)' : 'var(--fg-subtle)'
 	const note = statusNote(s)
-	const hasThread = isThreadUrl(i.threadLink)
-	const answerInT3 = i.needsYou && i.pipeline !== 'review' && hasThread
+	const hasThread = !i.threadGone && isThreadUrl(i.threadLink)
+	const thread = hasThread ? out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code') : null
+	const calls = (i.decisions || []).filter((d) => isOpenDec(d) && d.kind !== 'merge')
+	const request = s.actionLabel === 'Open request' && isThreadUrl(i.requestThreadLink)
+	const preview = { query: boardFilter.query, more: (label) => h('a', { class: 'chip', href: issueHref(i), title: 'See all links in the case' }, label) }
+	const primaryThread = request ? out(i.requestThreadLink, 'Open request', 'thread', 'btn primary sm')
+		: !i.needsYou || !hasThread ? null
+		: calls.length ? answerInThread(i.threadLink, calls.length)
+		: i.reviewInChat || i.ticketContext?.conversations?.some(attention) ? out(i.threadLink, 'Open in T3', 'thread', 'btn primary sm') : null
 
 	return h('div', { class: 'q-row', 'data-list-row': '' },
 		h('div', { class: 'q-main' },
 			h('a', { class: 'q-title', href: issueHref(i), 'data-row-open': '', title: i.title }, i.title),
 			showSubtitle ? h('div', { class: 'q-sub' }, subtitle) : null,
+			caseContext(i.ticketContext, { deciding: !!calls.length }),
 			h('div', { class: 'q-meta' },
 				linId ? renderLinearId(linId, i.source) : null,
+				...supportLinks(i.ticketContext, preview),
 				repoChip(i.repo),
 				i.kind ? h('span', { class: 'subtle' }, i.kind) : null,
 				number ? (extLink(i.prUrl, { class: 'mono subtle', onclick: (e) => e.stopPropagation() }, `#${number}`) || h('span', { class: 'mono subtle' }, `#${number}`)) : null,
+				...relatedCaseLinks(i, preview),
 				diffstat(i.size),
 				ciBadge(i.prChecks),
 				i.autoShip ? chip('auto-ship', 'accent') : null,
@@ -10395,7 +10498,7 @@ function queueRow(i) {
 				h('span', {}, statusLabel(s))
 			),
 			h('div', { class: 'q-next-detail' },
-				next ? splitQuestion(next.question)[0]
+				calls.length ? note : next ? splitQuestion(next.question)[0]
 					: note ? note
 					: i.lastEvent ? [when(i.lastEvent.at), ' · ', i.lastEvent.text] : ''
 			)
@@ -10408,12 +10511,12 @@ function queueRow(i) {
 				'aria-label': `Copy ${i.title}`,
 				onclick: (e) => { e.stopPropagation(); copyText(issueCopyLine(i), 'Copied issue link') }
 			}, icon('copy', 'sm')),
-			out(i.prUrl, number ? `#${number}` : 'PR', 'pr', 'btn sm'),
-			answerInT3
-				? [out(i.threadLink, 'Answer in T3', 'thread', 'btn primary sm', 'Open in T3 Code'), h('a', { class: 'btn sm', href: issueHref(i) }, 'Case')]
+			!number ? out(i.prUrl, 'PR', 'pr', 'btn sm') : null,
+			primaryThread
+				? [primaryThread, h('a', { class: 'btn sm', href: issueHref(i) }, 'Case')]
 				: i.needsYou
-					? [out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code'), h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)]
-					: out(i.threadLink, 'T3', 'thread', 'btn sm', 'Open in T3 Code')
+					? [thread, h('a', { class: 'btn primary sm', href: issueHref(i) }, s.actionLabel)]
+					: thread
 		)
 	)
 }
@@ -10463,8 +10566,12 @@ function activeCockpitNowView(lens = route().lens) {
 
 function setCockpitNowView(next) {
 	const mode = next === 'kanban' ? 'kanban' : 'list'
-	if (mode === 'kanban') cockpitKanbanFilter.query = cockpitFilter.query
-	else cockpitFilter.query = cockpitKanbanFilter.query
+	if (mode !== activeCockpitNowView()) {
+		const [from, to] = mode === 'kanban' ? [cockpitFilter, cockpitKanbanFilter] : [cockpitKanbanFilter, cockpitFilter]
+		to.query = from.query
+		to.quick = from.quick === 'reviews' ? '' : from.quick
+		if (to.quick) cockpitFilter.bucket = ''
+	}
 	cockpitState.nowView = mode
 	try { localStorage.setItem('factory-cockpit-now-view', mode) } catch {}
 	const r = route()
@@ -10632,6 +10739,7 @@ async function triggerCockpitRefresh({ auto = false, force = false, sources, loc
 	}
 	try {
 		const body = { async: silent, auto, force }
+		if (!silent && route().lens === 'ninja') body.ninja = true
 		if (sources?.length) body.sources = sources
 		if (localOnly) body.localOnly = true
 		await api('POST', '/api/cockpit/refresh', body)
@@ -11159,25 +11267,24 @@ function openWrapUpModal(item) {
 	})
 }
 
-// The T3 threads linked to a work item that can be opened, the one to open first leading: running, then this machine's.
+// The registered case owner comes first. Related chats stay available even when the owner is missing.
 function cockpitOpenableThreads(item) {
-	const seen = new Set()
-	const list = []
-	for (const t of item?.threads || []) {
-		if (!t || !isThreadUrl(t.link)) continue
-		const link = normalizeThreadUrl(t.link)
-		if (seen.has(link.toLowerCase())) continue
-		seen.add(link.toLowerCase())
-		list.push({ ...t, link })
+	const owner = caseThreadUrl(item)
+	const related = []
+	const seen = new Set([owner])
+	const threads = item?.threads || []
+	for (const t of threads) {
+		const link = normalizeThreadUrl(t?.link)
+		if (!isThreadUrl(link) || seen.has(link) || ((owner || item.factoryThreadGone) && t.isLocal && t.threadId === item.factoryIssueId)) continue
+		seen.add(link)
+		related.push({ ...t, link })
 	}
-	if (item?.factoryThreadLink && isThreadUrl(item.factoryThreadLink)) {
-		const link = normalizeThreadUrl(item.factoryThreadLink)
-		if (!seen.has(link.toLowerCase()) && !list.some((t) => item.factoryIssueId && t.threadId === item.factoryIssueId)) {
-			seen.add(link.toLowerCase())
-			list.push({ threadId: item.factoryIssueId || '', title: item.title || 'T3 thread', link, running: false, isLocal: true })
-		}
+	related.sort((a, b) => Number(!!b.running) - Number(!!a.running) || Number(!!b.isLocal) - Number(!!a.isLocal))
+	if (owner) {
+		const t = threads.find((t) => t.isLocal && t.threadId === item.factoryIssueId)
+		related.unshift({ title: item.title || 'Case thread', ...t, threadId: item.factoryIssueId, link: owner, owner: true, isLocal: true })
 	}
-	return list.sort((a, b) => Number(!!b.running) - Number(!!a.running) || Number(!!b.isLocal) - Number(!!a.isLocal))
+	return related
 }
 
 function pickBestCockpitThread(item) {
@@ -11319,8 +11426,9 @@ function renderStartThreadChip({ onStart, tip, busyKey }) {
 
 /** A review row's thread tag: opens the review or PR thread, or starts one on the PR branch. */
 function renderReviewThreadChip(rev) {
+	if (!rev.snooze && needsReply(rev)) return null // The primary action already opens the chat or case.
 	const directUrl = isThreadUrl(rev.threadLink) ? normalizeThreadUrl(rev.threadLink) : ''
-	const threadPr = !directUrl ? (rev.prs || []).find((p) => isThreadUrl(p.threadLink)) : null
+	const threadPr = !directUrl && !rev.factoryIssueId ? (rev.prs || []).find((p) => isThreadUrl(p.threadLink)) : null
 	const href = directUrl || (threadPr ? normalizeThreadUrl(threadPr.threadLink) : '')
 	const running = directUrl ? !!rev.threadRunning : !!threadPr?.threadRunning
 	if (href) {
@@ -11459,14 +11567,14 @@ function renderRowOverflowMenu(menuKey, entries) {
 
 /** A work item row's thread tags: a link to each thread, or a Start T3 thread tag when it has none and the primary
  * button does not start one. */
-function renderWorkThreadChips(item, { allowStart = true, max = 2, labelMax = 0 } = {}) {
-	const threads = cockpitRowLinks(item).filter((l) => l.kind === 'thread' && isThreadUrl(l.url)).slice(0, max)
+function renderWorkThreadChips(item, { allowStart = true, max = 2, labelMax = 0, exclude, preview } = {}) {
+	const threads = cockpitRowLinks(item).filter((l) => l.kind === 'thread' && isThreadUrl(l.url) && l.url !== exclude)
 	if (threads.length) {
-		return threads.map((l) => {
+		return visibleLinks(threads, max, 'chat', (l) => l.tip + ' ' + l.url, (l) => {
 			const label = labelMax && l.label.length > labelMax ? `${l.label.slice(0, labelMax - 1).trimEnd()}…` : l.label
 			return newTabLink(l.url, { class: 'chip ck-live-chip', 'data-tip': l.tip, 'aria-label': l.tip, onclick: (e) => e.stopPropagation() },
 				l.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), label)
-		})
+		}, preview)
 	}
 	if (!allowStart || item.factoryIssueId || item.prs?.some((p) => p.isInMergeQueue)) return []
 	const openPrs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed')
@@ -11482,14 +11590,158 @@ function renderWorkThreadChips(item, { allowStart = true, max = 2, labelMax = 0 
 	})]
 }
 
+// The main action can already be the case or its chat. Use the remaining space for related work.
+function renderWorkLinks(item, actions, opts) {
+	const support = item.factoryPipeline === 'resolve'
+	const href = support && actions.find((a) => a?.hasAttribute('data-primary-act'))?.getAttribute('href')
+	const label = support ? 'Case' : item.factoryStage ? 'Factory · ' + item.factoryStage : 'Factory'
+	const caseChip = href && href.startsWith('#/issue/') ? null : renderFactoryChip(item.factoryIssueId, label)
+	const preview = {
+		query: opts.query ?? cockpitFilter.query,
+		more: (label) => h('button', { type: 'button', class: 'chip', 'aria-haspopup': 'dialog', title: 'See all links',
+			onclick: (e) => { e.stopPropagation(); openCockpitCardSheet(item) } }, label)
+	}
+	return [...linkedPrChips(item, preview), ...supportLinks(item.ticketContext, preview), ...renderWorkThreadChips(item, { ...opts, exclude: href, preview }), caseChip].filter(Boolean)
+}
+
+function pendingCalls(item) {
+	return (item.factoryDecisions || []).filter((d) => d.kind !== 'merge' && !d.stale && !d.supersededBy && d.answer == null)
+}
+
+function answerInThread(url, n, attrs = {}) {
+	return threadLink(url, {
+		class: 'btn primary sm', 'data-dec-t3': '1', 'data-tip': 'Read the case history and reply in T3 Code', ...attrs
+	}, icon('thread', 'sm'), n > 1 ? `Answer ${n} in T3` : 'Answer in T3')
+}
+
+const attention = (c) => c.turn === 'review' || c.turn === 'reply'
+const conversationText = (c) => [c.contact, ...(c.others || []), c.ticket, c.slackUrl, c.commentUrl, c.turn].join(' ')
+const contacts = (r) => (r?.conversations || []).map(conversationText).join(' ')
+
+function turnLabel(c) {
+	const who = c.to || c.contact || 'Support'
+	if (c.turn === 'review') return 'New from ' + who
+	if (c.turn === 'reply') return 'Reply to ' + who
+	if (c.turn === 'waiting') return 'Waiting on ' + who
+	if (c.turn === 'done') return who + ' · Handled'
+	if (!c.at) return 'Support thread'
+	return c.mine ? who + ' · You wrote last' : who + ' wrote last'
+}
+
+function supportLinks(facts, preview) {
+	const rows = facts?.conversations || []
+	const manual = facts?.supportUrl
+	const link = (url, label, tip, hot) => extLink(url, {
+		class: 'chip nj-slack' + (hot ? ' accent' : ''), onclick: (e) => e.stopPropagation(), 'data-tip': tip
+	}, label)
+	if (!rows.length) return manual ? [link(manual, 'Slack', 'Open the original Support message in Slack')] : []
+	return preview ? visibleLinks(rows, 1, 'Slack thread', conversationText, (c) =>
+		link(c.slackUrl, c.sync !== 'connected' ? 'Check Slack' : 'Slack · ' + turnLabel(c), c.ticket + ' · Open in Slack', attention(c)), preview) : []
+}
+
+function conversationLine(c, r) {
+	const owner = r?.factoryIssueId && r.factoryIssueId === r.threadId && !r.ownerMissing && isThreadUrl(r.thread)
+	const parent = r && r.key !== c.ticket
+	const last = !c.mine && c.to && c.to !== c.contact && c.contact
+	const others = [c.contact, ...c.others || []].filter((n) => n && n !== (c.to || c.contact) && n !== last)
+	const source = 'https://linear.app/kanpla/issue/' + c.ticket
+	const sync = c.sync === 'connected' ? 'Synced via Linear' : c.sync === 'disconnected' ? 'Sync stopped · Check Slack' : 'Check Slack manually'
+	return h('div', { class: 'nj-conversation' + (r ? ' nj-row' : '') },
+		h('div', { class: 'nj-main' },
+			h('div', { class: 'nj-pr-line' },
+				h('strong', { class: attention(c) ? 'accent' : '' }, turnLabel(c)),
+				renderLinearId(c.ticket, source + (c.root ? '#comment-' + c.root : '')),
+				parent ? ['on ', renderLinearId(r.key, r.source)] : null,
+				c.at ? when(c.at) : null,
+				c.queued ? chip('T3 delivery pending', 'warn') : null
+			),
+			r ? h('div', { class: 'case-context' }, cleanNinjaTitle(r.title, r.key)) : null,
+			h('div', { class: 'nj-meta-bar' }, [sync, last && 'Last from ' + last, others.length ? 'Also with ' + others.join(', ') : '',
+				r?.closed ? 'Case closed' : r?.ownerMismatch ? 'Check owner' : r?.ownerMissing ? 'Missing T3 owner' : ''].filter(Boolean).join(' · '))
+		),
+		h('div', { class: 'nj-pr-line' },
+			extLink(c.commentUrl, { class: 'chip' }, 'Latest in Linear'),
+			extLink(c.slackUrl, { class: 'btn sm' }, 'Open Slack'),
+			owner ? threadLink(r.thread, { class: 'btn sm' }, icon('thread', 'sm'), 'Case thread')
+				: r?.factory ? extLink(r.factory, { class: 'btn sm' }, 'Open case') : null
+		)
+	)
+}
+
+// The short summary uses structured case facts only. Keep the full wording in the expanded view.
+function caseContext(facts, { expanded = false, deciding = false } = {}) {
+	if (!facts) return null
+	const parts = []
+	const add = (label, raw, cls = '') => {
+		const value = stripInlineMarkdown(raw)
+		if (value) parts.push(h('div', { class: cls, title: expanded ? null : value }, label ? h('strong', {}, label + ' · ') : null, value))
+	}
+	add('', facts.finding)
+	if (expanded || !facts.finding) add('In progress', facts.workingOn)
+	const actor = stripInlineMarkdown(facts.actor)
+	// Older cases sometimes put a whole update in the actor field. Keep the next step visible.
+	const shortActor = actor.split(/ in |[.·(] |, /)[0].trim()
+	const label = expanded || actor.length <= 42 ? actor : shortActor.length <= 42 ? shortActor : ''
+	const pending = facts.conversations?.some(attention)
+	if (pending && /^support$/i.test(actor)) {
+		if (expanded) add('Previous request', facts.next)
+	} else if (!deciding || expanded || !/^(you|me)$/i.test(actor)) add(label || 'Next', facts.next)
+	add('On hold', facts.held, 'held')
+	add('Approved, pending', facts.approvedPending)
+	const waits = (facts.waits || []).filter((kind) => !pending || kind !== 'reply')
+		.map((kind) => ({ reply: 'Support', deploy: 'deployment', limit: 'quota reset' })[kind] || kind)
+	if (expanded || waits.length > 1 || !facts.next || waits[0]?.toLowerCase() !== actor.toLowerCase()) add('Waiting on', waits.join(' · '))
+	if (expanded) for (const c of facts.conversations || []) parts.push(conversationLine(c))
+	return parts.length ? h('div', { class: 'case-context' + (expanded ? '' : ' compact') }, ...parts) : null
+}
+
+function caseNeedsInput(item) {
+	return pendingCalls(item).length > 0 || item.reviewInChat || (item.factoryPipeline === 'resolve' && item.reasons?.some((k) => k === 'factory-decision' || k === 'support-reply'))
+}
+
+function requestThread(item) {
+	return item.reasons?.includes('t3-pending-request') ? cockpitOpenableThreads(item).find((t) => t.pendingRequestCount > 0) : null
+}
+
+function workIssueAction(item, close) {
+	const id = item.factoryIssueId
+	if (!id) return null
+	if (item.reasons?.includes('factory-review-submit')) {
+		return h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(id, null, true),
+			onclick: () => { close?.(); openCockpitReviewSheet(id) } }, 'Submit review')
+	}
+	const calls = pendingCalls(item)
+	const owner = caseThreadUrl(item)
+	if (calls.length && owner) return answerInThread(owner, calls.length)
+	if (caseNeedsInput(item) && owner) return threadLink(owner, { class: 'btn primary sm' }, icon('thread', 'sm'), 'Open in T3')
+	if (isStaleWorkReview(item) && !calls.length) {
+		const key = `review:${item.key}`
+		const busy = cockpitBusyKeys.has(key)
+		return h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': key, 'data-busy-idle': 'Redo review',
+			'data-busy-text': 'Redoing...', disabled: busy, onclick: () => { close?.(); redoCockpitWorkReview(item) } }, busy ? 'Redoing...' : 'Redo review')
+	}
+	const gate = item.factoryDecisions?.some((d) => d.kind === 'merge' && !d.stale)
+	const label = calls.length ? 'Open case' : gate ? 'Factory merge gate' : item.factoryActionLabel || 'Open Factory'
+	return h('a', { class: 'btn sm' + (item.reasons?.includes('factory-decision') ? ' primary' : ''),
+		href: `#/issue/${encodeURIComponent(id)}`, onclick: close }, label)
+}
+
 function buildCockpitRowActions(item, openIssueBtn) {
 	if (item.snooze) return buildCockpitSnoozedActions(item)
 	const localThreads = (item.threads || []).filter((t) => t.isLocal)
 	const bestThread = pickBestCockpitThread(item)
+	const request = requestThread(item)
 	let primary = null
 	let primaryKind = ''
 
-	if (item.mergeReadyPr && !item.mergeReadyPr.isInMergeQueue) {
+	if (openIssueBtn && (caseNeedsInput(item) || item.reasons?.includes('factory-review-submit') || item.factoryDecisions?.some((d) => d.kind === 'merge' && !d.stale))) {
+		primaryKind = 'factory'
+		openIssueBtn.setAttribute('data-primary-act', '1')
+		primary = openIssueBtn
+	} else if (request) {
+		primaryKind = 'open-thread'
+		primary = threadLink(request.link, { class: 'btn primary sm', 'data-primary-act': '1' }, icon('thread', 'sm'), 'Open request')
+	} else if (item.mergeReadyPr && !item.mergeReadyPr.isInMergeQueue) {
 		primaryKind = 'merge'
 		if (item.mergeReadyPr.factoryMergeHeld && item.factoryIssueId) {
 			primary = h('a', { class: 'btn primary sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Factory merge gate')
@@ -11551,9 +11803,6 @@ function buildCockpitRowActions(item, openIssueBtn) {
 	const topStackPr = openPrs.filter((p) => p.headRef).slice(-1)[0] || null
 
 	const more = []
-	if (item.factoryIssueId && (item.factoryDecisions || []).length) {
-		more.push({ label: 'Quick answer in Factory...', onclick: () => openCockpitDecisionSheet(item) })
-	}
 	if (item.missingLinear && primaryKind !== 'linear') {
 		more.push({ label: 'Attach Linear issue', onclick: () => openCreateLinkLinearModal(item) })
 	}
@@ -11570,7 +11819,7 @@ function buildCockpitRowActions(item, openIssueBtn) {
 		more.push({ label: 'Start factory...', onclick: () => openCockpitFactoryModal(item) })
 	}
 	const openable = cockpitOpenableThreads(item)
-	for (const t of openable.slice(0, 3)) more.push({ label: `Open T3: ${shortThreadTitle(t, 24)}`, href: t.link })
+	for (const t of openable) more.push({ label: t.owner ? 'Open case thread in T3' : `Open T3: ${shortThreadTitle(t, 36)}`, href: t.link })
 	const paName = shortCoordinatorLabel(cockpitState.data?.coordinator?.title)
 	more.push({
 		label: paName ? `Discuss in ${paName}` : 'Discuss in PA...',
@@ -12176,7 +12425,7 @@ async function startCockpitReview(rev, { skip = false } = {}) {
 }
 
 const isStaleReviewRow = (rev) => !!(rev?.factoryIssueId && rev.factoryReviewState === 'attention' && rev.factoryReviewAlert === 'New commits since review')
-const isStaleWorkReview = (item) => !!(item?.factoryIssueId && item.factoryPipeline === 'review' && item.factoryActionLabel === 'New commits since review')
+const isStaleWorkReview = (item) => !!(item?.factoryIssueId && item.factoryPipeline === 'review' && item.factoryReviewAlert === 'New commits since review')
 
 function formatRedoneToast(out) {
 	const list = (out?.redone || []).map((r) => `#${prNumber(r.pr)}`).filter((x) => x !== '#null')
@@ -12549,15 +12798,20 @@ function shortCoordinatorLabel(title) {
 
 function formatPaBrief(data, item) {
 	if (item) {
-		const id = item.linear?.identifier ? `${item.linear.identifier} ` : ''
-		const title = cleanCockpitTitle(item.title, item.linear?.identifier)
-		const prs = (item.prs || []).filter((p) => p.state !== 'merged' && p.state !== 'closed').map((p) => `#${p.number} (${p.url})`)
-		const dec = item.factoryDecisions?.[0]
+		const lin = effectiveLinearOf(item)
+		const id = lin?.identifier ? `${lin.identifier} ` : ''
+		const title = cleanCockpitTitle(item.title, lin?.identifier)
+		const prs = cockpitRowLinks(item).filter((l) => l.kind === 'pr').map((l) => `${l.label} (${l.url})`)
+		const dec = pendingCalls(item)[0]
+		const owner = caseThreadUrl(item)
 		const lines = [
 			`Let's look at ${id}${title}`,
 			`Status: ${item.nextStep || item.bucket}`,
 			prs.length ? `PRs: ${prs.slice(0, 4).join(', ')}${prs.length > 4 ? ` (+${prs.length - 4} more)` : ''}` : null,
-			item.linear?.url ? `Linear: ${item.linear.url}` : null,
+			lin?.url ? `Linear: ${lin.url}` : null,
+			owner ? `Case thread: ${owner}` : null,
+			item.ticketContext?.finding ? `Finding: ${item.ticketContext.finding}` : null,
+			item.ticketContext?.held ? `On hold: ${item.ticketContext.held}` : null,
 			dec ? `Open decision: ${dec.question} (Rec: ${dec.recommendation})` : null,
 			item.openComment ? `Comment from ${item.openComment.who} on #${item.openComment.prNumber}: "${stripInlineMarkdown(item.openComment.excerpt)}"` : null,
 			'',
@@ -12582,68 +12836,6 @@ function formatPaBrief(data, item) {
 	}
 	lines.push('', 'Give me a prioritized plan for what to handle first.')
 	return lines.join('\n')
-}
-
-function openCockpitDecisionSheet(item) {
-	const decisions = item.factoryDecisions || []
-	if (!item.factoryIssueId || !decisions.length) {
-		if (item.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(item.factoryIssueId)}`)
-		return
-	}
-	const values = new Map()
-	for (const d of decisions) values.set(d.id, '')
-	const lin = effectiveLinearOf(item)
-	const heading = lin?.identifier
-		? `${lin.identifier} · ${cleanCockpitTitle(item.title, lin.identifier)}`
-		: item.title
-	const threadUrl = primaryThreadUrlOf(item)
-
-	openCockpitDialog('Answer decision', heading, ({ close, redraw, form, run, fail }) => {
-		const submit = async () => {
-			const answers = decisions
-				.filter((d) => !d.stale && (values.get(d.id) || '').trim())
-				.map((d) => ({ decision: d.id, answer: values.get(d.id).trim() }))
-			if (!answers.length) return fail('Choose an option or enter an answer first')
-			await run(async () => {
-				await api('POST', `/api/issues/${encodeURIComponent(item.factoryIssueId)}/answers`, { answers })
-				markIssueDirty(item.factoryIssueId)
-				scheduleCockpitRefetch(50)
-				return answers.length === 1 ? 'Decision answered · waking thread' : `Answered ${answers.length} decisions · waking thread`
-			})
-		}
-
-		return [
-			h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:-6px;margin-bottom:6px' },
-				threadUrl ? threadLink(threadUrl, { class: 'btn primary sm' }, icon('thread', 'sm'), 'Open in T3 Code (full context)') : h('span', {}),
-				h('a', { href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, style: 'font-size:12px;color:var(--accent-text)', onclick: close }, 'Open full case ->')
-			),
-			threadUrl ? h('p', { class: 'muted', style: 'margin:0 0 4px;font-size:12px' }, 'Open the T3 thread to read the chat context and reply with 1A, 2B, or answer below.') : null,
-			...decisions.map((d) => {
-				const opts = [...new Set([...(d.options || []), ...(d.recommendation ? [d.recommendation] : [])])]
-				const cur = values.get(d.id) || ''
-				return h('div', { class: 'ck-dec-card' },
-					h('div', { class: 'ck-dec-q' }, d.question),
-					h('div', { class: 'ck-dec-meta' }, `Recommended: ${d.recommendation}`),
-					d.stale ? h('div', { class: 'notice warn', style: 'margin:0' }, 'Outdated proposal: the ticket facts or PR head changed. Open the case to refresh.') : null,
-					!d.stale && opts.length ? h('div', { class: 'ck-dec-opts' }, ...opts.map((opt) =>
-						h('button', {
-							type: 'button',
-							class: `btn sm${cur === opt ? ' primary' : ''}`,
-							onclick: () => { values.set(d.id, opt); redraw() }
-						}, opt === d.recommendation && !(d.options || []).includes(opt) ? `Accept: ${opt}` : opt)
-					)) : null,
-					!d.stale ? h('input', {
-						type: 'text',
-						class: 'input',
-						value: cur,
-						placeholder: 'Or type your own answer...',
-						oninput: (e) => { values.set(d.id, e.target.value) }
-					}) : null
-				)
-			}),
-			...dialogFoot({ close, form }, { label: decisions.length === 1 ? 'Send answer' : 'Send answers', busyLabel: 'Sending...', onclick: submit })
-		]
-	})
 }
 
 function openCockpitPaModal(data, item = null) {
@@ -13432,8 +13624,11 @@ function joinCockpitMeta(...groups) {
 /** A CI state's tone: failing is bad, pending a warning, passing ok. */
 const ciTone = (state) => (state === 'failing' ? 'bad' : state === 'pending' ? 'warn' : state === 'passing' ? 'ok' : 'idle')
 
-/** A row's title, which opens the row from the keyboard. */
-const rowTitle = (full, shown = full) => h('div', { class: 'ck-title', title: full, tabindex: '0', 'data-row-open': '1' }, shown)
+/** Titles open the same context and links as a Kanban card. The row action remains independent. */
+const rowTitle = (item, linearId, reviewMode = false) => h('button', {
+	type: 'button', class: 'ck-title', title: item.title, 'data-row-open': '1', 'aria-haspopup': 'dialog',
+	onclick: () => openCockpitCardSheet(item, { reviewMode })
+}, cleanCockpitTitle(item.title, linearId))
 
 /** A Cockpit or Standup row. The title line holds `id` (a Linear or PR id), `title` and `alerts`; `body` follows it
  * (meta line, notes, facts). Then the size column, the status column (`status`: a toned head and a sub line), the
@@ -13469,31 +13664,15 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	// The open review comment behind "Reply to review comments": no Mark read here, only a reply or resolve on GitHub clears it.
 	const openComment = item.reasons.includes('unresolved-comments') ? item.openComment : null
-	const decisions = item.factoryDecisions || []
-	const firstDecision = decisions[0] || null
-	const staleWorkReview = isStaleWorkReview(item)
-	const redoWorkBusyKey = `review:${item.key}`
-	const redoWorkBusy = cockpitBusyKeys.has(redoWorkBusyKey)
+	const calls = pendingCalls(item)
 	const threadUrl = primaryThreadUrlOf(item)
 	const lin = effectiveLinearOf(item)
 	const reviewSummary = item.reasons.includes('factory-review-submit') ? formatReviewSummary(item.factoryReviewSummary) : ''
-	const openIssueBtn = item.factoryIssueId
-		? item.reasons.includes('factory-review-submit')
-			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
-			: staleWorkReview
-				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo review')
-			: decisions.length
-				? threadUrl
-					? newTabLink(threadUrl, { class: 'btn primary sm', 'data-dec-t3': '1', 'data-tip': 'Open T3 thread to read context and answer (1A, 2B)' }, icon('thread', 'sm'), decisions.length === 1 ? 'Answer in T3' : `Answer ${decisions.length} in T3`)
-					: h('button', { type: 'button', class: 'btn primary sm', 'data-dec-answer': '1', onclick: () => openCockpitDecisionSheet(item) }, decisions.length === 1 ? 'Answer' : `Answer ${decisions.length}`)
-				: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
-		: null
-
-	const actions = buildCockpitRowActions(item, openIssueBtn)
+	const actions = buildCockpitRowActions(item, workIssueAction(item))
 	const primaryStartsT3 = actions.some((el) => el?.getAttribute?.('data-primary-act') && el.hasAttribute('data-starts-t3'))
 
 	// Keep the status column factual so it never repeats the action button verbatim.
-	const statusText = item.mergeReadyPr
+	const statusText = calls.length ? count(calls.length, 'question') + ' waiting' : caseNeedsInput(item) ? 'Your input needed' : requestThread(item) ? 'T3 request' : item.mergeReadyPr
 		? item.mergeReadyPr.isInMergeQueue
 			? 'In merge queue'
 			: item.mergeReadyPr.factoryMergeHeld
@@ -13527,10 +13706,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 	const shownPrs = rowStackPrs(item)
 	const stackCount = shownPrs.length + (item.splitRows || []).reduce((n, r) => n + r.prs.length, 0)
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
-	const fallbackPrChip = !shownPrs.length && isUrl(item.factoryPrUrl)
-		? extLink(item.factoryPrUrl, { class: 'chip mono', onclick: (e) => e.stopPropagation() }, icon('pr', 'sm'), prNumber(item.factoryPrUrl) ? `#${prNumber(item.factoryPrUrl)}` : 'PR')
-		: null
-	const workspaceFixed = [fallbackPrChip, ...renderWorkThreadChips(item, { allowStart: !primaryStartsT3 }), renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')].filter(Boolean)
+	const workspaceFixed = renderWorkLinks(item, actions, { allowStart: !primaryStartsT3 })
 	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo, toggleCount: stackCount })
 	const movedBtn = renderMovedButton(item)
 	const prEl = movedBtn ? h('span', { class: 'ck-stack-wrap' }, stackEl, movedBtn) : stackEl
@@ -13549,7 +13725,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 		cls: `ck-row ${toneClass(item.tone)}${calm ? ' calm' : ''}${cockpitState.openMenuKey === stackKey ? ' menu-open' : ''}`,
 		attrs: { 'data-work-key': item.key },
 		id: renderLinearId(lin?.identifier, lin?.url),
-		title: rowTitle(item.title, cleanCockpitTitle(item.title, lin?.identifier)),
+		title: rowTitle(item, lin?.identifier),
 		alerts: [
 			item.urgent ? chip('Urgent', 'bad') : null,
 			renderStackedOnChip(item),
@@ -13564,23 +13740,8 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 		],
 		body: [
 			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(prEl, workspaceFixed), buildCockpitNoteChip(item)),
-			firstDecision ? h('div', { class: 'ck-note ck-dec-strip' },
-				threadUrl
-					? newTabLink(threadUrl, { class: 'ck-note-txt', 'data-tip': 'Open T3 thread to read context and answer' },
-						firstDecision.stale ? h('strong', {}, 'Outdated: ') : null,
-						h('strong', {}, decisions.length === 1 ? '1 question waiting: ' : `${decisions.length} questions waiting: `),
-						firstDecision.question,
-						firstDecision.recommendation ? h('span', { class: 'ck-dec-rec' }, ` · Rec: ${firstDecision.recommendation}`) : null,
-						decisions.length > 1 ? h('span', { class: 'ck-dec-rec' }, ` (+${decisions.length - 1} more)`) : null
-					)
-					: h('span', { class: 'ck-note-txt', style: 'cursor:pointer', onclick: () => openCockpitDecisionSheet(item) },
-						firstDecision.stale ? h('strong', {}, 'Outdated: ') : null,
-						h('strong', {}, firstDecision.question),
-						firstDecision.recommendation ? h('span', { class: 'ck-dec-rec' }, ` · Rec: ${firstDecision.recommendation}`) : null,
-						decisions.length > 1 ? h('span', { class: 'ck-dec-rec' }, ` (+${decisions.length - 1} more)`) : null
-					),
-				h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, 'Case')
-			) : reviewSummary ? h('div', { class: 'ck-note' },
+			caseContext(item.ticketContext, { deciding: !!calls.length }),
+			reviewSummary ? h('div', { class: 'ck-note' },
 				h('span', { class: 'ck-note-txt' }, reviewSummary),
 				threadUrl ? threadLink(threadUrl, { class: 'btn sm', 'data-tip': 'Open review thread in T3 Code' }, icon('thread', 'sm'), 'Open in T3') : null
 			) : null,
@@ -13605,7 +13766,7 @@ function renderWorkItemRow(item, { calm = false, showRepo = false } = {}) {
 
 function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 	const isDraft = (item.prs || []).some((p) => p.state === 'draft')
-	const launchBtn = buildCockpitLaunchAction(item) || buildCockpitFactoryAction(item)
+	const launchBtn = workIssueAction(item) || buildCockpitLaunchAction(item) || buildCockpitFactoryAction(item)
 	if (launchBtn) launchBtn.setAttribute('data-primary-act', '1')
 	const bestThread = pickBestCockpitThread(item)
 	const lin = effectiveLinearOf(item)
@@ -13614,16 +13775,16 @@ function renderCompactWorkItemRow(item, { showRepo = false } = {}) {
 		|| extLink(item.prs?.[0]?.url, open, 'View PR')
 		|| extLink(lin?.url, open, 'Open')
 		|| (bestThread ? threadLink(bestThread.link, open, 'Open T3') : null)
-	const threadChips = renderWorkThreadChips(item, { allowStart: !launchBtn, max: 1, labelMax: (item.prs?.length || 0) > 1 ? 14 : 20 })
-	const workspaceFixed = [...threadChips, renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')].filter(Boolean)
+	const workspaceFixed = renderWorkLinks(item, [primary], { allowStart: !launchBtn, max: item.factoryIssueId ? 2 : 1, labelMax: (item.prs?.length || 0) > 1 ? 14 : 20 })
 	return cockpitRow({
 		cls: 'ck-compact ck-c-row',
 		attrs: { 'data-work-key': item.key },
 		id: renderLinearId(lin?.identifier, lin?.url),
-		title: rowTitle(item.title, cleanCockpitTitle(item.title, lin?.identifier)),
-		alerts: [isDraft ? chip('Draft') : lin && !item.prs?.length ? chip('Unstarted') : null],
+		title: rowTitle(item, lin?.identifier),
+		alerts: [isDraft ? chip('Draft') : lin && !item.factoryIssueId && !item.prs?.length && !additionalPrUrls(item).length ? chip('Unstarted') : null],
 		body: [
 			h('div', { class: 'ck-meta' }, ...joinCockpitMeta(renderPrStack(item.prs, null, { showRepo, compact: true }), workspaceFixed), buildCockpitNoteChip(item)),
+			caseContext(item.ticketContext),
 			ciDetails(item),
 			renderOwnNote(item)
 		],
@@ -13769,6 +13930,34 @@ function renderFollowingView() {
 
 /** A review request's row in Now (`queue: false`) or Reviews (`queue: true`). Reviews also shows where the request
  * came from, CODEOWNER, snoozed and skipped, and keeps its stack drawer open state apart from Now's. */
+function reviewPrimary(rev, { compact = false, teamPick = false, close } = {}) {
+	const busyKey = 'review:' + rev.key
+	const busy = cockpitBusyKeys.has(busyKey)
+	const attrs = { type: 'button', 'data-primary-act': '1' }
+	if (!rev.factoryIssueId) {
+		const label = compact ? 'Review' : rev.prs.length > 1 ? 'Review stack' : 'Start review'
+		const idle = label + (rev.prs.length > 1 ? ' (' + rev.prs.length + ')' : '')
+		return h('button', { ...attrs, class: 'btn sm' + (teamPick ? '' : ' primary'), 'data-busy-key': busyKey,
+			'data-busy-idle': idle, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => { close?.(); startCockpitReview(rev) } }, busy ? 'Starting...' : idle)
+	}
+	if (rev.factoryReviewState === 'pending') {
+		return h('button', { ...attrs, class: 'btn ok-primary sm', ...reviewPrefetchProps(rev.factoryIssueId, null, true),
+			onclick: () => { close?.(); openCockpitReviewSheet(rev.factoryIssueId) } }, compact ? 'Submit' : 'Submit review')
+	}
+	if (isStaleReviewRow(rev)) {
+		const idle = compact ? 'Redo' : 'Redo review'
+		return h('button', { ...attrs, class: 'btn primary sm', 'data-busy-key': busyKey, 'data-busy-idle': idle,
+			'data-busy-text': 'Redoing...', disabled: busy, onclick: () => { close?.(); redoCockpitReview(rev) } }, busy ? 'Redoing...' : idle)
+	}
+	const owner = caseThreadUrl(rev)
+	if (owner && pendingCalls(rev).length) return answerInThread(owner, pendingCalls(rev).length, { 'data-primary-act': '1' })
+	if (owner && rev.threadPendingInput) return threadLink(owner, { class: 'btn primary sm', 'data-primary-act': '1' }, icon('thread', 'sm'), 'Open request')
+	if (owner && rev.reviewInChat) return threadLink(owner, { class: 'btn primary sm', 'data-primary-act': '1' }, icon('thread', 'sm'), 'Open in T3')
+	const running = rev.factoryReviewState === 'running'
+	const label = running ? (compact ? 'Running' : 'Review running') : (compact ? 'View' : 'View review')
+	return h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}`, onclick: close }, label)
+}
+
 function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = false } = {}) {
 	const busyKey = `review:${rev.key}`
 	const busy = cockpitBusyKeys.has(busyKey)
@@ -13791,18 +13980,11 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 	for (const extraPr of rev.prs.slice(1)) {
 		if (extraPr?.url) more.push({ label: `View PR #${extraPr.number}`, href: extraPr.url })
 	}
-	const idleLabel = rev.prs.length > 1 ? `Review stack (${rev.prs.length})` : 'Start review'
 	const menu = renderRowOverflowMenu(menuKey, more)
 	const actions = rev.snooze
 		? buildCockpitSnoozedActions(rev, { more: menu })
 		: cockpitActions({
-			primary: !rev.factoryIssueId
-				? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
-				: pendingReview
-					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit review')
-					: staleReview
-						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo review', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo review')
-						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+			primary: reviewPrimary(rev),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: menu
 		})
@@ -13824,14 +14006,14 @@ function renderReviewRow(rev, { showRepo = false, queue = false, showOrigin = fa
 		cls: `ck-row${queue && pendingReview ? ' t-ok' : ''}${cockpitState.openMenuKey === menuKey ? ' menu-open' : ''}`,
 		attrs: { 'data-review-key': rev.key },
 		id: renderLinearId(rev.linearId, rev.linearUrl),
-		title: rowTitle(rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
+		title: rowTitle(rev, rev.linearId, true),
 		alerts,
 		body: [
 			h('div', { class: 'ck-meta' },
 				...joinCockpitMeta(
 					renderPrStack(rev.prs, stackKey, { showRepo }),
 					rev.author ? h('span', { class: 'ck-author', title: `@${rev.author}` }, `@${rev.author}`) : null,
-					[renderReviewThreadChip(rev), pendingReview || staleReview || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview || staleReview ? 'Factory review' : 'Factory') : null].filter(Boolean)
+					[renderReviewThreadChip(rev), pendingReview || staleReview || (needsReply(rev) && reviewThreadUrl) || (rev.snooze && rev.factoryIssueId) ? renderFactoryChip(rev.factoryIssueId, pendingReview || staleReview ? 'Factory review' : 'Factory') : null].filter(Boolean)
 				),
 				buildCockpitNoteChip(rev)
 			),
@@ -14149,7 +14331,7 @@ function renderTopTeamPickRow(rev, { showRepo = false } = {}) {
 		cls: 'ck-compact ck-c-row',
 		attrs: { 'data-review-key': rev.key },
 		id: renderLinearId(rev.linearId, rev.linearUrl),
-		title: rowTitle(rev.title, cleanCockpitTitle(rev.title, rev.linearId)),
+		title: rowTitle(rev, rev.linearId, true),
 		body: [
 			h('div', { class: 'ck-meta' },
 				...joinCockpitMeta(
@@ -14183,12 +14365,7 @@ function cockpitSubheadSpec(key, opts) {
 function patchCockpitNowResults(data, { live = false } = {}) {
 	const shell = ensureCockpitNowShell()
 	const q = cockpitFilter.query.trim().toLowerCase()
-	const matchesItem = (item) => {
-		if (cockpitFilter.quick === 'merge' && !item.mergeReadyPr) return false
-		if (cockpitFilter.quick === 'ci' && !hasCiOrComment(item)) return false
-		if (cockpitFilter.quick === 'missing-linear' && item.missingLinear !== 'required') return false
-		return matchesCockpitSearch(item, q)
-	}
+	const matchesItem = (item) => matchesWorkFilter(item, cockpitFilter.quick, q)
 
 	const allWork = [
 		...data.buckets.react,
@@ -14198,19 +14375,26 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		...data.buckets.pickup
 	]
 	const showRepo = new Set([...allWork.map((i) => i.repo), ...(data.reviewQueue || []).map((r) => r.repo)].filter(Boolean)).size > 1
+	const reviews = nowReviews(data.reviewQueue || [], q, cockpitFilter.quick)
+	const inputCount = allWork.filter(needsReply).length + reviews.input
 	const mergeReadyCount = allWork.filter((it) => !!it.mergeReadyPr).length
 	const ciCommentCount = allWork.filter((it) => hasCiOrComment(it)).length
 
 	const toggleBucket = (b) => { cockpitFilter.bucket = cockpitFilter.bucket === b ? '' : b; patchCockpitNow(cockpitState.data || data) }
-	const toggleQuick = (k) => { cockpitFilter.quick = cockpitFilter.quick === k ? '' : k; patchCockpitNowResults(cockpitState.data || data) }
+	const toggleQuick = (k) => {
+		cockpitFilter.quick = cockpitFilter.quick === k ? '' : k
+		if (cockpitFilter.quick === 'input') cockpitFilter.bucket = ''
+		patchCockpitNow(cockpitState.data || data)
+	}
 	const hasActiveFilters = !!(cockpitFilter.bucket || cockpitFilter.quick || q)
 
 	// Patch filter pills only when counts, active pills, or >=2 char search button changes.
-	const pillsSig = `${cockpitFilter.bucket}|${cockpitFilter.quick}|${q.length >= 2 ? 1 : 0}|${mergeReadyCount}|${ciCommentCount}|${data.counts.missingLinear}|${data.counts.snoozed}`
+	const pillsSig = `${cockpitFilter.bucket}|${cockpitFilter.quick}|${q.length >= 2 ? 1 : 0}|${inputCount}|${mergeReadyCount}|${ciCommentCount}|${data.counts.missingLinear}|${data.counts.snoozed}`
 	if (shell._pillsSig !== pillsSig) {
 		shell._pillsSig = pillsSig
 		fill(shell.tpillsEl,
 			h('button', { type: 'button', class: `btn sm${!cockpitFilter.quick && !cockpitFilter.bucket ? ' primary' : ''}`, onclick: () => { cockpitFilter.quick = ''; cockpitFilter.bucket = ''; patchCockpitNow(cockpitState.data || data) } }, 'All'),
+			inputFilter(inputCount, cockpitFilter.quick, toggleQuick),
 			mergeReadyCount || cockpitFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${mergeReadyCount})`) : null,
 			ciCommentCount || cockpitFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${ciCommentCount})`) : null,
 			data.counts.missingLinear || cockpitFilter.quick === 'missing-linear' ? h('button', { type: 'button', class: `btn sm${cockpitFilter.quick === 'missing-linear' ? ' primary' : ''}`, onclick: () => toggleQuick('missing-linear') }, `Missing Linear (${data.counts.missingLinear})`) : null,
@@ -14219,7 +14403,6 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 		)
 	}
 
-	const reviews = nowReviews(data.reviewQueue || [], q, cockpitFilter.quick)
 	const topTeamPicks = reviews.picks.slice(0, 3)
 
 	const showBucket = (name) => !cockpitFilter.bucket || cockpitFilter.bucket === name
@@ -14232,9 +14415,10 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 
 	const directReviewSpecs = (running) => reviews[running ? 'motion' : 'react']
 		.map((rev) => ({ key: `rev:${rev.key}`, sig: rowSig('drev', showRepo, rev), item: rev, render: () => renderReviewRow(rev, { showRepo }) }))
+	const linksQuery = (it) => it.additionalPrUrls?.length > 3 || it.threads?.length > 1 || it.ticketContext?.conversations?.length > 1 ? q : ''
 	const workSpec = (it, calm = false) => ({
 		key: `work:${it.key}`,
-		sig: rowSig('work', calm, showRepo, it),
+		sig: rowSig('work', calm, showRepo, it, linksQuery(it)),
 		item: it,
 		render: () => renderWorkItemRow(it, { calm, showRepo })
 	})
@@ -14441,7 +14625,7 @@ function patchCockpitNowResults(data, { live = false } = {}) {
 				shell.pickupCardEl._emptyShown = false
 				reconcileKeyedRows(shell.pickupCardEl, pickupItems.map((it) => ({
 					key: `compact:${it.key}`,
-					sig: rowSig('compact', showRepo, it),
+					sig: rowSig('compact', showRepo, it, linksQuery(it)),
 					item: it,
 					render: () => renderCompactWorkItemRow(it, { showRepo })
 				})), { live })
@@ -14519,6 +14703,10 @@ function formatKanbanDiff(size) {
 }
 
 function kanbanWorkStatus(item) {
+	const n = pendingCalls(item).length
+	if (n) return { text: count(n, 'question') + ' waiting', tone: 'warn' }
+	if (caseNeedsInput(item)) return { text: 'Your input needed', tone: 'warn' }
+	if (requestThread(item)) return { text: 'T3 request', tone: 'warn' }
 	if (item.mergeReadyPr) {
 		if (item.mergeReadyPr.isInMergeQueue) return { text: 'Merge queue', tone: 'live' }
 		if (item.mergeReadyPr.factoryMergeHeld) return { text: 'Gate held', tone: 'warn' }
@@ -14556,7 +14744,7 @@ function joinKanbanTop(...parts) {
 	return out
 }
 
-/** Side sheet showing full PR stack, links, unread updates, note and actions for a clicked Kanban card. */
+/** Shared details for Now, Kanban and Reviews. */
 function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 	const lin = reviewMode ? (item.linearId ? { identifier: item.linearId, url: item.linearUrl } : null) : effectiveLinearOf(item)
 	const linearId = lin?.identifier || null
@@ -14567,12 +14755,12 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 
 	openCockpitDialog(title, subParts.join(' · '), ({ close }) => {
 		const prs = reviewMode ? (item.prs || []) : rowStackPrs(item)
-		const decisions = reviewMode ? [] : (item.factoryDecisions || [])
+		const calls = reviewMode && !needsReply(item) ? [] : pendingCalls(item)
 		const reviewSummary = (reviewMode && item.factoryReviewState === 'pending') || (!reviewMode && (item.reasons || []).includes('factory-review-submit'))
 			? formatReviewSummary(item.factoryReviewSummary)
 			: ''
 		const status = reviewMode
-			? { text: reviewSummary || `CI ${item.checksState} · ${(item.humanApprovals || []).length} approved`, tone: item.factoryReviewState === 'pending' ? 'ok' : ciTone(item.checksState) }
+			? { text: item.factoryReviewAlert || reviewSummary || `CI ${item.checksState} · ${(item.humanApprovals || []).length} approved`, tone: item.factoryReviewAlert ? 'warn' : item.factoryReviewState === 'pending' ? 'ok' : ciTone(item.checksState) }
 			: kanbanWorkStatus(item)
 		const unread = reviewMode ? [] : (item.unreadUpdates || [])
 		const openComment = !reviewMode && (item.reasons || []).includes('unresolved-comments') ? item.openComment : null
@@ -14580,31 +14768,12 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 			? (threadUrl ? [{ title: item.threadTitle || 'T3 thread', link: threadUrl, running: item.threadRunning, isLocal: item.threadIsLocal }] : [])
 			: cockpitOpenableThreads(item)
 
-		const openIssueBtn = !reviewMode && item.factoryIssueId
-			? item.reasons.includes('factory-review-submit')
-				? h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review')
-				: isStaleWorkReview(item)
-					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitWorkReview(item) } }, 'Redo review')
-					: decisions.length
-						? threadUrl
-							? newTabLink(threadUrl, { class: 'btn primary sm', 'data-dec-t3': '1' }, icon('thread', 'sm'), decisions.length === 1 ? 'Answer in T3' : `Answer ${decisions.length} in T3`)
-							: h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); openCockpitDecisionSheet(item) } }, decisions.length === 1 ? 'Answer' : `Answer ${decisions.length}`)
-						: h('a', { class: `btn sm${item.reasons.includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryActionLabel || 'Open Factory')
-			: null
-
 		const staleReview = reviewMode && isStaleReviewRow(item)
 		const primaryActs = reviewMode
 			? [
-				!item.factoryIssueId
-					? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); startCockpitReview(item) } }, item.prs.length > 1 ? `Review stack (${item.prs.length})` : 'Start review')
-					: item.factoryReviewState === 'pending'
-						? [
-							h('button', { type: 'button', class: 'btn ok-primary sm', onclick: () => { close(); openCockpitReviewSheet(item.factoryIssueId) } }, 'Submit review'),
-							threadUrl ? newTabLink(threadUrl, { class: 'btn sm' }, icon('thread', 'sm'), 'Open in T3') : null
-						]
-						: staleReview
-							? h('button', { type: 'button', class: 'btn primary sm', onclick: () => { close(); redoCockpitReview(item) } }, 'Redo review')
-							: h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryReviewState === 'running' ? 'Review running' : 'View review'),
+				reviewPrimary(item, { close }),
+				item.factoryReviewState === 'pending' && threadUrl
+					? newTabLink(threadUrl, { class: 'btn sm' }, icon('thread', 'sm'), 'Open in T3') : null,
 				staleReview
 					? h('a', { class: 'btn sm', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, 'View review')
 					: null,
@@ -14612,7 +14781,7 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 					? h('button', { type: 'button', class: 'btn sm', onclick: () => { close(); startCockpitReview(item, { skip: true }) } }, 'Skip review')
 					: null
 			].flat().filter(Boolean)
-			: buildCockpitRowActions(item, openIssueBtn)
+			: buildCockpitRowActions(item, workIssueAction(item, close))
 
 		const prSection = prs.length > 1
 			? h('div', { class: 'ck-kb-sheet-sec' },
@@ -14659,23 +14828,19 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 				h('h3', {}, 'Links'),
 				h('div', { class: 'ck-kb-chips' },
 					linearUrl ? extLink(linearUrl, { class: 'chip mono' }, icon('linear', 'sm'), linearId) : linearId ? chip(linearId, 'mono') : null,
+					...supportLinks(item.ticketContext),
 					...prs.map((p) => extLink(p.url, { class: 'chip mono' }, icon('github', 'sm'), `#${p.number}`)),
-					!prs.length && isUrl(item.factoryPrUrl) ? extLink(item.factoryPrUrl, { class: 'chip mono' }, icon('github', 'sm'), prNumber(item.factoryPrUrl) ? `#${prNumber(item.factoryPrUrl)}` : 'PR') : null,
+					...linkedPrChips(item),
 					...threads.map((th) => isThreadUrl(th.link)
-						? threadLink(th.link, { class: 'chip ck-live-chip' }, th.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), shortThreadTitle(th, 36))
+						? threadLink(th.link, { class: 'chip ck-live-chip' }, th.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), th.owner ? 'Case thread' : shortThreadTitle(th, 36))
 						: null),
 					item.factoryIssueId ? h('a', { class: 'chip accent', href: `#/issue/${encodeURIComponent(item.factoryIssueId)}`, onclick: close }, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory issue') : null
 				)
 			),
-			decisions.length ? h('div', { class: 'ck-kb-sheet-sec' },
-				h('h3', {}, decisions.length === 1 ? 'Waiting for your call' : `${decisions.length} questions waiting`),
-				...decisions.map((d) => h('div', { class: 'ck-note ck-dec-strip' },
-					h('span', { class: 'ck-note-txt' }, h('strong', {}, d.question), d.recommendation ? h('span', { class: 'ck-dec-rec' }, ` · Rec: ${d.recommendation}`) : null)
-				)),
-				h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px' },
-					threadUrl ? threadLink(threadUrl, { class: 'btn primary sm' }, icon('thread', 'sm'), 'Answer in T3 Code') : null,
-					h('button', { type: 'button', class: 'btn sm', onclick: () => { close(); openCockpitDecisionSheet(item) } }, 'Quick answer in Factory')
-				)
+			caseContext(item.ticketContext, { expanded: true }),
+			calls.length ? h('div', { class: 'ck-kb-sheet-sec' },
+				h('h3', {}, caseThreadUrl(item) ? 'Waiting for your reply in T3' : 'Open the case for context'),
+				...calls.map((d) => h('div', {}, stripInlineMarkdown(d.question)))
 			) : null,
 			prSection,
 			unread.length || openComment ? h('div', { class: 'ck-kb-sheet-sec' },
@@ -14700,16 +14865,20 @@ function openCockpitCardSheet(item, { reviewMode = false } = {}) {
 			h('div', { class: 'ck-kb-sheet-acts' }, ...primaryActs)
 		].filter(Boolean)
 	})
-	if (!reviewMode) cockpitDialog.card = item
+	cockpitDialog.card = { item, reviewMode }
 }
 
 // The sheet sits outside the board. Refresh its evidence and actions together.
 function refreshOpenCard() {
 	const card = cockpitDialog.card
 	if (!card || !cockpitDialog.el?.open) return
-	const current = findCockpitTargetByKey(card.key)
+	const { item, reviewMode } = card
+	const current = reviewMode ? findCockpitTargetByKey(null, item.key) : findCockpitTargetByKey(item.key)
 	if (!current) cockpitDialog.el.close()
-	else if (current !== card && JSON.stringify(card.prs) !== JSON.stringify(current.prs)) openCockpitCardSheet(current)
+	else if (current !== item) {
+		const signature = ({ movedSinceMs, ...rest }) => JSON.stringify(rest)
+		if (signature(item) !== signature(current)) openCockpitCardSheet(current, { reviewMode })
+	}
 }
 
 function onKanbanCardClick(e, item, reviewMode) {
@@ -14722,26 +14891,9 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 	const badge = cockpitReadinessBadge(item)
 	const approvalNote = (item.unreadUpdates || []).find((u) => u.kind === 'approved-with-comment') || (item.unreadUpdates || []).find((u) => u.kind === 'pr-mention')
 	const openComment = (item.reasons || []).includes('unresolved-comments') ? item.openComment : null
-	const decisions = item.factoryDecisions || []
-	const firstDecision = decisions[0] || null
-	const staleWorkReview = isStaleWorkReview(item)
-	const redoWorkBusyKey = `review:${item.key}`
-	const redoWorkBusy = cockpitBusyKeys.has(redoWorkBusyKey)
-	const threadUrl = primaryThreadUrlOf(item)
+	const calls = pendingCalls(item)
 	const lin = effectiveLinearOf(item)
-	const openIssueBtn = item.factoryIssueId
-		? (item.reasons || []).includes('factory-review-submit')
-			? h('button', { type: 'button', class: 'btn ok-primary sm', ...reviewPrefetchProps(item.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(item.factoryIssueId) }, 'Submit review')
-			: staleWorkReview
-				? h('button', { type: 'button', class: 'btn primary sm', 'data-busy-key': redoWorkBusyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: redoWorkBusy, onclick: () => redoCockpitWorkReview(item) }, redoWorkBusy ? 'Redoing...' : 'Redo')
-				: decisions.length
-					? threadUrl
-						? newTabLink(threadUrl, { class: 'btn primary sm', 'data-dec-t3': '1' }, icon('thread', 'sm'), decisions.length === 1 ? 'Answer in T3' : `Answer ${decisions.length} in T3`)
-						: h('button', { type: 'button', class: 'btn primary sm', 'data-dec-answer': '1', onclick: () => openCockpitDecisionSheet(item) }, decisions.length === 1 ? 'Answer' : `Answer ${decisions.length}`)
-					: h('a', { class: `btn sm${(item.reasons || []).includes('factory-decision') ? ' primary' : ''}`, href: `#/issue/${encodeURIComponent(item.factoryIssueId)}` }, item.factoryActionLabel || 'Open Factory')
-		: null
-
-	const actions = buildCockpitRowActions(item, openIssueBtn)
+	const actions = buildCockpitRowActions(item, workIssueAction(item))
 	const status = kanbanWorkStatus(item)
 
 	const showBadge = badge && !(
@@ -14758,22 +14910,11 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 	const baseMergedPr = (item.prs || []).find((p) => p.baseMerged && p.state !== 'merged' && p.state !== 'closed')
 	const unresolved = item.mergeReadyPr?.unresolvedThreads || 0
 	const isDraft = item.bucket === 'pickup' && (item.prs || []).some((p) => p.state === 'draft')
-	const isUnstarted = item.bucket === 'pickup' && !isDraft && lin && !(item.prs || []).length
+	const isUnstarted = item.bucket === 'pickup' && !isDraft && lin && !item.factoryIssueId && !item.prs?.length && !additionalPrUrls(item).length
 
 	const stackEl = renderPrStack(shownPrs, stackKey, { showRepo: false, toggleCount: stackCount, compact: shownPrs.length > 2 })
 	const diffEl = formatKanbanDiff(sumPrSizes(shownPrs))
-	// Only show active T3 threads on cards; strip redundant trailing Linear IDs so labels read cleanly.
-	const openableThreads = cockpitOpenableThreads(item)
-	const threadChips = openableThreads
-		.slice(0, 1)
-		.map((th) => {
-			const clean = cleanCockpitTitle(th.title || 'T3 thread', lin?.identifier)
-			const label = clean.length > 28 ? `${clean.slice(0, 27).trimEnd()}…` : clean
-			const tip = threadTip(th)
-			return threadLink(th.link, { class: 'chip ck-live-chip', 'data-tip': tip, 'aria-label': tip, onclick: (e) => e.stopPropagation() },
-				th.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), label)
-		})
-	const factoryChip = renderFactoryChip(item.factoryIssueId, item.factoryStage ? `Factory · ${item.factoryStage}` : 'Factory')
+	const links = renderWorkLinks(item, actions, { allowStart: false, max: item.factoryIssueId ? 2 : 1, labelMax: 28, query: cockpitKanbanFilter.query })
 	const ciChipTone = item.reasons?.includes('ci-failing') ? 'bad' : item.reasons?.some((r) => r.startsWith('ci-')) ? 'warn' : ''
 	const alerts = [
 		renderStackedOnChip(item),
@@ -14804,15 +14945,9 @@ function renderKanbanWorkCard(item, { calm = false, showRepo = false } = {}) {
 		),
 		h('div', { class: 'ck-kb-title', title: item.title, tabindex: 0, 'data-row-open': '1' }, titleText),
 		(stackEl || diffEl) ? h('div', { class: 'ck-kb-pr-row' }, stackEl || h('span'), diffEl) : null,
-		(threadChips.length || factoryChip || alerts.length) ? h('div', { class: 'ck-kb-chips' },
-			...threadChips, factoryChip, ...alerts
-		) : null,
-		firstDecision ? h('div', { class: 'ck-kb-quote warn' },
-			h('span', { class: 'ck-kb-quote-txt' }, h('strong', {}, decisions.length === 1 ? 'Question: ' : `${decisions.length} questions: `), firstDecision.question),
-			threadUrl
-				? threadLink(threadUrl, { class: 'ck-kb-quote-act', onclick: (e) => e.stopPropagation() }, 'T3')
-				: h('button', { type: 'button', class: 'ck-kb-quote-act', onclick: (e) => { e.stopPropagation(); openCockpitDecisionSheet(item) } }, 'Answer')
-		) : approvalNote ? h('div', { class: 'ck-kb-quote' },
+		(links.length || alerts.length) ? h('div', { class: 'ck-kb-chips' }, ...links, ...alerts) : null,
+		caseContext(item.ticketContext, { deciding: !!calls.length }),
+		approvalNote ? h('div', { class: 'ck-kb-quote' },
 			h('span', { class: 'ck-kb-quote-txt' }, h('strong', {}, `${approvalNote.who}: `), `"${approvalNote.excerpt}"`),
 			h('button', { type: 'button', class: 'ck-kb-quote-act', onclick: (e) => { e.stopPropagation(); void ackCockpitInbox([approvalNote]) } }, 'Read')
 		) : openComment ? h('div', { class: 'ck-kb-quote warn' },
@@ -14840,7 +14975,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 	const staleReview = isStaleReviewRow(rev)
 	const reviewThreadUrl = primaryThreadUrlOf(rev)
 	const reviewSummary = pendingReview ? formatReviewSummary(rev.factoryReviewSummary) : ''
-	const idleLabel = rev.prs.length > 1 ? `Review (${rev.prs.length})` : 'Review'
+
 
 	const more = []
 	if (reviewThreadUrl) {
@@ -14859,13 +14994,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 	const actions = rev.snooze
 		? buildCockpitSnoozedActions(rev, { more: menu })
 		: cockpitActions({
-			primary: !rev.factoryIssueId
-				? h('button', { type: 'button', class: `btn${teamPick ? '' : ' primary'} sm`, 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': idleLabel, 'data-busy-text': 'Starting...', disabled: busy, onclick: () => startCockpitReview(rev) }, busy ? 'Starting...' : idleLabel)
-				: pendingReview
-					? h('button', { type: 'button', class: 'btn ok-primary sm', 'data-primary-act': '1', ...reviewPrefetchProps(rev.factoryIssueId, null, true), onclick: () => openCockpitReviewSheet(rev.factoryIssueId) }, 'Submit')
-					: staleReview
-						? h('button', { type: 'button', class: 'btn primary sm', 'data-primary-act': '1', 'data-busy-key': busyKey, 'data-busy-idle': 'Redo', 'data-busy-text': 'Redoing...', disabled: busy, onclick: () => redoCockpitReview(rev) }, busy ? 'Redoing...' : 'Redo')
-						: h('a', { class: 'btn sm', 'data-primary-act': '1', href: `#/issue/${encodeURIComponent(rev.factoryIssueId)}` }, rev.factoryReviewState === 'running' ? 'Running' : 'View'),
+			primary: reviewPrimary(rev, { compact: true, teamPick }),
 			snooze: buildCockpitSnoozeButton(rev),
 			more: menu
 		})
@@ -14886,7 +15015,7 @@ function renderKanbanReviewCard(rev, { showRepo = false, teamPick = false } = {}
 		originChip,
 		rev.asCodeOwner ? chip('CODEOWNER', 'accent') : null,
 		activeThread,
-		pendingReview || staleReview ? renderFactoryChip(rev.factoryIssueId, 'Factory review') : null,
+		pendingReview || staleReview || (needsReply(rev) && reviewThreadUrl) || rev.snooze ? renderFactoryChip(rev.factoryIssueId, 'Factory review') : null,
 		renderWokeChip(rev.wokeFromSnooze)
 	].filter(Boolean)
 
@@ -15117,6 +15246,7 @@ function patchCockpitKanbanBoard(data, { live = false } = {}) {
 		cockpitKanbanFilter.quick,
 		cockpitKanbanFilter.showSnoozed ? 1 : 0,
 		q.length >= 2 ? 1 : 0,
+		model.counts.input,
 		model.counts.mergeReady,
 		model.counts.ciComments,
 		model.counts.directReviews,
@@ -15126,7 +15256,8 @@ function patchCockpitKanbanBoard(data, { live = false } = {}) {
 	if (shell._pillsSig !== pillsSig) {
 		shell._pillsSig = pillsSig
 		fill(shell.pillsEl,
-			h('button', { type: 'button', class: `btn sm${!cockpitKanbanFilter.quick ? ' primary' : ''}`, onclick: () => { cockpitKanbanFilter.quick = ''; patchCockpitKanbanBoard(data, { live: false }) } }, 'All'),
+			h('button', { type: 'button', class: `btn sm${!cockpitKanbanFilter.quick ? ' primary' : ''}`, onclick: () => { cockpitKanbanFilter.quick = ''; patchCockpitKanbanBoard(cockpitState.data || data, { live: false }) } }, 'All'),
+			inputFilter(model.counts.input, cockpitKanbanFilter.quick, toggleQuick),
 			model.counts.mergeReady || cockpitKanbanFilter.quick === 'merge' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'merge' ? ' primary' : ''}`, onclick: () => toggleQuick('merge') }, `Ready to merge (${model.counts.mergeReady})`) : null,
 			model.counts.ciComments || cockpitKanbanFilter.quick === 'ci' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'ci' ? ' primary' : ''}`, onclick: () => toggleQuick('ci') }, `CI & Comments (${model.counts.ciComments})`) : null,
 			model.counts.directReviews || cockpitKanbanFilter.quick === 'reviews' ? h('button', { type: 'button', class: `btn sm${cockpitKanbanFilter.quick === 'reviews' ? ' primary' : ''}`, onclick: () => toggleQuick('reviews') }, `Reviews (${model.counts.directReviews})`) : null,
@@ -16162,11 +16293,13 @@ function mountCockpitLens(node) {
 	}
 }
 
-const ninja = { tab: 'watch', search: '', open: new Set(), request: 0, signature: '' }
+const ninja = { tab: 'open', search: '', open: new Set(), request: 0, signature: '' }
 const ninjaTime = (at) => at ? new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
 const ninjaTabs = [
+	['open', 'Open', 'Outstanding cases, decisions and follow-ups'],
+	['conversations', 'Conversations', 'Synced replies go to the T3 case thread through Linear.'],
 	['watch', 'Watch', 'Incidents, approaching deadlines, holds and stale proposals'],
-	['decide', 'Your call', 'Pending decisions waiting for your approval'],
+	['decide', 'Your call', 'Questions and T3 requests waiting for you'],
 	['working', 'Working', 'Active investigations and running worker threads'],
 	['changed', 'Changes', 'Meaningful updates since you last marked the shift read'],
 	['waiting', 'Waiting', 'Tickets awaiting Support, reviewers or scheduled checks'],
@@ -16188,6 +16321,8 @@ function cleanNinjaTitle(title, key) {
 function ninjaRow(r) {
 	const facts = r.facts || {}
 	const time = Math.min(r.deadline || Infinity, r.checkAt || Infinity)
+	const qCount = (r.questions || []).filter((q) => !q.stale).length
+	const deciding = r.decide && (!r.done || (r.caseOpen && qCount)) && !r.closed && !r.discrepancy && !r.ownerMismatch
 	const statusTone = r.incident || r.discrepancy ? 'bad' : r.group === 'watch' || r.decide || r.stale || r.due ? 'warn' : r.running || r.active ? 'live' : r.done ? 'ok' : ''
 	const statusLabel = [
 		r.calendar ? 'Due ' + r.calendar : '',
@@ -16199,9 +16334,8 @@ function ninjaRow(r) {
 		r.ownerMismatch ? h('span', { class: 'chip warn' }, 'Owner mismatch') : null,
 		r.stalled ? h('span', { class: 'chip warn' }, 'Stalled') : null,
 		r.stale ? h('span', { class: 'chip warn' }, 'Outdated proposal') : null,
-		facts.held ? h('span', { class: 'chip warn' }, 'Held') : null,
 		r.due && !r.incident ? h('span', { class: 'chip warn' }, 'Check due') : null,
-		r.decide && !r.incident && !r.stale ? h('span', { class: 'chip accent' }, 'Your call') : null,
+		deciding && !qCount ? h('span', { class: 'chip accent' }, 'Your call') : null,
 		r.done && r.caseOpen ? h('span', { class: 'chip warn' }, 'Factory case open') : null
 	].filter(Boolean)
 	const kvPairs = []
@@ -16211,6 +16345,8 @@ function ninjaRow(r) {
 		pushKv('Message ' + m.source, [m.result, ninjaTime(m.checkedAt),
 			m.mirror ? 'Mirror ' + m.mirror : '', m.approval ? 'Approval ' + m.approval : ''].filter(Boolean).join(' · '))
 	}
+	pushKv('Next', [r.actor, r.next].filter(Boolean).join(' · '))
+	if (deciding && facts.next && facts.next !== r.next) pushKv('Also pending', [facts.actor, facts.next].filter(Boolean).join(' · '))
 	pushKv('Picked up', facts.reason)
 	pushKv('Impact', facts.impact)
 	pushKv('Coverage', facts.coverage)
@@ -16232,37 +16368,50 @@ function ninjaRow(r) {
 	for (const q of r.questions || []) {
 		pushKv(q.stale ? 'Outdated proposal' : 'Question', q.question + (q.recommendation ? ' · ' + q.recommendation : ''))
 	}
-	pushKv('Decision', facts.decision)
-	pushKv('Recommendation', facts.recommendation)
+	if (deciding && !qCount) pushKv('Recommendation', facts.recommendation)
 	pushKv('Risk', facts.risk)
 	const meta = [r.owner || 'Owner unverified', r.linear, r.closed ? 'Factory closed' : r.factory ? 'Factory open' : 'Linear only',
 		r.worker, r.verifiedAt ? 'Updated ' + ninjaTime(r.verifiedAt) : 'Awaiting case summary'].filter(Boolean).join(' · ')
 	const stop = (e) => e.stopPropagation()
-	const linkedThreads = []
-	const seenThreadUrls = new Set()
 	const primaryHref = normalizeThreadUrl(r.thread)
-	if (isThreadUrl(primaryHref)) {
-		seenThreadUrls.add(primaryHref.toLowerCase())
-		const matched = (r.threads || []).find((t) => normalizeThreadUrl(t.link).toLowerCase() === primaryHref.toLowerCase())
-		linkedThreads.push({ title: matched?.title || 'T3 thread', link: primaryHref, running: !!(matched?.running ?? r.running) })
+	const owner = !r.ownerMissing && isThreadUrl(primaryHref) && (!r.factoryIssueId || r.factoryIssueId === r.threadId) ? primaryHref : ''
+	const linkedThreads = []
+	const seen = new Set()
+	if (!r.ownerMissing && isThreadUrl(primaryHref)) {
+		const match = r.threads?.find((t) => t.isPrimary)
+		linkedThreads.push({ title: match?.title || 'T3 thread', link: primaryHref, running: !!match?.running, owner: !!r.factoryIssueId })
+		seen.add(primaryHref)
 	}
 	for (const t of r.threads || []) {
-		const u = normalizeThreadUrl(t.link)
-		if (!isThreadUrl(u) || seenThreadUrls.has(u.toLowerCase())) continue
-		seenThreadUrls.add(u.toLowerCase())
-		linkedThreads.push({ title: t.title || 'T3 thread', link: u, running: !!t.running })
+		const link = normalizeThreadUrl(t.link)
+		if (seen.has(link) || !isThreadUrl(link) || (t.isPrimary && (r.ownerMissing || linkedThreads.some((t) => t.owner)))) continue
+		seen.add(link)
+		linkedThreads.push({ ...t, link })
 	}
-	const threadHref = linkedThreads[0]?.link || ''
 	const caseHref = r.factoryIssueId ? `#/issue/${encodeURIComponent(r.factoryIssueId)}` : null
-	const qCount = (r.questions || []).length
-	const quickCta = (qCount || r.decide) && threadHref
-		? threadLink(threadHref, { class: 'btn primary sm', onclick: stop, 'data-tip': 'Open T3 thread to read context and answer' }, icon('thread', 'sm'), qCount > 1 ? `Answer ${qCount} in T3` : 'Answer in T3')
-		: r.done && r.caseOpen && caseHref
-			? h('a', { class: 'btn sm', href: caseHref, onclick: stop }, 'Close case')
-			: null
-	const summaryPrs = (r.changes || []).slice(0, 3).map((p) => extLink(p.url, { class: 'chip mono', onclick: stop }, icon('pr', 'sm'), '#' + p.url.split('/').pop())).filter(Boolean)
-	const summaryThreads = linkedThreads.slice(0, 2).map((t) => threadLink(t.link, { class: 'chip ck-live-chip', 'data-tip': `Open in T3 Code: ${t.title}`, onclick: stop }, t.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), shortThreadTitle(t, 24))).filter(Boolean)
-	const summaryLinks = [...summaryPrs, ...summaryThreads]
+	const caseLink = (label, cls) => caseHref ? h('a', { class: cls, href: caseHref, onclick: stop }, label)
+		: extLink(r.factory, { class: cls, onclick: stop }, label)
+	const request = isThreadUrl(r.requestThreadLink) ? normalizeThreadUrl(r.requestThreadLink) : ''
+	const openCase = deciding ? !owner : !request && r.done && r.caseOpen
+	const quickCta = deciding && owner
+		? qCount ? answerInThread(owner, qCount, { onclick: stop }) : threadLink(owner, { class: 'btn primary sm', onclick: stop }, icon('thread', 'sm'), 'Open in T3')
+		: openCase ? caseLink('Open case', 'btn sm')
+		: request ? threadLink(request, { class: 'btn primary sm', onclick: stop }, icon('thread', 'sm'), 'Open request') : null
+	const preview = { query: ninja.search, more: (label) => h('span', { class: 'chip', title: 'Expand to see all links' }, label) }
+	const prLabel = prLabels((r.changes || []).map((p) => p.url))
+	const summaryPrs = visibleLinks(r.changes || [], 3, 'PR', (p) => prSearchText(p.url), (p) => extLink(p.url, {
+		class: 'chip mono', onclick: stop, 'data-tip': [p.linkedOnly ? 'Linked from T3' : '', p.state, p.humanReview].filter(Boolean).join(' · ')
+	}, icon('pr', 'sm'), prLabel(p.url), p.state === 'merged' ? ' merged' : p.draft ? ' draft' : ''), preview)
+	const threadChip = (t) => threadLink(t.link, { class: 'chip ck-live-chip', 'data-tip': threadTip({ ...t, isLocal: true }), onclick: stop },
+		t.running ? h('span', { class: 'd' }) : icon('thread', 'sm'), t.owner ? 'Case thread' : shortThreadTitle(t, 32))
+	const otherThreads = linkedThreads.filter((t) => t.link !== request && !(deciding && t.link === owner))
+	const summaryThreads = visibleLinks(otherThreads, 2, 'chat', (t) => t.title + ' ' + t.link, threadChip, preview)
+	if (request && deciding && request !== owner) summaryThreads.unshift(threadLink(request, { class: 'chip accent', onclick: stop }, icon('thread', 'sm'), 'Open request'))
+	const summaryLinks = [...summaryPrs, ...summaryThreads, ...supportLinks({ ...facts, conversations: r.conversations }, preview), !openCase ? caseLink('Case', 'chip accent') : null]
+	const context = {
+		...facts, conversations: r.conversations, actor: deciding ? facts.actor : r.actor, next: deciding ? facts.next : r.done && !r.caseOpen ? null : r.next,
+		waits: (r.waits || []).map((w) => w.kind)
+	}
 	const details = h('details', { class: `nj-row${statusTone ? ' t-' + statusTone : ''}`, open: ninja.open.has(r.key), 'data-ticket': r.key },
 		h('summary', {},
 			h('div', { class: 'nj-main' },
@@ -16272,12 +16421,9 @@ function ninjaRow(r) {
 					h('span', { class: 'ck-title' }, cleanNinjaTitle(r.title, r.key)),
 					alerts.length ? h('span', { class: 'ck-title-alerts' }, ...alerts) : null
 				),
+				caseContext(context, { deciding }),
 				h('div', { class: 'ck-meta' },
 					...summaryLinks,
-					summaryLinks.length && (r.actor || r.next) ? h('span', { class: 'ck-sep' }, '·') : null,
-					r.actor ? h('span', { style: 'font-weight:500;color:var(--fg-muted)' }, r.actor) : null,
-					r.actor && r.next ? h('span', { class: 'ck-sep' }, '·') : null,
-					r.next ? h('span', {}, r.next) : null,
 					...(ninja.tab === 'changed' && r.changed && r.sinceRead?.length
 						? r.sinceRead.map((tag) => h('span', { class: 'chip accent' }, tag))
 						: [])
@@ -16292,20 +16438,20 @@ function ninjaRow(r) {
 		h('div', { class: 'nj-detail' },
 			h('div', { class: 'nj-meta-bar' }, meta),
 			r.discrepancy ? h('div', { class: 'notice bad', style: 'margin:0' }, 'Delivery evidence changed. Verify the original before sending anything.') : null,
+			...(r.conversations || []).map((c) => conversationLine(c)),
 			kvPairs.length ? h('div', { class: 'nj-kv' }, ...kvPairs) : null,
 			(r.changes || []).length ? h('div', { class: 'nj-prs' }, ...(r.changes || []).map((p) => h('div', { class: 'nj-pr-line' },
-				extLink(p.url, { class: 'chip mono' }, icon('pr', 'sm'), '#' + p.url.split('/').pop()),
-				h('span', {}, [p.draft ? 'draft' : p.state, p.conflict ? 'Merge conflict' : '', p.checks ? 'CI ' + p.checks : '',
+				extLink(p.url, { class: 'chip mono' }, icon('pr', 'sm'), prLabel(p.url)),
+				h('span', {}, [p.linkedOnly ? 'Linked from T3' : '', p.draft ? 'draft' : p.state, p.conflict ? 'Merge conflict' : '', p.checks ? 'CI ' + p.checks : '',
 					p.humanReview, p.requested?.join(', '), p.approvals.length ? p.approvals.length + ' approvals' : '',
 					p.feedback ? p.feedback + ' open threads' : '', p.stale ? 'Refresh needed' : ''].filter(Boolean).join(' · '),
 					p.reviewSince ? h('span', {}, ' · Waiting ', since(p.reviewSince))
 						: p.openedAt && p.state === 'open' ? h('span', {}, ' · Opened ', when(p.openedAt)) : null)
 			))) : null,
 			h('div', { class: 'nj-links' },
-				caseHref ? h('a', { class: 'btn sm', href: caseHref }, icon('layers', 'sm'), 'Open case')
-					: r.factory ? extLink(r.factory, { class: 'btn sm' }, icon('layers', 'sm'), 'Open case') : null,
-				extLink(r.source, { class: 'btn sm' }, icon('linear', 'sm'), 'Linear'),
-				...linkedThreads.map((t, idx) => threadLink(t.link, { class: 'btn sm' }, icon('thread', 'sm'), idx === 0 && linkedThreads.length === 1 ? 'T3 thread' : shortThreadTitle(t, 28)))
+				caseLink('Open case', 'btn sm'), extLink(r.source, { class: 'btn sm' }, icon('linear', 'sm'), 'Linear'),
+				...supportLinks({ ...facts, conversations: r.conversations }),
+				...linkedThreads.map((t) => threadLink(t.link, { class: 'btn sm', title: t.title }, icon('thread', 'sm'), t.owner ? 'Case thread' : t.title))
 			)
 		)
 	)
@@ -16321,13 +16467,18 @@ function ninjaView(data) {
 		} catch (e) { toast(e.message) }
 		await loadNinja()
 	}
-	const matches = (r, tab) => tab === 'all' || (tab === 'decide' ? r.decide : tab === 'changed' ? r.changed : tab === 'working' ? r.running || r.active : r.group === tab)
+	const needsInput = (r) => r.decide || r.requestThreadLink
+	const chats = rows.flatMap((r) => (r.conversations || []).map((c) => ({ r, c }))).sort((a, b) => (b.c.at || 0) - (a.c.at || 0))
+	const outstanding = (r) => !r.done || r.caseOpen || r.group === 'watch' || r.requestThreadLink
+	const matches = (r, tab) => tab === 'open' ? outstanding(r) : tab === 'all' || (tab === 'decide' ? needsInput(r) : tab === 'changed' ? r.changed : tab === 'working' ? r.running || r.active : r.group === tab)
 	const runningCount = rows.filter((r) => r.running).length
 	const header = h('div', { class: 'page-head ck-page-head' },
 		h('div', {},
 			h('h1', {}, 'Ninja shift'),
 			h('p', { class: 'sub' }, [
-				rows.length + ' tickets',
+				rows.filter(outstanding).length + ' open of ' + rows.length + ' tickets',
+				rows.filter(needsInput).length + ' awaiting input',
+				chats.some(({ c }) => attention(c)) ? chats.filter(({ c }) => attention(c)).length + ' to follow up' : '',
 				capacity.used + '/' + capacity.limit + ' routine',
 				runningCount + ' running',
 				capacity.backlog ? capacity.backlog + ' Linear only' : '',
@@ -16344,37 +16495,10 @@ function ninjaView(data) {
 		capacity.providerOutage ? h('div', { class: 'notice bad' }, 'Repeated provider failures across active work · new pickups paused') : null
 	)
 
-	const statDefs = [
-		['watch', 'Watch', rows.some((r) => r.incident) ? 'var(--bad-solid)' : 'var(--warn-dot)', rows.some((r) => r.incident) ? 'bad' : 'warn'],
-		['decide', 'Your call', 'var(--warn-dot)', 'warn'],
-		['working', 'Working', 'var(--accent)', 'accent'],
-		['changed', 'Changes', 'var(--agent)', ''],
-		['waiting', 'Waiting', 'var(--fg-subtle)', '']
-	]
-	const statEls = new Map()
-	const statStrip = h('section', { class: 'stat-strip ck-stats', 'aria-label': 'Ninja shift summary' },
-		...statDefs.map(([key, label, dot, tone]) => {
-			const count = rows.filter((r) => matches(r, key)).length
-			const tile = h('button', {
-				type: 'button',
-				class: 'stat-tile',
-				onclick: () => { ninja.tab = key; ninja.search = ''; search.value = ''; paint() }
-			},
-				h('span', { class: 'stat-lbl' }, h('span', { class: 'dot', style: `background:${dot}` }), h('span', { class: 'stat-lbl-txt' }, label)),
-				h('span', { class: 'stat-val-row' },
-					h('span', { class: `stat-val${count && tone ? ' ' + tone : ''}` }, String(count)),
-					key === 'working' ? h('span', { class: 'stat-sub' }, `${capacity.used}/${capacity.limit} routine`) : null
-				)
-			)
-			statEls.set(key, tile)
-			return tile
-		})
-	)
-
 	const search = h('input', {
 		type: 'search',
 		class: 'search',
-		placeholder: 'Find any ticket...',
+		placeholder: 'Ticket or contact...',
 		'aria-label': 'Find any ticket',
 		value: ninja.search,
 		oninput: (e) => { ninja.search = e.target.value; paint() }
@@ -16384,7 +16508,7 @@ function ninjaView(data) {
 	const tabButtons = new Map()
 	const tabs = h('div', { class: 'seg nj-tabs', role: 'group', 'aria-label': 'Filter tickets' },
 		...ninjaTabs.map(([key, title]) => {
-			const cnt = h('span', { class: 'cnt' }, String(rows.filter((r) => matches(r, key)).length))
+			const cnt = h('span', { class: 'cnt' }, String(key === 'conversations' ? chats.length : rows.filter((r) => matches(r, key)).length))
 			const btn = h('button', {
 				type: 'button',
 				'data-nj-tab': key,
@@ -16420,32 +16544,44 @@ function ninjaView(data) {
 	const groupCnt = h('span', { class: 'cnt' })
 	const groupHint = h('span', { class: 'q-group-hint' })
 	const list = h('div', { class: 'card nj-list' })
-	const section = h('section', { class: 'q-group' },
-		h('div', { class: 'q-group-head' },
-			h('h2', { class: 'q-group-title' }, groupDot, groupTitleTxt, groupCnt),
-			groupHint
-		),
-		list
+	const groupHeader = h('div', { class: 'q-group-head' },
+		h('h2', { class: 'q-group-title' }, groupDot, groupTitleTxt, groupCnt),
+		groupHint
 	)
+	const section = h('section', { class: 'q-group' }, groupHeader, list)
 
 	function paint() {
 		const q = ninja.search.trim().toLowerCase()
-		const active = q ? 'all' : ninja.tab
+		const byContact = ninja.tab === 'conversations'
+		const active = q && !byContact ? 'all' : ninja.tab
 		for (const [key, btn] of tabButtons) {
 			const on = key === active
 			btn.className = on ? 'on' : ''
 			btn.setAttribute('aria-pressed', String(on))
 		}
-		for (const [key, tile] of statEls) {
-			tile.classList.toggle('active', key === active)
-		}
-		const visible = rows.filter((r) => matches(r, active) && (!q || [r.key, r.title, r.next, r.actor, r.linear, ...Object.values(r.facts || {}), ...(r.changes || []).map((p) => p.url), ...(r.threads || []).map((t) => t.title)].join(' ').toLowerCase().includes(q)))
+		groupHeader.hidden = active === 'open'
+		const visible = byContact ? chats.filter(({ r, c }) => !q || [r.key, r.title, conversationText(c)].join(' ').toLowerCase().includes(q))
+			: rows.filter((r) => matches(r, active) && (!q || [r.key, r.title, r.next, r.actor, r.linear, r.source, r.thread, r.factory, contacts(r),
+			...Object.values(r.facts || {}), ...(r.questions || []).map((q) => q.question), ...(r.waits || []).map((w) => w.note),
+			...(r.changes || []).map((p) => prSearchText(p.url)), ...(r.threads || []).flatMap((t) => [t.title, t.link])].join(' ').toLowerCase().includes(q)))
 		const tabInfo = ninjaTabs.find(([k]) => k === active) || ninjaTabs[0]
 		groupTitleTxt.textContent = q ? 'Search results' : tabInfo[1]
 		groupCnt.textContent = String(visible.length)
 		groupHint.textContent = q ? `Matching "${ninja.search.trim()}"` : tabInfo[2]
 		groupDot.style.background = active === 'watch' ? 'var(--warn-dot)' : active === 'working' ? 'var(--accent)' : active === 'done' ? 'var(--ok)' : 'var(--fg-subtle)'
-		list.replaceChildren(...(visible.length ? visible.map(ninjaRow) : [
+		const group = (r) => r.incident || r.discrepancy ? 'Urgent' : needsInput(r) ? 'Your call' : r.replyCount ? 'Support replies' : r.done ? 'Check closure'
+			: r.group === 'watch' ? 'Watch' : r.running || r.active ? 'Working' : 'Waiting'
+		const grouped = (titles, key, render) => titles.flatMap((title) => {
+			const subset = visible.filter((v) => key(v) === title)
+			return subset.length ? [h('h3', { class: 'nj-group' }, title + ' · ' + subset.length), ...subset.map(render)] : []
+		})
+		const entries = byContact ? grouped(['Reply needed', 'New replies', 'Check Slack', 'Waiting on Support', 'Other conversations'],
+			({ c, r }) => r.ownerMismatch || (r.closed && !attention(c)) ? 'Other conversations'
+				: c.turn === 'reply' ? 'Reply needed' : c.turn === 'review' ? 'New replies' : c.sync !== 'connected' ? 'Check Slack'
+				: c.turn === 'waiting' ? 'Waiting on Support' : 'Other conversations', ({ c, r }) => conversationLine(c, r))
+			: active === 'open' ? grouped(['Urgent', 'Your call', 'Support replies', 'Watch', 'Check closure', 'Working', 'Waiting'], group, ninjaRow)
+			: visible.map(ninjaRow)
+		list.replaceChildren(...(visible.length ? entries : [
 			h('div', { class: 'nj-empty' }, q ? 'No matching tickets.' :
 				!rows.length ? 'No Ninja tickets found. Check the Linear connection and the assigned queue.' : 'No tickets here. Select All to see the shift.')
 		]))
@@ -16470,7 +16606,6 @@ function ninjaView(data) {
 	return h('div', { class: 'page-enter', 'data-ck-lens': 'ninja' },
 		header,
 		banners.childNodes.length ? banners : null,
-		statStrip,
 		filterBar,
 		section,
 		foot
@@ -16565,7 +16700,7 @@ function drawBoard() {
 	const GROUPS = [
 		{ id: 'needs', title: 'Needs you', dot: 'var(--warn-dot)' },
 		{ id: 'working', title: 'Agents working', dot: 'var(--accent)' },
-		{ id: 'waiting', title: 'Waiting on GitHub & reviews', dot: 'var(--ok)' },
+		{ id: 'waiting', title: 'Waiting on others', dot: 'var(--ok)' },
 		{ id: 'paused', title: 'Paused & between runs', dot: 'var(--fg-subtle)' }
 	]
 
@@ -16584,8 +16719,7 @@ function drawBoard() {
 			if (boardFilter.quick === 'paused' && s.group !== 'paused') return false
 			if (boardFilter.quick === 'ci-fail' && i.prChecks !== 'failing') return false
 			if (boardFilter.quick === 'attention' && !s.attention) return false
-			if (q && !`${i.title} ${i.asked || ''} ${i.built || ''} ${i.repo} ${prNumber(i.prUrl) || ''}`.toLowerCase().includes(q)) return false
-			return true
+			return matchesBoardSearch(i, q)
 		})
 		const groupSections = GROUPS.map((g) => {
 			const rows = sortItems(filtered.filter((x) => x.s.group === g.id))
@@ -16647,15 +16781,15 @@ function drawBoard() {
 		putCachedView('board', boardSig(), boardRoot)
 	}
 
-	const boardRoot = h('div', { class: 'page-enter' },
-		h('div', { class: 'page-head' },
+	const boardRoot = h('div', { class: 'page-enter factory-board' },
+		h('div', { class: 'page-head ck-page-head' },
 			h('div', {},
 				h('h1', {}, 'Factory Board', h('span', { class: 'count-pill' }, scoped.length)),
 				h('p', { class: 'sub' }, repoScope ? `Open Factory issues in ${scopeLabel(repoScope)}, grouped by their next step.` : 'Every open Factory pipeline issue, grouped by its next step.')
 			),
-			cockpitLensSwitcher('factory')
+			h('div', { class: 'ck-head-r' }, cockpitLensSwitcher('factory'))
 		),
-		h('section', { class: 'stat-strip', 'aria-label': 'Board overview' },
+		h('section', { class: 'stat-strip ck-stats', 'aria-label': 'Board overview' },
 			...[['needs', 'Needs you', 'var(--warn-dot)', cntNeeds, cntNeeds ? 'warn' : ''], ['working', 'Working', 'var(--accent)', cntWorking], ['waiting', 'Waiting', 'var(--ok)', cntWaiting], ['paused', 'Paused', 'var(--fg-subtle)', cntPaused]]
 				.map(([key, label, dot, value, tone]) => statTile({ label, dot, value, tone, arrow: true, onclick: () => toggleTile(key), active: boardFilter.quick === key })),
 			statTile({ label: 'Shipped (30d)', dot: 'var(--ok)', value: scopedDoneShipped, arrow: true, href: '#/done' })
@@ -16667,7 +16801,7 @@ function drawBoard() {
 					h('input', {
 						type: 'search',
 						class: 'search',
-						placeholder: 'Filter by title, repo, or PR...',
+						placeholder: 'Filter ticket, PR, thread...',
 						'aria-label': 'Filter issues',
 						'data-draft': 'board-search',
 						value: boardFilter.query,
@@ -17073,12 +17207,8 @@ function decisionWorkbench(data, pending, planRes) {
 					submitBtn
 				)
 			)
-			const t3Hint = isThreadUrl(issue.threadLink) ? h('div', { class: 'wb-t3-hint' },
-				h('span', {}, 'Need full chat context? Continue in T3 Code and reply with 1A, 2B, or answer below.'),
-				out(issue.threadLink, 'Answer in T3 Code', 'thread', 'btn primary sm', 'Open thread with full chat context')
-			) : null
 			box.onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !submitBtn.disabled) { e.preventDefault(); submitAll() } }
-			fill(box, head, t3Hint, ...held.filter((d) => d.kind === 'question').map(heldRow), planBlock, ...qCards, fbBox, bar)
+			fill(box, head, ...held.filter((d) => d.kind === 'question').map(heldRow), planBlock, ...qCards, fbBox, bar)
 		}
 		rebuild()
 		cards.push(box)
@@ -17087,6 +17217,17 @@ function decisionWorkbench(data, pending, planRes) {
 	}
 
 	for (const d of openBlocked) cards.push(singleDecisionCard(issue, d))
+	const n = openQuestions.length + openBlocked.length + Number(!!openPlan)
+	if (n && !issue.threadGone && isThreadUrl(issue.threadLink) && !held.length) {
+		const controls = cards.splice(0)
+		cards.push(h('section', { class: 'card wb-card' },
+			h('div', { class: 'wb-t3-hint' },
+				h('span', {}, count(n, 'question') + ' waiting. Read the context and reply in the case thread.'),
+				answerInThread(issue.threadLink, n)
+			),
+			fold('case-answers:' + issue.id, 'Answer in Factory', ...controls)
+		))
+	}
 	if (openMerge) cards.push(mergeDecisionCard(issue, openMerge, openQuestions.filter((d) => !d.provisional).length))
 	return cards
 }
@@ -18777,7 +18918,7 @@ function decisionRow(d) {
 		h('div', { class: 'row', style: 'justify-content:space-between' },
 			h('div', { class: 'row', style: 'gap:6px' },
 				chip(d.provisional ? `${d.kind} · provisional` : d.kind, isOpenDec(d) ? 'warn' : ''),
-				d.supersededBy ? chip('superseded') : d.answer !== null ? chip('answered', 'ok') : null
+				d.stale ? chip('Needs refresh') : d.supersededBy ? chip('superseded') : d.answer !== null ? chip('answered', 'ok') : null
 			),
 			when(d.askedAt)
 		),
@@ -18857,7 +18998,7 @@ function renderIssueData(data, tab = 'overview') {
 	const id = data.issue.id
 	currentIssueData = data
 	const i = data.issue
-	const pending = data.decisions.filter((d) => isOpenDec(d) || (d.answeredVia === 'page' && d.delivery !== 'sent'))
+	const pending = i.state === 'open' ? data.decisions.filter((d) => isOpenDec(d) || (d.answeredVia === 'page' && d.delivery !== 'sent')) : []
 	const activeRun = data.runs.findLast((r) => r.state === 'running')
 	const status = data.derived
 	const brief = data.brief || {}
@@ -18903,12 +19044,13 @@ function renderIssueData(data, tab = 'overview') {
 		if (activeTab === 'overview' && (review || resolving)) {
 			const reports = resolving ? data.events.filter((e) => e.kind === 'report').slice(-5).reverse() : []
 			tabBody = h('div', { class: 'stack page-enter', id: 'issue-tab-body', style: 'max-width:960px' },
-				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
 				resolving ? h('section', { class: 'card' },
-					h('div', { class: 'card-head' }, h('h2', {}, statusLabel(status))),
-					h('div', { style: 'padding:16px' }, i.summary || statusNote(status) || (reports.length ? null : 'Checking the report and its impact.')),
-					reports.length ? h('div', { class: 'tl' }, ...reports.map((e) => h('div', {}, e.text, h('time', {}, clock(e.at))))) : null
+					h('div', { class: 'card-head' }, h('h2', {}, statusLabel(status)), ...supportLinks(data.ticketContext)),
+					h('div', { style: 'padding:12px 16px' }, caseContext(data.ticketContext, { expanded: true }) || i.summary || statusNote(status) || (reports.length ? null : 'Checking the report and its impact.')),
+					data.decisions.some((d) => d.stale) ? h('div', { class: 'notice warn' }, 'An earlier question needs a fresh check. See Activity for the original proposal.') : null,
+					reports.length ? fold('case-reports:' + id, 'Recent reports', h('div', { class: 'tl' }, ...reports.map((e) => h('div', {}, e.text, h('time', {}, clock(e.at)))))) : null
 				) : null,
+				...(pending.length ? decisionWorkbench(data, pending, brief) : []),
 				data.report ? h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, 'Closing report')), h('div', { style: 'padding:16px' }, h('div', { class: 'md' }, md(data.report)))) : null,
 				resolving ? (hasTryIt ? previewCard(i, data.preview, null, data.pr?.head) : null) : i.state === 'open' || data.preview?.state === 'up' ? (() => {
 					const target = reviewPreviewTarget(data)
@@ -19081,7 +19223,9 @@ function renderIssueData(data, tab = 'overview') {
 			h('div', { class: 'row', style: 'justify-content:space-between;margin-top:2px' },
 				h('div', { class: 'row', style: 'gap:6px' },
 					out(i.prUrl, prNumber(i.prUrl) ? `PR #${prNumber(i.prUrl)}` : 'PR', 'pr', 'btn sm'),
-					out(i.threadLink, 'T3 Thread', 'thread', 'btn sm', 'Open in T3 Code'),
+					i.threadGone ? null : isThreadUrl(i.requestThreadLink) ? out(i.requestThreadLink, 'Open request', 'thread', 'btn primary sm')
+						: out(i.threadLink, resolving ? 'Case thread' : 'T3 Thread', 'thread', 'btn sm', 'Open in T3 Code'),
+					...relatedCaseLinks(data),
 					overviewLinkBtn,
 					linearIdFromUrl(i.source)
 						? out(i.source, linearIdFromUrl(i.source), 'linear', 'btn sm', `Open ${linearIdFromUrl(i.source)} in Linear`)
@@ -20880,6 +21024,7 @@ function openCmdPalette(initialQuery = '') {
 		const rawQ = cmdModal.query.trim()
 		const q = rawQ.toLowerCase()
 		const match = (s) => !q || String(s || '').toLowerCase().includes(q)
+		const matchingPr = (urls) => urls.find((url) => url && match(prSearchText(url))) || urls.find(Boolean)
 		const sections = []
 		const shownLinearIds = new Set()
 		const shownUrls = new Set()
@@ -20896,45 +21041,52 @@ function openCmdPalette(initialQuery = '') {
 				...(ck.snoozed || [])
 			]
 			const workMatches = (q
-				? allWork.filter((w) => match(`${w.title} ${w.repo || ''} ${w.linear?.identifier || ''} ${(w.prs || []).map((p) => `#${p.number}`).join(' ')} ${w.nextStep || ''}`))
+				? allWork.filter((w) => matchesCockpitSearch(w, q))
 				: (ck.buckets?.react || [])
 			).slice(0, q ? 6 : 4)
 
 			const revMatches = q
-				? (ck.reviewQueue || []).filter((r) => !r.skipped && match(`${r.title} ${r.repo} ${r.author} ${r.linearId || ''} ${(r.prs || []).map((p) => `#${p.number}`).join(' ')}`)).slice(0, 4)
+				? (ck.reviewQueue || []).filter((r) => !r.skipped && matchesCockpitSearch(r, q)).slice(0, 4)
 				: []
 
 			const cockpitRows = [
 				...workMatches.map((w) => {
-					const linUrl = w.linear?.url || null
-					const ghUrl = w.prs?.[0]?.url || null
-					const th = pickBestCockpitThread(w)
-					if (w.linear?.identifier) shownLinearIds.add(w.linear.identifier.toUpperCase())
-					for (const p of w.prs || []) if (p.url) shownUrls.add(p.url.toLowerCase())
+					const lin = effectiveLinearOf(w)
+					const ghUrl = matchingPr([...(w.prs || []).map((p) => p.url), ...additionalPrUrls(w)])
+					const chat = q && w.ticketContext?.conversations?.find((c) => match(conversationText(c)))
+					const useCase = caseNeedsInput(w) || (chat && w.factoryIssueId)
+					const target = useCase ? caseThreadUrl(w) : requestThread(w)?.link
+					const related = q && !chat && cockpitOpenableThreads(w).find((t) => !t.owner && (match(t.title) || match(t.link)))
+					const threadUrl = related?.link || target || (useCase ? null : primaryThreadUrlOf(w))
+					if (lin) shownLinearIds.add(lin.identifier.toUpperCase())
+					if (chat) shownLinearIds.add(chat.ticket)
+					for (const l of cockpitRowLinks(w)) if (l.kind === 'pr' && l.url) shownUrls.add(l.url.toLowerCase())
 					return {
-						ic: w.mergeReadyPr ? 'merge' : w.linear ? 'linear' : 'pr',
-						label: w.linear ? `${w.linear.identifier} · ${w.title}` : w.title,
-						meta: w.mergeReadyPr ? 'Ready to merge' : (w.nextStep || ''),
-						linearUrl: linUrl,
-						linearLabel: w.linear?.identifier || 'Linear',
+						ic: lin ? 'linear' : w.mergeReadyPr ? 'merge' : 'pr',
+						label: lin ? `${lin.identifier} · ${w.title}` : w.title,
+						meta: chat ? turnLabel(chat) : target ? 'Reply in T3' : w.nextStep || '',
+						slackUrl: chat?.slackUrl,
+						linearUrl: chat ? chat.commentUrl || 'https://linear.app/kanpla/issue/' + chat.ticket : lin?.url,
+						linearLabel: chat?.ticket || lin?.identifier || 'Linear',
 						githubUrl: ghUrl,
-						githubLabel: w.prs?.[0]?.number ? `#${w.prs[0].number}` : 'GitHub',
-						threadUrl: th?.link || null,
-						threadLabel: 'T3',
-						onStartT3: !th ? () => quickStartCockpitT3(w) : null,
+						githubLabel: prNumber(ghUrl) ? '#' + prNumber(ghUrl) : 'GitHub',
+						threadUrl,
+						threadLabel: related && w.factoryIssueId && threadUrl !== target ? 'Related chat' : 'T3',
+						onStartT3: !threadUrl && !w.factoryIssueId ? () => quickStartCockpitT3(w) : null,
 						run: runAndClose(() => {
-							if (w.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(w.factoryIssueId)}`)
+							if (target) openExternalUrl(target)
+							else if (w.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(w.factoryIssueId)}`)
 							else if (ghUrl) openExternalUrl(ghUrl)
-							else if (linUrl) openExternalUrl(linUrl)
-							else if (th?.link) openExternalUrl(th.link)
+							else if (lin?.url) openExternalUrl(lin.url)
+							else if (threadUrl) openExternalUrl(threadUrl)
 							else navigateHash('#/')
 						})
 					}
 				}),
 				...revMatches.map((r) => {
 					const linUrl = r.linearUrl || null
-					const ghUrl = r.prs?.[0]?.url || null
-					const thPr = (r.prs || []).find((p) => p.threadLink)
+					const ghUrl = matchingPr((r.prs || []).map((p) => p.url))
+					const threadUrl = primaryThreadUrlOf(r)
 					if (r.linearId) shownLinearIds.add(r.linearId.toUpperCase())
 					for (const p of r.prs || []) if (p.url) shownUrls.add(p.url.toLowerCase())
 					return {
@@ -20944,12 +21096,13 @@ function openCmdPalette(initialQuery = '') {
 						linearUrl: linUrl,
 						linearLabel: r.linearId || 'Linear',
 						githubUrl: ghUrl,
-						githubLabel: r.prs?.[0]?.number ? `#${r.prs[0].number}` : 'GitHub',
-						threadUrl: thPr?.threadLink || null,
+						githubLabel: prNumber(ghUrl) ? '#' + prNumber(ghUrl) : 'GitHub',
+						threadUrl,
 						threadLabel: 'T3',
-						onStartT3: !thPr ? () => quickStartCockpitT3(r, { repo: r.repo, prUrl: ghUrl || undefined, targetBranch: r.prs?.[0]?.headRef || undefined, linearIdentifier: r.linearId || undefined, title: r.title }) : null,
+						onStartT3: !threadUrl && !r.factoryIssueId ? () => quickStartCockpitT3(r, { repo: r.repo, prUrl: ghUrl || undefined, targetBranch: r.prs?.[0]?.headRef || undefined, linearIdentifier: r.linearId || undefined, title: r.title }) : null,
 						run: runAndClose(() => {
-							if (r.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(r.factoryIssueId)}`)
+							if (needsReply(r) && threadUrl) openExternalUrl(threadUrl)
+							else if (r.factoryIssueId) navigateHash(`#/issue/${encodeURIComponent(r.factoryIssueId)}`)
 							else if (ghUrl) openExternalUrl(ghUrl)
 							else navigateHash('#/reviews')
 						})
@@ -21083,7 +21236,7 @@ function openCmdPalette(initialQuery = '') {
 			for (const it of items) {
 				const cur = cursor++
 				const isSel = cur === cmdModal.idx
-				const hasExt = !!(isUrl(it.linearUrl) || isUrl(it.githubUrl) || isThreadUrl(it.threadUrl) || it.onStartT3)
+				const hasExt = !!(isUrl(it.linearUrl) || isUrl(it.githubUrl) || isUrl(it.slackUrl) || isThreadUrl(it.threadUrl) || it.onStartT3)
 				const mainBtn = h('button', { type: 'button', class: `cmd-item${hasExt ? ' cmd-in-row' : ''}${isSel ? ' sel' : ''}`, onclick: it.run },
 					icon(it.ic, 'sm'),
 					h('span', { class: 'cmd-lbl-txt' }, it.label),
@@ -21103,6 +21256,7 @@ function openCmdPalette(initialQuery = '') {
 								title: 'Open on GitHub',
 								onclick: () => cmdModal.el.close()
 							}, icon('github', 'sm'), it.githubLabel || 'GitHub'),
+							extLink(it.slackUrl, { class: 'cmd-ext-btn', title: 'Open in Slack', onclick: () => cmdModal.el.close() }, 'Slack'),
 							threadLink(it.threadUrl, {
 								class: 'cmd-ext-btn has-thread',
 								title: 'Open T3 thread',
@@ -21534,12 +21688,16 @@ window.addEventListener('keydown', (e) => {
 		const openers = [...main.querySelectorAll('[data-list-row] [data-row-open]')]
 		if (!openers.length) return
 		e.preventDefault()
-		const cur = openers.indexOf(document.activeElement)
+		const cur = openers.indexOf(document.activeElement?.closest('[data-list-row]')?.querySelector('[data-row-open]'))
 		const next = e.key === 'j' ? (cur < 0 ? 0 : Math.min(openers.length - 1, cur + 1)) : (cur <= 0 ? 0 : cur - 1)
-		openers[next].focus()
+		// J/K then Enter keeps acting on the row. Tab to a title to inspect its details instead.
+		const title = openers[next]
+		const action = title.tagName === 'BUTTON' && title.closest('[data-list-row]').querySelector('[data-primary-act]:not(:disabled)')
+		const target = action || title
+		target.focus()
 		return
 	}
-	if (e.key === 'Enter' && route().page === 'cockpit' && document.activeElement?.hasAttribute('data-row-open')) {
+	if (e.key === 'Enter' && tag !== 'BUTTON' && route().page === 'cockpit' && document.activeElement?.hasAttribute('data-row-open')) {
 		const row = document.activeElement.closest('[data-list-row]')
 		const act = row?.querySelector('[data-primary-act]')
 		if (act) { e.preventDefault(); act.click(); return }
@@ -21549,7 +21707,7 @@ window.addEventListener('keydown', (e) => {
 			closeCockpitPopovers()
 			return
 		}
-		if (document.activeElement?.hasAttribute('data-row-open')) {
+		if (document.activeElement?.matches('[data-row-open], [data-primary-act]')) {
 			document.activeElement.blur()
 		}
 	}

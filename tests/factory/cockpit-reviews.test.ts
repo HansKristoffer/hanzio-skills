@@ -412,6 +412,74 @@ describe('cockpit reviews: buildReviewQueue grouping, classification, truncation
 		expect(page.matchesCockpitSearch(item, '#42')).toBe(false)
 	})
 
+	test('a review question and a native request both open the owning chat even when another thread is working on the PR', () => {
+		const hit = makeHit()
+		const link = 'https://app.t3.codes/threads/local/owner'
+		const owner = {
+			environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'owner', projectId: 'app',
+			title: 'Review', repo: hit.repo, branch: null, link, status: 'idle', running: false, settled: false,
+			snoozed: false, pinned: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
+			latestRunRequestedAt: null, lastAssistantExcerpt: null, pullRequests: [], createdAt: NOW, updatedAt: NOW
+		}
+		const other = { ...owner, threadId: 'other', title: 'Release', status: 'running', running: true,
+			link: 'https://app.t3.codes/threads/local/other', branch: hit.headRef }
+		const collision = { ...owner, environmentId: 'remote', isLocal: false, pendingRequestCount: 2,
+			link: 'https://app.t3.codes/threads/remote/owner' }
+		const question = { id: 'd1', kind: 'question', question: 'Include a regression test?', recommendation: 'Include it', options: ['Skip'], provisional: false }
+		const issue: CockpitFactoryIssue = {
+			id: owner.threadId, title: hit.title, repo: hit.repo, pipeline: 'review', stage: 'review', prUrl: hit.url, prStackUrls: [],
+			running: false, needsYou: true, actionLabel: null, openDecisionIds: [question.id], openDecisions: [question],
+			pendingReviewRoundIds: [], hasMergeDecision: false, mergeGateHeld: false, updatedAt: NOW, threadLink: link
+		}
+		const read = (over: Partial<CockpitFactoryIssue>, pending = 0, listed = true) => joinCockpit({
+			scope: { kind: 'all' }, workspaces: [], github: {
+				ok: true, fetchedAt: NOW, error: null, login: 'viewer', rateRemaining: 4000, reviewsTruncated: false,
+				openPrs: [], mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: [hit]
+			},
+			linear: null, t3: { ok: true, fetchedAt: NOW, error: null, environments: [],
+				threads: [...(listed ? [{ ...owner, pendingRequestCount: pending }] : []), other, collision] },
+			factoryIssues: [{ ...issue, ...over }], reviewSkips: new Set(), unconfiguredReviewRepos: [],
+			ackedIds: new Set(), snoozes: [], agentgate: null, digestEnabled: false, cold: false, refreshing: false, now: NOW
+		})
+		const noDecision = { openDecisionIds: [], openDecisions: [], needsYou: false }
+		const explicit = read({}).reviewQueue[0]!
+		expect(explicit).toMatchObject({ nowBucket: 'react', factoryReviewState: 'attention', factoryReviewAlert: '1 question waiting', threadLink: link })
+		expect(explicit.prs[0]!.threadLink).toBe(other.link)
+		const native = read({ ...noDecision, threadLink: null }, 1)
+		expect(native.buckets.react.filter((w) => w.factoryIssueId === owner.threadId)).toHaveLength(0)
+		const request = native.reviewQueue[0]!
+		expect(request).toMatchObject({ nowBucket: 'react', threadPendingInput: true, threadLink: link })
+		for (const [rev, label] of [[explicit, 'Answer in T3'], [request, 'Open request']] as const) {
+			const { document, window: ui } = loadPage()
+			const listRow = ui.renderReviewRow(rev)
+			listRow.querySelector('button.ck-title')!.click()
+			for (const row of [listRow, ui.renderKanbanReviewCard(rev), document.querySelector('dialog')!]) {
+				const action = row.querySelector('[data-primary-act]')!
+				expect(action.getAttribute('href')).toBe(link)
+				expect(action.textContent).toContain(label)
+				expect(row.textContent).not.toContain(question.recommendation)
+			}
+		}
+		const ui = loadPage().window
+		for (const rev of [read({ threadLink: null }, 0, false).reviewQueue[0]!, read({ threadGone: true }).reviewQueue[0]!]) {
+			expect(ui.primaryThreadUrlOf(rev)).toBe('')
+			expect(ui.reviewPrimary(rev).getAttribute('href')).toBe('#/issue/owner')
+			expect(ui.renderReviewThreadChip(rev)).toBeNull()
+		}
+		expect(read(noDecision).reviewQueue[0]!.nowBucket).toBeNull()
+		const inChat = read({ ...noDecision, reviewInChat: true, needsYou: true, actionLabel: 'Review is in the thread' }).reviewQueue[0]!
+		expect(ui.needsReply(inChat)).toBe(true)
+		expect(ui.reviewPrimary(inChat).textContent).toContain('Open in T3')
+		expect(ui.reviewPrimary(inChat).getAttribute('href')).toBe(link)
+		const draft = read({ ...noDecision, pendingReviewRoundIds: ['draft'] }, 1).reviewQueue[0]!
+		expect(ui.reviewPrimary(draft).textContent).toBe('Submit review')
+		const reviewQueue = [explicit, request, draft, { ...explicit, snooze: {} }, { ...explicit, factoryReviewAlert: 'New commits since review' }]
+		expect(ui.nowReviews(reviewQueue, '', 'input').react).toEqual([explicit, request])
+		const filtered = ui.cockpitKanbanModel({ reviewQueue }, { quick: 'input' })
+		expect(filtered.counts.input).toBe(2)
+		expect(filtered.totalVisible).toBe(2)
+	})
+
 	test('only a newer GitHub read can stale a draft, and a stale draft sends the viewer to Factory', () => {
 		const hit = makeHit()
 		const read = (reviewsFetchedAt: number) => buildReviewQueue({

@@ -54,6 +54,8 @@ export type FakeLinearIssue = {
 /** A comment on an issue. `byMe`: the viewer wrote it. `tags`: user ids its rich body mentions ('viewer-1' is the viewer). */
 export type FakeLinearComment = {
 	id: string
+	parentId?: string
+	externalThread?: { url: string; subType: string; isConnected: boolean }
 	body: string
 	createdAt: string
 	editedAt?: string | null
@@ -192,6 +194,8 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 
 	const toGraphComment = (i: FakeLinearIssue, c: FakeLinearComment) => ({
 		id: c.id,
+		parentId: c.parentId ?? null,
+		externalThread: c.externalThread ?? null,
 		url: `${i.url}#comment-${c.id}`,
 		createdAt: c.createdAt,
 		editedAt: c.editedAt ?? null,
@@ -265,7 +269,7 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 		children: { nodes: (i.children ?? []).map((url) => ({ url })), pageInfo: { hasNextPage: false } },
 		comments: { nodes: [...(i.comments ?? [])].reverse().map((c) => toGraphComment(i, c)) },
 		project: i.project ? { name: i.project } : null,
-		attachments: { nodes: (i.attachments ?? []).map((a) => ({ url: a.url, sourceType: a.sourceType ?? 'github', title: a.title ?? a.url })) },
+		attachments: { nodes: (i.attachments ?? []).map((a) => ({ url: a.url, sourceType: a.sourceType ?? 'github', title: a.title ?? a.url })), pageInfo: { hasNextPage: false } },
 		inverseRelations: {
 			nodes: (i.blockedBy ?? []).map((b) => ({
 				type: 'blocks',
@@ -379,9 +383,23 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 				return Response.json({ data: { notificationUpdate: { success: true } } })
 			}
 
-			if (query.includes('issue(id: $id)') && query.includes('comments(last:')) {
+			const readIssue = (i: FakeLinearIssue) => {
+				const data = toGraphIssue(i)
+				if (!query.includes('externalThread {') && !query.includes('issue(id: $id)')) return data
+				const paged = { ...data }
+				for (const key of ['comments', 'attachments', 'children'] as const) {
+					const size = Number(query.match(new RegExp(key + '\\(first: (\\d+)'))?.[1])
+					if (!size) continue
+					const start = Number(variables.after ?? 0)
+					const nodes = data[key].nodes.slice(start, start + size)
+					const hasNextPage = start + size < data[key].nodes.length
+					Object.assign(paged, { [key]: { nodes, pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + size) : null } } })
+				}
+				return paged
+			}
+			if (query.includes('issue(id: $id)') && /(?:comments|children|attachments)\(first:/.test(query)) {
 				const issue = issues.find((i) => i.identifier === variables.id)
-				return Response.json({ data: { issue: issue ? toGraphIssue(issue) : null } })
+				return Response.json({ data: { issue: issue ? readIssue(issue) : null } })
 			}
 
 			if (query.includes('notifications(')) {
@@ -544,7 +562,7 @@ export function fakeLinearServer(options: FakeLinearOptions = {}) {
 						}
 					})
 				}
-				return Response.json({ data: { viewer: { id: 'viewer-1' }, issues: { nodes: matched.map(toGraphIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
+				return Response.json({ data: { viewer: { id: 'viewer-1' }, issues: { nodes: matched.map(readIssue), pageInfo: { hasNextPage: false, endCursor: null } } } })
 			}
 
 			if (query.includes('viewer')) {

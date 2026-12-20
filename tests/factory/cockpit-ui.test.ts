@@ -23,6 +23,65 @@ function loadCockpitUi(opts: { hash?: string; embed?: boolean } = {}) {
 }
 
 describe('page.html Cockpit pure helpers and routing', () => {
+	test('Ninja lists Slack conversations independently, finds a previous participant and opens the owning case', () => {
+		const { ctx } = loadCockpitUi()
+		const owner = 'https://app.t3.codes/threads/env/owner'
+		const release = 'https://app.t3.codes/threads/env/verify'
+		const first = {
+			ticket: 'NINJ-40', root: 'thread-40', contact: 'Liv Jensen', others: ['Mila Thomsen'],
+			slackUrl: 'https://acme.slack.com/archives/C12345/p1734001234567890', sync: 'connected',
+			commentUrl: 'https://linear.app/kanpla/issue/NINJ-40#comment-answer', turn: 'waiting', mine: true, at: Date.now()
+		}
+		const second = { ...first, ticket: 'NINJ-41', root: 'thread-41', contact: 'Peter Green', others: [], turn: 'review', queued: true,
+			slackUrl: 'https://acme.slack.com/archives/C12345/p1734001234567891', mine: false }
+		const ticket = { key: 'NINJ-39', title: 'Order not visible', group: 'watch', replyCount: 1,
+			factoryIssueId: 'owner', threadId: 'owner', caseOpen: true, factory: 'https://factory.example/owner',
+			source: 'https://linear.app/kanpla/issue/NINJ-39', thread: owner,
+			conversations: [second, first], threads: [{ link: release, title: 'Deployment' }], facts: { finding: 'Retry confirmed' } }
+		const root = ctx.ninjaView({ capacity: { used: 0, limit: 3 }, health: [], rows: [ticket] }) as FakeElement
+		const find = (name: string) => {
+			const search = root.querySelector('input')!
+			search.value = name
+			search.dispatchEvent(new FakeEvent('input'))
+		}
+		const list = root.querySelector('.nj-list')!
+		expect(list.querySelector('.nj-group')!.textContent).toBe('Support replies · 1')
+		expect(list.querySelector('summary .nj-slack')!.textContent).toContain('New from Peter Green')
+		find('mila')
+		expect(list.querySelector('summary .nj-slack')!.getAttribute('href')).toBe(first.slackUrl)
+		root.querySelector('[data-nj-tab="conversations"]')!.click()
+		expect(list.querySelectorAll('.nj-group').map((e) => e.textContent)).toEqual(['New replies · 1', 'Waiting on Support · 1'])
+		expect(list.textContent).toContain('T3 delivery pending')
+		find('mila')
+		expect(list.textContent).toContain('Waiting on Liv Jensen')
+		expect(list.textContent).not.toContain('Peter Green')
+		expect(list.querySelectorAll('a').map((e) => e.getAttribute('href'))).toEqual([
+			'https://linear.app/kanpla/issue/NINJ-40#comment-thread-40', ticket.source, first.commentUrl, first.slackUrl, owner
+		])
+		const orphan = ctx.conversationLine({ ...second, sync: 'disconnected' }, { ...ticket, ownerMissing: true, thread: release })
+		expect(orphan.textContent).toContain('Sync stopped')
+		expect(orphan.textContent).toContain('Open case')
+		expect(orphan.textContent).not.toContain('Case thread')
+		const target = ctx.conversationLine({ ...first, turn: 'reply', to: 'Mila Thomsen' }, ticket)
+		expect(target.textContent).toContain('Reply to Mila Thomsen')
+		expect(target.textContent).toContain('Also with Liv Jensen')
+		const inbound = ctx.conversationLine({ ...first, mine: false, turn: 'reply', to: 'Mila Thomsen' }, ticket)
+		expect(inbound.textContent).toContain('Reply to Mila Thomsen')
+		expect(inbound.textContent).toContain('Last from Liv Jensen')
+		expect(inbound.textContent).not.toContain('Also with Liv Jensen')
+		const item = { ticketContext: ticket, factoryPipeline: 'resolve', factoryIssueId: 'owner', factoryThreadLink: owner, reasons: ['support-reply'] }
+		expect(ctx.matchesBoardSearch(item, 'liv')).toBe(true)
+		expect(ctx.matchesCockpitSearch(item, 'mila')).toBe(true)
+		expect(ctx.matchesCockpitSearch(item, 'ninj-41')).toBe(true)
+		expect(ctx.needsReply(item)).toBe(true)
+		expect(ctx.workIssueAction(item).getAttribute('href')).toBe(owner)
+		expect(ctx.caseContext(ticket, { expanded: true }).querySelectorAll('.nj-conversation')).toHaveLength(2)
+		const board = ctx.queueRow({ id: 'owner', title: 'Order not visible', pipeline: 'resolve', ticketContext: ticket, needsYou: true,
+			threadLink: owner, derived: { group: 'needs', tone: 'warn', label: 'Check Support replies' } })
+		expect(board.querySelector('.q-act .primary').getAttribute('href')).toBe(owner)
+		expect(board.querySelector('.q-act .primary').textContent).toBe('Open in T3')
+	})
+
 	test('Ninja keeps an incident visible, finds held actions and links to the existing decision and thread', () => {
 		const { ctx } = loadCockpitUi({ hash: '#/ninja' })
 		const ticket = { title: 'Payment <img src=x>', actor: 'Support', next: 'Verify recovery', changed: true, sinceRead: ['Reply'],
@@ -32,7 +91,7 @@ describe('page.html Cockpit pure helpers and routing', () => {
 			capacity: { used: 0, limit: 3 }, health: [{ name: 'linear', stale: true }],
 			rows: [
 				{ ...ticket, key: 'NINJ-1', title: 'NINJ-1 · Payment <img src=x>', group: 'watch', incident: true, facts: { held: 'Hold escalation' } },
-				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?',
+				{ ...ticket, key: 'NINJ-2', group: 'decide', decide: true, facts: {}, next: 'Publish draft?', questions: [{ question: 'Publish draft?' }],
 					changes: [{ url: 'https://github.com/acme/api/pull/7', state: 'open', conflict: true, checks: 'passing',
 						humanReview: 'Missing human approval', approvals: [], reviewSince: Date.now() - 3600000 }] }
 			]
@@ -41,17 +100,18 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		expect(list.className).toContain('card')
 		expect(root.querySelector('.nj-tabs')!.className).toContain('seg')
 		expect(root.textContent).toContain('Linear unavailable')
+		expect(root.querySelector('[data-nj-tab="open"]')!.getAttribute('aria-pressed')).toBe('true')
+		expect(list.querySelectorAll('.nj-group').map((el) => el.textContent)).toEqual(['Urgent · 1', 'Your call · 1'])
+		root.querySelector('[data-nj-tab="watch"]')!.click()
 		expect(list.querySelector('.ck-title')!.textContent).toBe('Payment <img src=x>')
 		expect(list.textContent).toContain('Verify recovery')
 		expect(list.textContent).toContain('Hold escalation')
 		expect(list.textContent).not.toContain('Publish draft?')
 		expect(list.querySelector('img')).toBeNull()
-		expect(list.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([
+		expect(list.querySelectorAll('summary a').map((a) => a.getAttribute('href'))).toEqual([
 			ticket.source,
 			'https://app.t3.codes/threads/environment/owner',
-			ticket.factory,
-			ticket.source,
-			'https://app.t3.codes/threads/environment/owner'
+			ticket.factory
 		])
 		const yourCallBtn = root.querySelector('[data-nj-tab="decide"]')!
 		yourCallBtn.click()
@@ -68,6 +128,149 @@ describe('page.html Cockpit pure helpers and routing', () => {
 		search.dispatchEvent(new FakeEvent('input'))
 		expect(list.textContent).toContain('NINJ-1')
 		expect(list.textContent).not.toContain('NINJ-2')
+		search.value = '#7'
+		search.dispatchEvent(new FakeEvent('input'))
+		expect(list.textContent).toContain('NINJ-2')
+		expect(list.textContent).not.toContain('NINJ-1')
+	})
+
+	test('a matching PR or chat outside the usual link limit moves into the Ninja summary', () => {
+		const { ctx } = loadCockpitUi()
+		const owner = 'https://app.t3.codes/threads/env/owner'
+		const ticket = {
+			key: 'NINJ-14', title: 'Print retry', group: 'waiting', factoryIssueId: 'owner', threadId: 'owner', thread: owner,
+			changes: [1, 2, 3, 4].map((n) => ({ url: 'https://github.com/acme/app/pull/' + n, state: 'merged', approvals: [] })),
+			threads: ['Check backend', 'Release worker', 'Verify retry'].map((title, i) => ({ title, link: 'https://app.t3.codes/threads/env/' + i }))
+		}
+		const root = ctx.ninjaView({ capacity: { used: 0, limit: 3 }, health: [], rows: [ticket] }) as FakeElement
+		const summary = () => root.querySelector('[data-ticket="NINJ-14"] summary')!
+		expect(summary().textContent).toContain('+1 PR')
+		expect(summary().textContent).toContain('+2 chats')
+		for (const [q, url] of [['#4', ticket.changes[3]!.url], ['verify retry', ticket.threads[2]!.link]]) {
+			const search = root.querySelector('input')!
+			search.value = q!
+			search.dispatchEvent(new FakeEvent('input'))
+			expect(summary().querySelectorAll('a').map((a) => a.getAttribute('href'))).toContain(url)
+			expect(summary().textContent).toContain('Case thread')
+		}
+	})
+
+	test('long cases surface the matched PR or chat in each overview and keep all links in the panel', () => {
+		const { ctx, page } = loadCockpitUi()
+		const urls = [1, 2, 3, 4].map((n) => 'https://github.com/acme/app/pull/' + n)
+		urls.push('https://github.com/acme/pos/pull/4')
+		const chats = ['First diagnosis', 'Fix', 'Release worker'].map((title, i) => ({
+			isLocal: true, running: false, threadId: 'th-' + i, title, link: 'https://app.t3.codes/threads/env/' + i
+		}))
+		const item = {
+			key: 'linear:NINJ-14', title: 'Print retry', bucket: 'waiting', tone: 'idle', repo: 'acme/app', nextStep: 'Check the release',
+			reasons: [], prs: [], additionalPrUrls: urls, threads: chats, relatedThreads: chats, unreadUpdates: [], updatedAt: Date.now(),
+			factoryIssueId: 'c', factoryPipeline: 'resolve', factoryStage: 'resolve', factoryActionLabel: 'Open case', factoryThreadLink: 'https://app.t3.codes/threads/env/c',
+			id: 'c', pipeline: 'resolve', derived: { group: 'waiting', tone: 'idle', label: 'Waiting' }
+		}
+		const draw = (q: string) => {
+			for (const f of ['cockpitFilter', 'cockpitKanbanFilter', 'boardFilter']) page.run(f).query = q
+			return [ctx.renderWorkItemRow(item), ctx.renderCompactWorkItemRow(item), ctx.renderKanbanWorkCard(item), ctx.queueRow(item)] as FakeElement[]
+		}
+		for (const row of draw('#4')) {
+			expect(row.textContent).toContain('+2 PRs')
+			expect(row.textContent).toContain('app#4')
+			expect(row.textContent).toContain('pos#4')
+			expect(row.querySelectorAll('a').map((a) => a.getAttribute('href'))).not.toContain(urls[2])
+		}
+		const rows = draw('release worker')
+		for (const row of rows) expect(row.querySelectorAll('a').map((a) => a.getAttribute('href'))).toContain(chats[2]!.link)
+		rows[0]!.querySelector('button.chip[aria-haspopup="dialog"]')!.click()
+		const full = page.document.querySelector('dialog')!.querySelectorAll('a').map((a) => a.getAttribute('href'))
+		for (const url of [...urls, ...chats.map((t) => t.link)]) expect(full).toContain(url)
+		expect(ctx.matchesCockpitSearch(item, 'pos#4')).toBe(true)
+		expect(ctx.matchesBoardSearch(item, 'pos#4')).toBe(true)
+	})
+
+	test('a contact search links the exact child report and Slack thread, keeping T3 and Enter on the case', () => {
+		const { ctx, page } = loadCockpitUi()
+		const owner = 'https://app.t3.codes/threads/env/owner'
+		const conversations = ['Peter Green', 'Liv Jensen'].map((contact, i) => ({
+			ticket: 'NINJ-' + (14 + i), contact, turn: 'reply', sync: 'connected', slackUrl: 'https://acme.slack.com/archives/C12345/p173400123456789' + i,
+			commentUrl: 'https://linear.app/kanpla/issue/NINJ-' + (14 + i) + '#comment-reply-' + i
+		}))
+		const item = { key: 'linear:NINJ-14', title: 'Print retry', factoryPipeline: 'resolve', factoryIssueId: 'owner',
+			linear: { identifier: 'NINJ-14', url: 'https://linear.app/kanpla/issue/NINJ-14' },
+			factoryThreadLink: owner, ticketContext: { conversations }, reasons: ['support-reply'], prs: [],
+			threads: [{ title: 'Liv Jensen · Verify release', link: 'https://app.t3.codes/threads/env/release', isLocal: true }] }
+		page.run('cockpitState').data = { buckets: { react: [item] } }
+		ctx.openCmdPalette('liv jensen')
+		const row = page.document.querySelector('.cmd-row')!
+		expect(row.textContent).toContain('Reply to Liv Jensen')
+		expect(row.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([conversations[1]!.commentUrl, conversations[1]!.slackUrl, owner])
+		const opened: string[] = []
+		ctx.openExternalUrl = (url: string) => opened.push(url)
+		row.querySelector('button')!.click()
+		expect(opened).toEqual([owner])
+	})
+
+	test('a palette shortcut opens the matched PR or related chat and the reply stays with the case', () => {
+		const { ctx, page } = loadCockpitUi()
+		const fix = 'https://github.com/acme/pos/pull/23'
+		const release = 'https://app.t3.codes/threads/env/release'
+		const owner = 'https://app.t3.codes/threads/env/owner'
+		const item = {
+			key: 'linear:NINJ-14', title: 'Print retry', factoryPipeline: 'resolve', factoryIssueId: 'owner', factoryThreadLink: owner,
+			factoryDecisions: [{ kind: 'question', question: 'Deploy?' }], threads: [{ title: 'Verify release', link: release, isLocal: true }],
+			prs: [{ number: 23, url: 'https://github.com/acme/api/pull/23' }], additionalPrUrls: [fix]
+		}
+		page.run('cockpitState').data = { buckets: { react: [item] } }
+		ctx.openCmdPalette('pos#23')
+		const row = () => page.document.querySelector('.cmd-row')!
+		expect(row().querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual([fix, owner])
+		ctx.openCmdPalette('verify release')
+		expect(row().querySelector('.has-thread')!.getAttribute('href')).toBe(release)
+		expect(row().querySelector('.has-thread')!.textContent).toBe('Related chat')
+		const opened: string[] = []
+		ctx.openExternalUrl = (url: string) => opened.push(url)
+		row().querySelector('button')!.click()
+		expect(opened).toEqual([owner])
+	})
+
+	test('Ninja distinguishes the case owner, release chat, stale questions and remaining closure work', () => {
+		const { ctx } = loadCockpitUi()
+		const owner = 'https://app.t3.codes/threads/env/owner'
+		const release = 'https://app.t3.codes/threads/env/verify'
+		const ticket = {
+			key: 'NINJ-12', title: 'Order not visible', group: 'watch', decide: true, stale: true, actor: 'You', next: 'Send a reply?',
+			source: 'https://linear.app/kanpla/issue/NINJ-12', factoryIssueId: 'owner', caseOpen: true,
+			thread: owner, threadId: 'owner', threads: [{ link: release, title: 'Verify deployment', running: true }],
+			questions: [{ question: 'Deploy?', stale: true }, { question: 'Send a reply?', stale: false }], waits: [{ kind: 'deploy' }],
+			facts: { finding: '**Confirmed** in logs', held: 'Closing the case', actor: 'Support', next: 'Check the order' }
+		}
+		const root = ctx.ninjaView({ capacity: { used: 0, limit: 3 }, health: [], rows: [
+			ticket, { ...ticket, key: 'NINJ-13', done: true, decide: false, group: 'done' },
+			{ ...ticket, key: 'NINJ-14', done: true, group: 'done', caseOpen: false }
+		] }) as FakeElement
+		const summary = root.querySelector('[data-ticket="NINJ-12"] summary')!
+		expect(summary.textContent).toContain('Confirmed in logs')
+		expect(summary.textContent).not.toContain('**')
+		expect(summary.textContent).toContain('Support · Check the order')
+		expect(summary.textContent).toContain('Waiting on · deploy')
+		expect(summary.textContent).toContain('On hold · Closing the case')
+		expect(summary.querySelector('[data-dec-t3]')!.textContent).toBe('Answer in T3')
+		expect(summary.querySelector('[data-dec-t3]')!.getAttribute('href')).toBe(owner)
+		expect(summary.querySelector('.ck-live-chip')!.getAttribute('href')).toBe(release)
+		const withRequest = ctx.ninjaRow({ ...ticket, requestThreadLink: release })
+		expect(withRequest.querySelector('[data-dec-t3]').getAttribute('href')).toBe(owner)
+		expect(withRequest.querySelector('summary a.chip.accent').getAttribute('href')).toBe(release)
+		const native = ctx.ninjaRow({ ...ticket, decide: false, questions: [], requestThreadLink: release })
+		expect(native.querySelector('.nj-side a').textContent).toBe('Open request')
+		expect(native.querySelector('.nj-side a').getAttribute('href')).toBe(release)
+		expect(native.querySelector('summary .ck-live-chip').getAttribute('href')).toBe(owner)
+		expect(root.querySelector('[data-ticket="NINJ-13"] .nj-side a')!.textContent).toBe('Open case')
+		expect(root.querySelector('[data-ticket="NINJ-14"]')).toBeNull()
+		const closing = ctx.ninjaRow({ ...ticket, done: true, group: 'done' })
+		expect(closing.querySelector('[data-dec-t3]')?.getAttribute('href')).toBe(owner)
+		expect(closing.querySelector('summary a.chip.accent')?.getAttribute('href')).toBe('#/issue/owner')
+		for (const patch of [{ thread: null }, { ownerMissing: true }, { ownerMismatch: true }, { discrepancy: true }, { questions: [ticket.questions[0]] }]) {
+			expect(ctx.ninjaRow({ ...ticket, ...patch }).querySelector('[data-dec-t3]')).toBeNull()
+		}
 	})
 
 	test('cockpitRoute maps hash routes cleanly to Cockpit lenses, Factory board, and Dashboard', () => {
@@ -872,6 +1075,47 @@ describe('Cockpit Kanban overview lens', () => {
 		}
 	}
 
+	test('reused Now and Kanban rows keep the Slack link on the matching conversation as search changes', () => {
+		const { ctx, page } = loadCockpitUi()
+		const data = makeKanbanFixture()
+		const conversations = ['Peter Green', 'Liv Jensen'].map((contact, i) => ({
+			ticket: 'NINJ-14', contact, turn: i ? 'review' : 'reply', sync: 'connected',
+			slackUrl: 'https://acme.slack.com/archives/C12345/p173400123456789' + i
+		}))
+		const ticketContext = { conversations, actor: 'Support', next: 'Check the order', waits: ['reply', 'deploy'] }
+		Object.assign(data.buckets.react[1]!, { ticketContext, factoryPipeline: 'resolve', factoryIssueId: 'owner' })
+		for (const [q, index] of [['', 0], ['liv', 1], ['peter', 0], ['jensen', 1], ['', 0]] as const) {
+			page.run('cockpitFilter').query = q
+			page.run('cockpitKanbanFilter').query = q
+			ctx.patchCockpitNowResults(data)
+			ctx.patchCockpitKanbanBoard(data)
+			for (const root of [ctx.ensureCockpitNowShell().resultsEl, ctx.ensureCockpitKanbanShell().boardEl]) {
+				expect(root.querySelector('.nj-slack').getAttribute('href')).toBe(conversations[index]!.slackUrl)
+				expect(root.textContent).toContain('+1 Slack thread')
+				expect(root.textContent).toContain('Waiting on · deployment')
+				expect(root.textContent).not.toContain('Check the order')
+			}
+		}
+		expect(ctx.caseContext(ticketContext, { expanded: true }).textContent).toContain('Previous request · Check the order')
+	})
+
+	test('J and K move between primary actions while title buttons open details with the keyboard', () => {
+		const { ctx, page } = loadCockpitUi()
+		const rows = makeKanbanFixture().buckets.react.map((item) => ctx.renderWorkItemRow(item) as FakeElement)
+		page.document.getElementById('main')!.replaceChildren(...rows)
+		const key = (key: string) => ctx.dispatchEvent(new FakeEvent('keydown', { key }))
+		for (const [command, index] of [['j', 0], ['j', 1], ['k', 0]] as const) {
+			key(command)
+			expect(page.document.activeElement === rows[index]!.querySelector('[data-primary-act]')).toBe(true)
+		}
+		const title = rows[0]!.querySelector('button.ck-title')!
+		title.focus()
+		// Native activation opens the sheet. No synthetic click on Merge.
+		expect(key('Enter')).toBe(true)
+		title.click()
+		expect(page.document.querySelector('dialog')!.open).toBe(true)
+	})
+
 	test('an open card loses stale check links and shows fresh results without reopening', () => {
 		const { ctx, page } = loadCockpitUi({ hash: '#/kanban' })
 		const data = makeKanbanFixture()
@@ -934,6 +1178,43 @@ describe('Cockpit Kanban overview lens', () => {
 		const queried = ctx.cockpitKanbanModel(data, { query: 'webhook' })
 		expect(queried.totalVisible).toBe(1)
 		expect(queried.columns[0].work[0].key).toBe('pr:acme/api#102')
+	})
+
+	test('Needs input isolates actionable questions and T3 requests in both Now views', () => {
+		const { ctx, page } = loadCockpitUi()
+		const data = makeKanbanFixture()
+		const work = (key: string, extra: object) => ({ key, ...extra })
+		const question = { kind: 'question', question: 'Ask Support?' }
+		const ask = work('ask', { factoryDecisions: [question] })
+		const request = work('request', { reasons: ['t3-pending-request'] })
+		const react = [...data.buckets.react, ask, request, work('merge', { factoryDecisions: [{ kind: 'merge' }] }),
+			work('answered', { factoryDecisions: [{ ...question, answer: 'Yes' }] }), work('old', { factoryDecisions: [{ ...question, stale: true }] })]
+		const model = ctx.cockpitKanbanModel({ ...data, buckets: { ...data.buckets, react }, snoozed: [ask] }, { quick: 'input' })
+		expect(model.totalVisible).toBe(2)
+		expect(model.counts.input).toBe(2)
+		expect(react.filter((w) => ctx.matchesWorkFilter(w, 'input', ''))).toEqual([ask, request])
+		expect(model.columns[0].work).toEqual([ask, request])
+		const state = page.run('cockpitState')
+		state.data = data
+		state.scope = ''
+		const list = page.run('cockpitFilter')
+		const board = page.run('cockpitKanbanFilter')
+		list.quick = 'input'
+		list.query = 'webhook'
+		ctx.setCockpitNowView('kanban')
+		expect(board).toMatchObject({ quick: 'input', query: 'webhook' })
+		board.quick = ''
+		ctx.setCockpitNowView('list')
+		expect(list).toMatchObject({ quick: '', query: 'webhook' })
+	})
+
+	test('legacy actor paragraphs leave space for the next action on compact cards', () => {
+		const { ctx } = loadCockpitUi()
+		const facts = { actor: 'Support in ' + 'the original investigation '.repeat(12), next: 'Check the retry' }
+		const compact = ctx.caseContext(facts).textContent
+		expect(compact).toContain('Support · Check the retry')
+		expect(compact).not.toContain('original investigation')
+		expect(ctx.caseContext(facts, { expanded: true }).textContent).toContain('original investigation')
 	})
 
 	test('Now view toggle switches between List and Kanban, keeps the same top lenses, and persists across reloads', () => {
@@ -1015,10 +1296,8 @@ describe('Cockpit overview clarity and PA bridge', () => {
 		expect(ctx.actionableStackPr({}, [{ number: 1, state: 'review', size: { additions: 10, deletions: 2, changedFiles: 1 } }])).toBeNull()
 	})
 
-	test('renderWorkItemRow shows inline decision strip, Urgent badge, cleaned comment, and opens quick-answer sheet', async () => {
+	test('missing case owner opens the full case and keeps the alert, comment and related T3 chat visible', () => {
 		const { ctx, page } = loadCockpitUi()
-		const sent: unknown[] = []
-		ctx.api = async (method: string, path: string, body: unknown) => { sent.push({ method, path, body }); return { ok: true } }
 		const item = {
 			key: 'linear:NINJ-420', bucket: 'react', tone: 'warn', urgent: true, title: 'POS terminals stuck', nextStep: 'Escalate?',
 			reasons: ['factory-decision', 'unresolved-comments'], repo: 'acme/pos', updatedAt: Date.now() - 60_000,
@@ -1026,7 +1305,8 @@ describe('Cockpit overview clarity and PA bridge', () => {
 				{ number: 1259, state: 'approved', url: 'https://github.com/acme/pos/pull/1259', size: { additions: 900, deletions: 50, changedFiles: 12 } },
 				{ number: 1260, state: 'review', url: 'https://github.com/acme/pos/pull/1260', size: { additions: 30, deletions: 5, changedFiles: 2 } }
 			],
-			threads: [], linear: { identifier: 'NINJ-420', url: 'https://linear.app/acme/issue/NINJ-420' },
+			threads: [{ isLocal: false, threadId: 'f-420', link: 'https://app.t3.codes/threads/other/f-420', running: true, title: 'Release notes' }],
+			linear: { identifier: 'NINJ-420', url: 'https://linear.app/acme/issue/NINJ-420' },
 			openComment: { prNumber: 1260, who: 'Frederik', excerpt: '**Check** `routeId` first', url: 'https://github.com/acme/pos/pull/1260#r1' },
 			waitingOn: null, unreadUpdates: [], snooze: null, missingLinear: null, note: null,
 			factoryIssueId: 'f-420', factoryStage: 'resolve', factoryActionLabel: 'Open case',
@@ -1034,21 +1314,21 @@ describe('Cockpit overview clarity and PA bridge', () => {
 		}
 		const row = ctx.renderWorkItemRow(item) as FakeElement
 		expect(row.querySelector('.ck-title-alerts')!.textContent).toContain('Urgent')
-		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Escalate to vendor?')
-		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('Rec: Escalate now')
+		expect(row.querySelector('.ck-next-h')!.textContent).toContain('1 question waiting')
+		expect(row.textContent).not.toContain('Escalate now')
+		expect(row.textContent).toContain('Release notes')
 		expect(row.textContent).toContain('Check routeId first')
 		// Shows focused PR #1260 diff (+30 -5 / #1260 · 2f) rather than summed 930 lines.
 		expect(row.querySelector('.ck-size-nums')!.textContent).toBe('+30-5')
 		expect(row.querySelector('.ck-size-sub')!.textContent).toBe('#1260 · 2f')
 
-		// Clicking primary Answer button opens quick-answer sheet and submits straight to /api/issues/f-420/answers.
-		row.querySelector('[data-dec-answer]')!.click()
-		const dialog = page.document.body.querySelector('dialog')!
-		expect(dialog.open).toBe(true)
-		dialog.querySelectorAll('.ck-dec-opts button').find((b) => b.textContent === 'Escalate now')!.click()
-		dialog.querySelectorAll('button').find((b) => b.textContent === 'Send answer')!.click()
-		await new Promise((r) => setTimeout(r, 0))
-		expect(sent).toEqual([{ method: 'POST', path: '/api/issues/f-420/answers', body: { answers: [{ decision: 'd-420', answer: 'Escalate now' }] } }])
+		for (const el of [row, ctx.renderKanbanWorkCard(item)]) {
+			expect(el.querySelector('[data-primary-act]')!.getAttribute('href')).toBe('#/issue/f-420')
+			expect(el.querySelector('[data-dec-t3]')).toBeNull()
+		}
+		ctx.openCockpitCardSheet(item)
+		expect(page.document.body.querySelector('dialog [data-primary-act]')!.getAttribute('href')).toBe('#/issue/f-420')
+		expect(page.document.body.querySelector('dialog')!.textContent).not.toContain('Quick answer')
 	})
 
 	test('Now splits older/parked React rows behind a toggle and Ask PA pins + sends brief to coordinator thread', async () => {
@@ -1167,15 +1447,19 @@ describe('T3-first overview hub and connector links', () => {
 		expect(threadBtn.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/th-1')
 	})
 
-	test('work rows with a linked T3 thread make Answer in T3 primary, show sourceLinear fallback, and keep Factory quick-answer in overflow', () => {
-		const { ctx } = loadCockpitUi()
+	test('a pending decision outranks merge and links to the owner even when a related release thread is running', () => {
+		const { ctx, page } = loadCockpitUi()
 		let menu: { label: string }[] = []
 		ctx.renderRowOverflowMenu = (_key: string, more: { label: string }[]) => { menu = more; return null }
-		const row = ctx.renderWorkItemRow({
+		const item = {
 			key: 'factory:f-483', bucket: 'react', tone: 'warn', title: 'Investigate payment timeout', nextStep: 'Send update?',
 			reasons: ['factory-decision'], repo: 'acme/pos', updatedAt: Date.now() - 60_000,
-			prs: [], threads: [], linear: null,
+			prs: [], threads: [{ isLocal: true, running: true, threadId: 'verify', title: 'Verify release', link: 'https://app.t3.codes/threads/env-1/verify' }], linear: null,
+			mergeReadyPr: { number: 42, isInMergeQueue: false },
+			ticketContext: { finding: '**Payment** arrived', actor: 'Support', next: 'Check the invoice', held: 'Refunds',
+				supportUrl: 'https://kanpla.slack.com/archives/C0123456789/p1734001234567890' },
 			sourceLinear: { identifier: 'NINJ-483', url: 'https://linear.app/acme/issue/NINJ-483' },
+			additionalPrUrls: ['https://github.com/acme/pos/pull/42', 'https://github.com/acme/pos/pull/43'],
 			factoryIssueId: 'f-483', factoryStage: 'resolve', factoryActionLabel: 'Open case',
 			factoryThreadLink: 't3-thread://v2/env-1/f-483',
 			factoryDecisions: [
@@ -1183,14 +1467,41 @@ describe('T3-first overview hub and connector links', () => {
 				{ id: 'd-2', kind: 'question', question: 'Close Linear after?', recommendation: 'Keep open', options: ['Keep open', 'Close'], provisional: false }
 			],
 			waitingOn: null, unreadUpdates: [], snooze: null, missingLinear: null, note: null
-		}) as FakeElement
+		}
+		const row = ctx.renderWorkItemRow(item) as FakeElement
 		expect(row.querySelector('.ck-id-link')!.textContent).toBe('NINJ-483')
-		const primary = row.querySelector('[data-primary-act]')!
-		expect(primary.textContent).toContain('Answer 2 in T3')
-		expect(primary.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/f-483')
-		expect(row.querySelector('.ck-dec-strip a.ck-note-txt')!.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/f-483')
-		expect(row.querySelector('.ck-dec-strip')!.textContent).toContain('2 questions waiting:')
-		expect(menu.map((m) => m.label)).toContain('Quick answer in Factory...')
+		const title = row.querySelector('button.ck-title')!
+		expect(title.getAttribute('aria-haspopup')).toBe('dialog')
+		title.click()
+		expect(page.document.querySelector('dialog')!.textContent).toContain('Send support reply?')
+		for (const el of [row, ctx.renderKanbanWorkCard(item), page.document.querySelector('dialog')!]) {
+			const primary = el.querySelector('[data-primary-act]')!
+			expect(primary.textContent).toContain('Answer 2 in T3')
+			expect(primary.getAttribute('href')).toBe('https://app.t3.codes/threads/env-1/f-483')
+			expect(el.textContent).toContain('2 questions waiting')
+			expect(el.textContent).toContain('Payment arrived')
+			expect(el.textContent).toContain('On hold · Refunds')
+			expect(el.textContent).not.toContain('Send now')
+			const links = el.querySelectorAll('a').map((a: FakeElement) => a.getAttribute('href'))
+			for (const url of [item.ticketContext.supportUrl, ...item.additionalPrUrls, item.threads[0]!.link]) expect(links).toContain(url)
+		}
+		for (const search of ['#43', 'verify release', 'check the invoice', 'refunds']) expect(ctx.matchesCockpitSearch(item, search)).toBe(true)
+		const compact = ctx.renderCompactWorkItemRow({ ...item, bucket: 'pickup', mergeReadyPr: null, reasons: [], factoryDecisions: [] }) as FakeElement
+		expect(compact.querySelector('[data-primary-act]')!.textContent).toBe('Open case')
+		expect(compact.textContent).not.toContain('Unstarted')
+		expect(compact.textContent).toContain('Payment arrived')
+		expect(ctx.formatPaBrief(null, item)).toContain(item.additionalPrUrls[1])
+		const revised = { ...item, factoryDecisions: item.factoryDecisions.slice(1), ticketContext: { ...item.ticketContext, finding: 'Delivery confirmed' } }
+		page.run('cockpitState').data = { buckets: { react: [revised], waiting: [], motion: [], wrapup: [], pickup: [] } }
+		ctx.refreshOpenCard()
+		const sheet = page.document.querySelector('dialog')!
+		expect(sheet.textContent).toContain('Delivery confirmed')
+		expect(sheet.textContent).not.toContain('Send support reply?')
+		expect(sheet.querySelector('[data-primary-act]')!.textContent).toContain('Answer in T3')
+		expect(menu.map((m) => m.label)).not.toContain('Quick answer in Factory...')
+		expect(ctx.caseThreadUrl({ ...item, factoryThreadLink: null, factoryIssueId: 'verify' })).toBe(item.threads[0]!.link)
+		expect(ctx.caseThreadUrl({ ...item, factoryThreadGone: true })).toBe('')
+		expect(ctx.formatReviewSummary({ count: 1, recommend: 'request-changes', blocking: 1 })).toBe('Draft ready · Request changes · 1 blocking')
 	})
 
 	test('review rows, Kanban review cards, and Review Drawer keep Submit review in Factory while linking straight to T3', () => {
@@ -1232,17 +1543,40 @@ describe('T3-first overview hub and connector links', () => {
 
 	test('Factory Board queueRow keeps PR, Linear, and T3 links visible on Needs you rows', () => {
 		const { ctx } = loadCockpitUi()
-		const row = ctx.queueRow({
+		const item = {
 			id: 'f-1', repo: 'acme/app', title: 'Fix billing retry', pipeline: 'resolve', stage: 'resolve',
 			source: 'https://linear.app/acme/issue/NINJ-501', prUrl: 'https://github.com/acme/app/pull/88',
+			additionalPrUrls: ['https://github.com/acme/app/pull/89'], relatedThreads: [{ title: 'Release', link: 't3-thread://v2/local/release' }],
+			ticketContext: { finding: 'Confirmed two retries', held: 'Refunding the second charge' },
 			threadLink: 't3-thread://v2/local/f-1', needsYou: true, updatedAt: Date.now() - 10_000,
 			decisions: [{ id: 'd1', kind: 'question', question: 'Ship hotfix?', answer: null, supersededBy: null }],
 			derived: { tone: 'warn', group: 'needs', label: 'Decision needed', actionLabel: 'Answer' }
-		}) as FakeElement
+		}
+		const row = ctx.queueRow(item) as FakeElement
 		const hrefs = row.querySelectorAll('a').map((a) => a.getAttribute('href'))
 		expect(hrefs).toContain('https://linear.app/acme/issue/NINJ-501')
 		expect(hrefs).toContain('https://github.com/acme/app/pull/88')
+		expect(hrefs).toContain('https://github.com/acme/app/pull/89')
+		expect(hrefs).toContain('https://app.t3.codes/threads/local/release')
 		expect(hrefs).toContain('https://app.t3.codes/threads/local/f-1')
 		expect(row.querySelector('.q-act .primary')!.textContent).toContain('Answer in T3')
+		expect(hrefs.filter((url) => url === item.prUrl)).toHaveLength(1)
+		expect(row.textContent).toContain('Confirmed two retries')
+		for (const q of ['#89', 'release', 'confirmed', 'refunding', 'ninj-501']) expect(ctx.matchesBoardSearch(item, q)).toBe(true)
+		expect(ctx.matchesBoardSearch(item, '#90')).toBe(false)
+		const request = ctx.queueRow({
+			...item, decisions: [], requestThreadLink: 't3-thread://v2/local/f-1',
+			derived: { ...item.derived, label: 'T3 request', actionLabel: 'Open request' }
+		}) as FakeElement
+		const primary = request.querySelector('.q-act .primary')!
+		expect(primary.textContent).toBe('Open request')
+		expect(primary.getAttribute('href')).toBe('https://app.t3.codes/threads/local/f-1')
+		expect(request.querySelectorAll('a').filter((a) => a.getAttribute('href') === primary.getAttribute('href'))).toHaveLength(1)
+		for (const patch of [{ threadGone: true }, { decisions: [{ ...item.decisions[0], kind: 'merge' }] },
+			{ decisions: [{ ...item.decisions[0], answer: 'Yes', answeredVia: 'page', delivery: 'failed' }] }]) {
+			const fallback = ctx.queueRow({ ...item, ...patch }) as FakeElement
+			expect(fallback.querySelector('[data-dec-t3]')).toBeNull()
+			expect(fallback.querySelector('.q-act .primary')!.getAttribute('href')).toBe('#/issue/f-1')
+		}
 	})
 })

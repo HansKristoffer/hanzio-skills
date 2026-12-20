@@ -3,21 +3,17 @@ import { createHash } from 'node:crypto'
 import { issueFilterFor, type CockpitLinearIssue, type GitHubCockpitSnapshot, type LinearCockpitSnapshot } from './cockpit-sources.ts'
 import { readJsonSetting, writeJsonSetting, type DecisionRow, type IssueRow } from './db.ts'
 import { fail } from './http-error.ts'
-import { linearRequest, linearSource, type ItemComment } from './intake.ts'
+import { linearRequest, linearSource } from './intake.ts'
+import { conversations, needsReply, type LinearReply, type Report } from './support.ts'
 import type { PrState } from './pr.ts'
-import { chunked } from './source-helpers.ts'
-import { normalizeThreadLink, type T3CockpitSnapshot, type T3ThreadSummary } from './t3mcp.ts'
+import { chunked, githubPrUrl, isMergedState, isTerminalState } from './source-helpers.ts'
+import { MISSING_LIMIT, ninjaThreadKeys, normalizeThreadLink, threadPrUrls, type T3CockpitSnapshot, type T3ThreadSummary } from './t3mcp.ts'
 import { evidenceDigest, proposalDigest, receipts, situation, ticketWaits, type TicketFacts, type TicketWait } from './tickets.ts'
 
 export const ninjaKey = (url?: string | null) => url?.match(/^https:\/\/linear\.app\/kanpla\/issue\/(NINJ-\d+)(?:[/?#]|$)/i)?.[1]?.toUpperCase()
 export function canonicalPrUrl(url?: string | null): string | null {
-	if (!url) return null
-	const m = url.trim().match(/^https:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i)
-	return m ? `https://github.com/${m[1]!.toLowerCase()}/${m[2]!.toLowerCase()}/pull/${m[3]!}` : url.trim().toLowerCase()
+	return githubPrUrl(url) ?? url?.trim().toLowerCase() ?? null
 }
-export const isMergedState = (name?: string | null) => /^merged$/i.test(name ?? '')
-export const isTerminalState = (type?: string | null, name?: string | null) =>
-	!isMergedState(name) && (type === 'completed' || type === 'canceled' || /^(duplicate|canceled|cancelled|resolved|done)$/i.test(name ?? ''))
 
 const urgent = (priority?: string | null, labels: string[] = []) => /^(urgent|p[01])$/i.test(priority ?? '') || labels.some((label) => /^p[01]\b/i.test(label))
 const skip = (labels: string[]) => labels.some((label) => /^(shift-handover|reference|example)$/i.test(label))
@@ -141,49 +137,101 @@ export function isResolveDecisionFresh(
 	return isPrDecisionFresh(decision, issue, github, now)
 }
 
-// Check each proposal against the complete set. Independent questions can share the latest ticket summary.
-export function staleResolveProposals(
+// Independent questions share one ticket summary. Answering its question does not invalidate its
+// siblings. Only an answer on this same revision can stand in for the current summary.
+export function resolveProposals(
 	issue: ProposalIssue,
 	current: ReturnType<typeof situation>,
-	open: DecisionRow[],
-	github: GitHubCockpitSnapshot | null,
+	history: DecisionRow[],
+	{ github, linear }: Pick<ShiftSources, 'github' | 'linear'>,
 	now: number
 ) {
-	const stale = open.filter((d) => !isResolveDecisionFresh(d, issue, current, open, github, now))
-	const draft = !!current.facts.decision && !open.length && (issue.source_seen ?? 0) > (current.changedAt ?? 0)
-	return { stale, draft }
+	// A later resolution or reassignment takes an old action off the menu. Leave access questions
+	// and proposals made after that change available. An outage alone never revokes a choice.
+	const key = ninjaKey(issue.source)
+	// A failed refresh retains the last successful observation. It must not revive an old approval.
+	const ticket = key ? linear?.issues.find((t) => ninjaKey(t.url) === key) : null
+	const changedAt = !ticket ? 0 : isTerminalState(ticket.stateType, ticket.stateName)
+		? ticket.completedAt || ticket.updatedAt : !ticket.assignedToMe ? ticket.updatedAt : 0
+	const digest = proposalDigest(current.facts)
+	const open = history.filter((d) => d.answer === null && d.superseded_by === null)
+	const answered = history.find((d) => d.answer !== null && !d.superseded_by && d.ticket_revision === current.revision && d.proposal_digest === digest)
+	const peers = answered ? [...open, answered] : open
+	const fresh = (d: DecisionRow) => !(d.kind === 'question' && changedAt > d.asked_at) &&
+		isResolveDecisionFresh(d, issue, current, peers, github, now)
+	const stale = open.filter((d) => !fresh(d))
+	const draft = !answered && !!current.facts.decision && !open.length && (issue.source_seen ?? 0) > (current.changedAt ?? 0)
+	const first = open.find((d) => !stale.includes(d))
+	const explicit = !current.facts.held || first?.proposal_text || first?.kind === 'blocked' ? first?.question : null
+	const prompt = explicit || (!draft && !stale.length && !answered ? current.facts.decision : null)
+	// A choice to leave this revision in draft remains valid while the PR and head are unchanged.
+	const answeredPr = (url: string, head: string | null) => !!head && history.some((d) =>
+		d.answer !== null && !d.superseded_by && d.head === head && canonicalPrUrl(d.pr_url) === canonicalPrUrl(url))
+	return { open, stale, draft, explicit, prompt, fresh, answered, answeredPr, changedAt }
 }
 
+type Page<T = { url: string }> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
 type TicketReplies = {
 	url: string
 	assignee: { isMe: boolean } | null
 	labels: { nodes: { name: string }[] }
 	state: { name: string; type: string }
-	children: { nodes: { url: string }[]; pageInfo: { hasNextPage: boolean } }
-	comments: { nodes: { id: string; body: string; createdAt: string; user?: { isMe: boolean; app: boolean }; botActor?: { id: string }; externalUser?: { name: string } }[] }
+	children: Page
+	attachments: Page
+	comments: Page<LinearReply>
 }
 
-type NinjaReply = ItemComment & { id: string; ticket: string }
+const linkFields = 'nodes { url } pageInfo { hasNextPage endCursor }'
+const commentFields = `nodes { id url body createdAt editedAt parentId externalThread { subType url isConnected }
+	user { name isMe app } botActor { id } externalUser { name } } pageInfo { hasNextPage endCursor }`
 
 // Ownership gates the case. Its child reports can still receive replies while unassigned.
-export async function readNinjaReplies(db: Database, apiKey: string | null, cases: Map<string, IssueRow>, now: number) {
-	const results = new Map<string, NinjaReply[]>()
-	if (!cases.size || !apiKey) return results
+export async function readNinjaReplies(db: Database, apiKey: string | null, cases: Map<string, IssueRow>, now: number, activeOnly = false) {
+	const results = new Map<string, Map<string, Report | null>>()
+	if (!cases.size) return results
+	if (!apiKey) {
+		writeJsonSetting(db, 'ninja:replies', { at: null, failed: true })
+		return results
+	}
 	const tickets = new Map<string, TicketReplies>()
 	let failed = false
+	// Keep the frequent batch query small. Read longer exchanges and batches one report at a time.
+	const complete = async <T>(id: string, field: 'children' | 'attachments' | 'comments', page: Page<T>) => {
+		const cursors = new Set<string>()
+		const comments = field === 'comments'
+		while (page.pageInfo.hasNextPage) {
+			const after = page.pageInfo.endCursor
+			if (!after || cursors.has(after)) throw new Error('Incomplete conversation')
+			cursors.add(after)
+			const data = await linearRequest<{ issue: Record<string, Page<T>> }>(apiKey,
+				`query($id: String!, $after: String!) { issue(id: $id) {
+					${field}(first: 50, ${comments ? 'orderBy: createdAt, ' : ''}after: $after) { ${comments ? commentFields : linkFields} }
+				} }`, { id, after })
+			const next = data.issue[field]!
+			page.nodes.push(...next.nodes)
+			page.pageInfo = next.pageInfo
+		}
+	}
 	const read = async (ids: string[]) => {
 		for (const batch of chunked(ids, 10)) {
 			try {
 				const data = await linearRequest<{ issues: { nodes: TicketReplies[] } }>(apiKey,
 					`query($filter: IssueFilter!) { issues(first: 10, filter: $filter) {
-						nodes { url assignee { isMe } state { name type } labels(first: 10) { nodes { name } }
-							children(first: 50) { nodes { url } pageInfo { hasNextPage } }
-							comments(last: 50) { nodes { id body createdAt user { isMe app } botActor { id } externalUser { name } } }
+						nodes { url assignee { isMe } state { name type } labels(first: 50) { nodes { name } }
+							children(first: 10) { ${linkFields} }
+							attachments(first: 10) { ${linkFields} }
+							comments(first: 10, orderBy: createdAt) { ${commentFields} }
 						}
 					} }`, { filter: issueFilterFor(batch) })
 				for (const ticket of data.issues.nodes) {
 					const key = ninjaKey(ticket.url)
-					if (key && batch.includes(key)) tickets.set(key, ticket)
+					if (!key || !batch.includes(key)) continue
+					try {
+						if (cases.has(key)) await complete(key, 'children', ticket.children)
+						await complete(key, 'attachments', ticket.attachments)
+						await complete(key, 'comments', ticket.comments)
+						tickets.set(key, ticket)
+					} catch { failed = true }
 				}
 				if (batch.some((id) => !tickets.has(id))) failed = true
 			} catch {
@@ -198,7 +246,6 @@ export async function readNinjaReplies(db: Database, apiKey: string | null, case
 		const parent = tickets.get(key)
 		if (!parent || !canResume(parent)) continue
 		const linked = new Set([key])
-		if (parent.children.pageInfo.hasNextPage) failed = true
 		for (const child of parent.children.nodes) {
 			const id = ninjaKey(child.url)
 			if (id) linked.add(id)
@@ -209,18 +256,28 @@ export async function readNinjaReplies(db: Database, apiKey: string | null, case
 		for (const id of linked) if (!tickets.has(id)) missing.add(id)
 	}
 	await read([...missing])
+	// A referenced ticket with its own owner must not wake a second investigation.
+	const owner = new Map<string, string>()
+	for (const [key, issue] of cases) if (issue.state === 'open') owner.set(key, key)
 	for (const [key, linked] of reports) {
-		const comments = new Map<string, NinjaReply>()
-		for (const ticket of linked) {
-			for (const c of tickets.get(ticket)?.comments.nodes ?? []) {
-				if (!c.externalUser && (c.botActor || c.user?.app)) continue
-				comments.set(c.id, { ticket, id: c.id, at: c.createdAt, body: c.body, own: c.user?.isMe, who: 'Support' })
-			}
+		if (cases.get(key)?.state !== 'open') continue
+		for (const id of linked) {
+			if (id === key || !owner.has(id) || (owner.get(id) !== id && tickets.get(key)?.children.nodes.some((c) => ninjaKey(c.url) === id))) owner.set(id, key)
 		}
-		results.set(key, [...comments.values()])
 	}
-	const last = readJsonSetting<{ at: number | null }>(db, 'ninja:replies')
-	writeJsonSetting(db, 'ninja:replies', { at: failed ? last?.at ?? null : now, failed })
+	for (const [key, linked] of reports) {
+		const batch = new Map<string, Report | null>()
+		for (const ticket of linked) {
+			if (owner.has(ticket) && owner.get(ticket) !== key) continue
+			const data = tickets.get(ticket)
+			batch.set(ticket, data ? { ticket, comments: data.comments.nodes, links: data.attachments.nodes.map((a) => a.url) } : null)
+		}
+		results.set(key, batch)
+	}
+	const last = readJsonSetting<{ at: number | null; fullFailed?: boolean }>(db, 'ninja:replies')
+	const fullFailed = activeOnly ? last?.fullFailed : failed
+	failed ||= !!fullFailed
+	writeJsonSetting(db, 'ninja:replies', { at: failed ? last?.at ?? null : now, failed, fullFailed })
 	return results
 }
 
@@ -272,27 +329,12 @@ const actions = ['pause', 'resume', 'seen', 'checked']
 const checkpoint = (monitor: boolean) => monitor ? 'ninja:monitor' : 'ninja:seen'
 const terminalOutcomes = new Set(['duplicate', 'not-a-bug', 'already-fixed', 'dropped'])
 
-export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: string) => string, now = Date.now()) {
-	const { linear, github, t3 } = sources
-	const seen = readJsonSetting<Saved>(db, checkpoint(false))
-	const monitored = readJsonSetting<Saved>(db, checkpoint(true))
-	const paused = readJsonSetting<boolean>(db, 'ninja:paused') === true
-	const verifiedMap = readVerifiedMap(db)
+/** The board, a single case and the shift use the same local T3 and GitHub links. Index once per read. */
+export function indexNinjaLinks({ linear, github, t3 }: ShiftSources) {
 	const tickets = new Map<string, CockpitLinearIssue>()
 	for (const item of linear?.issues ?? []) {
 		const key = ninjaKey(item.url)
 		if (key) tickets.set(key, item)
-	}
-	type Case = Pick<IssueRow, 'id' | 'source' | 'title' | 'state' | 'created_at' | 'closed_at' | 'outcome' | 'updated_at' | 'source_seen' |
-		'thread_link' | 'thread_missing' | 'pr_state' | 'pr_url' | 'pr_read_error'>
-	const cases = new Map<string, Case>()
-	const issues = db.query(`select id, source, title, state, created_at, closed_at, outcome, updated_at, source_seen,
-		thread_link, thread_missing, pr_state, pr_url, pr_read_error
-		from issues where pipeline = 'resolve' and source like 'https://linear.app/kanpla/issue/NINJ-%'
-		order by state = 'open' desc, created_at desc`).all() as Case[]
-	for (const issue of issues) {
-		const key = ninjaKey(issue.source)
-		if (key && !cases.has(key)) cases.set(key, issue)
 	}
 	const prs = new Map<string, NonNullable<GitHubCockpitSnapshot>['openPrs'][number]>()
 	for (const p of [...(github?.mergedPrs ?? []), ...(github?.openPrs ?? [])]) {
@@ -304,8 +346,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 	const threadsByKey = new Map<string, T3ThreadSummary[]>()
 	const threadsByPrUrl = new Map<string, T3ThreadSummary[]>()
 	for (const t of localThreads) {
-		const text = `${t.title} ${t.branch ?? ''} ${(t.linearUrls ?? []).join(' ')}`
-		const mentioned = [...new Set((text.toUpperCase().match(/\bNINJ-\d+\b/g) ?? []))]
+		const mentioned = ninjaThreadKeys(t)
 		// Skip multi-ticket coordinator threads (like a shared shift hub) from attaching to individual tickets.
 		if (mentioned.length >= 3) continue
 		for (const k of mentioned) {
@@ -313,13 +354,76 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			list.push(t)
 			threadsByKey.set(k, list)
 		}
-		for (const tp of t.pullRequests) {
-			const canon = canonicalPrUrl(tp.url)
-			if (!canon) continue
+		for (const canon of threadPrUrls(t)) {
 			const list = threadsByPrUrl.get(canon) ?? []
 			list.push(t)
 			threadsByPrUrl.set(canon, list)
 		}
+	}
+
+	function match(key: string, issue?: Pick<IssueRow, 'id' | 'pr_url' | 'thread_missing'>) {
+		const ticket = tickets.get(key)
+		const urlByCanon = new Map<string, string>()
+		const addUrl = (u?: string | null) => {
+			const c = canonicalPrUrl(u)
+			if (c && !urlByCanon.has(c)) urlByCanon.set(c, u!)
+		}
+		for (const u of ticket?.linkedPrUrls ?? []) addUrl(githubPrUrl(u))
+		addUrl(issue?.pr_url)
+		for (const p of prs.values()) if (p.linearIds.includes(key)) addUrl(p.url)
+		const matchedThreadMap = new Map<string, T3ThreadSummary>()
+		const ownerThread = issue ? threads.get(issue.id) : undefined
+		if (ownerThread) matchedThreadMap.set(ownerThread.threadId, ownerThread)
+		for (const t of threadsByKey.get(key) ?? []) matchedThreadMap.set(t.threadId, t)
+		// A chat attachment can show GitHub's last observation, but cannot trigger work on this ticket.
+		const linkedOnly = new Set<string>()
+		for (const t of matchedThreadMap.values()) {
+			if (issue && t === ownerThread && issue.thread_missing >= MISSING_LIMIT) continue
+			for (const url of threadPrUrls(t)) {
+				if (urlByCanon.has(url)) continue
+				linkedOnly.add(url)
+				addUrl(url)
+			}
+		}
+		for (const canon of urlByCanon.keys()) {
+			for (const t of threadsByPrUrl.get(canon) ?? []) if (!matchedThreadMap.has(t.threadId)) matchedThreadMap.set(t.threadId, t)
+		}
+		const matchedThreads = [...matchedThreadMap.values()].sort((a, b) =>
+			Number(!!issue && b.threadId === issue.id) - Number(!!issue && a.threadId === issue.id) ||
+			Number(b.running) - Number(a.running) ||
+			b.updatedAt - a.updatedAt
+		)
+		return { urlByCanon, ownerThread, matchedThreads, linkedOnly }
+	}
+
+	function caseLinks(issue: Pick<IssueRow, 'source' | 'id' | 'pr_url' | 'thread_missing'>) {
+		const key = ninjaKey(issue.source)
+		if (!key) return {}
+		const { urlByCanon, matchedThreads } = match(key, issue)
+		const additionalPrUrls = [...urlByCanon.keys()].filter((url) => url !== canonicalPrUrl(issue.pr_url))
+		const relatedThreads = matchedThreads.filter((t) => t.threadId !== issue.id).map(({ title, link }) => ({ title, link }))
+		return { ...(additionalPrUrls.length && { additionalPrUrls }), ...(relatedThreads.length && { relatedThreads }) }
+	}
+	return { tickets, prs, match, caseLinks }
+}
+
+export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: string) => string, now = Date.now()) {
+	const { linear, github, t3 } = sources
+	const { tickets, prs, match } = indexNinjaLinks(sources)
+	const seen = readJsonSetting<Saved>(db, checkpoint(false))
+	const monitored = readJsonSetting<Saved>(db, checkpoint(true))
+	const paused = readJsonSetting<boolean>(db, 'ninja:paused') === true
+	const verifiedMap = readVerifiedMap(db)
+	type Case = Pick<IssueRow, 'id' | 'source' | 'title' | 'state' | 'created_at' | 'closed_at' | 'outcome' | 'updated_at' | 'source_seen' |
+		'thread_link' | 'thread_missing' | 'pr_state' | 'pr_url' | 'pr_read_error'>
+	const cases = new Map<string, Case>()
+	const issues = db.query(`select id, source, title, state, created_at, closed_at, outcome, updated_at, source_seen,
+		thread_link, thread_missing, pr_state, pr_url, pr_read_error
+		from issues where pipeline = 'resolve' and source like 'https://linear.app/kanpla/issue/NINJ-%'
+		order by state = 'open' desc, created_at desc`).all() as Case[]
+	for (const issue of issues) {
+		const key = ninjaKey(issue.source)
+		if (key && !cases.has(key)) cases.set(key, issue)
 	}
 	const localEnvId = t3?.environments.find((e) => e.local)?.id ?? null
 	const today = localDate.format(now)
@@ -381,6 +485,7 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 				updatedAt: Math.max(cachedTicket?.updatedAt ?? 0, verified.observedAt),
 				completedAt: cachedTicket?.completedAt ?? null,
 				linkedPrUrls: cachedTicket?.linkedPrUrls ?? [],
+				slackUrls: cachedTicket?.slackUrls,
 				blockedBy: cachedTicket?.blockedBy ?? [],
 				stale: false
 			}
@@ -408,34 +513,22 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const ownerMismatch = !done && (verifiedConflict || (!!issue && !closed && (
 			ineligibleTicket || (!ticket && !linearStale)
 		)))
+		const chats = conversations(db, issue?.id, key, [facts.supportUrl, ...(ticket?.slackUrls ?? [])], ownerMismatch)
+		const replies = chats.filter(needsReply)
 		const obligations = issue ? ticketWaits(db, issue.id) : []
-		const waits = issue && !done ? obligations.filter((w) => !closed || w.kind === 'reply') : []
+		// A tracker resolution does not complete outstanding checks on an open Factory case.
+		const waits = closed ? obligations.filter((w) => !done && w.kind === 'reply') : obligations
 		const history = issue ? receipts(db, issue.id) : []
 		// The last observation per source drives alerts. Rechecking an unchanged message adds evidence only.
 		const readbacks = [...new Map(history.reverse().map((r) => [r.source, r])).values()]
 		const discrepancy = readbacks.some((r) => r.result !== 'present')
 		const pr = issue?.pr_state ? JSON.parse(issue.pr_state) as PrState : null
-		const urlByCanon = new Map<string, string>()
-		const addUrl = (u?: string | null) => {
-			const c = canonicalPrUrl(u)
-			if (c && !urlByCanon.has(c)) urlByCanon.set(c, u!)
-		}
-		for (const u of ticket?.linkedPrUrls ?? []) addUrl(u)
-		addUrl(issue?.pr_url)
-		for (const p of prs.values()) if (p.linearIds.includes(key)) addUrl(p.url)
-		const matchedThreadMap = new Map<string, T3ThreadSummary>()
-		const ownerThread = issue ? threads.get(issue.id) : undefined
-		if (ownerThread) matchedThreadMap.set(ownerThread.threadId, ownerThread)
-		for (const t of threadsByKey.get(key) ?? []) if (!matchedThreadMap.has(t.threadId)) matchedThreadMap.set(t.threadId, t)
-		for (const canon of urlByCanon.keys()) {
-			for (const t of threadsByPrUrl.get(canon) ?? []) if (!matchedThreadMap.has(t.threadId)) matchedThreadMap.set(t.threadId, t)
-		}
-		const matchedThreads = [...matchedThreadMap.values()].sort((a, b) =>
-			Number(!!issue && b.threadId === issue.id) - Number(!!issue && a.threadId === issue.id) ||
-			Number(b.running) - Number(a.running) ||
-			b.updatedAt - a.updatedAt
-		)
-		const thread = ownerThread ?? matchedThreads[0]
+		const { urlByCanon, ownerThread, matchedThreads, linkedOnly } = match(key, issue)
+		// A release or review thread can mention the ticket without owning the case.
+		const ownerMissing = (issue?.thread_missing ?? 0) >= MISSING_LIMIT
+		const thread = issue ? ownerMissing ? undefined : ownerThread : matchedThreads[0]
+		const linked = ownerMissing ? matchedThreads.filter((t) => t !== ownerThread) : matchedThreads
+		const requestThreadLink = linked.find((t) => t.pendingRequestCount && t.link)?.link
 		const changes = [...urlByCanon.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([canon, url]) => {
 			const local = pr && canonicalPrUrl(pr.url) === canon ? pr : null
 			const cached = prs.get(canon)
@@ -456,16 +549,16 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			const reviewSince = state === 'open' && !draft && humanReview !== 'Approved' && canonicalPrUrl(issue?.pr_url) === canon
 				? waits.find((w) => w.kind === 'review')?.since ?? null : null
 			return {
+				...(linkedOnly.has(canon) && { linkedOnly: true }),
 				url, state, draft, conflict, head, checks: p?.checksState ?? local?.checks.state ?? null,
 				approvals, requested, reviewedBy, review, humanReview, reviewSince, feedback,
 				author: p ? github?.login : local?.author, openedAt: cached?.createdAt || null,
 				stale: p ? !!p.stale || !github?.ok || now - github.fetchedAt > interval : !local || !!issue?.pr_read_error || now - local.syncedAt > interval
 			}
 		})
-		const openDecisionRows = issue && !closed ? (db.query(`select id, question, recommendation, options, asked_at, head, pr_url, ticket_revision, evidence_digest, proposal_digest, proposal_text from decisions
-			where issue_id = ? and answer is null and superseded_by is null order by asked_at`).all(issue.id) as DecisionRow[]) : []
-		const outdated = issue ? staleResolveProposals(issue, currentSit, openDecisionRows, github, now) : null
-		const questions = openDecisionRows.map((d) => {
+		const decisions = issue && !closed ? db.query('select * from decisions where issue_id = ? and superseded_by is null order by rowid').all(issue.id) as DecisionRow[] : []
+		const proposals = issue ? resolveProposals(issue, currentSit, decisions, sources, now) : null
+		const questions = (proposals?.open ?? []).map((d) => {
 			let parsedOptions: string[] = []
 			try {
 				const raw = d.options ? JSON.parse(d.options) : []
@@ -473,14 +566,14 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			} catch {}
 			return {
 				id: d.id, question: d.question, recommendation: d.recommendation, options: parsedOptions, since: d.asked_at,
-				stale: !!outdated?.stale.includes(d)
+				stale: !!proposals?.stale.includes(d)
 			}
 		})
 		const support = ticket?.stateName.toLowerCase() === 'waiting for reply' || waits.some((w) => w.kind === 'reply')
-		const draft = changes.some((p) => p.draft && p.state === 'open')
-		const running = matchedThreads.some((t) => t.running) && !closed
+		const drafts = changes.filter((p) => !p.linkedOnly && p.draft && p.state === 'open')
+		const running = linked.some((t) => t.running) && !closed
 		// A hold on one outbound action leaves unrelated active investigation work counted against routine capacity.
-		const active = !!issue && !closed && !done && (running || (!waits.length && !questions.length && !facts.decision && !support && !draft))
+		const active = !!issue && !closed && !done && (running || (!waits.length && !questions.length && !proposals?.prompt && !support && !drafts.length))
 		const stalled = !!issue && !closed && !done && (ownerThread?.status === 'failed' || issue.thread_missing > 0 ||
 			(active && !running && now - issue.updated_at > interval))
 		const waitDue = (w: TicketWait) => w.until !== null && w.until <= now
@@ -498,13 +591,14 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 		const incident = !done && (urgent(ticket?.priority, ticket?.labels) || !!facts.incident) && !['recovered', 'transferred'].includes(facts.incidentStatus ?? '')
 		const untracked = !issue && !matchedThreads.length && !verifiedConflict && !!ticket?.assignedToMe && ticket.stateName === 'In Progress'
 		const deadlineStatus = done ? null : urgency(deadline, now)
-		const stale = !!outdated?.draft || questions.some((q) => q.stale) || changes.some((p) => p.state === 'open' && p.draft && p.stale)
-		const risk = serviceFollowUp || incident || ownerMismatch || discrepancy || stalled || untracked || (!done && (stale || due ||
+		const stale = !!proposals?.draft || questions.some((q) => q.stale) || drafts.some((p) => p.stale)
+		const risk = serviceFollowUp || incident || ownerMismatch || discrepancy || stalled || untracked || !!replies.length || (!done && (stale || due ||
 			!!calendar || (deadline !== null && deadline <= now + day)))
 		// Held actions are excluded from implicit prompts. A different explicit proposal can still need a decision.
-		const suggestDraft = draft && !support ? 'Move the draft to review or keep it in draft?' : null
-		const proposal = facts.decision || (!facts.held ? questions[0]?.question || suggestDraft : null)
-		const decide = !done && !closed && !ownerMismatch && !stale && !discrepancy && !!proposal
+		const suggestDraft = !support && drafts.some((p) => !proposals?.answeredPr(p.url, p.head))
+			? 'Move the draft to review or keep it in draft?' : null
+		const proposal = done ? proposals?.explicit : proposals?.prompt || (!facts.held && !stale ? suggestDraft : null)
+		const decide = !closed && !ownerMismatch && !discrepancy && !!proposal && (!stale || questions.some((q) => !q.stale))
 		const nextMove = (): [string | null, string] => {
 			if (ownerMismatch) {
 				return verifiedConflict
@@ -513,9 +607,11 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			}
 			if (untracked) return ['Ninja', 'Assigned, no worker. Check T3 before retrying this ticket']
 			if (discrepancy) return ['Ninja', 'Check conflicting delivery evidence before any resend']
-			if (done) return [null, 'Closed in Linear']
-			if (stale) return ['Ninja', 'Refresh the proposal against the current revision']
 			if (decide) return ['You', proposal!]
+			const reply = replies[0]
+			if (reply) return ['You', (reply.turn === 'reply' ? 'Reply to ' : 'Review reply from ') + (reply.to || reply.contact || 'Support') + ' on ' + reply.ticket]
+			if (done) return issue && !closed ? ['Ninja', 'Verify delivery and check whether the case can close'] : [null, 'Closed in Linear']
+			if (stale) return ['Ninja', 'Refresh the proposal against the current revision']
 			if (facts.actor && facts.next) return [facts.actor, facts.next]
 			if (support) return ['Support', waits.find((w) => w.kind === 'reply')?.note || 'Check for an answer to the last question']
 			if (closed) return ['Ninja', trackerUnknown ? 'Linear state unknown · verify before handover' : 'Check the remaining Linear follow-up']
@@ -523,18 +619,18 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			if (waits[0]) return [waits[0].kind === 'review' ? 'Reviewer' : 'Ninja', waits[0].note || 'Waiting on ' + waits[0].kind]
 			return running ? ['Factory', 'Investigation in progress'] : ['Ninja', 'Verify the next step']
 		}
-		const threadSettled = ownerThread ? ownerThread.settled : thread ? thread.settled : null
-		const canSettle = !!issue && !running && !stalled && !!ownerThread && !ownerThread.settled &&
+		const threadSettled = thread?.settled ?? null
+		const canSettle = !!issue && !replies.length && !running && !stalled && !!ownerThread && !ownerThread.settled && !ownerThread.pendingRequestCount &&
 			(closed || done || ownerMismatch || waits.length > 0 || questions.length > 0 || decide)
 		const [actor, next] = nextMove()
 		const group = risk ? 'watch' : done ? 'done' : decide ? 'decide' : active || running ? 'working' : 'waiting'
 		const primaryThreadId = issue?.id ?? thread?.threadId ?? null
-		const primaryThreadHref = normalizeThreadLink(
+		const primaryThreadHref = ownerMissing ? null : normalizeThreadLink(
 			issue?.thread_link || thread?.link,
 			thread?.environmentId ?? (localEnvId && localEnvId !== 'local' ? localEnvId : null),
 			primaryThreadId
-		) ?? issue?.thread_link ?? thread?.link ?? null
-		const linkedThreads = matchedThreads.map((t) => ({
+		)
+		const linkedThreads = linked.map((t) => ({
 			threadId: t.threadId,
 			title: t.title,
 			link: t.link,
@@ -549,11 +645,13 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			sla, cutoff, dueDate, calendar, deadline, deadlineStatus, checkAt, incident, group, decide, active, stalled, due,
 			factory: issue ? pageUrl(issue.id) : null, factoryIssueId: issue?.id ?? null, closed, caseOpen: !!issue && !closed, outcome: issue?.outcome ?? null,
 			threadId: primaryThreadId, thread: primaryThreadHref, threads: linkedThreads, threadSettled, canSettle, running, worker: thread?.status ?? null,
+			...(ownerMissing && { ownerMissing }), ...(requestThreadLink && { requestThreadLink }),
 			facts, actor, next, waits, changes, questions, readbacks, discrepancy, ownerMismatch, stale, done, linearDone, trackerUnknown,
+			conversations: chats, replyCount: replies.length,
 			sourceStale: linearStale,
 			verifiedAt: changedAt, sourceAt: issue?.source_seen ?? null,
 			// A timer or question can change without a new facts revision.
-			actionToken: issue && !closed ? fingerprint([issue.id, currentSit.revision, issue.source_seen, obligations, questions, readbacks,
+			actionToken: issue && !closed ? fingerprint([issue.id, currentSit.revision, issue.source_seen, obligations, questions, readbacks, chats,
 				ticket?.stateName, ticket?.assignedToMe, changes.map((p) => [p.url, p.head, p.state])]) : null
 		}
 		// Moving a routine check or reading a source again isn't a change to the user's work.
@@ -564,9 +662,9 @@ export function shiftView(db: Database, sources: ShiftSources, pageUrl: (id: str
 			Impact: fingerprint([incident, facts.impact, facts.coverage, facts.incident, facts.incidentStatus]),
 			Finding: fingerprint([facts.finding, facts.recovery, facts.prevention, facts.followUp]),
 			'Next step': fingerprint([facts.workingOn, facts.actor, facts.next, facts.handoff]),
-			Decision: fingerprint([questions, facts.decision, facts.recommendation, facts.risk, facts.held, facts.approvedPending]),
+			Decision: fingerprint([questions, facts.decision, facts.recommendation, facts.risk, facts.held, facts.approvedPending, ...(requestThreadLink ? [requestThreadLink] : [])]),
 			Waits: fingerprint(waits.map((w) => [w.kind, w.note, w.since, waitDue(w), !!w.notified]).sort()),
-			Reply: fingerprint([row.sourceAt, readbacks.map((r) => [r.source, r.mirror, r.result])]),
+			Reply: fingerprint([row.sourceAt, readbacks.map((r) => [r.source, r.mirror, r.result]), ...chats]),
 			PR: fingerprint(changes.map((p) => [canonicalPrUrl(p.url), p.state, p.draft, p.head, p.checks, p.conflict, p.requested, p.approvals, p.review, p.humanReview, p.feedback ?? 0]))
 		}
 		const sinceRead = differences(seen?.revisions[key], version)
@@ -616,7 +714,7 @@ function missingReviews(rows: Shift['rows'], reviewer: unknown, key: unknown) {
 		if (key && row.key !== String(key).toUpperCase()) continue
 		if (row.done || row.closed || row.ownerMismatch || row.sourceStale || row.stale || row.facts.held || row.discrepancy) continue
 		for (const pr of row.changes) {
-			if (pr.state !== 'open' || pr.draft !== false || pr.stale || !pr.head || !pr.author || !pr.reviewedBy ||
+			if (pr.linkedOnly || pr.state !== 'open' || pr.draft !== false || pr.stale || !pr.head || !pr.author || !pr.reviewedBy ||
 				pr.conflict !== false || pr.checks === 'failing' || pr.feedback || pr.humanReview === 'Changes requested') continue
 			const known = [pr.author, ...pr.requested, ...pr.approvals, ...pr.reviewedBy]
 			if (known.some((login) => login.toLowerCase() === reviewer.toLowerCase())) continue
@@ -628,10 +726,18 @@ function missingReviews(rows: Shift['rows'], reviewer: unknown, key: unknown) {
 
 /** One row per ticket. Show the real changes and decisions, without copying private reports into the conversation. */
 export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown, reviewer?: unknown) {
-	const { rows, revisions: _revisions, ...snapshot } = shift
+	const { rows: tickets, revisions: _revisions, ...snapshot } = shift
+	// A child can appear both in the assigned queue and under the case tracking its replies.
+	const watched = new Set(tickets.filter((r) => r.caseOpen && !r.ownerMismatch)
+		.flatMap((r) => r.conversations.filter((c) => c.sync !== 'manual').map((c) => c.slackUrl)))
+	const rows = key ? tickets : tickets.map((r) => ({
+		...r, conversations: r.conversations.filter((c) => c.sync !== 'manual' || !watched.has(c.slackUrl))
+	}))
 	const header = { ...snapshot, ...(reviewer !== undefined && { reviewRequests: missingReviews(rows, reviewer, key) }) }
 	const counts = { total: rows.length, linearDone: rows.filter((r) => r.linearDone).length, casesClosed: rows.filter((r) => r.closed).length,
-		running: rows.filter((r) => r.running).length, needsYou: rows.filter((r) => r.decide).length,
+		running: rows.filter((r) => r.running).length, needsYou: rows.filter((r) => r.decide || r.requestThreadLink).length,
+		closureChecks: rows.filter((r) => r.done && r.caseOpen).length,
+		replies: rows.reduce((n, r) => n + r.replyCount, 0),
 		watch: rows.filter((r) => r.group === 'watch').length, changed: rows.filter((r) => r.changed).length,
 		waiting: rows.filter((r) => r.group === 'waiting').length }
 	const settleable = rows
@@ -647,18 +753,22 @@ export function shiftSlice(shift: Shift, view: unknown = 'brief', key?: unknown,
 	}
 	if (view === 'handover') return { ...header, counts, settleable, draft: handover(rows) }
 	if (view === 'all') return { ...header, counts, settleable, rows }
-	if (view !== 'brief' && view !== 'changes' && view !== 'monitor') fail(400, 'Unknown Ninja view')
-	const selected = rows.filter((r) => view === 'changes' ? r.changed : view === 'monitor' ? r.sinceCheck.length :
-		r.changed || r.decide || r.group === 'watch' || r.active || r.running || r.facts.held || (r.closed && !r.done))
+	if (view !== 'brief' && view !== 'changes' && view !== 'monitor' && view !== 'conversations') fail(400, 'Unknown Ninja view')
+	const selected = rows.filter((r) => view === 'conversations' ? r.conversations.length : view === 'changes' ? r.changed : view === 'monitor' ? r.sinceCheck.length :
+		r.changed || r.decide || r.requestThreadLink || r.group === 'watch' || r.active || r.running || r.facts.held || (r.closed && !r.done) || (r.done && r.caseOpen))
 	return { ...header, counts, settleable, rows: selected.map((r) => ({
 		key: r.key, title: r.title, group: r.group, owner: r.owner, linear: r.linear, priority: r.priority, worker: r.worker, running: r.running,
 		impact: r.facts.impact, coverage: r.facts.coverage, finding: r.facts.finding, workingOn: r.facts.workingOn, held: r.facts.held,
+		supportUrl: r.facts.supportUrl, ownerMissing: r.ownerMissing, requestThreadLink: r.requestThreadLink, waits: r.waits.map((w) => w.kind),
+		conversations: r.conversations, replyCount: r.replyCount,
 		incident: r.incident, deadlineStatus: r.deadlineStatus, closed: r.closed, done: r.done, decide: r.decide, stale: r.stale,
 		changeSummary: view === 'monitor' ? r.sinceCheck : r.sinceRead,
 		sla: r.sla, cutoff: r.cutoff, dueDate: r.dueDate, calendar: r.calendar,
 		changed: r.changed, actor: r.actor, next: r.next, deadline: r.deadline, checkAt: r.checkAt, verifiedAt: r.verifiedAt,
 		stalled: r.stalled, due: r.due, discrepancy: r.discrepancy, ownerMismatch: r.ownerMismatch,
-		source: r.source, factory: r.factory, factoryIssueId: r.factoryIssueId, caseOpen: r.caseOpen, threadId: r.threadId, thread: r.thread, threads: r.threads, threadSettled: r.threadSettled, canSettle: r.canSettle, questions: r.questions, prs: r.changes.map((p) => p.url), changes: r.changes
+		source: r.source, factory: r.factory, factoryIssueId: r.factoryIssueId, caseOpen: r.caseOpen, threadId: r.threadId, thread: r.thread,
+		...(view !== 'conversations' && { threads: r.threads, threadSettled: r.threadSettled, canSettle: r.canSettle,
+			questions: r.questions, prs: r.changes.map((p) => p.url), changes: r.changes })
 	})) }
 }
 
@@ -678,7 +788,7 @@ function handover(rows: Shift['rows']) {
 		lines.push('| ' + [r.key, r.facts.takenBy, state, [r.next, r.facts.cutoff, r.dueDate].filter(Boolean).join(' · ')].map(cell).join(' | ') + ' |')
 	}
 	const section = (name: string, entries: string[]) => lines.push('', '## ' + name, ...(entries.length ? entries : ['To fill']))
-	section('Pull requests that change hands', open.flatMap((r) => r.changes.filter((p) => p.state === 'open' || p.state === 'unknown')
+	section('Pull requests that change hands', open.flatMap((r) => r.changes.filter((p) => !p.linkedOnly && (p.state === 'open' || p.state === 'unknown'))
 		.map((p) => [r.key, p.url, p.draft ? 'draft' : p.state, p.conflict ? 'merge conflict' : '', p.checks, p.humanReview, r.facts.prevention || r.next].filter(Boolean).map(cell).join(' · '))))
 	for (const [heading, field] of [['Approved, not yet run', 'approvedPending'], ['Handed to a team, not yet picked up', 'handoff'],
 		['Watch', 'impact'], ['Incidents this shift', 'incident'], ['Docs written or gaps flagged', 'docs']] as const) {

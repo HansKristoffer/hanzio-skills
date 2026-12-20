@@ -133,6 +133,16 @@ test('new --resolve launches a ticket that can report, wait, resume and finish w
 	expect(run(['wait', '--on', 'reply', '--until', until, '--note', 'Support to verify access']).waiting.on).toBe('reply')
 	const facts = { revision: 0, symptom: 'OPS-42 · Missing permission', finding: 'Reproduced', actor: 'Support', next: 'Verify access' }
 	expect(run(['situation', '-'], JSON.stringify(facts)).revision).toBe(1)
+	const ask = (question: string, recommend: string, option: string) =>
+		run(['ask', '--kind', 'question', '--question', question, '--recommend', recommend, '--option', option])
+	ask('Check the role?', 'Check', 'Wait')
+	const second = ask('Share the results?', 'Send', 'Draft only')
+	expect(second.quickReplies).toEqual(run(['status']).quickReplies)
+	const item = run(['inbox', '--json']).items.find((i: { id: string }) => i.id === issue)
+	expect(item).toMatchObject({ source, threadLink: run(['status']).issue.threadLink, url: second.url })
+	expect(cli(['inbox', '--hook'], env).out).toContain(item.threadLink || second.url)
+	expect(run(['answer', '--codes', '-'], '1A, 2B\n').quickReplies).toEqual([])
+	expect(run(['status']).decisions.map((d: { answer: string }) => d.answer)).toEqual(['Check', 'Draft only'])
 	const receipt = run(['receipt', '--source', 'slack:1', '--mirror', 'copy', '--approval', 'decision-1', '--result', 'present', '-'], 'Please retry.')
 	expect(receipt.digest).toHaveLength(64)
 	expect(receipt.approval).toBe('decision-1')
@@ -314,6 +324,7 @@ test('board prints limited and failing so factory-intake sees limits and outages
 test('Ninja CLI reads and acknowledges separate monitor and user snapshots', () => {
 	const run = (...args: string[]) => JSON.parse(cli(['ninja', ...args]).out)
 	const { token } = run('--cached', '--view', 'monitor')
+	expect(run('--cached', '--view', 'conversations').rows).toEqual([])
 	expect(run('--cached', '--view', 'all', '--reviewer', 'peer').reviewRequests).toEqual([])
 	expect(run('--checked', token).ok).toBe(true)
 	expect(run('--cached', '--view', 'changes').lastSeen).toBeNull()
