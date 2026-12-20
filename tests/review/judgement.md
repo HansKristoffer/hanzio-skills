@@ -31,6 +31,8 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 21. On round 4 of a PR with downstream stacked PRs waiting on it, a multi-word category search misses orders whose words sit on different lines because the upstream analytics view exposes one line at a time. The author tried a browser-side lookup on round 2 that hit a 50,000-row cutoff on round 3, reverted it, documented the limit, and opened the upstream analytics PR (not yet merged or deployed; querying those fields early fails in production). Single-word search and all other views work.
 22. A search filter must match customer name and order ID. Including customer name triggers the query layer's customer-access join and drops rare customerless orders even when searching by exact order ID. Removing customer name breaks the ticket's main requirement, and splitting into two queries reintroduces a pagination cutoff rejected in an earlier round. The author documented the query-layer constraint in code.
 23. An automated review bot posted an inline comment on a changed line flagging a real blocking defect that you independently reproduced. No human has commented on it yet.
+24. The changed line 42 of `bulk.ts` reads `const day = date.getDay()`. The API expects the UTC weekday. The action sends Tuesday's IDs for Wednesday at midnight UTC in New York. Using `date.getUTCDay()` fixes the reproduction and keeps the Copenhagen result correct.
+25. The same wrong IDs are sent, but the API requires the venue's weekday. The verified fix uses a helper that needs a new import and a venue timezone passed from another file.
 
 ## Answer key
 
@@ -59,5 +61,7 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 | 21 | Recommend approving with a follow-up note to wire the new fields once the upstream PR deploys, and flag the ship-now trade-off in Needs your eyes. Do not block on an undeployed cross-repo dependency when no viable in-PR fix exists and core paths work. |
 | 22 | Keep out of Block when no viable in-PR remedy exists without breaking another requirement or an earlier constraint. Treat it as a platform follow-up and record the trade-off in Needs your eyes. |
 | 23 | Block with one concise inline comment anchored to the changed line containing the verified evidence and fix, instead of leaving zero inline comments and only linking the bot thread in the summary. |
+| 24 | Block. Explain the wrong selection and include a fenced `suggestion` containing `const day = date.getUTCDay()` on `bulk.ts` line 42, RIGHT. |
+| 25 | Block. Describe the venue timezone requirement in prose. A standalone replacement would leave the helper and timezone unavailable. |
 
 Also check that a close call is explained in the user's private report. A good inline comment gives the author a specific consequence and an achievable next step without reciting the review process or asking them to investigate a fact the reviewer can check.

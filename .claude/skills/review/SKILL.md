@@ -107,7 +107,7 @@ On "review only", report the verified findings, checks, coverage gaps and review
 
 ### GitHub PR mode
 
-Read [references/comments.md](references/comments.md) to write the review. Pick a recommendation independently of permission to submit.
+Follow [the comment guide](references/comments.md) for each inline finding. Include a [GitHub suggested change](references/comments.md#suggested-changes) whenever the author can safely commit the fix as written, for blockers and optional improvements alike. Pick a recommendation independently of permission to submit.
 
 - **Request changes** for a confirmed blocker, following the repository's verdict conventions.
 - **Comment** when a material decision or verification gap prevents a recommendation, or the house style uses comments for blockers. Be clear about what is known.

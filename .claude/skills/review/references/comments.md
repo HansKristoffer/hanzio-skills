@@ -13,7 +13,16 @@ Group one cause into one thread on the line where a fix belongs. Link the other 
 - Lead with the specific consequence or small change. Name the user, record or operation in everyday language. Give just enough of the chain to see why it happens. Link the other reader, rule or ticket when it settles the point, using a clickable identifier.
 - Write as a teammate. Use "I tried" only for a flow you ran. For a trace, describe what the code does. Use "could we" when proposing a change, or ask a direct question when a product decision matters. Vary naturally. Keep blame, canned praise and speculation out.
 - Aim for one to three short sentences. Concrete values often fit in the sentence. For a multi-step bug, give the shortest sequence that reproduces it. Leave out the explanation of any code already visible at the anchor.
-- Offer the smallest safe change or state what must hold. When a local replacement is complete, use a `suggestion` block anchored to **exactly** the lines it replaces on the right side. Check indentation, imports and surrounding branches. If another file, a missing import or a product choice is involved, describe the outcome instead.
+
+## Suggested changes
+
+Would clicking **Commit suggestion** alone fix the problem? If so, explain the consequence briefly and include the complete replacement in a fenced `suggestion` block in the same inline comment. Keep the finding's severity.
+
+Anchor exactly the lines replaced in one `RIGHT` diff hunk at the reviewed head. For multiple lines, set `startLine` to the first and `line` to the last. Preserve indentation and any unchanged lines within the range. Check imports and surrounding branches.
+
+Use prose for fixes that need another edit, overlap another suggestion, depend on a product decision or lack a valid anchor.
+
+## Examples
 
 Examples show the level of detail. Use the actual evidence and the author's vocabulary.
 
@@ -62,7 +71,7 @@ Make the first sentence useful on its own. A short specific acknowledgement is w
 
 Add a short note only when it changes what the author should do or trust. Link an unmet requirement to its source. Put a verified manual release step at the moment it matters, for example "Before enabling this, deploy the invoice worker so it can read the new status." Mention a material testing gap under **Not checked**, including a skipped browser pass and the safe command tried. Link uploaded evidence when available. Skip change recaps, passed requirements, local paths and routine follow-up requests.
 
-Read the whole review once more. Remove repeats, unverified fixes and any request to investigate something you can check yourself. Check links and anchors. Strip secrets, private data and local credentials from text, quoted output and captures.
+Read the whole review once more. Remove repeats, unverified fixes and any request to investigate something you can check yourself. Check links and anchors. Check each prose-only fix for a missed [suggested change](#suggested-changes). Strip secrets, private data and local credentials from text, quoted output and captures.
 
 ## Attribution footer
 
