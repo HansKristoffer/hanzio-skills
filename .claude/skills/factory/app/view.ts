@@ -157,7 +157,8 @@ export type DeriveStatusInput = {
 	outcome: string | null
 	stage: Stage | 'resolve'
 	threadGone: boolean
-	worker?: { running: boolean; status: string }
+	supportReply?: boolean
+	worker?: { running: boolean; status: string; pendingRequestCount?: number | null }
 	undelivered: boolean
 	stuck: boolean
 	decisions: DecisionRow[]
@@ -199,6 +200,7 @@ const SUBMITTED = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes'
 export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 	const { state, outcome, stage, threadGone, undelivered, stuck, decisions, waiting, runs, findings, prChecks, review } = input
 	const lastReview = review?.last ?? null
+	const pendingReview = review?.stack ? review.stack.pending > 0 : lastReview?.state === 'pending'
 	const openDecisions = decisions.filter((d) => d.answer === null && d.superseded_by === null)
 	const pendingDelivery = decisions.filter((d) => d.answered_via === 'page' && d.delivery !== 'sent')
 	const activeRun = runs.filter((r) => r.state === 'running').at(-1) ?? null
@@ -269,6 +271,15 @@ export function deriveStatus(input: DeriveStatusInput): DerivedStatus {
 		group = 'needs'
 		tone = 'warn'
 		label = 'Answer not delivered'
+	} else if (input.worker?.pendingRequestCount && !pendingReview) {
+		group = 'needs'
+		tone = 'warn'
+		label = 'T3 request'
+		actionLabel = 'Open request'
+	} else if (input.supportReply) {
+		group = 'needs'
+		tone = 'warn'
+		label = 'Check Support replies'
 	} else if (waiting && waiting.on === 'limit') {
 		group = 'paused'
 		tone = 'idle'

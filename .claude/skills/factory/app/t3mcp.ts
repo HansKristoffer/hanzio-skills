@@ -1,6 +1,6 @@
 // Reads T3 Code environments, projects, and threads through t3events.ts's shared single-token MCP session. The
 // Cockpit and the Dashboard read them with the same helpers here.
-import { GITHUB_PR_URL_RE, mapPool, parseMs } from './source-helpers.ts'
+import { GITHUB_PR_URL_RE, githubPrUrl, mapPool, parseMs } from './source-helpers.ts'
 import { isActiveStatus } from './t3.ts'
 import type { T3McpCallResult } from './t3events.ts'
 
@@ -11,6 +11,9 @@ export type T3ThreadPr = {
 	state: string
 	watching: boolean
 }
+
+/** A transient miss can recover. After this many consecutive misses, stop offering a link to the owner. */
+export const MISSING_LIMIT = 3
 
 export type T3ThreadSummary = {
 	environmentId: string
@@ -37,8 +40,21 @@ export type T3ThreadSummary = {
 	/** `updatedAt` value at which `t3_thread_read` last enriched this thread, so unchanged threads skip re-reads. */
 	enrichedUpdatedAt?: number | null
 	pullRequests: T3ThreadPr[]
+	/** Full list for context only. A link here never selects a worker for a PR. Null cursor means complete. */
+	prLinks?: { count: number; urls: string[]; cursor?: string | null; retryAt?: number }
 	createdAt: number
 	updatedAt: number
+}
+
+export function threadPrUrls(t: T3ThreadSummary) {
+	const urls = [...t.pullRequests.map((p) => p.url), ...(t.prLinks?.urls ?? [])]
+	return [...new Set(urls.map(githubPrUrl).filter((u) => u !== null))]
+}
+
+/** A shift coordinator naming many tickets is not an investigation of each one. */
+export function ninjaThreadKeys(t: T3ThreadSummary) {
+	const text = `${t.title} ${t.branch ?? ''} ${(t.linearUrls ?? []).join(' ')}`
+	return [...new Set(text.toUpperCase().match(/\bNINJ-\d+\b/g) ?? [])]
 }
 
 export type T3EnvStatus = {
@@ -287,6 +303,18 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 	if (!listed.ok) return { ok: false, fetchedAt, error: listed.error, environments: [], threads: [] }
 	const environments = listed.envs
 
+	// T3's preview omits closed PRs and can even truncate open ones. Unlinking can change it without a new message.
+	function trackPrLinks(t: T3ThreadSummary, count: unknown) {
+		if (typeof count !== 'number' || count <= t.pullRequests.length) {
+			delete t.prLinks
+			return
+		}
+		const prev = prevByKey.get(`${t.environmentId}:${t.threadId}`)
+		t.prLinks = prev?.prLinks?.count === count && t.updatedAt && t.updatedAt === prev.updatedAt &&
+			t.pullRequests.length === prev.pullRequests.length && t.pullRequests.every((p, i) => p.url === prev.pullRequests[i]?.url)
+			? prev.prLinks : { count, urls: [] }
+	}
+
 	function toSummary(t: Record<string, unknown>, env: T3EnvStatus, repos: Map<string, string | null>): T3ThreadSummary | null {
 		const row = parseThreadRow(t, env, repos)
 		if (!row) return null
@@ -294,7 +322,12 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 		const pendingBg = t.pendingBackgroundTasks
 		const prev = prevByKey.get(`${row.environmentId}:${row.threadId}`) ?? prevByKey.get(`${env.id}:${row.threadId}`)
 		const canReuseEnrichment = !!prev && prev.updatedAt === row.updatedAt && row.updatedAt > 0
-		return {
+		const previousCount = canReuseEnrichment ? prev.pendingRequestCount : null
+		// The list reports waitingForInput even outside the detail read budget. A reply can clear
+		// it without changing updatedAt. Use an exact count when available.
+		const pendingRequestCount = typeof t.pendingRequestCount === 'number' ? t.pendingRequestCount
+			: t.waitingForInput === false ? 0 : t.waitingForInput === true ? previousCount || 1 : previousCount
+		const thread: T3ThreadSummary = {
 			...row,
 			environmentLabel: env.label,
 			isLocal: env.local,
@@ -304,14 +337,15 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 			snoozed: t.snoozed === true,
 			blockedOnThreadWait: t.blockedOnThreadWait === true,
 			pendingBackgroundTasks: Array.isArray(pendingBg) ? pendingBg.length : Number(pendingBg ?? 0) || 0,
-			// Preserve prior enrichment across settles/read failures until overwritten by a fresh t3_thread_read.
-			pendingRequestCount: typeof t.pendingRequestCount === 'number' ? t.pendingRequestCount : canReuseEnrichment ? prev.pendingRequestCount : null,
+			pendingRequestCount,
 			branch: row.branch ?? prev?.branch ?? null,
 			latestRunRequestedAt: prev?.latestRunRequestedAt ?? null,
 			lastAssistantExcerpt: prev?.lastAssistantExcerpt ?? null,
 			...(prev?.linearUrls?.length ? { linearUrls: prev.linearUrls } : {}),
-			enrichedUpdatedAt: canReuseEnrichment ? (prev.enrichedUpdatedAt ?? (prev.pendingRequestCount !== null ? prev.updatedAt : null)) : null
+			enrichedUpdatedAt: canReuseEnrichment ? prev.enrichedUpdatedAt ?? null : null
 		}
+		trackPrLinks(thread, t.pullRequestCount)
+		return thread
 	}
 
 	function applyThreadDetail(thread: T3ThreadSummary, payload: Record<string, unknown>) {
@@ -332,6 +366,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 		if (Array.isArray(detail.pullRequests) && detail.pullRequests.length) {
 			thread.pullRequests = normalizePrs(detail.pullRequests)
 		}
+		if (detail.pullRequestCount !== undefined || thread.prLinks) trackPrLinks(thread, detail.pullRequestCount ?? thread.prLinks?.count)
 		const latestRun = extractLatestRunRequestedAt(detail) ?? extractLatestRunRequestedAt(payload)
 		if (latestRun) thread.latestRunRequestedAt = latestRun
 		const msgs = payload.items ?? detail.items ?? payload.messages ?? detail.messages
@@ -404,7 +439,14 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 	// skipping threads whose updatedAt was already enriched.
 	const limit = Math.max(0, Math.min(50, options.maxThreadReadsPerPass))
 	const recentCutoff = fetchedAt - 72 * 60 * 60_000
-	const isPriority = (t: T3ThreadSummary) => !t.settled || t.running || t.pullRequests.length > 0 || requiredSet.has(t.threadId)
+	const required = (t: T3ThreadSummary) => t.isLocal && requiredSet.has(t.threadId)
+	const isPriority = (t: T3ThreadSummary) => !!t.pendingRequestCount || !t.settled || t.running || t.pullRequests.length > 0 || required(t)
+	const tickets = new Set(allThreads.filter((t) => [1, 2].includes(ninjaThreadKeys(t).length)))
+	// A release check may share only the repository and a PR with the investigation.
+	const repos = new Set(allThreads.filter((t) => required(t) || tickets.has(t)).map((t) => t.repo).filter(Boolean))
+	const missingLinks = (t: T3ThreadSummary) => t.prLinks && t.prLinks.cursor !== null && (t.prLinks.retryAt ?? 0) <= fetchedAt &&
+		(required(t) || tickets.has(t) || repos.has(t.repo))
+	const reserved = Math.min(allThreads.filter(missingLinks).length, Math.round(limit / 3))
 	const candidates = allThreads
 		.filter((t) => {
 			if (t.snoozed) return false
@@ -415,7 +457,7 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 			return isPriority(t) || (movedSincePrev && !!prev.branch) || recentUnbranched
 		})
 		.sort((a, b) => Number(isPriority(b)) - Number(isPriority(a)) || b.updatedAt - a.updatedAt)
-		.slice(0, limit)
+		.slice(0, limit - reserved)
 
 	await mapPool(candidates, 6, async (thread) => {
 		const res = await options.callTool('t3_thread_read', {
@@ -426,6 +468,29 @@ export async function readT3CockpitSnapshot(options: ReadT3Options): Promise<T3C
 		})
 		if (!res.ok) return
 		applyThreadDetail(thread, res.data)
+	})
+
+	// Share the detail budget. Resume one page per thread per refresh, with a cooldown on older T3 versions.
+	const gaps = allThreads.filter(missingLinks).sort((a, b) => Number(required(b)) - Number(required(a)) ||
+		Number(tickets.has(b)) - Number(tickets.has(a)) || b.updatedAt - a.updatedAt)
+	await mapPool(gaps.slice(0, limit - candidates.length), 4, async (thread) => {
+		const links = thread.prLinks!
+		const res = await options.callTool('list_thread_pull_requests', {
+			threadId: thread.threadId, ...(!thread.isLocal && { environmentId: thread.environmentId }),
+			...(links.cursor && { cursor: links.cursor })
+		})
+		if (!res.ok || !Array.isArray(res.data.pullRequests)) {
+			thread.prLinks = { ...links, retryAt: fetchedAt + 5 * 60_000 }
+			return
+		}
+		const urls = new Set(links.urls)
+		for (const pr of listOf(res.data, 'pullRequests')) {
+			const url = typeof pr.url === 'string' && githubPrUrl(pr.url)
+			if (url) urls.add(url)
+		}
+		const next = res.data.nextCursor
+		const more = typeof next === 'string' && next && next !== links.cursor && (!links.cursor || urls.size > links.urls.length)
+		thread.prLinks = { count: links.count, urls: [...urls], cursor: more ? next : null }
 	})
 
 	const localStatus = environments.find((e) => e.local)

@@ -57,6 +57,15 @@ const makeDecision = (over: Partial<DecisionRow>): DecisionRow => ({
 })
 
 describe('deriveStatus', () => {
+	test('a Support reply supersedes a wait without hiding outstanding questions or T3 requests', () => {
+		const input = { ...baseInput(), stage: 'resolve' as const, supportReply: true,
+			waiting: { on: 'reply', since: 500, until: null, who: [], overdue: false, note: 'Check the order', safetyNet: 'on' } as WaitingInfo }
+		expect(deriveStatus(input)).toMatchObject({ group: 'needs', label: 'Check Support replies' })
+		expect(deriveStatus({ ...input, worker: { running: false, status: 'completed', pendingRequestCount: 1 } }).actionLabel).toBe('Open request')
+		expect(deriveStatus({ ...input, decisions: [makeDecision({})] }).label).toBe('1 question')
+		expect(deriveStatus({ ...input, state: 'closed' }).group).toBe('done')
+	})
+
 	test('classifies open decisions, action labels, and blocking pause time', () => {
 		const d = deriveStatus({
 			...baseInput(),
@@ -186,6 +195,18 @@ describe('deriveStatus of a review issue', () => {
 	// What `review saved` leaves: waiting on the PR's author, and long past any overdue limit.
 	const onAuthor: WaitingInfo = { on: 'review', note: null, since: 3000, until: null, who: ['@someone-else'], overdue: false, safetyNet: 'on' }
 	const status = (last: ReviewStatus['last']) => deriveStatus({ ...baseInput(), waiting: onAuthor, review: { running: null, last, unseen: null } })
+
+	test('a native request needs a reply even during a run, while a saved GitHub draft keeps its submission action', () => {
+		const worker = { running: true, status: 'running', pendingRequestCount: 1 }
+		const input = { ...baseInput(), worker, waiting: onAuthor }
+		const request = { group: 'needs', label: 'T3 request', actionLabel: 'Open request' }
+		expect(deriveStatus({ ...input, stage: 'resolve' })).toMatchObject(request)
+		expect(deriveStatus({ ...input, review: { running: { n: 1, since: 5000 }, last: null, unseen: null } })).toMatchObject(request)
+		expect(deriveStatus({ ...input, review: { running: null, last: round({}), unseen: null } })).toMatchObject({
+			group: 'needs', label: 'Submit your review', actionLabel: 'Submit review'
+		})
+		expect(deriveStatus({ ...input, state: 'closed' }).group).toBe('done')
+	})
 
 	test('a pending round asks the user to submit it, with what it recommends', () => {
 		expect(status(round({}))).toMatchObject({

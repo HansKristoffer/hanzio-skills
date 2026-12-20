@@ -222,8 +222,12 @@ test('stale sources auto-sync when sync is omitted', async () => {
 	}
 })
 
-test('a scope names a workspace or a repository', async () => {
+test('a scope names a workspace, a repository or a validated set of repositories', async () => {
 	expect((await overview({ scope: 'acme/app', sync: false })).scope).toEqual({ kind: 'repo', repo: 'acme/app' })
+	expect((await overview({ scope: 'Kanpla/kanpla, Kanpla/backend', sync: false })).scope).toEqual({ kind: 'repos', repos: ['kanpla/backend', 'kanpla/kanpla'] })
+	for (const scope of ['acme/app,not a repo', 'acme/app,,acme/api', 'acme/app,']) {
+		expect((await overview({ scope, sync: false })).error).toContain('scope')
+	}
 	expect((await overview({ scope: 'ws:ws_00000000' })).error).toContain('no workspace ws:ws_00000000: the workspaces are none yet')
 	expect((await overview({ scope: 'not a repo' })).error).toContain('neither ws:<id> nor owner/name')
 })
@@ -288,6 +292,28 @@ test('stack findings start at the first affected layer, keeping a ready base and
 	const compact = await overview({ section: 'react', sync: false })
 	expect(compact.items[0].ci).toEqual(row.ci)
 	expect(compact.items[0].nextStep).toBe(row.nextStep)
+})
+
+test('a busy React section pages by serialized size with stable links and no missing rows', async () => {
+	const nodes = Array.from({ length: 10 }, (_, i) => ({
+		...pr, title: 'Change ' + i, headRefName: 'feature/' + i, number: 200 + i, url: `https://github.com/acme/app/pull/${200 + i}`,
+		commits: commitChecks(undefined, Array.from({ length: 4 }, (_, j) => ({ ...job(i, 'FAILURE'), name: 'Test ' + j + 'x'.repeat(100) })), 'FAILURE')
+	}))
+	h.gh.replies({ ...baseReplies(), 'cockpit-open': { out: { data: { search: { ...empty, nodes } } } } })
+	const full = (await overview()).buckets.react
+	expect(full).toHaveLength(10)
+	const cores = []
+	let offset = 0
+	do {
+		const page = await overview({ section: 'react', offset, sync: false })
+		expect(JSON.stringify(page, null, 2).length).toBeLessThan(20_000)
+		expect(page.items.length).toBeLessThan(10)
+		expect(page.offset).toBe(cores.length)
+		cores.push(...page.items)
+		offset = page.nextOffset
+	} while (offset)
+	expect(cores.map((r) => r.key)).toEqual(full.map((r: any) => r.key))
+	expect(cores.map((r) => r.prUrls)).toEqual(full.map((r: any) => [r.prs[0].url]))
 })
 
 test('MCP sections separate mixed failures, preview limits, optional failures, replacements and partial evidence', async () => {

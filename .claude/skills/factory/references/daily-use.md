@@ -1,6 +1,10 @@
 # A day in Factory
 
-Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Factory acts as your overview and connector hub: each row links its Linear issue, GitHub PR(s), T3 Code thread and Factory case so you can jump straight to the right place for full context. Check the source times at the bottom. If a read failed, Cockpit can still show the last snapshot. Refresh before relying on it, especially before assuming a queue is empty.
+Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. A row connects the Linear ticket, PRs, Factory case and T3 conversations. **Case thread** opens the conversation that owns the work. Other chats can cover a review or a release. Check the source times at the bottom before relying on the snapshot.
+
+Click a list title or a Kanban card for the full finding, questions and related links. **Needs input** filters both views to conversations waiting for you. **Open request** takes you to the chat that raised a T3 request, which may be a separate release thread. Search by ticket, PR number, chat title or a phrase from the finding.
+
+Search for `pos#42` to distinguish PRs with the same number. Expand the link count to see all PRs and chats. T3 can omit merged PRs from its preview. Factory fills in missing links over subsequent refreshes. A chat link provides context only. Check GitHub for the current PR state and verify deployment separately.
 
 ## What needs me?
 
@@ -8,10 +12,16 @@ Open **Cockpit → Now** and pick a workspace, a repo or **All repos**. Factory 
 | --- | --- |
 | **React now** | Click **Answer in T3** to open a decision thread with full context and reply with `1A, 2B`, click **Submit review** for a ready review draft, investigate a failure, or merge a ready PR. A queued PR stays in **Running**. |
 | **Inbox** and **Following** | Catch mentions, approvals with comments and movement on work you joined. |
-| **Ninja** | See urgent Kanpla tickets, what's changed, who acts next and direct links to Linear, PRs and T3 threads right on each row. Click **Answer in T3** for pending calls. Search across the shift. Pause pickups without stopping open cases. |
+| **Ninja** | **Open** groups outstanding Kanpla tickets, including cases still open after Linear marked them done. Read the finding, next actor, holds and waits. Expand for evidence and individual checks. Search across the whole shift, including completed tickets. |
 | **Reviews** | Check your drafts and direct requests first. Click **Submit review** to inspect the diff, edit comments and submit in Factory, or click **T3 thread** / **Open in T3** for chat context. An **Optional** pick still needs review and GitHub assigned it to a teammate. |
 | **Waiting on others** | See who or what can move the work forward. Add a note to remember the next check, or snooze it. |
-| **Wrap up** | Check the open Linear ticket or saved reminder after a merge. Use **Standup** for the wider list of what shipped. |
+| **Wrap up** | Check the open Linear ticket or saved reminder after a merge. On a support case, verify deployment and the original symptom. If Linear is already resolved, check the remaining obligations before closing Factory. |
+
+## Follow Support
+
+**Ninja → Conversations** groups Slack threads by who acts next. Search by contact or report. Open Slack for the conversation, **Latest in Linear** for the mirrored message or **Case thread** for the investigation. A child report may share its parent's T3 thread. **New replies** need a check. **Reply needed** means we owe an answer. The person waiting may differ from the last speaker.
+
+Factory checks assigned, active cases every two minutes. **Refresh** checks now. Connected Linear threads bring Slack replies and corrections to the case's T3 chat. Check manual or disconnected threads in Slack. A pending notice retries after a successful read. Factory never posts a reply from this view.
 
 ## Read the checks
 
@@ -30,7 +40,7 @@ In the project's T3 Code thread, give Factory a link, the outcome you want and a
 
 For a support case choose **Resolve ticket** in New issue or on a Linear row in Cockpit, or **Resolve** on an Intake row. The [ticket thread](resolve-issue.md) works through the evidence with `resolve-issue`. Follow its reports and decisions on the issue page. A resolution can be an answer, a verified repair or a handoff.
 
-For ongoing work, reopen its Factory issue or thread. The issue shows the latest proof, open choices and what the thread is waiting for. On a build, check the agreed criteria and the proof on the current commit. Approval of a plan and permission to merge are separate choices. Enable auto-ship only if you want Factory to proceed when the project's checks allow it.
+**Answer in T3** takes you to the owning chat. Read the latest summary and send the codes shown there, or reply in your own words. You can answer a subset. Remaining choices keep their numbers. If the owner link is unavailable, **Open case** shows the facts and fallback controls. For builds, plan approval and merge permission are separate. Enable auto-ship only if you want Factory to proceed when the project's checks allow it.
 
 ## Before sending a review
 

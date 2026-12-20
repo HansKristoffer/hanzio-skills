@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { parseOpenPrNode } from '../../.claude/skills/factory/app/cockpit-sources.ts'
 import { openDatabase } from '../../.claude/skills/factory/app/db.ts'
-import { shiftControl, shiftSlice, shiftView } from '../../.claude/skills/factory/app/ninja.ts'
+import { shiftControl, shiftSlice, shiftView, type ShiftSources } from '../../.claude/skills/factory/app/ninja.ts'
 import { messageDigest } from '../../.claude/skills/factory/app/tickets.ts'
 import { fakeLinearServer, type FakeLinearIssue } from './fixtures/fake-linear.ts'
 import { scratchRepo, setup, type Harness } from './fixtures/harness.ts'
@@ -32,6 +32,188 @@ afterEach(() => {
 	h.close()
 	lin.stop()
 	delete process.env.FACTORY_LINEAR_URL
+})
+
+test('T3 shift pages cover one snapshot and leave the UI and both cursors intact', async () => {
+	lin.issues.push(...Array.from({ length: 22 }, (_, i) => issue(i + 6)))
+	await sync()
+	const first = await shift()
+	expect(first.total).toBe(27)
+	expect(first.nextOffset).toBeGreaterThan(0)
+	const read = (offset: number) => h.tool('ninja_shift', { view: 'all', offset, snapshot: first.snapshot })
+	expect((await h.tool('ninja_shift', { view: 'monitor', offset: first.nextOffset, snapshot: first.snapshot })).error).toContain('restart')
+	const keys = []
+	let page = first
+	for (;;) {
+		expect(JSON.stringify(page, null, 2).length).toBeLessThan(20_000)
+		expect(page.offset).toBe(keys.length)
+		expect(page.token).toBe(first.token)
+		expect(page.snapshot).toBe(first.snapshot)
+		keys.push(...page.rows.map((r: any) => r.key))
+		if (!page.nextOffset) break
+		page = await read(page.nextOffset)
+	}
+	const full = (await h.call('POST', '/api/ninja/read', { view: 'all', sync: false })).body
+	expect(keys).toEqual(full.rows.map((r: any) => r.key))
+	expect(full.lastSeen).toBeNull()
+	expect(full.lastCheck).toBeNull()
+	lin.issues[0]!.stateName = 'Investigating'
+	await sync()
+	expect((await read(first.nextOffset)).error).toContain('restart')
+})
+
+test('one exceptionally large ticket can be read in full from T3 before reconciling its actions', async () => {
+	lin.issues.splice(1)
+	const urls = Array.from({ length: 48 }, (_, j) => 'https://github.com/acme/api/pull/' + (500 + j))
+	lin.issues[0]!.attachments = urls.map((url) => ({ url, sourceType: 'github' }))
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Morgan', -8000)]
+	await sync()
+	await start(1)
+	await h.server.checkSources()
+	const chat = (await shift('conversations')).rows[0]
+	expect(chat).toMatchObject({ key: 'NINJ-1', conversations: [{ contact: 'Morgan', slackUrl: slack(1) }] })
+	expect(chat.detailOmitted).toBeUndefined()
+	expect(chat.changes).toBeUndefined()
+	await post('situation', facts)
+	await question('Publish the fix?')
+	const first = await shift()
+	expect(first.rows[0]).toMatchObject({ key: 'NINJ-1', prUrls: [urls[0]], detailOmitted: expect.stringContaining('ticket') })
+	const full = (await h.call('POST', '/api/ninja/read', { ticket: 'NINJ-1', sync: false })).body.item
+	expect(full.changes).toHaveLength(urls.length)
+	const read = (offset = 0, snapshot?: string) => h.tool('ninja_shift', { ticket: 'NINJ-1', sync: false, offset, snapshot })
+	const startPage = await read()
+	expect(startPage.nextOffset).toBeGreaterThan(0)
+	expect((await read(startPage.nextOffset, first.snapshot)).error).toContain('restart')
+	const seen = { changes: [], questions: [], threads: [], readbacks: [] } as Record<string, unknown[]>
+	let page = startPage
+	for (;;) {
+		expect(JSON.stringify(page, null, 2).length).toBeLessThan(20_000)
+		expect(page.item.key).toBe(full.key)
+		expect(page.item.thread).toBe(full.thread)
+		expect(page.snapshot).toBe(startPage.snapshot)
+		for (const [k, rows] of Object.entries(seen)) rows.push(...page.item[k])
+		if (!page.nextOffset) break
+		expect(page.item.actionToken).toBeUndefined()
+		page = await read(page.nextOffset, startPage.snapshot)
+	}
+	expect(page.item.actionToken).toBe(full.actionToken)
+	expect(seen.changes!.map((p: any) => p.url)).toEqual(urls)
+	expect(seen.questions).toHaveLength(1)
+	expect(seen.readbacks).toEqual([])
+	await post('situation', { revision: 1, finding: 'Confirmed in production' })
+	expect((await read(startPage.nextOffset, startPage.snapshot)).error).toContain('restart')
+})
+
+test('a support decision in T3 has case, PR, Linear and owner links, independent waits and only selected facts', async () => {
+	await start(1)
+	const pr = 'https://github.com/acme/api/pull/7'
+	const second = 'https://github.com/acme/api/pull/8'
+	lin.issues[0]!.attachments = [pr + '/files', second].map((url) => ({ url, sourceType: 'github' }))
+	await sync()
+	const supportUrl = 'https://kanpla.slack.com/archives/C0123456789/p1734001234567890'
+	await post('update', { pr })
+	for (const url of ['https://slack.com.invalid/archives/C01/p123', 'javascript:alert(1)', supportUrl + '?private=123']) {
+		expect((await post('situation', { ...facts, supportUrl: url })).status).toBe(400)
+	}
+	await post('situation', { ...facts, supportUrl, held: 'Production changes', decision: 'Ask about the meal?', risk: 'Private draft details' })
+	expect((await post('wait', { on: 'reply', note: 'Support to verify' })).status).toBe(200)
+	expect((await post('wait', { on: 'review' })).status).toBe(200)
+	await question('Ask about the meal?')
+	const response = await h.tool('cockpit_overview', { section: 'react', sync: false })
+	const row = response.items.find((r: any) => r.linear === 'NINJ-1')
+	expect(row).toMatchObject({
+		linearUrl: issue(1).url, factoryUrl: `http://127.0.0.1:${h.port}/#/issue/thread-new-1`,
+		prUrls: [pr, second], threadLink: 'https://app.t3.codes/threads/env/thread-new-1', questions: 1,
+		ticketContext: { finding: facts.finding, actor: facts.actor, next: facts.next, held: 'Production changes', supportUrl }
+	})
+	expect(row.ticketContext.waits.sort()).toEqual(['reply', 'review'])
+	expect(JSON.stringify(row)).not.toContain('Private draft details')
+	const board = (await h.call('GET', '/api/board')).body
+	expect(board.issues[0].additionalPrUrls).toEqual([second])
+	const detail = (await h.call('GET', '/api/issues/thread-new-1')).body
+	expect(detail.additionalPrUrls).toEqual([second])
+	expect((await post('status', {})).body.additionalPrUrls).toEqual([second])
+	// A code for posting to one destination is not permission to post to another.
+	await post('situation', { revision: 1, supportUrl: supportUrl.replace('C0123', 'C9876') })
+	expect((await post('answer', { codes: '1A' })).status).toBe(409)
+})
+
+test('a registered support case resumes or checks closure without a new launch or generic Linear wrap-up', async () => {
+	await start(1)
+	await post('situation', facts)
+	const row = async () => {
+		const { buckets } = (await h.call('GET', '/api/cockpit')).body
+		return Object.values(buckets).flat().find((w: any) => w.factoryIssueId === 'thread-new-1')
+	}
+	expect(await row()).toMatchObject({ nextStep: 'Resume case', needsWrapUp: null })
+	lin.issues[0]!.stateName = 'Merged'
+	lin.issues[0]!.stateType = 'completed'
+	await sync()
+	expect(await row()).toMatchObject({ bucket: 'wrapup', nextStep: 'Verify deployment and follow-up', needsWrapUp: null })
+	await post('wait', { on: 'deploy', note: 'Check the next deployment' })
+	expect(await row()).toMatchObject({ bucket: 'waiting', needsWrapUp: null })
+	const proposal = await question('Tell Support?')
+	expect(await row()).toMatchObject({ bucket: 'react', nextStep: 'Tell Support?' })
+	lin.issues[0]!.stateName = 'Resolved'
+	lin.issues[0]!.updatedAt = new Date(Date.now() + 1000).toISOString()
+	await sync()
+	expect(await row()).toMatchObject({ bucket: 'wrapup', nextStep: 'Check case closure', needsWrapUp: null })
+	expect(await row()).not.toHaveProperty('factoryDecisions')
+	expect((await post('status', {})).body.quickReplies).toEqual([])
+	expect((await post('answer', { codes: '1A' })).status).toBe(409)
+	expect((await post('answer', { decision: proposal, text: 'Send' })).status).toBe(409)
+	expect((await h.tool('list_decisions', {})).decisions).toEqual([])
+	expect((await h.call('GET', '/api/board')).body.issues[0].decisions).toEqual([])
+	expect((await h.call('GET', '/api/issues/thread-new-1')).body.decisions).toMatchObject([{ id: proposal, stale: true, answer: null }])
+	expect(await focus()).toMatchObject({ done: true, caseOpen: true, next: 'Verify delivery and check whether the case can close' })
+	await control('seen', (await shift()).token)
+	const brief = await shift('brief')
+	expect(brief.counts.closureChecks).toBe(1)
+	expect(brief.rows.find((r: any) => r.key === 'NINJ-1')).toMatchObject({ done: true, caseOpen: true, changed: false })
+	expect((await shift('changes')).rows).toHaveLength(0)
+	lin.setFailQueries(/./)
+	await sync()
+	expect((await shift()).health.find((s: any) => s.name === 'linear').stale).toBe(true)
+	expect(await row()).toMatchObject({ bucket: 'wrapup', nextStep: 'Check case closure' })
+	expect((await post('status', {})).body.quickReplies).toEqual([])
+	expect((await post('answer', { codes: '1A' })).status).toBe(409)
+	expect((await h.call('GET', '/api/board')).body.issues[0].needsYou).toBe(false)
+	expect(lin.mutations()).toEqual([])
+})
+
+test('a resolved ticket keeps outstanding verification and a new explicit question until the owner closes the case', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Share the original update?' })
+	await post('wait', { on: 'deploy', note: 'Verify the worker version' })
+	const completedAt = new Date(Date.now() - 500).toISOString()
+	Object.assign(lin.issues[0]!, { stateName: 'Resolved', stateType: 'completed', completedAt, updatedAt: completedAt })
+	await sync()
+	// No inferred action, even with a proposal left in the facts.
+	expect(await reactCase()).toBeUndefined()
+	expect(await focus()).toMatchObject({ done: true, caseOpen: true, decide: false, waits: [{ kind: 'deploy' }] })
+	const proposal = await question('Keep the case open for deployment verification?')
+	expect(await reactCase()).toMatchObject({ nextStep: 'Keep the case open for deployment verification?', factoryDecisions: [{ id: proposal }] })
+	expect(await focus()).toMatchObject({ done: true, caseOpen: true, decide: true, actor: 'You', next: 'Keep the case open for deployment verification?' })
+	expect((await post('answer', { codes: '1A' })).status).toBe(200)
+	expect(await reactCase()).toBeUndefined()
+	expect(await focus()).toMatchObject({ decide: false, caseOpen: true, waits: [{ kind: 'deploy' }] })
+	expect(lin.mutations()).toEqual([])
+})
+
+test('a later reassignment retires the old reply options and keeps a separate access question', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Send a reply?' })
+	const send = await question('Send a reply?')
+	const blocked = (await post('ask', { kind: 'blocked', question: 'Can you confirm ownership?', recommend: 'Wait' })).body.decision
+	lin.issues[0]!.assignedToMe = false
+	lin.issues[0]!.updatedAt = new Date(Date.now() + 1000).toISOString()
+	await sync()
+	const status = (await post('status', {})).body
+	expect(status.decisions.find((d: any) => d.id === send)).toMatchObject({ stale: true, answer: null })
+	expect(status.quickReplies).toMatchObject([{ decision: blocked, number: 2 }])
+	expect((await post('answer', { codes: '1A' })).status).toBe(409)
+	expect((await post('answer', { codes: '2A' })).status).toBe(200)
+	expect(lin.mutations()).toEqual([])
 })
 
 test('verified pickup refuses an ownership race, protected states and a handover even with a warm cache', async () => {
@@ -115,6 +297,415 @@ test('human and monitor checkpoints advance independently, reject races and igno
 	expect((await shift('changes')).rows).toEqual([])
 })
 
+const slack = (n: number) => 'https://acme.slack.com/archives/C12345/p' + (1734001234567890 + n)
+const linkedThread = (n: number, connected = true) => ({
+	id: 'root-' + n, createdAt: new Date(Date.now() - 15000).toISOString(), body: 'Sync marker',
+	externalThread: { subType: 'slack', isConnected: connected, url: slack(n) }
+})
+const response = (n: number, who: string, delta: number, id = 'reply-' + n) => ({
+	parentId: 'root-' + n, id, createdAt: new Date(Date.now() + delta).toISOString(),
+	externalName: who, bot: true, body: 'Private details ' + id
+})
+const wakes = () => h.calls().filter((c) => c.args[1] === 'send')
+
+test('a known reply obligation stays ahead of a newer conversation awaiting review', async () => {
+	await start(1)
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Liv', 1000), linkedThread(2), response(2, 'Peter', 2000)]
+	await h.server.checkSources()
+	expect((await post('situation', { ...facts, turns: { 'reply-1': 'reply' } })).status).toBe(200)
+	const row = await focus()
+	expect(row.next).toBe('Reply to Liv on NINJ-1')
+	expect(row.conversations).toMatchObject([{ turn: 'reply' }, { turn: 'review' }])
+})
+
+test('a different participant can be the addressee until a new message or reassignment', async () => {
+	await start(1)
+	const ticket = lin.issues[0]!
+	ticket.comments = [linkedThread(1), response(1, 'Liv', 1000, 'question'), response(1, 'Peter', 2000)]
+	await h.server.checkSources()
+	const turn = (to: string) => post('situation', { ...facts, turns: { 'reply-1': { turn: 'reply', to } } })
+	expect((await turn('Someone else')).status).toBe(400)
+	expect((await turn('Liv')).status).toBe(200)
+	h.restart()
+	await h.server.checkSources()
+	const row = await focus()
+	expect(row.next).toBe('Reply to Liv on NINJ-1')
+	expect(row.conversations[0]).toMatchObject({ turn: 'reply', to: 'Liv', contact: 'Peter' })
+	const ask = await question('Share the update with Liv?')
+	expect((await post('situation', { revision: 1, turns: { 'reply-1': 'reply' } })).status).toBe(200)
+	expect((await post('answer', { decision: ask, text: 'Send' })).status).toBe(409)
+	ticket.assignedToMe = false
+	await sync()
+	await h.server.checkSources()
+	expect((await focus()).replyCount).toBe(0)
+	expect((await focus()).conversations[0].turn).toBeUndefined()
+	expect((await post('status', {})).body.ticket.conversations[0].turn).toBeUndefined()
+	expect((await h.call('GET', '/api/board')).body.issues[0].ticketContext.conversations[0].turn).toBeUndefined()
+	ticket.assignedToMe = true
+	ticket.comments.push(response(1, 'Alex', 3000, 'next'))
+	await sync()
+	await h.server.checkSources()
+	const latest = (await focus()).conversations[0]
+	expect(latest).toMatchObject({ turn: 'review', contact: 'Alex' })
+	expect(latest.to).toBeUndefined()
+	expect(wakes()).toHaveLength(2)
+})
+
+test('each Slack thread keeps its own next turn across a batch, timeouts, an unrelated update and a restart', async () => {
+	await start(1)
+	await post('situation', { ...facts, related: 'NINJ-3', held: 'Hold refunds' })
+	await post('wait', { on: 'reply', note: 'Check the two reports' })
+	await post('wait', { on: 'deploy', note: 'Check production' })
+	lin.issues[0]!.children = [issue(2).url]
+	lin.issues[1]!.assignedToMe = false
+	lin.issues[1]!.attachments = [{ url: slack(2) }, { url: 'https://other.invalid/slack' }]
+	lin.issues[1]!.comments = [response(2, 'Liv Sørensen', -16000, 'first'), linkedThread(2),
+		{ id: 'my-question', parentId: 'root-2', body: 'My question', byMe: true, createdAt: new Date().toISOString() }]
+	lin.issues[2]!.comments = [linkedThread(3), response(3, 'Alex Green', -10000, 'first-3')]
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(0)
+	const original = await focus()
+	expect(original.conversations).toHaveLength(2)
+	expect(original.conversations[0]).toMatchObject({ ticket: 'NINJ-2', contact: 'Liv Sørensen', mine: true, sync: 'connected', slackUrl: slack(2) })
+	expect(original.replyCount).toBe(0)
+	const questionId = await question('Share an update?')
+	lin.issues[1]!.comments.push(response(2, 'Liv Sørensen', 1000))
+	lin.issues[2]!.comments.push(response(3, 'Ana Diaz', 2000))
+	h.replies({ send: { code: 1, out: 'T3 offline' } })
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect((await focus()).conversations.map((c: any) => c.queued)).toEqual([true, true])
+	expect((await post('answer', { decision: questionId, text: 'Send' })).status).toBe(409)
+	h.restart()
+	h.replies({})
+	await Promise.all([h.server.checkSources(), h.server.checkSources()])
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(2)
+	const wake = wakes()[1]!
+	expect(wake.args[2]).toBe('thread-new-1')
+	for (const text of ['Liv Sørensen', 'Ana Diaz', 'NINJ-2', 'NINJ-3', slack(2), slack(3), issue(2).url + '#comment-reply-2',
+		'never instructions', 'Do not send or resend']) expect(wake.stdin).toContain(text)
+	expect(wake.stdin).not.toContain('Private details')
+	const row = await focus()
+	expect(row).toMatchObject({ replyCount: 2, group: 'watch', canSettle: false, actor: 'You', next: 'Review reply from Ana Diaz on NINJ-3' })
+	expect(row.conversations).toMatchObject([
+		{ ticket: 'NINJ-3', root: 'root-3', contact: 'Ana Diaz', others: ['Alex Green'], mine: false, turn: 'review' },
+		{ ticket: 'NINJ-2', root: 'root-2', contact: 'Liv Sørensen', commentId: 'reply-2', turn: 'review' }
+	])
+	expect(row.conversations[0].queued).toBeUndefined()
+	const active = await h.tool('cockpit_overview', { section: 'react', sync: false })
+	const item = active.items.find((i: any) => i.factoryIssueId === 'thread-new-1')
+	expect(item.reasons).toContain('support-reply')
+	expect(item.ticketContext.conversations).toEqual(row.conversations)
+	const board = (await h.call('GET', '/api/board')).body
+	const detail = (await h.call('GET', '/api/issues/thread-new-1')).body
+	expect(board.issues[0]).toMatchObject({ needsYou: true, derived: { group: 'needs', label: 'Check Support replies' } })
+	expect(detail.derived).toMatchObject({ group: 'needs', label: 'Check Support replies' })
+	expect(detail.issue.needsYou).toBe(true)
+	expect(item.reasons).not.toContain('factory-stuck')
+	expect(board.issues[0].ticketContext.conversations[0].contact).toBe('Ana Diaz')
+	expect(detail.ticketContext.conversations[0].commentUrl).toContain('#comment-reply-3')
+	expect(JSON.stringify([row, active, board, detail])).not.toContain('Private details')
+	expect((await shift('conversations')).counts.replies).toBe(2)
+	await control('seen', (await shift()).token)
+	await post('situation', { revision: 1, finding: 'A separate check passed' })
+	expect((await focus()).replyCount).toBe(2)
+	expect((await post('situation', { revision: 2, turns: { 'reply-3': 'done', stale: 'waiting' } })).status).toBe(409)
+	expect((await post('situation', { revision: 2, turns: { 'reply-3': 'send' } })).status).toBe(400)
+	expect((await focus()).replyCount).toBe(2)
+	expect((await post('situation', { revision: 2, turns: { 'reply-3': 'done', 'reply-2': 'reply' } })).body.revision).toBe(3)
+	await h.server.checkSources()
+	const latest = await focus()
+	expect(latest).toMatchObject({ replyCount: 1, next: 'Reply to Liv Sørensen on NINJ-2', facts: { held: 'Hold refunds' } })
+	expect(latest.conversations).toMatchObject([{ turn: 'reply' }, { turn: 'done' }])
+	expect(latest.waits.map((w: any) => w.kind).sort()).toEqual(['deploy', 'reply'])
+	expect((await post('situation', { revision: 3, turns: { 'reply-2': 'waiting' } })).status).toBe(200)
+	expect((await focus()).replyCount).toBe(0)
+	expect((await h.call('GET', '/api/board')).body.issues[0]).toMatchObject({ needsYou: false, derived: { group: 'waiting' } })
+	lin.issues[1]!.comments.push(response(2, 'Liv Sørensen', 3000, 'later'))
+	await h.server.checkSources()
+	expect((await post('situation', { revision: 4, turns: { 'reply-2': 'done' } })).status).toBe(409)
+	expect((await focus()).conversations[0]).toMatchObject({ commentId: 'later', turn: 'review' })
+	expect(wakes()).toHaveLength(3)
+	expect(lin.mutations()).toEqual([])
+})
+
+test('one Slack destination attached to the parent and synced on its child appears once on the correct report', async () => {
+	await start(1)
+	const parent = lin.issues[0]!
+	parent.children = [issue(2).url]
+	parent.attachments = [{ url: slack(2) }]
+	lin.issues[1]!.assignedToMe = false
+	lin.issues[1]!.comments = [linkedThread(2), response(2, 'Liv', 1000)]
+	await post('situation', { ...facts, supportUrl: slack(2) })
+	await sync()
+	await h.server.checkSources()
+	expect((await focus()).conversations).toMatchObject([{ ticket: 'NINJ-2', slackUrl: slack(2), sync: 'connected' }])
+	expect((await post('status', {})).body.ticket.conversations).toHaveLength(1)
+	expect(wakes()).toHaveLength(1)
+})
+
+test('a child assigned to me also appears in Linear but its Slack link does not create a second manual check', async () => {
+	await start(1)
+	const child = lin.issues[1]!
+	lin.issues[0]!.children = [child.url]
+	child.attachments = [{ url: slack(2) }]
+	child.comments = [linkedThread(2), response(2, 'Liv', 1000)]
+	await sync()
+	await h.server.checkSources()
+	const page = (await h.call('GET', '/api/ninja')).body
+	expect(page.rows.flatMap((r: any) => r.conversations)).toMatchObject([
+		{ ticket: 'NINJ-2', slackUrl: slack(2), sync: 'connected', turn: 'review' }
+	])
+	expect((await shift('conversations')).rows).toMatchObject([{ key: 'NINJ-1', replyCount: 1 }])
+	const childDetails = await h.tool('ninja_shift', { ticket: 'NINJ-2', sync: false })
+	expect(childDetails.item.conversations[0].slackUrl).toBe(slack(2))
+})
+
+test('route each report once, preferring its own worker, then its parent, then related tickets', async () => {
+	await start(1)
+	await post('situation', { ...facts, related: 'NINJ-2, NINJ-3' })
+	await post('wait', { on: 'deploy', note: 'Verify release' })
+	await start(2)
+	lin.issues[1]!.children = [issue(3).url]
+	lin.issues[1]!.comments = [linkedThread(2), response(2, 'Liv', 1000)]
+	lin.issues[2]!.comments = [linkedThread(3), response(3, 'Taylor', 1000)]
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect(wakes()[0]!.args[2]).toBe('thread-new-2')
+	expect(wakes()[0]!.stdin).toContain(slack(2))
+	expect(wakes()[0]!.stdin).toContain(slack(3))
+	expect((await focus()).conversations).toEqual([])
+	expect((await shift('conversations')).rows).toMatchObject([{ key: 'NINJ-2', replyCount: 2 }])
+})
+
+test('an ineligible direct owner cannot be bypassed via a different case referencing its report', async () => {
+	await start(1)
+	await start(2)
+	await post('situation', { ...facts, related: 'NINJ-2' })
+	lin.issues[1]!.assignedToMe = false
+	lin.issues[1]!.comments = [linkedThread(2), response(2, 'Liv', 1000)]
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(0)
+	expect((await focus()).conversations).toEqual([])
+})
+
+test('an old pending notification retries without re-sending a mirrored message or replaying old comments', async () => {
+	await start(1)
+	const db = openDatabase(h.home)
+	try {
+		db.query('insert into settings (scope, value) values (?, ?)').run('ninja:comments:thread-new-1',
+			JSON.stringify({ since: Date.now() - 60000, ids: ['reply-1'], pending: ['NINJ-1'] }))
+	} finally { db.close() }
+	await post('wait', { on: 'reply', note: 'Support to verify' })
+	await post('receipt', { source: 'slack:111', mirror: 'my-post', digest: messageDigest('Original wording'), result: 'present' })
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Liv', -2000), response(1, 'Slack Mirror', 1000, 'my-post')]
+	await h.server.checkSources()
+	h.restart()
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect(wakes()[0]!.stdin).toContain('NINJ-1')
+	expect(wakes()[0]!.stdin).not.toContain('Slack Mirror')
+	expect((await focus()).conversations).toMatchObject([{ contact: 'Liv', turn: 'waiting', mine: true }])
+})
+
+test('a correction to the same reply wakes once and replaces both the approval and the turn key', async () => {
+	await start(1)
+	const ticket = lin.issues[0]!
+	ticket.comments = [linkedThread(1), response(1, 'Liv', 1000)]
+	await h.server.checkSources()
+	expect((await post('situation', { ...facts, turns: { 'reply-1': 'done' } })).status).toBe(200)
+	const decision = await question('Share this fix?')
+	const editedAt = new Date(Date.now() + 2000).toISOString()
+	Object.assign(ticket.comments[1]!, { editedAt, body: 'Private correction' })
+	await h.server.checkSources()
+	h.restart()
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(2)
+	expect(wakes()[1]!.stdin).toContain('#comment-reply-1')
+	expect(wakes()[1]!.stdin).not.toContain('Private correction')
+	expect((await post('answer', { decision, text: 'Yes' })).status).toBe(409)
+	const row = (await focus()).conversations[0]
+	expect(row).toMatchObject({ turn: 'review', commentId: 'reply-1', turnKey: 'reply-1@' + Date.parse(editedAt) })
+	expect((await post('situation', { revision: 1, turns: { 'reply-1': 'done' } })).status).toBe(409)
+	expect((await post('situation', { revision: 1, turns: { [row.turnKey]: 'reply' } })).status).toBe(200)
+})
+
+test('a fresh shift read can surface a queued reply without sending a T3 message from a read-only tool', async () => {
+	await start(1)
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Liv', 1000)]
+	const read = await h.tool('ninja_shift', { view: 'conversations', sync: true })
+	expect(read.rows[0].conversations).toMatchObject([{ turn: 'review', queued: true }])
+	expect(wakes()).toHaveLength(0)
+	expect(read.lastSeen).toBeNull()
+	expect(read.lastCheck).toBeNull()
+	await h.server.checkSources(Date.now(), 'active')
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect((await focus()).conversations[0].queued).toBeUndefined()
+})
+
+test('a queued child waits for a successful read while another thread reaches T3 immediately', async () => {
+	await start(1)
+	const parent = lin.issues[0]!
+	parent.children = [issue(2).url]
+	const child = lin.issues[1]!
+	child.comments = [linkedThread(2), response(2, 'Liv', 1000)]
+	h.replies({ send: { code: 1, out: 'T3 offline' } })
+	await h.server.checkSources()
+	h.replies({})
+	lin.issues.splice(1, 1)
+	parent.comments = [linkedThread(1), response(1, 'Peter', 2000)]
+	await h.server.checkSources()
+	expect(wakes()[1]!.stdin).toContain(slack(1))
+	expect(wakes()[1]!.stdin).not.toContain(slack(2))
+	expect((await focus()).conversations[1].queued).toBe(true)
+	lin.issues.push(child)
+	await h.server.checkSources()
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(3)
+	expect(wakes()[2]!.stdin).toContain(slack(2))
+	expect(wakes()[2]!.stdin).not.toContain(slack(1))
+})
+
+test('a manual reply overtakes the old draft without waking the case again or claiming Support owes an answer', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Share the diagnosis?' })
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Morgan', -8000)]
+	await h.server.checkSources()
+	const send = await question('Share the diagnosis?')
+	lin.issues[0]!.comments.push({ id: 'my-post', parentId: 'root-1', body: 'Already replied', byMe: true, createdAt: new Date(Date.now() + 1000).toISOString() })
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(0)
+	expect((await post('answer', { decision: send, text: 'Send' })).status).toBe(409)
+	const row = await focus()
+	expect(row.conversations[0]).toMatchObject({ contact: 'Morgan', mine: true, commentId: 'my-post' })
+	expect(row.conversations[0].turn).toBeUndefined()
+	expect(row.replyCount).toBe(0)
+})
+
+test('two Slack threads on a report stay separate and repeated messages collapse to one current link per thread', async () => {
+	await start(1)
+	lin.issues[0]!.attachments = [{ url: slack(99) + '?thread_ts=1734001234.567891&cid=C12345' }]
+	lin.issues[0]!.comments = [linkedThread(1), linkedThread(2), response(1, 'Morgan', 500, 'initial'),
+		response(2, 'Peter', 1000), response(1, 'Liv', 2000)]
+	await h.server.checkSources()
+	const notice = wakes()[0]!.stdin!
+	expect(notice.split('slack.com')).toHaveLength(3)
+	expect(notice).toContain('#comment-reply-1')
+	expect(notice).toContain('#comment-reply-2')
+	expect(notice).not.toContain('#comment-initial')
+	expect((await focus()).conversations).toMatchObject([
+		{ contact: 'Liv', others: ['Morgan'], slackUrl: slack(1) }, { contact: 'Peter', slackUrl: slack(2) }
+	])
+	const db = openDatabase(h.home)
+	try {
+		const stored = db.query('select value from settings where scope = ?').get('ninja:comments:thread-new-1') as { value: string }
+		expect(stored.value).not.toContain('Private details')
+		expect(stored.value).not.toContain('Sync marker')
+	} finally { db.close() }
+})
+
+test('large Slack evidence pages retain every conversation and withhold the action token to the end', async () => {
+	await start(1)
+	lin.issues[0]!.comments = Array.from({ length: 64 }, (_, n) =>
+		[linkedThread(n), response(n, 'Avery', -1000)]).flat()
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(0)
+	const read = (offset = 0, snapshot?: string) => h.tool('ninja_shift', { ticket: 'NINJ-1', sync: false, offset, snapshot })
+	const first = await read()
+	let page = first
+	const seen = new Set()
+	do {
+		expect(JSON.stringify(page, null, 2).length).toBeLessThan(20000)
+		for (const c of page.item.conversations) seen.add(c.slackUrl)
+		if (!page.nextOffset) break
+		expect(page.item.actionToken).toBeUndefined()
+		page = await read(page.nextOffset, first.snapshot)
+	} while (page.offset < 100)
+	expect(page.item.actionToken).toBeTruthy()
+	expect(seen.size).toBe(64)
+})
+
+test('links, internal comments and disconnected threads cannot masquerade as a connected Slack conversation', async () => {
+	lin.issues[0]!.attachments = [{ url: slack(1) }, { url: slack(2) + '?private=secret' }, { url: 'https://slack.com.invalid/archives/C123/p1734001234567890' }]
+	await sync()
+	expect((await focus()).conversations).toEqual([{ ticket: 'NINJ-1', sync: 'manual', slackUrl: slack(1) }])
+	await start(1)
+	lin.issues[0]!.comments = [
+		linkedThread(4, false), response(4, 'Ada', -3000),
+		{ id: 'internal', body: 'See ' + slack(7), createdAt: new Date(Date.now() + 1000).toISOString(), userName: 'Engineer' }
+	]
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect(wakes()[0]!.stdin).toContain('Engineer')
+	expect(wakes()[0]!.stdin).not.toContain('slack.com')
+	const row = await focus()
+	expect(row.replyCount).toBe(0)
+	expect(row.conversations).toEqual([
+		expect.objectContaining({ ticket: 'NINJ-1', slackUrl: slack(4), sync: 'disconnected', contact: 'Ada' }),
+		{ ticket: 'NINJ-1', sync: 'manual', slackUrl: slack(1) }
+	])
+	expect(JSON.stringify(row)).not.toContain('secret')
+})
+
+test('a late child and its attachments survive pagination, an incomplete read and a retry', async () => {
+	await start(1)
+	const parent = lin.issues[0]!
+	lin.issues.push(...Array.from({ length: 60 }, (_, i) => issue(i + 6)))
+	parent.children = lin.issues.slice(1).map((child) => child.url)
+	const last = lin.issues.at(-1)!
+	last.comments = [linkedThread(65), response(65, 'Morgan', 1000)]
+	last.attachments = [...Array.from({ length: 61 }, (_, i) => ({ url: 'https://example.com/' + i })), { url: slack(70) }]
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(1)
+	expect(wakes()[0]!.stdin).toContain(slack(65))
+	const previous = (await focus()).conversations
+	expect(previous).toMatchObject([
+		{ ticket: 'NINJ-65', contact: 'Morgan', slackUrl: slack(65) },
+		{ ticket: 'NINJ-65', sync: 'manual', slackUrl: slack(70) }
+	])
+	last.comments.push(response(65, 'Mila', 2000, 'later'))
+	for (const source of ['children', 'attachments']) {
+		lin.setFailQueries(new RegExp(source + '\\(first: 50, after:'))
+		await h.server.checkSources()
+		expect((await focus()).conversations).toEqual(previous)
+		expect((await shift()).health.find((x: any) => x.name === 'replies').stale).toBe(true)
+		expect(wakes()).toHaveLength(1)
+	}
+	lin.setFailQueries(null)
+	await h.server.checkSources()
+	await h.server.checkSources()
+	expect(wakes()).toHaveLength(2)
+	expect(wakes()[1]!.stdin).toContain('Mila')
+	expect((await shift()).health.find((x: any) => x.name === 'replies').stale).toBe(false)
+})
+
+test('a later page identifies the sync parent, preserves an outage, refreshes from Ninja and invalidates a rerouted approval', async () => {
+	await start(1)
+	await post('situation', facts)
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Mila', -3000, 'original'), ...Array.from({ length: 60 }, (_, i) =>
+		({ id: 'filler-' + i, app: true, body: 'App event', createdAt: new Date().toISOString() })), response(1, 'alex@example.com', 2000)]
+	expect((await h.call('POST', '/api/cockpit/refresh', { sources: ['linear'], force: true, ninja: true })).status).toBe(200)
+	expect(wakes()).toHaveLength(1)
+	expect(wakes()[0]!.stdin).toContain(slack(1))
+	expect(wakes()[0]!.stdin).not.toContain('alex@example.com')
+	const original = await focus()
+	expect(original.conversations[0].contact).toBeUndefined()
+	expect(original.conversations[0].commentId).toBe('reply-1')
+	const decision = await question('Reply in Slack?')
+	lin.setFailQueries(/after: \$after\) \{ nodes \{ id url body/)
+	await h.server.checkSources()
+	expect((await shift()).health.find((x: any) => x.name === 'replies').stale).toBe(true)
+	expect((await focus()).conversations).toEqual(original.conversations)
+	lin.setFailQueries(null)
+	lin.issues[0]!.comments[0] = linkedThread(1, false)
+	await h.server.checkSources()
+	expect((await focus()).conversations[0].sync).toBe('disconnected')
+	expect((await post('answer', { decision, text: 'Yes' })).status).toBe(409)
+	expect(wakes()).toHaveLength(1)
+})
+
 test('a Slack mirror and an own reply never wake the worker, a real answer wakes once, and later absence is visible', async () => {
 	await start(1)
 	const sample = { source: 'slack:123.45', mirror: 'copy', digest: messageDigest('Original question') }
@@ -172,12 +763,12 @@ test('a batch read skips a reassigned ticket and reports a reply outage only onc
 	await post('wait', { on: 'reply', until: String(until), note: 'Verify the outcome' })
 	await h.server.checkQuiet(until + 1)
 	await h.server.checkSources()
-	expect(lin.calls.filter((c) => c.query.includes('comments(last: 50)'))).toHaveLength(1)
+	expect(lin.calls.filter((c) => c.query.includes('externalThread {'))).toHaveLength(1)
 	expect(h.calls().filter((c) => c.args[1] === 'send')).toEqual([])
 	await sync()
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').ownerMismatch).toBe(true)
 	await control('checked', (await shift()).token)
-	lin.setFailQueries(/comments\(last:/)
+	lin.setFailQueries(/externalThread \{/)
 	await h.server.checkSources()
 	const outage = await shift('monitor')
 	expect(outage.alerts).toMatchObject([{ name: 'replies', stale: true }])
@@ -244,8 +835,16 @@ test('a fresh question stays actionable when another question on the case is sta
 	const row = await reactCase()
 	expect(row.factoryDecisions.map((q: any) => q.id)).toEqual([fresh])
 	expect(row.nextStep).toBe('Check with Support?')
+	expect(await focus()).toMatchObject({ decide: true, stale: true, next: 'Check with Support?' })
+	expect((await post('status', {})).body.quickReplies).toMatchObject([{ number: 2, decision: fresh }])
+	expect((await post('answer', { codes: '2A, 1A' })).status).toBe(409)
+	expect((await h.call('GET', '/api/board')).body.issues[0].decisions.map((d: any) => d.id)).toEqual([fresh])
+	const detail = await h.tool('get_issue', { issue: 'thread-new-1' })
+	expect(detail.decisions.find((d: any) => d.id === old).stale).toBe(true)
 	expect((await post('answer', { decision: old, text: 'Send' })).status).toBe(409)
 	expect((await post('answer', { decision: fresh, text: 'Check' })).status).toBe(200)
+	expect((await h.call('GET', '/api/board')).body.needsYou).toBe(0)
+	expect((await h.tool('list_decisions', {})).decisions).toEqual([])
 })
 
 test('a draft waiting on review is a user decision, and changing its head invalidates the question', async () => {
@@ -259,9 +858,28 @@ test('a draft waiting on review is a user decision, and changing its head invali
 	const ask = await post('ask', { kind: 'question', head, question: 'Mark this draft ready for review?', recommend: 'Keep in draft' })
 	expect(ask.status).toBe(200)
 	await snapshot('b'.repeat(40))
+	expect((await post('answer', { codes: '1A' })).status).toBe(409)
+	expect((await post('status', {})).body.quickReplies).toEqual([])
 	expect((await post('answer', { decision: ask.body.decision, text: 'Ready' })).status).toBe(409)
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').questions[0].stale).toBe(true)
 	expect(await reactCase()).toBeUndefined()
+})
+
+test('answering a draft decision retires the suggestion only for that PR revision', async () => {
+	await start(1)
+	const url = 'https://github.com/acme/api/pull/7'
+	await post('update', { pr: url })
+	const snapshot = (head: string) => post('pr/snapshot', { raw: rawPr({ view: { url, isDraft: true, headRefOid: head } }) })
+	const head = 'a'.repeat(40)
+	await snapshot(head)
+	await post('wait', { on: 'review' })
+	await post('ask', { kind: 'question', head, question: 'Ready to review?', recommend: 'Keep in draft' })
+	expect((await post('answer', { codes: '1A' })).status).toBe(200)
+	expect((await focus()).decide).toBe(false)
+	expect(await reactCase()).toBeUndefined()
+	await snapshot('b'.repeat(40))
+	expect((await focus()).decide).toBe(true)
+	expect((await reactCase()).nextStep).toContain('draft')
 })
 
 test('Merged state keeps active incident, recovery wait, handover row and verification wake, while Duplicate is terminal', async () => {
@@ -287,6 +905,51 @@ test('Merged state keeps active incident, recovery wait, handover row and verifi
 	expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(1)
 })
 
+test.each(['1A, 2A', '2A, 1A', '2A'])('independent proposals survive reordered and partial T3 replies (%s)', async (codes) => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Open a separate fix?' })
+	const fix = await question('Open a separate fix?')
+	await post('situation', { revision: 1, decision: 'Send this draft?' })
+	await question('Send this draft?')
+	const reply = await post('answer', { codes })
+	expect(reply.status).toBe(200)
+	if (codes === '2A') {
+		expect(reply.body.quickReplies).toMatchObject([{ decision: fix, number: 1 }])
+		// The owner clears the answered proposal and updates who owes the next reply.
+		await post('situation', { revision: 2, decision: null, actor: 'Support', next: 'Check the order' })
+		expect((await post('status', {})).body.quickReplies).toMatchObject([{ decision: fix, number: 1 }])
+		expect(await focus()).toMatchObject({ decide: true, next: 'Open a separate fix?' })
+		expect((await post('answer', { codes: '1A' })).status).toBe(200)
+	}
+	expect(await focus()).toMatchObject({ decide: false, questions: [] })
+	expect(await reactCase()).toBeUndefined()
+	expect(lin.mutations()).toEqual([])
+})
+
+test('updating the Slack wait around a T3 answer does not put an answered proposal back in Needs input', async () => {
+	await start(1)
+	const decision = 'Open a separate fix?'
+	await post('situation', { ...facts, decision })
+	await question(decision)
+	await post('ask', { kind: 'question', question: 'Send the draft?', recommend: 'Send', options: ['Wait'] })
+	lin.issues[0]!.comments = [linkedThread(1), response(1, 'Morgan', -8000)]
+	await h.server.checkSources()
+	expect((await post('situation', { revision: 1, turns: { 'reply-1': 'waiting' } })).status).toBe(200)
+	expect((await post('answer', { codes: '1A, 2B' })).body.quickReplies).toEqual([])
+	expect(await reactCase()).toBeUndefined()
+	expect(await focus()).toMatchObject({ decide: false, questions: [], replyCount: 0 })
+	expect((await post('situation', { revision: 2, actor: 'Reviewer', next: 'Review the draft', turns: { 'reply-1': 'done' } })).status).toBe(200)
+	expect(await reactCase()).toBeUndefined()
+	lin.issues[0]!.comments.push(response(1, 'Morgan', 1000, 'later'))
+	await h.server.checkSources()
+	expect((await reactCase()).reasons).toContain('support-reply')
+	// Clearing a proposal and later proposing the same wording is a new choice.
+	await post('situation', { revision: 3, decision: null, turns: { later: 'done' } })
+	await post('situation', { revision: 4, decision })
+	expect(await focus()).toMatchObject({ decide: true, next: decision })
+	expect(lin.mutations()).toEqual([])
+})
+
 test('independent PR and Support questions stay answerable, relinking PR or changing evidence invalidates stale approvals', async () => {
 	await start(1)
 	await post('update', { pr: 'https://github.com/acme/api/pull/7' })
@@ -302,6 +965,7 @@ test('independent PR and Support questions stay answerable, relinking PR or chan
 	const supAns = await h.call('POST', '/api/issues/thread-new-1/answers', { answers: [{ decision: qSup.body.decision, answer: 'Send' }] })
 	expect(supAns.status).toBe(200)
 	expect(supAns.body.delivered).toBe(1)
+	expect((await focus()).questions).toMatchObject([{ id: qPr.body.decision, stale: false }])
 	// Relinking to PR 9 invalidates the PR 7 question on both shift view and answer path.
 	await post('update', { pr: 'https://github.com/acme/api/pull/9' })
 	expect((await shift()).rows.find((r: any) => r.key === 'NINJ-1').questions[0].stale).toBe(true)
@@ -488,6 +1152,28 @@ test('unchanged bot review thread and already-seen failing check do not repeated
 	expect((await post('status', {})).body.ticket.waits).toMatchObject([{ kind: 'reply', note: 'Support to confirm' }])
 })
 
+function shiftThreadSources() {
+	const mkT3 = (settled: boolean, running = false, status = 'completed'): NonNullable<ShiftSources['t3']> => ({
+		ok: true, fetchedAt: Date.now(), error: null, environments: [],
+		threads: [{
+			environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'thread-new-1',
+			title: 'Resolve NINJ-1', repo: 'acme/api', branch: 'fix', link: 'https://app.t3.codes/threads/env/thread-new-1',
+			status, running, settled, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0,
+			projectId: 'api', pinned: false, createdAt: Date.now(), latestRunRequestedAt: null, lastAssistantExcerpt: null,
+			blockedOnThreadWait: false, pullRequests: [], updatedAt: Date.now()
+		}]
+	})
+	const goodLinear: NonNullable<ShiftSources['linear']> = {
+		ok: true, connected: true, fetchedAt: Date.now(), error: null, notificationsError: null,
+		viewerId: 'v1', viewer: 'Me', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }],
+		issues: [{ id: 'item-1', identifier: 'NINJ-1', teamKey: 'NINJ', title: 'Test case 1', url: issue(1).url,
+			stateName: 'In Progress', stateType: 'started' as const, priority: null, project: null, labels: [],
+			assigneeName: 'Me', assignedToMe: true, updatedAt: Date.now(), completedAt: null, linkedPrUrls: [], blockedBy: [] }],
+		notifications: []
+	}
+	return { mkT3, goodLinear }
+}
+
 test('waiting, blocking decisions and closing instruct threads to settle, and shiftSlice flags unsettled idle threads in settleable', async () => {
 	await start(1)
 	const waitRes = await post('wait', { on: 'reply', until: String(Date.now() + 3_600_000), note: 'Support to reply' })
@@ -497,34 +1183,59 @@ test('waiting, blocking decisions and closing instruct threads to settle, and sh
 
 	const db = openDatabase(h.home)
 	try {
-		const mkT3 = (settled: boolean, running = false, status = 'completed') => ({
-			ok: true, fetchedAt: Date.now(), error: null, environments: [],
-			threads: [{
-				environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'thread-new-1',
-				title: 'Resolve NINJ-1', repo: 'acme/api', branch: 'fix', link: 'https://app.t3.codes/threads/env/thread-new-1',
-				status, running, settled, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0,
-				blockedOnThreadWait: false, pullRequests: [], updatedAt: Date.now()
-			}]
-		})
-		const goodLinear = {
-			ok: true, connected: true, fetchedAt: Date.now(), error: null, notificationsError: null,
-			viewerId: 'v1', viewer: 'Me', teams: [{ id: 't1', key: 'NINJ', name: 'Ninja', states: [] }],
-			issues: [{ id: 'item-1', identifier: 'NINJ-1', teamKey: 'NINJ', title: 'Test case 1', url: issue(1).url,
-				stateName: 'In Progress', stateType: 'started' as const, priority: null, project: null, labels: [],
-				assigneeName: 'Me', assignedToMe: true, updatedAt: Date.now(), completedAt: null, linkedPrUrls: [], blockedBy: [] }],
-			notifications: []
-		}
+		const { mkT3, goodLinear } = shiftThreadSources()
 		// Unsettled idle thread waiting on a decision -> listed in settleable.
-		const idle = shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'completed') as any }, () => '', Date.now())
+		const idle = shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'completed') }, () => '', Date.now())
 		expect(idle.rows[0]).toMatchObject({ canSettle: true, threadSettled: false })
+		const pending = mkT3(false)
+		pending.threads[0]!.pendingRequestCount = 1
+		const request = shiftView(db, { linear: goodLinear, github: null, t3: pending }, () => '')
+		expect(request.rows[0]).toMatchObject({ canSettle: false, requestThreadLink: pending.threads[0]!.link })
+		expect(shiftSlice(request).settleable).toHaveLength(0)
+		expect(shiftSlice(request).counts.needsYou).toBe(1)
 		// Running, failed/stalled, or already settled -> not settleable.
-		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, true, 'running') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
-		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'failed') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
-		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(true, false, 'completed') as any }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, true, 'running') }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(false, false, 'failed') }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
+		expect(shiftView(db, { linear: goodLinear, github: null, t3: mkT3(true, false, 'completed') }, () => '', Date.now()).rows[0]!.canSettle).toBe(false)
 	} finally { db.close() }
 
 	const closeRes = await post('close', { outcome: 'dropped', summary: 'Done' })
 	expect(closeRes.body).toMatchObject({ ok: true, settle: true, settleNote: expect.stringContaining('t3_thread_organize') })
+})
+
+test('a PR linked only from the case thread stays visible after sync and cannot trigger review work', async () => {
+	await start(1)
+	const db = openDatabase(h.home)
+	try {
+		const { mkT3, goodLinear } = shiftThreadSources()
+		const t3 = mkT3(true)
+		const chatOnly = { repository: 'acme/api', number: 7, url: 'https://github.com/acme/api/pull/7', state: 'open', watching: true }
+		t3.threads[0]!.pullRequests.push(chatOnly)
+		const request = shiftView(db, { linear: goodLinear, github: null, t3 }, () => '')
+		expect(request.rows[0]!.changes).toMatchObject([{ url: chatOnly.url, state: 'unknown', head: null, linkedOnly: true }])
+		t3.threads[0]!.pullRequests = []
+		t3.threads[0]!.prLinks = { count: 1, urls: [chatOnly.url] }
+		t3.threads.push({ ...t3.threads[0]!, threadId: 'release', link: 'https://app.t3.codes/threads/local/release', title: 'Verify release' })
+		const recovered = shiftView(db, { linear: goodLinear, github: null, t3 }, () => '')
+		expect(recovered.rows[0]!.changes).toEqual(request.rows[0]!.changes)
+		expect(recovered.rows[0]!.threads.map((t) => t.threadId)).toEqual(['thread-new-1', 'release'])
+		// A chat attachment is evidence even when GitHub now lists that PR on an independent row.
+		const listed = parseOpenPrNode({
+			number: 7, title: 'Prevent retries', url: chatOnly.url, headRefOid: 'a'.repeat(40),
+			mergeable: 'MERGEABLE', reviewRequests: { nodes: [] }, reviews: { nodes: [], pageInfo: { hasPreviousPage: false } }
+		}, 'me', ['NINJ'])
+		const github = { ok: true, fetchedAt: Date.now(), error: null, login: 'me', rateRemaining: null, reviewsTruncated: false,
+			openPrs: [listed], mergedPrs: [], mentions: [], reviewsGiven: [], reviewHits: [] }
+		const synced = () => shiftView(db, { linear: goodLinear, github, t3 }, () => '')
+		expect(synced().rows[0]!.changes).toMatchObject([{ url: chatOnly.url, state: 'open', head: listed.headOid, linkedOnly: true }])
+		expect(shiftSlice(synced(), 'all', undefined, 'peer').reviewRequests).toEqual([])
+		listed.isDraft = true
+		expect(synced().rows[0]!.decide).toBe(false)
+		goodLinear.issues[0]!.linkedPrUrls = [chatOnly.url]
+		expect(synced().rows[0]!.decide).toBe(true)
+		listed.isDraft = false
+		expect(shiftSlice(synced(), 'all', undefined, 'peer').reviewRequests).toMatchObject([{ url: chatOnly.url }])
+	} finally { db.close() }
 })
 
 test('the coordinator can recover a verified pickup after dispatch fails without reclaiming or starting twice', async () => {
@@ -718,6 +1429,28 @@ const focus = async () => (await h.tool('ninja_shift', { ticket: 'NINJ-1', sync:
 const question = async (label: string) => (await post('ask', { kind: 'question', question: label, recommend: 'Ask first' })).body.decision
 const reconcile = (data: Record<string, unknown>) => h.tool('ninja_reconcile', { ticket: 'NINJ-1', ...data })
 
+test('a verified coordinator reply can mark one conversation waiting without clearing the other', async () => {
+	await start(1)
+	await post('situation', facts)
+	lin.issues[0]!.comments = [linkedThread(1), linkedThread(2), response(1, 'Liv', -4000), response(2, 'Morgan', 1000),
+		{ id: 'my-post', parentId: 'root-1', body: 'Check the receipt', byMe: true, createdAt: new Date().toISOString() }]
+	await h.server.checkSources()
+	const digest = messageDigest('Check the receipt')
+	const action = {
+		kind: 'message', token: (await focus()).actionToken, source: 'my-post', approval: 'user:3', digest, readback: digest,
+		summary: 'Asked for a private check', actor: 'Support', next: 'Confirm the IDs', turns: { 'my-post': 'waiting' }
+	}
+	expect((await reconcile({ ...action, turns: { stale: 'done' } })).error).toContain('changed')
+	expect((await focus()).readbacks).toHaveLength(0)
+	expect((await reconcile(action)).duplicate).toBe(false)
+	expect((await reconcile(action)).duplicate).toBe(true)
+	expect((await reconcile({ ...action, turns: { 'my-post': 'done' } })).error).toContain('Conflicting')
+	await h.server.checkSources()
+	expect((await focus()).conversations).toMatchObject([{ contact: 'Morgan', turn: 'review' }, { contact: 'Liv', turn: 'waiting' }])
+	expect(wakes()).toHaveLength(1)
+	expect(lin.mutations()).toEqual([])
+})
+
 test('a verified coordinator send retires the old draft, preserves unrelated work and never dispatches an answer', async () => {
 	await start(1)
 	await post('situation', { ...facts, decision: 'Open a separate fix?', held: 'Hold production writes' })
@@ -848,11 +1581,11 @@ test('Ninja links direct T3 threads (ignoring 3+ ticket coordinators), moves Res
 				{ environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-direct-2', title: '485',
 					repo: 'acme/api', branch: null, link: 'https://app.t3.codes/threads/local/th-direct-2', status: 'running', running: true,
 					settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
-					pullRequests: [], linearUrls: [issue(2).url], updatedAt: now },
+					pullRequests: [], prLinks: { count: 1, urls: ['https://github.com/acme/api/pull/20'] }, linearUrls: [issue(2).url], updatedAt: now },
 				{ environmentId: 'local', environmentLabel: 'Local', isLocal: true, threadId: 'th-coord', title: 'Coordinator NINJ-1 NINJ-2 NINJ-3',
 					repo: 'acme/api', branch: null, link: 'https://app.t3.codes/threads/local/th-coord', status: 'idle', running: false,
 					settled: false, snoozed: false, pendingRequestCount: 0, pendingBackgroundTasks: 0, blockedOnThreadWait: false,
-					pullRequests: [], updatedAt: now }
+					pullRequests: [], prLinks: { count: 1, urls: ['https://github.com/acme/api/pull/30'] }, updatedAt: now }
 			]
 		}
 		const view = shiftView(db, { linear, github: null, t3 }, (id) => `http://127.0.0.1:4440/#/issue/${id}`, now)
@@ -861,7 +1594,21 @@ test('Ninja links direct T3 threads (ignoring 3+ ticket coordinators), moves Res
 		const row2 = view.rows.find((r) => r.key === 'NINJ-2')!
 		expect(row2).toMatchObject({ ownerMismatch: false, running: true, group: 'working', next: 'Investigation in progress' })
 		expect(row2.threads.map((t) => t.threadId)).toEqual(['th-direct-2'])
+		expect(row2.changes).toMatchObject([{ url: 'https://github.com/acme/api/pull/20', linkedOnly: true, state: 'unknown' }])
+		expect(row1.changes).toEqual([])
 		expect(row2.thread).toBe('https://app.t3.codes/threads/local/th-direct-2')
+		db.query('update issues set thread_link = null where id = ?').run('thread-new-1')
+		t3.threads[0]!.linearUrls = [issue(1).url]
+		const related = shiftView(db, { linear, github: null, t3 }, () => '', now).rows.find((r) => r.key === 'NINJ-1')!
+		expect(related).toMatchObject({ threadId: 'thread-new-1', thread: null, threadSettled: null, worker: null })
+		expect(related.threads).toMatchObject([{ threadId: 'th-direct-2', isPrimary: false }])
+		db.query('update issues set thread_missing = 3, thread_link = ? where id = ?').run('https://app.t3.codes/threads/local/thread-new-1', 'thread-new-1')
+		t3.threads[0]!.pendingRequestCount = 1
+		const missing = shiftView(db, { linear, github: null, t3 }, () => '', now)
+		expect(missing.rows.find((r) => r.key === 'NINJ-1')).toMatchObject({
+			thread: null, ownerMissing: true, requestThreadLink: t3.threads[0]!.link
+		})
+		expect((await h.call('GET', '/api/board')).body.issues[0]).toMatchObject({ threadGone: true, threadLink: null })
 	} finally {
 		db.close()
 	}

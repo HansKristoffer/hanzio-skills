@@ -266,6 +266,78 @@ test('issueAsk returns lettered quick-reply choices and T3 thread answer settles
 	expect((await h.call('GET', '/api/board')).body.needsYou).toBe(0)
 })
 
+const reply = (codes: string) => h.as('t1')('POST', '/api/issue/answer', { codes })
+const choices = async () => (await h.as('t1')('POST', '/api/issue/status', {})).body.quickReplies
+
+test('T3 numbers survive partial answers, replacement, a restart and an earlier timestamp', async () => {
+	const one = (await ask({ question: 'Open the draft?' })).body.decision
+	const two = (await ask({ question: 'Send the draft?', recommend: 'Wait', options: ['Send', 'Wait', 'Send'] })).body.decision
+	expect(await choices()).toMatchObject([
+		{ number: 1, decision: one, choices: [{ code: '1A' }, { code: '1B' }] },
+		{ number: 2, decision: two, choices: [{ code: '2A', label: 'Wait', recommended: true }, { code: '2B', label: 'Send' }] }
+	])
+	expect((await reply('1b')).body.quickReplies).toMatchObject([{ number: 2, decision: two }])
+	const replaced = await ask({ question: 'Share the revision?', replaces: [two] })
+	const three = replaced.body.decision
+	h.server.db.query('update decisions set asked_at = 1 where id = ?').run(three)
+	h.restart()
+	expect(await choices()).toEqual(replaced.body.quickReplies)
+	expect(await choices()).toMatchObject([{ number: 3, decision: three }])
+	for (const prev of ['1A', '2A', '3A, 2B']) expect((await reply(prev)).status).toBe(409)
+	expect((await decision(three)).answer).toBeNull()
+	expect((await reply('3B')).body.quickReplies).toEqual([])
+	expect((await decision(three)).answer).toBe('Green')
+})
+
+test('T3 rejects a whole ambiguous or invalid reply and never offers merge as a code', async () => {
+	const one = (await ask({ question: 'Which colour?' })).body.decision
+	const two = (await ask({ question: 'Which shape?', recommend: 'Round', options: ['Square'] })).body.decision
+	const { decision: merge, settleNote } = (await ask({ kind: 'merge', question: 'Merge this?', recommend: 'Merge', options: [], head: 'abc1234' })).body
+	expect(settleNote).toContain('Factory merge gate')
+	expect(settleNote).not.toContain('quickReplies')
+	expect(await choices()).toHaveLength(2)
+	for (const codes of ['1A, 3A', '1A, 2X', '1A 1B', '1A, 2B except the last bit', '1A,,2B', '', 'A']) {
+		expect((await reply(codes)).status).toBeGreaterThanOrEqual(400)
+		expect((await decision(one)).answer).toBeNull()
+		expect((await decision(two)).answer).toBeNull()
+	}
+	expect((await reply(' 2b, 1A ')).body.answered).toEqual([two, one])
+	expect((await decision(one)).answer).toBe('Blue')
+	expect((await decision(two)).answer).toBe('Square')
+	expect((await decision(merge)).answer).toBeNull()
+	expect(sends()).toHaveLength(0)
+})
+
+test('blank actions cannot be chosen or silently turn into the recommended action', async () => {
+	expect((await ask({ question: 'Choose?', recommend: '  ' })).status).toBe(400)
+	expect((await ask({ question: 'Choose?', options: ['  '] })).status).toBe(400)
+	const { decision: id } = (await ask({ question: 'Choose?', recommend: ' Blue ', options: ['Green  ', ' Blue'] })).body
+	expect(await choices()).toMatchObject([{ choices: [{ code: '1A', label: 'Blue' }, { code: '1B', label: 'Green' }] }])
+	expect((await answer(id, '   ')).status).toBe(400)
+	expect((await h.as('t1')('POST', '/api/issue/answer', { decision: id, text: '\n' })).status).toBe(400)
+	expect((await reply('1A')).status).toBe(200)
+	expect((await decision(id)).answer).toBe('Blue')
+})
+
+test('more than 26 choices still have distinct, usable letters', async () => {
+	const options = Array.from({ length: 26 }, (_, n) => 'Colour ' + n)
+	const { decision: id, quickReplies } = (await ask({ question: 'Which colour?', options })).body
+	expect(quickReplies[0].choices.at(-1)).toMatchObject({ code: '1AA', label: 'Colour 25' })
+	expect((await reply('1aa')).status).toBe(200)
+	expect((await decision(id)).answer).toBe('Colour 25')
+})
+
+test('a T3 plan answer cannot skip an open question or approve a plan that just changed', async () => {
+	await ask({ question: 'Which colour?', provisional: true })
+	const approval = (await plan()).body.decision
+	expect((await reply('2A')).status).toBe(409)
+	expect((await decision(approval)).answer).toBeNull()
+	const result = await reply('2A 1B')
+	expect(result.status).toBe(200)
+	expect(result.body.planRevisionRequired).toBe(approval)
+	expect((await decision(approval)).answer).toContain('Change: write the plan again')
+})
+
 test('batch answers with a differing choice send the plan back to revise and do not enable autoShip', async () => {
 	const q1 = (await ask({ question: 'Blue or green?', recommend: 'Blue', provisional: true })).body.decision
 	const approval = (await plan()).body.decision

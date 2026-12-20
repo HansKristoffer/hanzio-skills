@@ -56,6 +56,17 @@ export const LINEAR_ID_RE = /^([A-Z][A-Z0-9_]*)-(\d+)$/
 /** A GitHub pull request link anywhere in a text: owner, name, number. */
 export const GITHUB_PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i
 
+/** Match a PR attachment to the same PR in another source, including links to a diff or comment. */
+export function githubPrUrl(url?: string | null) {
+	const m = url?.trim().match(/^https:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i)
+	return m ? `https://github.com/${m[1]!.toLowerCase()}/pull/${m[2]}` : null
+}
+
+/** Support checks delivery after merge, even when Linear groups Merged under completed. */
+export const isMergedState = (name?: string | null) => /^merged$/i.test(name ?? '')
+export const isTerminalState = (type?: string | null, name?: string | null) =>
+	!isMergedState(name) && (type === 'completed' || type === 'canceled' || /^(duplicate|canceled|cancelled|resolved|done)$/i.test(name ?? ''))
+
 /**
  * A branch that is not a feature branch: the default branch's usual names, and release branches. A pull request
  * based on one is not stacked on another pull request.

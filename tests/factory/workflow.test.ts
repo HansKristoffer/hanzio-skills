@@ -473,9 +473,30 @@ describe('workflow ownership, races, cancellation, signals and self-close', () =
 			options: ['Drop alias']
 		})
 		expect(asked.status).toBe(200)
+		const wake = h.calls().find((c) => c.args[1] === 'send' && c.args[2] === 'th-t3-ans')
+		expect(wake?.stdin).toContain(asked.body.decision)
+		expect(wake?.stdin).toContain('quickReplies')
+		expect(wake?.stdin).not.toContain('Keep legacy endpoint?')
 		const answered = await as('POST', '/api/issue/answer', { decision: asked.body.decision, text: 'Keep alias' })
 		expect(answered.status).toBe(200)
 		expect(mock.calls.some((c) => c.name === 't3_workflow' && c.args.action === 'signal' && (c.args.value as Record<string, unknown> | undefined)?.event === 'decision')).toBe(true)
+	})
+
+	test('a code batch wakes a workflow once and carries all answered ids', async () => {
+		const mock = mockWriter()
+		const h = setup({ workflowWriter: mock.writer })
+		cleanups.push(() => h.close())
+		const as = h.as('owner')
+		await as('POST', '/api/issue/start', { cwd: scratchRepo(h.dir).work, title: 'Release' })
+		const started = await as('POST', '/api/issue/workflow/start', { scope: 'build' })
+		await as('POST', '/api/issue/status', { workflowWait: 'decision/wait/1', workflowToken: started.body.workflow.token })
+		const ids = []
+		for (const question of ['Include a fix?', 'Write a note?']) {
+			ids.push((await as('POST', '/api/issue/ask', { kind: 'question', question, recommend: 'Yes', options: ['No'] })).body.decision)
+		}
+		expect((await as('POST', '/api/issue/answer', { codes: '1A 2B' })).body.answered).toEqual(ids)
+		expect(mock.calls.filter((c) => c.args.action === 'signal').map((c) => c.args.value)).toEqual([{ event: 'decision', ids }])
+		expect(h.calls().filter((c) => c.args[1] === 'send')).toHaveLength(0)
 	})
 
 	test('a signal the T3 writer refuses is written to the issue log instead of vanishing', async () => {
@@ -749,6 +770,37 @@ describe('bundled workflows end-to-end execution against Factory routes', () => 
 		}
 	}, 20_000)
 
+	test('a workflow review blocked by a personal draft sends its owner one private summary request and survives a retry', async () => {
+		const mock = mockWriter()
+		const h = setup({ workflowWriter: mock.writer })
+		cleanups.push(() => h.close())
+		const as = h.as('review-owner')
+		const pr = 'https://github.com/acme/api/pull/55'
+		const head = 'a'.repeat(40)
+		await as('POST', '/api/issue/start', {
+			cwd: scratchRepo(h.dir, 'acme/api').work, review: true,
+			taken: { url: pr, number: 55, title: 'Teammate PR', author: 'alice', headRef: 'feat/x', head, crossRepository: false, canPush: false, mine: false }
+		})
+		const started = await as('POST', '/api/issue/workflow/start', { scope: 'review' })
+		const save = () => as('POST', '/api/issue/review/saved', {
+			workflow: true, workflowToken: started.body.workflow.token, pr, head, chat: true,
+			recommend: 'comment', login: 'reviewer', blocking: 0, comments: 1, diffHash: 'abc', reviewerNotes: 'Private details about invoices'
+		})
+		expect((await save()).body.round).toBe(1)
+		expect((await save()).body.round).toBe(1)
+		const rounds = (await as('POST', '/api/issue/review/status', {})).body.rounds
+		expect(rounds).toMatchObject([{ state: 'chat', reviewerNotes: 'Private details about invoices' }])
+		const sends = h.calls().filter((c) => c.args[1] === 'send' && c.args[2] === 'review-owner')
+		expect(sends).toHaveLength(1)
+		expect(sends[0]!.stdin).toContain(rounds[0].id)
+		expect(sends[0]!.stdin).toContain('leave their draft alone')
+		expect(sends[0]!.stdin).not.toContain('Private details about invoices')
+		expect((await h.call('GET', '/api/board')).body.issues[0]).toMatchObject({ reviewInChat: true, needsYou: true })
+		const cockpit = await h.tool('cockpit_overview', { sync: false })
+		expect(cockpit.buckets.react).toMatchObject([{ factoryIssueId: 'review-owner', reviewInChat: true }])
+		expect(JSON.stringify(cockpit)).not.toContain('Private details about invoices')
+	})
+
 	test('factory-review saves round 1 via /api/issue/review/saved in a worktree and only re-reviews on new headSeen', async () => {
 		const syncedDir = tempDir('factory-wf-review-')
 		await syncWorkflowFiles({ targetDir: syncedDir })
@@ -825,6 +877,13 @@ describe('bundled workflows end-to-end execution against Factory routes', () => 
 			expect(revSt.body.rounds).toHaveLength(2)
 			expect(revSt.body.rounds[0].reviewId).toBe(901)
 			expect(revSt.body.rounds[1].reviewId).toBe(902)
+			const wakes = h.calls().filter((c) => c.args[1] === 'send' && c.args[2] === 'th-rev')
+			expect(wakes).toHaveLength(2)
+			for (const [index, call] of wakes.entries()) {
+				expect(call.stdin).toContain(revSt.body.rounds[index].id)
+				expect(call.stdin).toContain('numbered review choices')
+				expect(call.stdin).toContain('Do not submit')
+			}
 		} finally {
 			process.env.FACTORY_PORT = prevPort
 		}

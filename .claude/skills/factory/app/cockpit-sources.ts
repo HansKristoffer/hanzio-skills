@@ -5,6 +5,7 @@ import { ghGraphQl, ghRest, ghSearch, login as ghLogin } from './gh.ts'
 import { HttpError } from './http-error.ts'
 import { linearRequest } from './intake.ts'
 import { sameLogin } from './settings.ts'
+import { slackRoot } from './support.ts'
 import {
 	chunked,
 	errorText,
@@ -130,6 +131,7 @@ export type CockpitLinearIssue = {
 	assignedToMe: boolean
 	blockedBy: { identifier: string; title: string; url: string; stateName: string; assigneeName: string | null }[]
 	linkedPrUrls: string[]
+	slackUrls?: string[]
 	updatedAt: number
 	/** When the issue moved to completed; null for open issues or snapshots saved before 2026-12-04. */
 	completedAt?: number | null
@@ -1955,8 +1957,11 @@ function parseLinearIssue(node: Record<string, any>, viewerName: string | null):
 	}
 	const assigneeName = node.assignee?.name ? String(node.assignee.name) : null
 	const completedAt = parseMs(node.completedAt) || null
+	const slackUrls = /^https:\/\/linear\.app\/kanpla\/issue\/NINJ-\d+\b/.test(base.url)
+		? (node.attachments?.nodes ?? []).map((a: { url: string }) => slackRoot(a.url)).filter(Boolean) : []
 	return {
 		...base,
+		...(slackUrls.length && { slackUrls }),
 		priority: node.priorityLabel ? String(node.priorityLabel) : null,
 		slaBreachesAt: parseMs(node.slaBreachesAt) || null,
 		dueDate: node.dueDate || null,

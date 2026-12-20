@@ -879,6 +879,7 @@ export function pruneOld(db: Database, now = Date.now()) {
 		deleteRows(db, 'events', `issue_id in (${old})`, { before })
 		deleteRows(db, 'notices', 'at < $at', { at: now - NOTICE_DAYS * DAY_MS })
 		db.query(`delete from decisions where issue_id in (${old})`).run({ before })
+		db.query(`delete from settings where scope in (select 'ninja:comments:' || id from issues where state != 'open' and closed_at < $before)`).run({ before })
 		// The issue row stays, so its foreign key cascade never fires: each table is cleared by hand.
 		for (const table of ['pr_items', 'pr_written', 'pr_rounds', 'pr_reviews', 'findings', 'evidence', 'sends']) {
 			db.query(`delete from ${table} where issue_id in (${old})`).run({ before })

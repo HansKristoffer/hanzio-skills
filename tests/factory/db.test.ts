@@ -64,7 +64,9 @@ test('an issue from before the review pipeline migrates as a build issue, and pr
 
 	db.query(`insert into pr_reviews (id, issue_id, pr_url, round, head, login, recommend, blocking, comments, state, created_at)
 		values ('r1', 'i1', 'https://github.com/acme/api/pull/1', 1, 'abc', 'anna', 'comment', 0, 2, 'pending', $at)`).run({ at: closedAt })
+	db.query('insert into settings (scope, value) values (?, ?)').run('ninja:comments:i1', '{}')
 	pruneOld(db, now)
+	expect(db.query("select * from settings where scope = 'ninja:comments:i1'").get()).toBeNull()
 	expect(db.query('select count(*) as n from pr_reviews').get()).toEqual({ n: 0 })
 
 	db.close()
