@@ -60,5 +60,6 @@ Install a skill by copying or symlinking its folder from a clean checkout of `.c
 | Skill | Use it to |
 | --- | --- |
 | [create-message](.claude/skills/create-message/SKILL.md) | Write a short, copyable draft with links and recommendations. |
+| [customer-guide](.claude/skills/customer-guide/SKILL.md) | Trace a task through the product code and write a step-by-step guide for customers. |
 | [linear](.claude/skills/linear/SKILL.md) | Use team templates and keep internal comments out of synced customer threads. |
 | [product-video](.claude/skills/product-video/SKILL.md) | Render a 60 fps film with timed audio, captions and an interactive review page. |
