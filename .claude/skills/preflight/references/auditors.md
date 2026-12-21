@@ -8,12 +8,12 @@ Run fresh read-only auditors on distinct providers. Follow the target repository
 | --- | --- | --- | --- | --- |
 | **Sibling sweeper** | GPT 6.3 Astra | `codex` | `gpt-6.3-astra` | `reasoningEffort: xhigh` |
 | **Proof and stack skeptic** | Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: high` (on `cursor`: `reasoning_effort: high`) |
-| **Issue and reviewer critic** | Claude Fable 5.2 | `claudeAgent`, else `cursor` | `claude-fable-5-2` | `effort: high` |
+| **Issue and reviewer critic** | Claude Opus 5.6 | `claudeAgent`, else `cursor` | `claude-opus-5-6` | `effort: max` (on `cursor`: `reasoning_effort: max`) |
 
 Models named by the user or the repository's instructions replace these.
 
 - **T3 Code:** call `orchestrator_capabilities` once per thread before the first `delegate_task`, then dispatch each auditor with `role: "review"` and the matching provider, model and `target.options`. When auditing local uncommitted or untracked changes, run without `isolation: "worktree"` (strictly read-only against the pinned live checkout so every auditor sees the exact working tree). When auditing clean pushed PR refs only, pass `isolation: "worktree"`. Follow each task's `next` without polling.
-- **Compact scope (1 auditor):** pick one configured model on a different provider from your own session (preferring `gpt-6.3-astra` at `xhigh`, else `gemini-4-neon` at `high`, else `claude-fable-5-2` at `high`) and send the **Compact combined brief**.
+- **Compact scope (1 auditor):** pick one configured model on a different provider from your own session (preferring `gpt-6.3-astra` at `xhigh`, else `gemini-4-neon` at `high`, else `claude-opus-5-6` at `max`) and send the **Compact combined brief**.
 - **Partial provider availability (Full scope):**
   - **2 providers available:** run **Sibling sweeper** on one, and combine **Proof and stack skeptic** + **Issue and reviewer critic** on the other.
   - **1 provider available (or no `delegate_task`):** run fresh read-only subagent(s) through the harness's native subagent tool so each lens starts in a clean context.

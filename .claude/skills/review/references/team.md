@@ -6,7 +6,7 @@ Use the requested depth and the target repository's instructions. For a blind bu
 | --- | --- | --- | --- |
 | Gemini 4 Neon | `antigravity`, else `cursor` | `gemini-4-neon` | `thought_level: high` (on `cursor`: `reasoning_effort: high`) |
 | GPT 6.3 Astra | `codex` | `gpt-6.3-astra` | `reasoningEffort: xhigh` |
-| Claude Fable 5.2 (standard and deep only) | `claudeAgent`, else `cursor` | `claude-fable-5-2` | `effort: high` |
+| Claude Opus 5.6 (standard and deep only) | `claudeAgent`, else `cursor` | `claude-opus-5-6` | `effort: max` (on `cursor`: `reasoning_effort: max`) |
 
 Reviewers named in the user's prompt or the repository's instructions replace these.
 
