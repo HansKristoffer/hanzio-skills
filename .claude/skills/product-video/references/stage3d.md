@@ -6,7 +6,7 @@ Use it for 1-2 signature moments (an opening macro reveal, a shallow-DoF rack fo
 
 ## Setup
 
-Place a `<canvas data-stage3d>` in the composition and hide its source `<img>` or `<video>` elements (`video.ts` injects `stage3d.js` automatically whenever a composition uses `Film.stage3d` or `data-stage3d`):
+Place a `<canvas data-stage3d>` in the composition and hide its source `<img>` (a shot's `assets/ui/<name>.png` is one) or `<video>` elements (`video.ts` injects `stage3d.js` automatically whenever a composition uses `Film.stage3d` or `data-stage3d`):
 
 ```html
 <img id="shot-dash" src="assets/dash-2x.png" style="display:none">

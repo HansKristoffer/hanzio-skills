@@ -13,6 +13,39 @@
 	CustomEase.create('swap', 'M0,0 C0.7,0 0.2,1 1,1')
 	CustomEase.create('snappy', 'M0,0 C0.2,0.8 0.2,1 1,1')
 
+	/** A clip's path as the composition wrote it: a render moves it out of `src`, so nothing plays. */
+	const clipSrc = (video) => video.dataset.src ?? video.getAttribute('src')
+
+	/**
+	 * Makes a `<video>` answer from `window.FOOTAGE`, the clips `video.ts` hands a render as image
+	 * files (`footage.ts` says why), so its size, length and time read as if it had loaded.
+	 */
+	const readFootage = (video) => {
+		const clip = window.FOOTAGE?.[video.dataset.src]
+		if (!clip) return
+		const fixed = { videoWidth: clip.width, videoHeight: clip.height, duration: clip.duration, readyState: 4 }
+		for (const [key, value] of Object.entries(fixed)) Object.defineProperty(video, key, { value })
+		Object.defineProperty(video, 'currentTime', { get: () => (video.shownFrame ?? 0) / clip.fps, set() {} })
+		video.footage = clip
+	}
+
+	/** Shows the clip frame that holds `time`; one not on disk yet goes on `film.missing`, for `video.ts` to write. */
+	const showFrame = async (video, time) => {
+		const { dir, ext, fps, frames } = video.footage
+		// 1 ms inside the frame, as a time on a frame boundary rounds either way.
+		const frame = Math.min(Math.max(Math.floor((time + 0.001) * fps), 0), frames - 1)
+		if (video.shownFrame === frame) return
+		const picture = new Image()
+		picture.src = `${dir}/${String(frame).padStart(6, '0')}.${ext}`
+		try {
+			await picture.decode()
+		} catch {
+			window.film.missing.push({ src: video.dataset.src, frame })
+			return
+		}
+		Object.assign(video, { shownFrame: frame, picture, poster: picture.src })
+	}
+
 	// Seeks a clip and waits until that frame is on screen. The target sits 1 ms inside the
 	// frame: a time exactly on a frame boundary rounds either way, which shows one frame twice
 	// and skips the next, so a smooth scroll in the clip would strobe in the film.
@@ -20,6 +53,7 @@
 		new Promise((resolve) => {
 			// A hidden clip is not seeked unless a visible stage3d canvas textures from it.
 			if (video.dataset.stage3dSource !== '1' && video.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return resolve()
+			if (video.footage) return resolve(showFrame(video, time))
 			const target = Math.min(Math.max(time, 0) + 0.001, Math.max((video.duration || 0) - 0.001, 0))
 			if (Math.abs(video.currentTime - target) < 0.0005) return resolve()
 			const presented = () => {
@@ -77,33 +111,47 @@
 			else anim.addEventListener('DOMLoaded', images)
 		})
 
+	/** A moment worth a look, for `stills --review`. */
+	const moment = (t, what) => window.film?.moments.push({ t: Math.round(t * 1000) / 1000, what })
+
 	const Film = {
 		/**
 		 * Starts the film. `duration` in seconds; a narrated film can leave it out and use
 		 * `Film.scenes()`. `music` is a path relative to the HTML file, `musicGain` in dB;
-		 * `effectsGain` moves every sound effect at once against the music.
+		 * `effectsGain` moves every sound effect at once against the music, and `sounds: false` leaves
+		 * out the ones clicks and hand-overs bring by themselves.
 		 * Optional `bpm` and `beatOffset` set a drift-free beat grid when no `.beats.json` exists.
 		 * Build the timeline inside `build(film)`; it runs after fonts and images load.
 		 */
-		create({ duration, music, musicGain = -6, narrationGain = 0, effectsGain = 0, bpm, beatOffset = 0, build }) {
+		create({ duration, music, musicGain = -6, narrationGain = 0, effectsGain = 0, sounds = true, bpm, beatOffset = 0, build }) {
 			const tl = gsap.timeline({ paused: true })
 			const film = {
 				tl,
 				cues: [],
 				sections: [],
-				audio: { music, musicGain, narrationGain, effectsGain, dips: [] },
+				audio: { music, musicGain, narrationGain, effectsGain, sounds, dips: [] },
 				beats: window.BEATS ?? (bpm ? { bpm, interval: 60 / bpm, phase: beatOffset, usable: true, beats: [], bars: [] } : null),
 				duration: duration ?? Film.scenes().total,
 				ready: false,
+				/** Clip frames the last seek asked for that are not written yet (`footage.ts`). */
+				missing: [],
+				// moves.js: what is measured after `build`, what is drawn from the time alone, and when it moves.
+				places: [],
+				tracks: [],
+				spans: [],
+				movers: [],
+				/** Moments worth a look, `{ t, what }`, for `stills --review`. */
+				moments: [],
 				/**
 				 * A sound effect on the visual event at `t`: a file name in `sfx/` without extension.
 				 * The mix puts the sound's loudest moment on `t`, so a click lands on the press and a
 				 * whoosh peaks on the cut; `at: 'start'` starts the sound there instead. `gain` in dB
 				 * (0 sits in the mix), `pitch` in semitones (step it up over a run of the same sound),
-				 * `pan` from -1 (left) to 1 (right), for an event at the side of the frame.
+				 * `pan` from -1 (left) to 1 (right), for an event at the side of the frame. `level: true`
+				 * lets the mix lower it where the music or the voice pauses.
 				 */
-				cue(t, sound, gain = 0, { pitch = 0, pan = 0, at = 'peak' } = {}) {
-					film.cues.push({ t, sound, gain, pitch, pan, at })
+				cue(t, sound, gain = 0, { pitch = 0, pan = 0, at = 'peak', level = false } = {}) {
+					film.cues.push({ t, sound, gain, pitch, pan, at, level })
 				},
 				/**
 				 * Pulls the music down by `gain` dB between `from` and `to`: a dead stop before a
@@ -124,10 +172,25 @@
 					if (film.beats?.bars?.[n] !== undefined) return film.beats.bars[n]
 					return film.beat(n * 4)
 				},
+				/**
+				 * Draws something that is a function of the film time and nothing else, such as a line
+				 * under a pen or a canvas: `draw(t)` runs for every frame, after the timeline. It may
+				 * change the picture between `from` and `to`; outside of them it must leave it still.
+				 */
+				draw(from, to, draw) {
+					film.tracks.push({ from, to, draw })
+					draw(0)
+				},
+				/** Lays the film out as it is at `t`: the timeline, then everything drawn from the time alone. */
+				stand(t) {
+					// A hair past the requested time, so a set placed exactly there (or at 0) applies.
+					tl.time(Math.min(t, film.duration || Number.POSITIVE_INFINITY) + 1e-6, false)
+					for (const track of film.tracks) track.draw(t)
+				},
 				/** `clips: false` leaves videos and WebGL 3D stages untouched, for layout-only lint passes. */
 				async seek(t, { clips = true, render3d = clips } = {}) {
-					// A hair past the requested time, so a set placed exactly there (or at 0) applies.
-					tl.time(Math.min(t, film.duration) + 1e-6, false)
+					film.missing = []
+					film.stand(t)
 					// Stray CSS animations follow the same clock; prefer GSAP for anything that matters.
 					for (const animation of document.getAnimations()) {
 						animation.pause()
@@ -166,17 +229,26 @@
 					new Promise((resolve) => {
 						video.muted = true
 						video.pause()
-						if (video.readyState >= 2) resolve()
+						readFootage(video)
+						if (video.footage) {
+							// Its first frame is the poster, which sizes the element for `build` to measure.
+							const first = Object.assign(new Image(), { src: video.poster })
+							first.decode().then(resolve, resolve)
+						} else if (video.readyState >= 2) resolve()
 						else video.addEventListener('loadeddata', resolve, { once: true })
 					})
 			)
 			const lotties = [...document.querySelectorAll('[data-lottie]')].map(loadLottie)
-			Promise.all([document.fonts.ready, ...images, ...videos, ...lotties]).then(async () => {
-				await build?.(film)
-				film.duration = duration ?? Math.max(Film.scenes().total, tl.duration())
-				await film.seek(0)
-				film.ready = true
-			})
+			// The fonts a shot brings start loading once its text is on the page, so the shots come first.
+			Film.mountShots()
+				.then(() => Promise.all([document.fonts.ready, ...images, ...videos, ...lotties]))
+				.then(async () => {
+					await build?.(film)
+					film.duration = duration ?? Math.max(Film.scenes().total, tl.duration())
+					Film.settle()
+					await film.seek(0)
+					film.ready = true
+				})
 			return film
 		},
 
@@ -207,7 +279,8 @@
 			tl.set(el, { autoAlpha: 1 }, from)
 			if (to !== undefined) tl.set(el, { autoAlpha: 0 }, to)
 			const node = resolveEl(el)
-			if (window.film?.sections && node) {
+			// Something small shown for a while is not a scene.
+			if (window.film?.sections && node && node.offsetWidth * node.offsetHeight > innerWidth * innerHeight * 0.5) {
 				const id = node.id || node.dataset?.scene || node.dataset?.beat || `scene-${window.film.sections.length + 1}`
 				window.film.sections.push({ id, from, to: to ?? null })
 			}
@@ -270,6 +343,7 @@
 		 */
 		headline(tl, el, at, { out, stagger = 0.06, outDur = 0.35 } = {}) {
 			const { words } = Film.split(el)
+			moment(at + Math.min(0.8, out === undefined ? 0.8 : out - at) + stagger * (words.length - 1), 'headline')
 			// The entry must finish before the exit starts: two tweens on one property cancel.
 			const room = out === undefined ? 0.7 : out - at - stagger * (words.length - 1)
 			tl.from(words, { yPercent: 115, duration: Math.max(0.12, Math.min(0.7, room)), ease: 'land', stagger }, at)
@@ -281,8 +355,9 @@
 			return words
 		},
 
-		/** Supporting elements arrive: lift, sharpen and fade in with a stagger. */
-		rise(tl, els, at, { stagger = 0.08, y = 32, blur = 6, dur = 0.65 } = {}) {
+		/** Supporting elements arrive: they lift and fade in, the first leading and each next one a little later. */
+		rise(tl, els, at, { stagger = (index) => index * 0.055 + index * index * 0.006, y = 28, blur = 0, dur = 0.6 } = {}) {
+			moment(at + dur + 0.2, 'arrived')
 			const fromVars = { y, autoAlpha: 0, duration: dur, ease: 'land', stagger }
 			if (blur > 0) fromVars.filter = `blur(${blur}px)`
 			tl.from(els, fromVars, at)
@@ -304,6 +379,7 @@
 				right: 'inset(0% 100% 0% 0%)',
 				center: 'inset(50% 0% 50% 0%)'
 			}
+			moment(at + dur + 0.1, 'revealed')
 			const start = { clipPath: clips[dir] ?? clips.up, ...(y ? { y } : {}) }
 			const end = { clipPath: 'inset(0% 0% 0% 0%)', ...(y ? { y: 0 } : {}), duration: dur, ease }
 			tl.fromTo(el, start, end, at)
@@ -355,139 +431,16 @@
 			tl.fromTo(el, start, { ...end, duration: to - from, ease: 'none' }, from)
 		},
 
-		/** A product surface swings in from a 3D tilt and lands flat; prefer crisp flat rises for UI readability. */
-		tilt(tl, el, at, { rotateX = 18, rotateY = -10, y = 90, dur = 1.0 } = {}) {
-			tl.from(el, { rotateX, rotateY, y, scale: 0.9, autoAlpha: 0, duration: dur, ease: 'land' }, at)
-		},
-
-		/**
-		 * Moves the camera onto a region and holds it there, still, until the next move. `camera` is
-		 * a positioned wrapper that nothing else transforms (no drift on it or inside it): it scales
-		 * and pans so the region sits in the middle of its parent's frame. `target` is an element
-		 * inside the camera, or `[video, mark]`: the name of a mark in the clip's marks (a click
-		 * centres on the pointer, framed to its element) or a box `{ x, y, width, height }` in the
-		 * clip's pixels. The region fills `fill` of the frame, or `scale` sets the zoom. The camera
-		 * stops at the clip's edges (or its own), so the region may sit off-centre near an edge, and
-		 * never enlarges a clip past its recorded pixels: it caps the zoom there and warns.
-		 * `Film.focus(tl, camera, null, at)` zooms back out; focus again to pan to the next action.
-		 * Returns the region's box in the frame once the move ends, to pass straight into `Film.callout`.
-		 */
-		focus(tl, camera, target, at, { fill = 0.6, scale, dur = 0.85, ease = 'swap' } = {}) {
-			const cam = resolveEl(camera)
-			if (!target) {
-				tl.to(cam, { transformOrigin: '0 0', scale: 1, x: 0, y: 0, duration: dur, ease }, at)
-				return
-			}
-			const frame = cam.offsetParent ?? document.body
-			// Layout offsets, not rendered boxes, so tweens already on the timeline do not skew them.
-			const offset = (el) => {
-				let x = 0
-				let y = 0
-				for (let node = el; node && node !== cam; node = node.offsetParent) {
-					x += node.offsetLeft
-					y += node.offsetTop
-				}
-				return { x, y }
-			}
-
-			let region
-			let bounds = { x: 0, y: 0, width: cam.offsetWidth, height: cam.offsetHeight }
-			let limit = Number.POSITIVE_INFINITY
-			let source
-			if (Array.isArray(target)) {
-				const media = resolveEl(target[0])
-				const shown = Film.contentBox(media)
-				const origin = offset(media)
-				const box = typeof target[1] === 'string' ? Film.clipMark(media, target[1]).region : target[1]
-				if (!box) throw new Error(`mark "${target[1]}" has no element to frame: give rec.mark a selector`)
-				region = { x: origin.x + shown.x + box.x * shown.ratio, y: origin.y + shown.y + box.y * shown.ratio, width: box.width * shown.ratio, height: box.height * shown.ratio }
-				// Inset by 2 px, so a border or shadow just outside the clip never shows at the frame's edge.
-				bounds = { x: origin.x + Math.max(0, shown.x) + 2, y: origin.y + Math.max(0, shown.y) + 2, width: Math.min(media.offsetWidth, shown.width) - 4, height: Math.min(media.offsetHeight, shown.height) - 4 }
-				limit = 1 / shown.ratio
-				source = media.getAttribute('src')
-			} else {
-				const el = resolveEl(target)
-				region = { ...offset(el), width: el.offsetWidth, height: el.offsetHeight }
-			}
-
-			let zoom = scale ?? Math.min((frame.clientWidth * fill) / region.width, (frame.clientHeight * fill) / region.height)
-			if (zoom > limit + 0.01) {
-				console.warn(`Film.focus at ${at.toFixed(2)}s: ${source} turns soft past ${limit.toFixed(2)}x and was asked for ${zoom.toFixed(2)}x; capped. Record it with 'walk --scale 3' or zoom less.`)
-				zoom = limit
-			}
-
-			// Centre the region, then keep the bounds covering the frame (or inside it, when smaller).
-			const place = (size, origin, start, length, centre) => {
-				const wanted = size / 2 - origin - centre * zoom
-				const a = size - origin - (start + length) * zoom
-				const b = -origin - start * zoom
-				return Math.min(Math.max(a, b), Math.max(Math.min(a, b), wanted))
-			}
-			const x = place(frame.clientWidth, cam.offsetLeft, bounds.x, bounds.width, region.x + region.width / 2)
-			const y = place(frame.clientHeight, cam.offsetTop, bounds.y, bounds.height, region.y + region.height / 2)
-			tl.to(cam, { transformOrigin: '0 0', scale: zoom, x, y, duration: dur, ease }, at)
-			// Where the region lands in the frame once the move ends: put a callout beside it.
-			return {
-				x: cam.offsetLeft + x + region.x * zoom,
-				y: cam.offsetTop + y + region.y * zoom,
-				width: region.width * zoom,
-				height: region.height * zoom
-			}
-		},
-
-		/**
-		 * Places a screen-size callout cleanly BESIDE `targetBox` (the rect returned by `Film.focus`
-		 * or `getBoundingClientRect`), picking the side with the most room inside the frame so it
-		 * never covers the target or clips off-screen. Keep the callout element outside the camera.
-		 */
-		callout(tl, el, targetBox, at, { side = 'auto', gap = 24, margin = 48, out, dur = 0.45 } = {}) {
-			const node = resolveEl(el)
-			if (!node || !targetBox) return
-			const w = node.offsetWidth
-			const h = node.offsetHeight
-			const fw = innerWidth
-			const fh = innerHeight
-			const space = {
-				bottom: fh - margin - (targetBox.y + targetBox.height + gap),
-				top: targetBox.y - gap - margin,
-				right: fw - margin - (targetBox.x + targetBox.width + gap),
-				left: targetBox.x - gap - margin
-			}
-			let pick = side
-			if (pick === 'auto') {
-				const order = ['bottom', 'top', 'right', 'left']
-				pick = order.find((s) => (s === 'bottom' || s === 'top' ? space[s] >= h : space[s] >= w)) ?? order.sort((a, b) => space[b] - space[a])[0]
-			}
-			const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
-			let x = clamp(targetBox.x + (targetBox.width - w) / 2, margin, fw - margin - w)
-			let y = clamp(targetBox.y + (targetBox.height - h) / 2, margin, fh - margin - h)
-			let enterY = 16
-			if (pick === 'bottom') {
-				y = clamp(targetBox.y + targetBox.height + gap, margin, fh - margin - h)
-				enterY = 16
-			} else if (pick === 'top') {
-				y = clamp(targetBox.y - gap - h, margin, fh - margin - h)
-				enterY = -16
-			} else if (pick === 'right') {
-				x = clamp(targetBox.x + targetBox.width + gap, margin, fw - margin - w)
-				enterY = 0
-			} else if (pick === 'left') {
-				x = clamp(targetBox.x - gap - w, margin, fw - margin - w)
-				enterY = 0
-			}
-			tl.set(node, { position: 'absolute', left: 0, top: 0, x, y, autoAlpha: 0 }, 0)
-			tl.fromTo(node, { y: y + enterY, autoAlpha: 0 }, { y, autoAlpha: 1, duration: dur, ease: 'land', immediateRender: false }, at)
-			if (out !== undefined) {
-				tl.to(node, { y: y - enterY * 0.5, autoAlpha: 0, duration: 0.25, ease: 'leave' }, out)
-			}
-		},
-
 		/**
 		 * The narration as caption cues on the film clock, `[{ start, end, text, words }]`, timed to
-		 * the voice from `narrate`'s word times; the same cues `narrate` writes to `captions.vtt`.
+		 * the voice from `narrate`'s word times; the same cues `narrate` writes to `captions.vtt`. Scene
+		 * ids keep only theirs: a scene whose words fill the frame needs no caption.
 		 */
-		voiceCues() {
-			return window.CAPTIONS ?? []
+		voiceCues(...scenes) {
+			const cues = window.CAPTIONS ?? []
+			if (!scenes.length) return cues
+			const spoken = Film.scenes()
+			return cues.filter(({ start }) => scenes.some((id) => start >= spoken[id]?.start - 1e-3 && start < spoken[id]?.end))
 		},
 
 		/**
@@ -545,7 +498,7 @@
 		 */
 		clipMark(video, name) {
 			const el = resolveEl(video)
-			const src = el.getAttribute('src')
+			const src = clipSrc(el)
 			const marks = window.CLIPS?.[src]?.marks ?? []
 			const mark = marks.find((entry) => entry.name === name)
 			if (!mark) throw new Error(`no mark "${name}" for ${src}; it has: ${marks.map((entry) => entry.name).join(', ') || 'no marks file'}`)
@@ -591,25 +544,8 @@
 				node.textContent = value.n.toFixed(decimals)
 			}
 			show()
+			moment(at + dur + 0.1, 'counted')
 			tl.to(value, { n: to, duration: dur, ease: 'land', onUpdate: show }, at)
-		},
-
-		/**
-		 * A cursor that glides between points and clicks. Points: `{ at, x, y, click, dur }`, with
-		 * x and y in the cursor's parent coordinates and `dur` the glide that ends at `at`.
-		 * Clicks pulse the cursor and its `.ripple`.
-		 */
-		cursor(tl, cursor, points) {
-			const node = resolveEl(cursor)
-			tl.set(node, { x: points[0].x, y: points[0].y }, 0)
-			for (const point of points.slice(1)) {
-				const glide = point.dur ?? 0.65
-				tl.to(node, { x: point.x, y: point.y, duration: glide, ease: 'swap' }, point.at - glide)
-				if (!point.click) continue
-				tl.to(node, { scale: 0.82, duration: 0.08, yoyo: true, repeat: 1, ease: 'power2.out' }, point.at)
-				const ripple = node.querySelector('.ripple')
-				if (ripple) tl.fromTo(ripple, { scale: 0.2, autoAlpha: 0.55 }, { scale: 2.2, autoAlpha: 0, duration: 0.45, ease: 'power2.out' }, point.at)
-			}
 		},
 
 		/**
@@ -650,6 +586,8 @@
 			walk(film.tl, 0)
 			if (hasCall) return { eligible: false, spans: [], cuts: [] }
 
+			// The camera, the pointer and typing are drawn from the time, not by tweens.
+			spans.push(...film.spans, ...film.tracks.filter(({ from, to }) => to > from).map(({ from, to }) => [from, to]))
 			// Any playing <video data-start> changes pixels from `start` until `until` or video end.
 			for (const video of document.querySelectorAll('video[data-start]')) {
 				const start = Number(video.dataset.start ?? 0)

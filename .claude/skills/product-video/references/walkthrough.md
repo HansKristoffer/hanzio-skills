@@ -1,13 +1,13 @@
 # Live walkthroughs
 
-A live part records the real product in Chrome while the narration plays, or, with silent scenes (`{ "id", "dur" }`), as a clip for a composition (`motion.md`, "Real product footage"). Use it for demos and walkthroughs; put the recording inside a composition (`<video data-start>` in a browser frame) when a launch film needs the real product moving.
+A live part records the real product running in Chrome while the narration plays, or, with silent scenes (`{ "id", "dur" }`), as a clip for a composition (`motion.md`, "Recorded clips"). Use it for demos, walkthroughs and proof. For a few steps inside a launch film or an explainer, shots are quicker, sharper and easier to direct ([assets](assets.md), "Shots of the product").
 
 ## Recording
 
 A live part is a walkthrough script that drives the real product through each narrated scene, in Google Chrome through Playwright, so it needs nothing beyond `bun` and Chrome. Save it as `<build>/<part>.walk.mjs` so every take reruns the same steps, and run it with `bun $SKILL/video.ts walk <build>/<part>.walk.mjs`. A take is assembled into `<part>/video.mp4` on its own; `live <part>.json` reassembles it later.
 
 ```js
-// <build>/demo.walk.mjs: the default export gets the page, at 1920x1080, and `record`.
+// <build>/demo.walk.mjs: the default export gets the page, at 1920x1080 or --size, and `record`.
 export default async ({ page, record }) => {
   await page.goto("http://localhost:5173/cases")          // reach the start state before recording
   await page.waitForSelector("[data-testid=case-list]")
@@ -32,19 +32,21 @@ export default async ({ page, record }) => {
 | `walk` flag | Does |
 | --- | --- |
 | `--rehearse` | Runs the steps without recording or waiting for the narration, to check selectors and flow in seconds. |
-| `--scale 3` | Records at 3x (5760x3240) instead of 2x, for a clip a composition will zoom into past about 2x. |
+| `--size 1280x720` | Records a smaller window than 1920x1080, so the app's text fills more of the film. Ordinary app text (14-16 px) needs it. |
+| `--scale 3` | Records at 3x instead of 2x, for a clip a composition will zoom into past about 2x. |
 | `--headless` | No window. The default shows the window where there is a display (some sign-in and bot checks require one); on a server without one it is always headless. |
 | `--realtime` | Records the page as it runs instead of frame by frame (see "How a take is captured" below). |
 
 **Signing in.** Chrome runs with the skill's own profile (`~/.cache/product-video/chrome`, separate from the user's everyday Chrome; `VIDEO_PROFILE` points elsewhere, for example a second account). Its logins persist across takes and repositories. When a product needs a sign-in, such as a Shopify admin, run `bun $SKILL/video.ts browse <url>` in the background and ask the user to sign in in the window it opens and then close it; never type their password. The profile can be open in only one window at a time, so wait for that window to close before a `walk`. `browse` also saves the sign-ins to `~/.cache/product-video/chrome-state.json`. On a server, which has no window to sign in with, ask the user to run `browse` on their own computer and copy that file to the same path on the server; every `walk` there loads it.
 
-**Exploring.** A script with any other name runs in the same browser without recording, for example `explore.mjs` printing `await page.locator("body").ariaSnapshot()` and saving `page.screenshot({ path, scale: "device" })` at each step.
+**Exploring.** A script with any other name runs in the same browser without recording, for example `explore.mjs` printing `await page.locator("body").ariaSnapshot()` at each step. It also gets `shot(name)`, which saves states for a composition.
 
 | Helper | Shows the viewer |
 | --- | --- |
 | `rec.scene(id, async (at) => {})` | One narrated scene, held until its narration ends. `at(0.4)` waits until 40 % of it. |
 | `rec.click(selector)` | The pointer gliding to the element, then the click. An element out of view is scrolled in smoothly first. |
 | `rec.type(selector, text)` | A click into the field and typing at reading pace. |
+| `rec.drag(from, to)` | The pointer picking an element up and carrying it onto another. Either may be a point `[x, y]`, and `to` a path `[[x, y], ...]`: a card, a slider, a line on a canvas. |
 | `rec.highlight(selector, { ms })` | A ring around the element with the page dimmed around it. |
 | `rec.caption(text)` | A caption at the bottom until the next one; `rec.caption()` clears it. It survives navigation. |
 | `rec.scrollTo(selector)` | A smooth scroll that centers the element, captured at 60 fps. |
@@ -53,7 +55,7 @@ export default async ({ page, record }) => {
 | `rec.mark(name, selector?)` | Nothing: notes the moment (and the element's box) so `live` prints its time in the video and a ready `crop=`, and a composition can aim its camera at it. Mark every result a composition will time against: a reply arriving, a card landing, a state changing. Clicks are marked on their own. Mark after waiting for something specific (`waitForFunction` on the final text or element), not on a pause in streaming, which also happens mid-reply. A mark with a selector waits up to 5 s for its element to hold still and fade in, and is timed when it has, so a toast or dialog is marked when it shows. A mark's box is where the element was at that moment; when the page scrolls on afterwards, mark the region again once it settles. |
 | `rec.cut(async () => {})` | Nothing: the time inside is cut from the video, and the scene's narration clock pauses. Use it for a long job, an upload or an assistant thinking. |
 
-Selectors are CSS (`[data-testid=x]`, `#id`, `[aria-label="Send"]`) or `text=Exact visible text`, which takes the first visible match in page order (`text*=part of it` matches a fragment, for long messages). `text=` is how a script that says "use the app's own labels" maps onto clicks. When the text repeats, put CSS before it to search only inside that element: a dialog usually sits at the end of the page, so `text=Cancel` finds a table cell that says Cancel before the dialog's button, and `[role=dialog] text=Cancel` finds the button. Playwright's own forms (`:has-text()`, `>>`, `role=`) are not selectors here and fail with "nothing visible matches". For an element neither form reaches, tag it first with `page.evaluate` (set `el.dataset.cap = "x"` on the element you find) and select `[data-cap=x]`.
+Selectors are CSS (`[data-testid=x]`, `#id`, `[aria-label="Send"]`) or `text=Exact visible text`, which takes the first visible match in page order, also beside an icon or avatar (`text*=part of it` matches a fragment, for long messages). `text=` is how a script that says "use the app's own labels" maps onto clicks. When the text repeats, put CSS before it to search only inside that element: a dialog usually sits at the end of the page, so `text=Cancel` finds a table cell that says Cancel before the dialog's button, and `[role=dialog] text=Cancel` finds the button. Playwright's own forms (`:has-text()`, `>>`, `role=`) are not selectors here and fail with "nothing visible matches". For an element neither form reaches, tag it first with `page.evaluate` (set `el.dataset.cap = "x"` on the element you find) and select `[data-cap=x]`.
 
 The helpers search the page first and then its embedded iframes, for example an app inside the Shopify admin or another host. They scroll the element on screen, and the pointer, ring and click land on it. Only the helpers move the drawn pointer, so do every visible action through them. Call `page` methods directly for anything else:
 
@@ -65,7 +67,7 @@ The helpers search the page first and then its embedded iframes, for example an 
 Time between `rec.scene` calls is never in the video, so a slow setup step or a job finishing between two scenes can happen there. Inside a scene, wrap a wait in `rec.cut`. The video then cuts straight from the progress bar to the result, while the narration continues across the cut.
 
 - Call `rec.scene` once per narrated scene, in script order. If a scene's actions take longer than its narration, the scene and its audio stretch to fit.
-- The recording sets the page to 1920x1080 and draws the pointer, ring and caption. Setup done before `record`, such as signing in, is not in the video.
+- The recording draws the pointer, ring and caption at the page's size (1920x1080, or `--size`). Setup done before `record`, such as signing in, is not in the video.
 - Use local development data or seeded demo accounts. Never record production customer data, secrets or another person's account unless the user explicitly asks for it.
 - **How a take is captured.** A take is 2x (3840x2160) and keeps a frame only when the page changed. `walk` prints which of two ways it records:
   - **Frame by frame**, for a headless take in Playwright's Chromium, which is what starts where Google Chrome is not installed, as on most servers. The recorder steps the page's clock 1/60 s at a time and draws each frame, so everything the page animates on its own (a dialog opening, a hover, a spinner, a video) is in the video at 60 fps. A hold records in real time; a second of motion takes about 12 s without a GPU. The page stays in step with itself but not with the server, which keeps its real pace: while the page is animating, a reply that took 2 s arrives after a fraction of a second of video. Wrap a wait in `rec.cut` as always, and use `--realtime` when the pace of what the server sends is the point, such as an answer streaming in. Only the tab `walk` opened is drawn, so a flow that opens a second tab needs `--realtime` too. An app whose sign-in runs on timers (an auth library restoring its session at start, a token refresh) can lose the session under the stepped clock and land on its login page, and a sign-in form filled before `record()` can hang waiting for its navigation; record that app with `--realtime`.

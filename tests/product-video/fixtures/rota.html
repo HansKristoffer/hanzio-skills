@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<!-- The fictional rota app the templates film. Click the Friday shift, then "Give to Elif".
+     `templates/ui/` holds its three states, captured with tests/product-video/fixtures/rota.shots.mjs. -->
+<head>
+<meta charset="utf-8" />
+<title>Rota</title>
+<style>
+@font-face { font-family: 'Instrument Sans'; src: url('../../../.claude/skills/product-video/templates/fonts/instrument-sans.woff2') format('woff2'); font-weight: 400 700; font-display: block; }
+* { box-sizing: border-box; margin: 0; }
+body { height: 100vh; background: #fff; color: #14150f; font: 500 15px/1.3 'Instrument Sans', sans-serif; -webkit-font-smoothing: antialiased; }
+header { display: flex; align-items: center; gap: 26px; height: 74px; padding: 0 32px; border-bottom: 1px solid #e7e7e1; }
+.logo { display: flex; align-items: center; gap: 11px; font-size: 21px; font-weight: 700; letter-spacing: -.03em; }
+.logo svg { display: block; }
+.tabs { display: flex; gap: 4px; }
+.tabs span { padding: 8px 14px; border-radius: 9px; color: #6a6c62; }
+.tabs .on { background: #f0f0ea; color: #14150f; font-weight: 600; }
+header button { margin-left: auto; border: 0; border-radius: 11px; padding: 11px 18px; background: #14150f; color: #fff; font: inherit; font-weight: 600; }
+main { padding: 26px 32px; }
+.head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 18px; }
+h1 { font-size: 30px; letter-spacing: -.035em; }
+.head span { color: #6a6c62; }
+.grid { display: grid; grid-template-columns: 176px repeat(7, 1fr); border: 1px solid #e7e7e1; border-radius: 16px; overflow: hidden; }
+.grid > div { min-height: 88px; border-left: 1px solid #efefe9; border-top: 1px solid #efefe9; padding: 8px; }
+.grid > .day { min-height: 0; border-top: 0; padding: 12px 10px; color: #6a6c62; font-size: 14px; }
+.grid > .day b { display: block; color: #14150f; font-size: 19px; letter-spacing: -.02em; }
+.grid > .who { display: flex; align-items: center; gap: 11px; border-left: 0; padding: 0 16px; font-weight: 600; font-size: 16px; }
+.face { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; flex: none; }
+.shift { width: 100%; height: 100%; border: 0; border-radius: 11px; padding: 9px 11px; text-align: left; font: inherit; line-height: 1.25; display: flex; flex-direction: column; gap: 2px; }
+.shift b { font-size: 15px; } .shift small { font-size: 13px; opacity: .78; font-variant-numeric: tabular-nums; }
+.early { background: #dcebff; color: #0f3a78; } .late { background: #ffe3ea; color: #8a1537; } .night { background: #e4e2ff; color: #37298f; } .off { color: #b4b5ab; }
+.hot { background: #2447ff; color: #fff; }
+.pop { position: fixed; width: 330px; padding: 20px; border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px rgba(20,21,15,.07), 0 26px 70px rgba(20,21,15,.24); }
+.pop h2 { font-size: 21px; letter-spacing: -.03em; } .pop p { color: #6a6c62; margin: 3px 0 15px; }
+.pop button { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; border-radius: 13px; padding: 10px; background: none; font: inherit; font-weight: 600; font-size: 16px; text-align: left; }
+.pop button + button { margin-top: 4px; } .pop button.best { background: #eef1ff; }
+.pop em { margin-left: auto; font-style: normal; font-size: 13.5px; color: #6a6c62; } .pop .best em { color: #2447ff; font-weight: 700; }
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 15px 22px; border-radius: 15px; background: #14150f; color: #fff; font-size: 16px; font-weight: 600; box-shadow: 0 20px 50px rgba(20,21,15,.3); }
+.toast i { width: 22px; height: 22px; border-radius: 50%; background: #37d67a; color: #06331a; display: grid; place-items: center; font-style: normal; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+	<div class="logo"><svg width="30" height="30" viewBox="0 0 30 30"><rect width="30" height="30" rx="9" fill="#2447ff"/><path d="M8 11h9a4 4 0 0 1 0 8h-4" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round"/><circle cx="9.5" cy="19" r="1.9" fill="#fff"/></svg>Rota</div>
+	<div class="tabs"><span class="on">Week</span><span>Month</span><span>People</span><span>Hours</span></div>
+	<button>Publish</button>
+</header>
+<main>
+	<div class="head"><h1>Week 42</h1><span data-testid="note">1 shift needs a new owner</span></div>
+	<div class="grid" id="grid"></div>
+</main>
+<script>
+const people = [['Noa', '#ffe3ea', '#8a1537'], ['Elif', '#dcebff', '#0f3a78'], ['Marek', '#fff0c9', '#704c00'], ['Ada', '#dff5e4', '#12572c'], ['Teo', '#e4e2ff', '#37298f']]
+const kinds = { E: ['early', 'Early', '06:00-14:00'], L: ['late', 'Late', '14:00-22:00'], N: ['night', 'Night', '22:00-06:00'], H: ['hot', 'Late', '14:00-22:00'] }
+let plan = ['LL.EH..', 'E.LL..E', '.NN..LL', 'EE..E.N', '..EN.NN']
+const face = ([name, back, ink]) => `<span class="face" style="background:${back};color:${ink}">${name.slice(0, 2)}</span>`
+const draw = () => {
+	const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, i) => `<div class="day">${day}<b>${12 + i}</b></div>`).join('')
+	document.getElementById('grid').innerHTML = `<div class="day"></div>${days}` + people.map((person, row) => `<div class="who">${face(person)}${person[0]}</div>` + [...plan[row]].map((key) => (key === '.' ? '<div></div>' : `<div><button class="shift ${kinds[key][0]}"${key === 'H' ? ' id="friday"' : ''}><b>${kinds[key][1]}</b><small>${kinds[key][2]}</small></button></div>`)).join('')).join('')
+	document.getElementById('friday').onclick = choose
+}
+const choose = () => {
+	const at = document.getElementById('friday').getBoundingClientRect()
+	const pop = Object.assign(document.createElement('div'), { className: 'pop', id: 'give' })
+	pop.style.cssText = `left:${at.left - 344}px;top:${at.top - 6}px`
+	pop.innerHTML = `<h2>Give Friday away</h2><p>Late, 14:00 to 22:00</p>` + [[1, 'Free all day'], [3, 'Works until 14:00'], [2, 'Free all day']].map(([i, note]) => `<button class="${i === 1 ? 'best' : ''}" data-to="${people[i][0]}">${face(people[i])}${people[i][0]}<em>${note}</em></button>`).join('')
+	document.body.append(pop)
+	pop.querySelector('[data-to=Elif]').onclick = () => {
+		pop.remove()
+		plan = ['LL.E...', 'E.LLH.E', ...plan.slice(2)]
+		draw()
+		document.querySelector('[data-testid=note]').textContent = 'Every shift has an owner'
+		document.body.insertAdjacentHTML('beforeend', '<div class="toast" id="toast"><i>&#10003;</i>Elif has it. Noa is off on Friday.</div>')
+	}
+}
+draw()
+</script>
+</body>
+</html>

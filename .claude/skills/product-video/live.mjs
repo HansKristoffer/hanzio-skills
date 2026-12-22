@@ -221,7 +221,7 @@ export async function frameDriver(page) {
 
 /**
  * The element for a CSS selector, or for `text=Save as test` the smallest visible element
- * whose text is exactly that, the first in page order. CSS before it scopes the search:
+ * whose text is exactly that (all of it, or its own beside an icon or avatar), the first in page order. CSS before it scopes the search:
  * `[role=dialog] text=Cancel` looks only inside visible matches of `[role=dialog]`. Serialized
  * into each document it searches, so it must stay self-contained.
  */
@@ -242,10 +242,12 @@ export function find(selector) {
 		const roots = scope ? [...document.querySelectorAll(scope)].filter(visible) : [document.body]
 		// `text=` matches the whole text, `text*=` any part of it; the innermost match wins.
 		const partial = text.startsWith('text*=')
-		const wanted = text.slice(partial ? 6 : 5).trim().toLowerCase()
+		const wanted = text.slice(partial ? 6 : 5).replace(/\s+/g, ' ').trim().toLowerCase()
 		const matches = roots.flatMap((root) => [...root.querySelectorAll('*')]).filter((node) => {
-			const content = node.textContent?.trim().toLowerCase() ?? ''
-			return visible(node) && (partial ? content.includes(wanted) : content === wanted)
+			const tidy = (value) => (value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+			const content = tidy(node.textContent)
+			const own = tidy([...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.data).join(''))
+			return visible(node) && (partial ? content.includes(wanted) : content === wanted || own === wanted)
 		})
 		return matches.find((node) => !matches.some((other) => other !== node && node.contains(other))) ?? null
 	}
@@ -337,7 +339,7 @@ export async function record(page, partDir, { cursor = true, rehearse = false, d
 	const timing = existsSync(timingFile) ? JSON.parse(await readFile(timingFile, 'utf8')) : []
 	if (!rehearse && timing.length === 0) throw new Error(`${timingFile} is missing: run narrate first`)
 
-	const scale = await page.evaluate(() => devicePixelRatio)
+	const { scale, size } = await page.evaluate(() => ({ scale: devicePixelRatio, size: { width: innerWidth, height: innerHeight } }))
 	if (cursor) {
 		await page.addInitScript(OVERLAY_SCRIPT)
 		await page.evaluate(OVERLAY_SCRIPT)
@@ -552,7 +554,7 @@ export async function record(page, partDir, { cursor = true, rehearse = false, d
 	/** Glides the drawn pointer to a point, frame by frame. */
 	async function glide(x, y) {
 		if (!cursor) return
-		const from = (await page.evaluate(() => window.__video?.where())) ?? [960, 640]
+		const from = (await page.evaluate(() => window.__video?.where())) ?? [size.width / 2, size.height * 0.6]
 		const distance = Math.hypot(x - from[0], y - from[1])
 		if (distance < 2) return
 		const seconds = clamp(0.3 + distance / 3000, 0.3, 0.7)
@@ -569,7 +571,7 @@ export async function record(page, partDir, { cursor = true, rehearse = false, d
 		const centre = found.x + found.width / 2
 		const y = found.y + found.height / 2
 		let x = centre
-		if (beside && found.height < 80) x = found.x + found.width + 22 > 1900 ? found.x - 22 : found.x + found.width + 22
+		if (beside && found.height < 80) x = found.x + found.width + 22 > size.width - 20 ? found.x - 22 : found.x + found.width + 22
 		await glide(x, y)
 		await page.mouse.move(centre, y) // the real mouse hovers the element itself, so its hover state shows
 		await sleep(rehearse ? 0 : 150)
@@ -583,6 +585,44 @@ export async function record(page, partDir, { cursor = true, rehearse = false, d
 		marks.push({ name: `click ${selector}`, t: now(), box: found, point: { x, y } })
 		await page.mouse.click(x, y)
 		// A click that leaves the page takes the pointer with it; the next page draws its own.
+		await page.evaluate(() => window.__video?.press(false)).catch(() => {})
+		await sleep(rehearse ? 0 : 250)
+	}
+
+	/**
+	 * Drags an element onto another, or along `[[x, y], ...]` in page pixels: a card to its column,
+	 * a slider, a line on a canvas (`from` may be a point too). The real mouse moves with the drawn pointer.
+	 */
+	async function drag(from, to) {
+		const point = async (target) => {
+			if (Array.isArray(target)) return target
+			const { x, y, width, height } = await box(target)
+			return [x + width / 2, y + height / 2]
+		}
+		const start = await point(from)
+		const way = Array.isArray(to) && Array.isArray(to[0]) ? to : [await point(to)]
+		await glide(...start)
+		await page.mouse.move(...start)
+		marks.push({ name: `drag ${Array.isArray(from) ? from.join(',') : from}`, t: now(), point: { x: start[0], y: start[1] } })
+		await page.evaluate(() => window.__video?.press(true))
+		await page.mouse.down()
+		let last = start
+		for (const stop of way) {
+			const [x0, y0] = last
+			const moves = []
+			const step = async (p) => {
+				const [x, y] = [x0 + (stop[0] - x0) * p, y0 + (stop[1] - y0) * p]
+				// A stepped page takes in a mouse move with its next frame, so waiting for it here would stand still.
+				moves.push(page.mouse.move(x, y))
+				if (!driver) await moves.at(-1)
+				await page.evaluate(([px, py]) => window.__video?.move(px, py), [x, y])
+			}
+			if (rehearse) for (const p of [0.25, 0.5, 0.75, 1]) await step(p)
+			else await stepped(clamp(0.25 + Math.hypot(stop[0] - x0, stop[1] - y0) / 1100, 0.25, 1.3), step, easeInOut)
+			await Promise.all(moves)
+			last = stop
+		}
+		await page.mouse.up()
 		await page.evaluate(() => window.__video?.press(false)).catch(() => {})
 		await sleep(rehearse ? 0 : 250)
 	}
@@ -634,9 +674,9 @@ export async function record(page, partDir, { cursor = true, rehearse = false, d
 		if (rehearse) return { rehearsed: scenes.map((entry) => entry.id) }
 
 		await Promise.all(writes)
-		await writeFile(join(partDir, 'recording.json'), JSON.stringify({ frames, scenes, cuts, marks, scale }))
+		await writeFile(join(partDir, 'recording.json'), JSON.stringify({ frames, scenes, cuts, marks, scale, size }))
 		return { frames: frames.length, scenes: scenes.length, cuts: cuts.length }
 	}
 
-	return { scene, cut, mark, pointAt, click, type, highlight, caption, scrollTo, pause, stop }
+	return { scene, cut, mark, pointAt, click, drag, type, highlight, caption, scrollTo, pause, stop }
 }

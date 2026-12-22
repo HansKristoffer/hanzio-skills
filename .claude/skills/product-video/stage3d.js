@@ -1265,7 +1265,7 @@ void main() {
 			const isVideo = el.tagName === 'VIDEO'
 			const srcW = isVideo ? el.videoWidth : (el.naturalWidth || el.width || 0)
 			const srcH = isVideo ? el.videoHeight : (el.naturalHeight || el.height || 0)
-			if (srcW === 0 || srcH === 0 || (isVideo && el.readyState < 2)) {
+			if (srcW === 0 || srcH === 0 || (isVideo && (el.readyState < 2 || (el.footage && !el.picture)))) {
 				return { tex: renderer.fallbackTex, w: 1920, h: 1080, key: 'pending' }
 			}
 			const videoTime = isVideo ? el.currentTime : 0
@@ -1286,7 +1286,8 @@ void main() {
 				}
 				try {
 					g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 0)
-					g.texImage2D(g.TEXTURE_2D, 0, g.SRGB8_ALPHA8, g.RGBA, g.UNSIGNED_BYTE, el)
+					// In a render the clip's frame is an image beside the element (footage.ts).
+					g.texImage2D(g.TEXTURE_2D, 0, g.SRGB8_ALPHA8, g.RGBA, g.UNSIGNED_BYTE, el.picture ?? el)
 					g.generateMipmap(g.TEXTURE_2D)
 					entry.width = srcW
 					entry.height = srcH
