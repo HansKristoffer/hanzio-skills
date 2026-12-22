@@ -94,11 +94,6 @@ function refFingerprint(root: string, branch?: string | null): string | null {
 
 const invalidateConfigCache = (root: string) => configCache.delete(root)
 
-/** Nanosecond stat fingerprint of a repo's default ref, for the server's settings response cache. */
-export function configRefFingerprint(root: string): string {
-	return refFingerprint(root, configCache.get(root)?.branch) ?? ''
-}
-
 /** `owner/name` from a GitHub-style remote URL, lowercase. */
 function repoName(url: string) {
 	const match = url.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/)
@@ -110,16 +105,6 @@ export function repoInfo(cwd: string): RepoInfo {
 	if (!common.ok) throw new Error(`${cwd} is not inside a git repository`)
 	const root = dirname(common.out)
 	const origin = git(root, ['remote', 'get-url', 'origin'])
-	const name = origin.ok ? repoName(origin.out) : null
-	return { repo: name ?? root.split('/').pop()!.toLowerCase(), root, hasOrigin: origin.ok }
-}
-
-/** `repoInfo` without blocking, for background refreshes. The sync one serves server.ts's sync `checkouts()`. */
-export async function repoInfoAsync(cwd: string): Promise<RepoInfo> {
-	const common = await gitAsync(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-	if (!common.ok) throw new Error(`${cwd} is not inside a git repository`)
-	const root = dirname(common.out)
-	const origin = await gitAsync(root, ['remote', 'get-url', 'origin'])
 	const name = origin.ok ? repoName(origin.out) : null
 	return { repo: name ?? root.split('/').pop()!.toLowerCase(), root, hasOrigin: origin.ok }
 }

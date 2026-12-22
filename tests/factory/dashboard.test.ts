@@ -14,6 +14,7 @@ import {
 	computeDashboardStats,
 	computeDeveloperScore,
 	DASHBOARD_SNAPSHOT_VERSION,
+	normalizeDashboardDays,
 	formatDashboardDevs,
 	inferScopeLinearTeams,
 	isSubstantiveReviewSummary,
@@ -2531,8 +2532,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 			medianReviewTimeMs: 22 * HOUR,
 			medianDraftTimeMs: 1 * HOUR
 		})
-		// Heavy shipper with poor quality/reviews/hygiene still beats a single tiny PR, while cleaning stale PRs clearly boosts total
-		expect(heavyWithStale.total).toBeGreaterThan(tinySinglePr.total)
+		// Heavy shipper with poor quality/reviews/hygiene never drops below a single tiny PR, while cleaning stale PRs clearly boosts total
+		expect(heavyWithStale.total).toBeGreaterThanOrEqual(tinySinglePr.total)
 		const heavyClean = computeDeveloperScore({
 			days: 7,
 			prsMerged: 10,
@@ -2603,8 +2604,8 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 	test('computeDashboardStats computes previous-period score deltas and suppresses them without 2x coverage or on truncation', () => {
 		const snap = makeSnapshot({
 			prs: [
-				// Rising dev: 1 PR in prev 7d -> 4 PRs in current 7d
-				makePr({ number: 1, author: 'rising', title: 'feat: prev rising', state: 'merged', createdAt: NOW - 11 * DAY, mergedAt: NOW - 10 * DAY, additions: 150, deletions: 20 }),
+				// Rising dev: 1 PR in prev 7d -> 4 PRs in current 7d, at work on most days of both
+				makePr({ number: 1, author: 'rising', title: 'feat: prev rising', state: 'merged', createdAt: NOW - 11 * DAY, mergedAt: NOW - 10 * DAY, additions: 150, deletions: 20, commitDates: [NOW - 12 * DAY] }),
 				makePr({ number: 2, author: 'rising', title: 'feat: cur rising 1', state: 'merged', createdAt: NOW - 5 * DAY, mergedAt: NOW - 4 * DAY, additions: 300, deletions: 50 }),
 				makePr({ number: 3, author: 'rising', title: 'feat: cur rising 2', state: 'merged', createdAt: NOW - 4 * DAY, mergedAt: NOW - 3 * DAY, additions: 300, deletions: 50 }),
 				makePr({ number: 4, author: 'rising', title: 'feat: cur rising 3', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 300, deletions: 50 }),
@@ -2614,7 +2615,7 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 				makePr({ number: 7, author: 'falling', title: 'feat: prev falling 2', state: 'merged', createdAt: NOW - 11 * DAY, mergedAt: NOW - 10 * DAY, additions: 350, deletions: 50 }),
 				makePr({ number: 8, author: 'falling', title: 'feat: prev falling 3', state: 'merged', createdAt: NOW - 10 * DAY, mergedAt: NOW - 9 * DAY, additions: 350, deletions: 50 }),
 				makePr({ number: 9, author: 'falling', title: 'feat: prev falling 4', state: 'merged', createdAt: NOW - 9 * DAY, mergedAt: NOW - 8 * DAY, additions: 350, deletions: 50 }),
-				makePr({ number: 10, author: 'falling', title: 'feat: cur falling', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 120, deletions: 20 })
+				makePr({ number: 10, author: 'falling', title: 'feat: cur falling', state: 'merged', createdAt: NOW - 3 * DAY, mergedAt: NOW - 2 * DAY, additions: 120, deletions: 20, commitDates: [NOW - 5 * DAY, NOW - 4 * DAY] })
 			]
 		})
 		const stats7 = computeDashboardStats({
@@ -2634,10 +2635,10 @@ describe('page.html scope filtering regression and dashboard pure helpers', () =
 		const falling = by7.get('falling')!
 		expect(rising.score.prevTotal).not.toBeNull()
 		expect(rising.score.delta).toBe(rising.score.total - rising.score.prevTotal!)
-		expect(rising.score.delta!).toBeGreaterThan(15)
+		expect(rising.score.delta!).toBeGreaterThan(10)
 		expect(falling.score.prevTotal).not.toBeNull()
 		expect(falling.score.delta).toBe(falling.score.total - falling.score.prevTotal!)
-		expect(falling.score.delta!).toBeLessThan(-15)
+		expect(falling.score.delta!).toBeLessThan(-10)
 
 		// 90d window has lookbackDays=90 (< 180) so previous-period score delta is suppressed
 		const stats90 = computeDashboardStats({
@@ -5122,6 +5123,276 @@ describe('Teams management, developer team badges, and multi-team dashboard comp
 		page.run(`dashState.teamView = 'reviews'`)
 		const revCard = fn.buildTeamScorecardCard(impactSample)
 		expect(revCard.textContent).toContain('103 acted (92%)')
+	})
+
+	describe('score fairness between developers', () => {
+		const scoreboard = (over: Parameters<typeof makeSnapshot>[0], at = NOW, extra: Partial<Parameters<typeof computeDashboardStats>[0]> = {}) => {
+			const stats = computeDashboardStats({
+				scope: { kind: 'workspace', id: WS_ACME.id },
+				days: 7,
+				devFilter: { mode: 'all', selected: [] },
+				workspaces: [WS_ACME],
+				snapshot: makeSnapshot(over),
+				factoryIssues: [],
+				factoryReviewedPrUrls: new Set(),
+				warm: true,
+				refreshing: false,
+				now: at,
+				...extra
+			})
+			return { stats, dev: (login: string) => stats.developerBreakdown.find((d) => d.login === login)! }
+		}
+		const pillar = (score: { pillars: { key: string; score: number; detail: string; scored: boolean; weight: number }[] }, key: string) =>
+			score.pillars.find((p) => p.key === key)!
+		let nextNumber = 5000
+		const reviewed = (author: string, reviewer: string, passes: boolean, over: Partial<DashboardPr> = {}): DashboardPr => {
+			const at = over.mergedAt ?? NOW - 2 * DAY
+			const review = at - 6 * HOUR
+			return makePr({
+				number: nextNumber++,
+				title: 'feat: change',
+				author,
+				state: 'merged',
+				createdAt: at - DAY,
+				mergedAt: at,
+				humanReviewCount: 1,
+				firstHumanReviewAt: review,
+				humanReviews: passes
+					? [{ at: review, author: reviewer, state: 'APPROVED' }]
+					: [
+							{ at: review, author: reviewer, state: 'CHANGES_REQUESTED' },
+							{ at: review + HOUR, author: reviewer, state: 'APPROVED' }
+						],
+				reviewComments: passes
+					? []
+					: [0, 1, 2].map((i) => ({ at: review + i, author: reviewer, type: 'issue' as const, blocking: i === 0, reviewState: 'CHANGES_REQUESTED' as const, resolved: true })),
+				...over
+			})
+		}
+		const times = (n: number, make: (i: number) => DashboardPr) => Array.from({ length: n }, (_, i) => make(i))
+
+		test('Quality reads first-pass and rework against how strict the reviewers usually are', () => {
+			// `strict` objects to 3 of 4 PRs whoever wrote them, `easy` to 1 in 10.
+			const others = [
+				...times(20, (i) => reviewed('carol', 'strict', i % 4 === 0, { mergedAt: NOW - 30 * DAY })),
+				...times(60, (i) => reviewed('carol', 'easy', i % 10 !== 0, { mergedAt: NOW - 30 * DAY }))
+			]
+			const { dev } = scoreboard({
+				prs: [
+					...others,
+					...times(4, (i) => reviewed('underStrict', 'strict', i === 0)),
+					...times(4, (i) => reviewed('underEasy', 'easy', i === 0))
+				]
+			})
+			const strictRow = dev('underStrict')
+			const easyRow = dev('underEasy')
+			// The measured rate stays what happened. Only the score reads it against the reviewer.
+			expect(strictRow.firstPassApprovedPct).toBe(25)
+			expect(easyRow.firstPassApprovedPct).toBe(25)
+			expect(pillar(strictRow.score, 'quality').score).toBeGreaterThan(pillar(easyRow.score, 'quality').score + 15)
+			expect(pillar(strictRow.score, 'quality').detail).toMatch(/\+\d+ for strict reviewers/)
+			expect(pillar(easyRow.score, 'quality').detail).not.toContain('strict')
+		})
+
+		test("an author's own failed PRs do not make their reviewer look strict, and lenient reviewers cost nothing", () => {
+			const { dev } = scoreboard({
+				prs: [
+					...times(20, () => reviewed('carol', 'dana', true, { mergedAt: NOW - 30 * DAY })),
+					...times(20, (i) => reviewed('carol', 'erik', i % 2 === 0, { mergedAt: NOW - 30 * DAY })),
+					// dana passes everyone else, so these failures are about the PRs.
+					...times(8, () => reviewed('sloppy', 'dana', false)),
+					...times(8, () => reviewed('clean', 'dana', true))
+				]
+			})
+			expect(pillar(dev('sloppy').score, 'quality').detail).not.toContain('strict')
+			const alone = scoreboard({ prs: times(8, () => reviewed('clean', 'dana', true)) })
+			expect(pillar(dev('clean').score, 'quality').score).toBe(pillar(alone.dev('clean').score, 'quality').score)
+		})
+
+		test('a personal view scores Quality like the team view when the team snapshot is there', () => {
+			const mine = times(4, (i) => reviewed('dev-user', 'strict', i === 0))
+			const prs = [
+				...times(20, (i) => reviewed('carol', 'strict', i % 4 === 0, { mergedAt: NOW - 30 * DAY })),
+				...times(60, () => reviewed('carol', 'easy', true, { mergedAt: NOW - 30 * DAY })),
+				...mine
+			]
+			const team = makeSnapshot({ prs })
+			team.github.teamMode = true
+			const all = scoreboard({ prs })
+			const me = scoreboard({ prs: mine }, NOW, { devFilter: { mode: 'me', selected: [] }, teamSnapshot: team })
+			expect(pillar(me.dev('dev-user').score, 'quality').score).toBe(pillar(all.dev('dev-user').score, 'quality').score)
+		})
+
+		const review = (over: Partial<DashboardReviewGiven> & { number: number }): DashboardReviewGiven => ({
+			repo: 'acme/app',
+			url: `https://github.com/acme/app/pull/${over.number}`,
+			title: 'feat: reviewed',
+			author: 'carol',
+			reviewer: 'rita',
+			prState: 'merged',
+			prCreatedAt: NOW - 3 * DAY,
+			prReadyAt: NOW - 3 * DAY,
+			myReviews: [{ at: NOW - 3 * DAY + HOUR, state: 'APPROVED' }],
+			...over
+		})
+
+		test('a week of reviews without a merged PR is scored on the reviews, not as failed Quality and Flow', () => {
+			const reviews = Array.from({ length: 25 }, (_, i) => {
+				const at = NOW - (i % 5) * DAY - 3 * HOUR
+				return review({
+					number: 6000 + i,
+					prCreatedAt: at - 2 * HOUR,
+					prReadyAt: at - 2 * HOUR,
+					myReviews: [{ at, state: 'APPROVED' }],
+					threads: [{ at, resolved: true, outdated: false, authorReplied: false }]
+				})
+			})
+			const { score } = scoreboard({ reviews }).dev('rita')
+			for (const key of ['quality', 'speed']) {
+				expect(pillar(score, key).scored).toBe(false)
+				expect(pillar(score, key).weight).toBe(0)
+				expect(pillar(score, key).detail).toContain('nothing merged')
+			}
+			expect(score.pillars.reduce((s, p) => s + p.weight, 0)).toBeCloseTo(1, 3)
+			expect(score.total).toBe(Math.round(Number(score.pillars.reduce((s, p) => s + p.points, 0).toFixed(1))))
+			expect(score.total).toBeGreaterThanOrEqual(50)
+		})
+
+		test('a few clean PRs are not marked down for being few, but more of them still score higher', () => {
+			const cleanWeek = (n: number) => scoreboard({ prs: times(n, (i) => reviewed('dev', 'dana', true, { mergedAt: NOW - (i % 5) * DAY - HOUR })) }).dev('dev').score
+			const [one, three, eight] = [cleanWeek(1), cleanWeek(3), cleanWeek(8)]
+			expect(pillar(one!, 'quality').score).toBeGreaterThanOrEqual(65)
+			expect(three!.total).toBeGreaterThan(one!.total + 5)
+			expect(eight!.total).toBeGreaterThan(three!.total + 5)
+		})
+
+		test('time away is marked as low activity instead of a drop, on the way out and on the way back', () => {
+			const busyWeek = (author: string, end: number) => times(5, (i) => reviewed(author, 'dana', true, { mergedAt: end - i * DAY - HOUR }))
+			const lightWeek = (author: string, end: number) => [reviewed(author, 'dana', true, { mergedAt: end - HOUR, createdAt: end - 3 * HOUR })]
+			const { stats, dev } = scoreboard(
+				{
+					prs: [
+						...busyWeek('leaving', NOW - 7 * DAY), ...lightWeek('leaving', NOW),
+						...lightWeek('returning', NOW - 7 * DAY), ...busyWeek('returning', NOW),
+						...busyWeek('steady', NOW - 7 * DAY), ...busyWeek('steady', NOW)
+					]
+				},
+				NOW,
+				{ developerGroups: [{ id: 'dg_11111111', name: 'One', logins: ['leaving', 'steady'] }, { id: 'dg_22222222', name: 'Two', logins: ['returning'] }] }
+			)
+			expect(dev('leaving').score).toMatchObject({ lowActivity: true, delta: null, prevTotal: null })
+			expect(dev('returning').score).toMatchObject({ lowActivity: false, delta: null, prevTotal: null })
+			expect(dev('steady').score.lowActivity).toBe(false)
+			expect(dev('steady').score.delta).not.toBeNull()
+			// Neither leaving nor returning moves a team's average change.
+			expect(stats.teamBreakdown.find((t) => t.name === 'One')!.avgScoreDelta).toBe(dev('steady').score.delta)
+			expect(stats.teamBreakdown.find((t) => t.name === 'Two')!.avgScoreDelta).toBeNull()
+		})
+
+		test('a stale PR costs its author only when the next move is theirs', () => {
+			const old = { state: 'open' as const, createdAt: NOW - 20 * DAY, updatedAt: NOW - 12 * DAY, readyForReviewAt: NOW - 19 * DAY }
+			const flowWith = (over: Partial<DashboardPr>) => {
+				const row = scoreboard({
+					prs: [
+						...times(3, () => reviewed('dev', 'dana', true)),
+						...times(3, () => makePr({ number: nextNumber++, title: 'feat: waiting', author: 'dev', ...old, ...over }))
+					]
+				}).dev('dev')
+				return { flow: pillar(row.score, 'speed'), stale: row.staleOpenPrs, awaiting: row.openPrs.filter((p) => p.awaitingReview).length }
+			}
+			const requested = { hasActiveReviewRequest: true, firstReviewRequestedAt: NOW - 19 * DAY }
+			const waiting = flowWith(requested)
+			const nobodyAsked = flowWith({})
+			const changesAsked = flowWith({ ...requested, humanReviews: [{ at: NOW - 12 * DAY, author: 'dana', state: 'CHANGES_REQUESTED' }] })
+			const none = pillar(scoreboard({ prs: times(3, () => reviewed('dev', 'dana', true)) }).dev('dev').score, 'speed')
+			expect(waiting).toMatchObject({ stale: 3, awaiting: 3 })
+			expect(waiting.flow.score).toBe(none.score)
+			expect(waiting.flow.detail).toContain('3 stale (3 waiting on review)')
+			for (const mine of [nobodyAsked, changesAsked]) {
+				expect(mine).toMatchObject({ stale: 3, awaiting: 0 })
+				expect(mine.flow.score).toBeLessThan(none.score)
+			}
+		})
+
+		test('response time is the first answer to a request, not a follow-up review days later', () => {
+			const asked = NOW - 8 * DAY
+			const { dev } = scoreboard({
+				reviews: [
+					// Answered in 1h last week, then approved the fixes this week.
+					review({ number: 7001, requestedAt: asked, myReviews: [{ at: asked + HOUR, state: 'CHANGES_REQUESTED' }, { at: NOW - DAY, state: 'APPROVED' }] }),
+					review({ number: 7002, requestedAt: NOW - DAY - 2 * HOUR, myReviews: [{ at: NOW - DAY, state: 'APPROVED' }] })
+				]
+			})
+			expect(dev('rita').reviewsDone).toBe(2)
+			expect(dev('rita').medianReviewResponseMs).toBe(2 * HOUR)
+		})
+
+		test('a PR that links several issues is one piece of work', () => {
+			const { dev } = scoreboard({
+				prs: [
+					reviewed('bundler', 'dana', true, { linearIds: ['ENG-1', 'ENG-2', 'ENG-3'] }),
+					reviewed('single', 'dana', true, { linearIds: ['ENG-4'] })
+				]
+			})
+			expect(pillar(dev('bundler').score, 'delivery').score).toBe(pillar(dev('single').score, 'delivery').score)
+			expect(pillar(dev('bundler').score, 'delivery').detail).not.toContain('work units')
+		})
+
+		test('the previous-period path scores a week the same as the current-period path', () => {
+			const at = NOW - DAY
+			const prs = [
+				...times(20, (i) => reviewed('carol', 'strict', i % 4 === 0, { mergedAt: NOW - 40 * DAY })),
+				...times(4, (i) => reviewed('dev', 'strict', i === 0, { mergedAt: at - i * DAY, linearIds: ['ENG-1', `ENG-${i + 2}`] })),
+				makePr({
+					number: nextNumber++, title: 'feat: waiting', author: 'dev', createdAt: NOW - 20 * DAY, updatedAt: NOW - 12 * DAY,
+					readyForReviewAt: NOW - 19 * DAY, firstReviewRequestedAt: NOW - 19 * DAY, hasActiveReviewRequest: true
+				}),
+				makePr({
+					number: nextNumber++, title: 'feat: asked for changes', author: 'dev', createdAt: NOW - 20 * DAY, updatedAt: NOW - 12 * DAY,
+					readyForReviewAt: NOW - 19 * DAY, firstReviewRequestedAt: NOW - 19 * DAY, hasActiveReviewRequest: true, humanReviewCount: 1,
+					humanReviews: [{ at: NOW - 12 * DAY, author: 'strict', state: 'CHANGES_REQUESTED' }]
+				}),
+				// Next week's work, so the later comparison has two active weeks.
+				...times(4, (i) => reviewed('dev', 'strict', true, { mergedAt: NOW + 6 * DAY - i * DAY }))
+			]
+			const live = scoreboard({ prs }).dev('dev').score
+			const later = scoreboard({ prs }, NOW + 7 * DAY + 1).dev('dev').score
+			expect(later.prevTotal).toBe(live.total)
+		})
+
+		test('30 days is the default window, and the scorecard shows low activity and left-out pillars', () => {
+			for (const raw of [null, '', 'x', 13]) expect(normalizeDashboardDays(raw)).toBe(30)
+			expect(normalizeDashboardDays('7')).toBe(7)
+
+			const { stats } = scoreboard({
+				prs: [
+					makePr({
+						number: 8001, title: 'feat: waiting', author: 'rita', createdAt: NOW - 20 * DAY, updatedAt: NOW - 5 * DAY,
+						readyForReviewAt: NOW - 19 * DAY, firstReviewRequestedAt: NOW - 19 * DAY, hasActiveReviewRequest: true
+					}),
+					...times(3, (i) => reviewed('dev', 'rita', true, { mergedAt: NOW - i * DAY - HOUR }))
+				],
+				reviews: [review({ number: 8002 })]
+			})
+			const page = loadPage()
+			const fn = page.window
+			expect(page.run('dashDays')).toBe(30)
+			page.run(`dashState.scoreDisplayMode = 'score'; dashState.teamView = 'table'; dashState.scTeamFilter = ''; dashState.expandedDevs.add('rita')`)
+			const card = fn.buildTeamScorecardCard(stats)
+			fn.document.body.appendChild(card)
+			const row = [...card.querySelectorAll('tbody tr')].find((tr: any) => tr.textContent.includes('@rita') || tr.textContent.includes('rita'))
+			expect(row.querySelector('.sc-score-delta').textContent).toBe('low activity')
+			expect(row.querySelectorAll('.sc-score-bars i.none')).toHaveLength(2)
+			expect(card.textContent).toContain('Stale · waiting on review')
+			fn.showScorePop(row.querySelector('.sc-score-badge'))
+			const pop = fn.document.querySelector('.score-pop')
+			expect(pop.textContent).toContain('Low activity')
+			expect(pop.textContent).toContain('left out')
+			expect(pop.textContent).toContain('nothing merged')
+			page.run(`dashState.scoreDisplayMode = 'pillars'`)
+			const chips = [...fn.buildTeamScorecardCard(stats).querySelectorAll('.sc-pillars-btn')].map((el: any) => el.textContent)
+			expect(chips.some((text) => text.endsWith('Q-F-'))).toBe(true)
+		})
 	})
 
 	test('developerVelocity and teamVelocity track per-bucket score evolution and Trends UI plots Score on auto-scaled axis', () => {

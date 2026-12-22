@@ -419,6 +419,7 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 				const classified = classifyReviewComment(body, revState)
 				reviewComments.push({
 					at,
+					author,
 					type: classified.type,
 					blocking: classified.blocking,
 					reviewState: revState,
@@ -451,6 +452,7 @@ function parseDashboardPr(node: Record<string, any>, fallbackAuthor: string, kno
 		if (at && (firstHumanReviewAt === null || at < firstHumanReviewAt)) firstHumanReviewAt = at
 		reviewComments.push({
 			at,
+			author: String(first!.author.login),
 			type: classified.type,
 			blocking: classified.blocking,
 			reviewState,
