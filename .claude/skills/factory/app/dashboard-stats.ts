@@ -20,7 +20,9 @@ import {
 
 export const DASHBOARD_WINDOWS = [7, 14, 30, 90] as const
 export type DashboardWindowDays = (typeof DASHBOARD_WINDOWS)[number]
-export const DASHBOARD_SNAPSHOT_VERSION = 8
+/** One week of scores moves more than the gap between neighbouring developers, so the default window is a month. */
+export const DASHBOARD_DEFAULT_DAYS: DashboardWindowDays = 30
+export const DASHBOARD_SNAPSHOT_VERSION = 9
 
 export type DashboardDeveloperMode = 'me' | 'all' | 'selected'
 
@@ -94,6 +96,8 @@ export type DashboardDeveloperOpenPr = {
 	lastActivityAt: number
 	ageMs: number
 	stale: boolean
+	/** Stale because requested reviewers have not answered, so the next move is not the author's. */
+	awaitingReview: boolean
 }
 
 export type DashboardDeveloperMergedPr = {
@@ -120,16 +124,23 @@ export type DashboardScorePillar = {
 	score: number
 	points: number
 	smoothed: boolean
+	/** False when the window holds no evidence for this pillar. Its weight then goes to the other pillars. */
+	scored: boolean
 	detail: string
 }
 
 export type DashboardDeveloperScore = {
 	total: number
-	/** Score in the immediately preceding equal-length window (`null` when lookback lacks 2x coverage or is truncated). */
+	/**
+	 * Score in the immediately preceding equal-length window. `null` when lookback lacks 2x coverage or is truncated,
+	 * or when either window had low activity, because time away is not a drop in performance.
+	 */
 	prevTotal: number | null
 	/** Point change vs `prevTotal` (`total - prevTotal`), or `null` when `prevTotal` is unavailable. */
 	delta: number | null
 	provisional: boolean
+	/** Active on at most 40% of the window's workdays: time off or work outside GitHub. */
+	lowActivity: boolean
 	pillars: DashboardScorePillar[]
 }
 
@@ -260,6 +271,8 @@ export type DashboardReviewCommentType =
 
 export type DashboardReviewComment = {
 	at: number
+	/** Reviewer who wrote the comment. */
+	author?: string
 	type: DashboardReviewCommentType
 	blocking: boolean
 	reviewState: ReviewState | null
@@ -791,7 +804,7 @@ export type DashboardStatsResponse = {
 export function normalizeDashboardDays(raw: unknown): DashboardWindowDays {
 	const n = Number(raw)
 	if (n === 7 || n === 14 || n === 30 || n === 90) return n
-	return 14
+	return DASHBOARD_DEFAULT_DAYS
 }
 
 const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i
@@ -1677,6 +1690,18 @@ function expectedWorkdaysInWindow(days: DashboardWindowDays): number {
 	return 65
 }
 
+/** Each reviewer's standing verdict at `at`, as GitHub counts them: COMMENTED leaves an earlier verdict standing, DISMISSED clears it. */
+function standingVerdicts(pr: DashboardPr, at: number): ReviewState[] {
+	const latest = new Map<string, { at: number; state: ReviewState }>()
+	for (const rev of pr.humanReviews ?? []) {
+		if (rev.at > at || rev.state === 'COMMENTED') continue
+		const key = rev.author.toLowerCase()
+		const prev = latest.get(key)
+		if (!prev || rev.at >= prev.at) latest.set(key, { at: rev.at, state: rev.state })
+	}
+	return [...latest.values()].map((v) => v.state)
+}
+
 function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr {
 	const lastCommitAt = pr.lastCommitAt ?? null
 	const lastActivityAt = Math.max(lastCommitAt ?? 0, pr.updatedAt || 0, pr.createdAt || 0)
@@ -1685,21 +1710,14 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 
 	let status: DashboardDeveloperOpenPrStatus = 'draft'
 	let stale = false
+	let awaitingReview = false
 	let approvalCount = 0
 	const decision = pr.reviewDecision ?? null
 	if (pr.isDraft) {
 		status = 'draft'
 		stale = idleMs > 7 * DAY_MS
 	} else {
-		const latestByReviewer = new Map<string, { at: number; state: ReviewState }>()
-		for (const rev of pr.humanReviews ?? []) {
-			// Match GitHub standing-review semantics (see pr.ts): COMMENTED leaves APPROVED/CHANGES_REQUESTED standing, while DISMISSED clears them.
-			if (rev.state !== 'APPROVED' && rev.state !== 'CHANGES_REQUESTED' && rev.state !== 'DISMISSED') continue
-			const key = rev.author.toLowerCase()
-			const prev = latestByReviewer.get(key)
-			if (!prev || rev.at >= prev.at) latestByReviewer.set(key, { at: rev.at, state: rev.state })
-		}
-		const states = [...latestByReviewer.values()].map((v) => v.state)
+		const states = standingVerdicts(pr, now)
 		approvalCount = states.filter((s) => s === 'APPROVED').length
 		if (decision === 'CHANGES_REQUESTED' || states.includes('CHANGES_REQUESTED')) {
 			status = 'changes-requested'
@@ -1713,6 +1731,7 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 			const revEnteredAt = prReviewEnteredAt(pr) ?? pr.createdAt
 			const waitingMs = Math.max(0, now - revEnteredAt)
 			stale = waitingMs > 4 * DAY_MS && idleMs > 3 * DAY_MS
+			awaitingReview = stale && pr.hasActiveReviewRequest
 		}
 	}
 
@@ -1734,8 +1753,16 @@ function classifyOpenPr(pr: DashboardPr, now: number): DashboardDeveloperOpenPr 
 		lastCommitAt,
 		lastActivityAt,
 		ageMs,
-		stale
+		stale,
+		awaitingReview
 	}
+}
+
+export type ReviewerStrictness = {
+	/** Percentage points of first-pass approval lost to reviewers who object more often than a typical reviewer. */
+	firstPassPct: number
+	commentsPerPr: number
+	blockingPerPr: number
 }
 
 export type DeveloperScoreInput = {
@@ -1759,6 +1786,8 @@ export type DeveloperScoreInput = {
 	/** Sum of per-PR capped diff lines across active non-stale open PRs. */
 	activeOpenScopedLines?: number
 	staleOpenPrs: number
+	/** Stale PRs whose requested reviewers have not answered; part of `staleOpenPrs`, but not held against the author. */
+	staleAwaitingReviewPrs?: number
 	reviewsDone: number
 	medianReviewResponseMs: number | null
 	/** Weekday-adjusted median review response time (preferring explicit request time and excluding >24h unrequested queue rescues); defaults to `medianReviewResponseMs`. */
@@ -1774,6 +1803,8 @@ export type DeveloperScoreInput = {
 	firstPassApprovedPct: number | null
 	avgCommentsPerPr: number | null
 	blockingCommentsPerPr: number | null
+	/** What this developer's reviewers ask for beyond a typical reviewer; taken out of first-pass and rework. */
+	reviewerStrictness?: ReviewerStrictness
 	medianPrLines: number | null
 	leadTimeSamples: number
 	medianLeadTimeMs: number | null
@@ -1782,6 +1813,9 @@ export type DeveloperScoreInput = {
 	medianScoreReviewTimeMs?: number | null
 	medianDraftTimeMs: number | null
 }
+
+/** At or below this share of the window's workdays, a score says more about time away than about the work. */
+const LOW_ACTIVITY_SHARE = 0.4
 
 /** Max diff lines credited from any single PR so large generated/refactor diffs cannot dominate Delivery. */
 const PR_SCOPE_LINE_CAP = 1000
@@ -1828,6 +1862,7 @@ function smoothRate(raw: number | null, n: number, prior: number, priorWeight: n
  * Transparent 4-pillar developer score (0-100) using asymptotic window-scaled curves,
  * work-unit-led Delivery (minimal raw-LOC weight + window-scaled WIP), depth-weighted Review leverage,
  * strong Quality signal, weekday review-time Flow & hygiene, and role-balanced Delivery/Review weighting.
+ * Quality and Flow need a merged PR. Without one they are left out and their weight goes to the other two pillars.
  */
 export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeveloperScore {
 	const wScale = input.days / 14
@@ -1835,33 +1870,11 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	const openTotal = input.openDraftPrs + input.openReviewPrs
 	const workUnits = input.mergedWorkUnits ?? input.prsMerged
 	const activeOpenWorkUnits = input.activeOpenWorkUnits ?? input.activeOpenPrs
+	const lowActivity = input.activeDays <= input.activeWindowDays * LOW_ACTIVITY_SHARE
 	const scopedLines =
 		input.mergedScopedLines ?? (input.prsMerged > 0 ? Math.min(input.mergedLines, input.prsMerged * PR_SCOPE_LINE_CAP) : 0)
 	const activeOpenScopedLines =
 		input.activeOpenScopedLines ?? (input.activeOpenPrs > 0 ? Math.min(input.openLines, input.activeOpenPrs * PR_SCOPE_LINE_CAP) : 0)
-
-	const hasAnyActivity =
-		input.prsMerged > 0 ||
-		openTotal > 0 ||
-		input.reviewsDone > 0 ||
-		input.activeDays > 0 ||
-		input.closedUnmergedPrs > 0 ||
-		input.reviewedPrs > 0 ||
-		input.leadTimeSamples > 0
-	if (!hasAnyActivity) {
-		return {
-			total: 0,
-			prevTotal: null,
-			delta: null,
-			provisional: true,
-			pillars: [
-				{ key: 'delivery', label: 'Delivery & WIP', weight: 0.35, score: 0, points: 0, smoothed: false, detail: 'No activity in window' },
-				{ key: 'reviews', label: 'Review leverage', weight: 0.25, score: 0, points: 0, smoothed: false, detail: 'No activity in window' },
-				{ key: 'quality', label: 'Quality', weight: 0.25, score: 0, points: 0, smoothed: true, detail: 'No activity in window' },
-				{ key: 'speed', label: 'Flow & hygiene', weight: 0.15, score: 0, points: 0, smoothed: true, detail: 'No activity in window' }
-			]
-		}
-	}
 
 	// ---- 1. Delivery & WIP (35% base) ----
 	// Driven primarily by distinct shipped work units (70%) so concise, surgical fixes are not penalized,
@@ -1940,101 +1953,96 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 		reviewsDetail = revParts.join(' · ')
 	}
 
-	// Earned evidence factor for Quality and Flow (based on distinct work units + scoped lines, not raw PR count).
-	const shippedEvidence =
-		input.prsMerged > 0 ? Math.min(1, 0.55 + 0.45 * Math.min(1, (workUnits / 3) * 0.75 + (scopedLines / 600) * 0.25)) : 0
-
 	// ---- 3. Quality & Readiness (25%) ----
 	// Driven directly by first-pass approval (68%) and low rework (32%), with a penalty only for
-	// oversized PRs (>600 median lines) or unreviewed merges when review is expected.
+	// oversized PRs (>600 median lines) or unreviewed merges when review is expected. Both rates are read against
+	// how strict the PR's reviewers usually are, and small samples lean on a neutral prior.
+	const hasMerged = input.prsMerged > 0
+	const notScoredDetail =
+		input.staleOpenPrs > 0
+			? `Not scored: nothing merged · ${input.staleOpenPrs} stale of ${openTotal} open`
+			: openTotal > 0
+				? `Not scored: nothing merged · ${openTotal} in flight`
+				: 'Not scored: nothing merged'
 	let qualityScore = 0
-	let qualitySmoothed = true
-	let qualityDetail = 'No PRs in window'
-	const unreviewedMerged = input.unreviewedMergedPrs ?? 0
-	if (input.prsMerged > 0 || (input.activeOpenPrs > 0 && input.reviewedPrs > 0)) {
-		const fp = smoothRate(input.firstPassApprovedPct, input.reviewedPrs, 58, 2)
+	let qualitySmoothed = false
+	let qualityDetail = notScoredDetail
+	if (hasMerged) {
+		const unreviewedMerged = input.unreviewedMergedPrs ?? 0
+		const strictness = input.reviewerStrictness ?? { firstPassPct: 0, commentsPerPr: 0, blockingPerPr: 0 }
+		const fairFirstPassPct =
+			input.firstPassApprovedPct !== null ? Math.min(100, input.firstPassApprovedPct + strictness.firstPassPct) : null
+		const fp = smoothRate(fairFirstPassPct, input.reviewedPrs, 58, 2)
 		const rawRework =
 			input.avgCommentsPerPr !== null
-				? Math.max(10, Math.min(100, 100 - input.avgCommentsPerPr * 12 - (input.blockingCommentsPerPr ?? 0) * 18))
+				? Math.max(
+						10,
+						100 -
+							Math.max(0, input.avgCommentsPerPr - strictness.commentsPerPr) * 12 -
+							Math.max(0, (input.blockingCommentsPerPr ?? 0) - strictness.blockingPerPr) * 18
+					)
 				: null
 		const rework = smoothRate(rawRework, input.reviewedPrs, 60, 2)
 		const sizePenalty =
 			input.medianPrLines !== null && input.medianPrLines > 600
 				? Math.min(20, ((input.medianPrLines - 600) / 1200) * 20)
 				: 0
-		const unrevPenalty = input.prsMerged > 0 && unreviewedMerged > 0 ? Math.min(12, (unreviewedMerged / input.prsMerged) * 12) : 0
-		const conf = input.prsMerged > 0 ? shippedEvidence : 0.45
-		const rawQuality = Math.max(0, 0.68 * fp.value + 0.32 * rework.value - sizePenalty - unrevPenalty)
-		qualityScore = clamp100(rawQuality * conf)
-		qualitySmoothed = fp.smoothed || conf < 1
+		const unrevPenalty = unreviewedMerged > 0 ? Math.min(12, (unreviewedMerged / input.prsMerged) * 12) : 0
+		qualityScore = clamp100(0.68 * fp.value + 0.32 * rework.value - sizePenalty - unrevPenalty)
+		qualitySmoothed = fp.smoothed
 		const qParts: string[] = []
 		if (input.firstPassApprovedPct !== null && input.reviewedPrs > 0) {
 			qParts.push(`${input.firstPassApprovedPct}% first-pass (${input.reviewedPrs} PR${input.reviewedPrs === 1 ? '' : 's'})`)
+			const credit = Math.round(fairFirstPassPct! - input.firstPassApprovedPct)
+			if (credit > 0) qParts.push(`+${credit} for strict reviewers`)
 		}
 		if (input.avgCommentsPerPr !== null) qParts.push(`${input.avgCommentsPerPr} cmt/PR`)
 		if (input.medianPrLines !== null) qParts.push(`med ${fmtLinesShort(input.medianPrLines)} lines`)
 		if (unreviewedMerged > 0) qParts.push(`${unreviewedMerged} unreviewed`)
 		qualityDetail = qParts.length ? qParts.join(' · ') : 'Small sample baseline'
-	} else if (input.activeOpenPrs > 0) {
-		qualityScore = 25
-		qualitySmoothed = true
-		qualityDetail = `No reviewed PRs yet · ${input.activeOpenPrs} active in flight`
-	} else if (openTotal > 0 && input.reviewedPrs > 0) {
-		const fp = smoothRate(input.firstPassApprovedPct, input.reviewedPrs, 58, 2)
-		qualityScore = clamp100(fp.value * 0.25)
-		qualitySmoothed = true
-		qualityDetail = `${input.firstPassApprovedPct ?? 0}% first-pass on stale open PRs`
 	}
 
 	// ---- 4. Flow & Hygiene (15%) ----
 	// Scores review-to-merge time (excluding draft time and weekends) so early drafts are never penalized.
 	// Only post-review non-stale closures count against merge rate, while stale PRs and excessive open review
 	// queues carry meaningful hygiene penalties so cleaning up stale PRs always improves the score.
+	// A stale PR whose requested reviewers have not answered is theirs to move, so it costs the author nothing.
 	let speedScore = 0
-	let speedSmoothed = true
-	let speedDetail = 'No PRs in window'
-	const settledPrs = input.prsMerged + input.closedUnmergedPrs
-	const settledMergePct = settledPrs > 0 ? Math.round((input.prsMerged / settledPrs) * 100) : null
-	const staleRatio = openTotal > 0 ? input.staleOpenPrs / openTotal : 0
-	const stalePenalty = Math.min(70, input.staleOpenPrs * 6 + staleRatio * 35)
-	const wipOverload = Math.min(20, Math.max(0, input.openReviewPrs - 10) * 1.2 + Math.max(0, input.openDraftPrs - 25) * 0.3)
-	const reviewTimeForScore =
-		input.medianScoreReviewTimeMs !== undefined && input.medianScoreReviewTimeMs !== null
-			? input.medianScoreReviewTimeMs
-			: (input.medianReviewTimeMs ?? input.medianLeadTimeMs)
-	if (input.prsMerged > 0 && input.leadTimeSamples > 0 && reviewTimeForScore !== null) {
-		const hrs = reviewTimeForScore / HOUR_MS
-		const rawLead = Math.max(20, Math.min(100, 100 - 12 * Math.log2(Math.max(1, hrs / 24))))
-		const lead = smoothRate(rawLead, Math.min(input.leadTimeSamples, Math.max(1, workUnits)), 65, 2)
-		const mergeBase = settledMergePct !== null ? settledMergePct : 85
-		const flowHealth = Math.max(10, Math.min(100, mergeBase - stalePenalty - wipOverload))
-		speedScore = clamp100((0.45 * lead.value + 0.55 * flowHealth) * shippedEvidence)
-		speedSmoothed = lead.smoothed || shippedEvidence < 1
-		const sParts = [`${fmtDurationShort(reviewTimeForScore)} rev`]
-		if (input.medianLeadTimeMs !== null && input.medianDraftTimeMs !== null) {
-			sParts[0] = `${fmtDurationShort(reviewTimeForScore)} rev (${fmtDurationShort(input.medianLeadTimeMs)} total · ${fmtDurationShort(input.medianDraftTimeMs)} draft)`
+	let speedSmoothed = false
+	let speedDetail = notScoredDetail
+	if (hasMerged) {
+		const settledMergePct = Math.round((input.prsMerged / (input.prsMerged + input.closedUnmergedPrs)) * 100)
+		const staleAwaitingReview = Math.min(input.staleOpenPrs, input.staleAwaitingReviewPrs ?? 0)
+		const staleOnAuthor = input.staleOpenPrs - staleAwaitingReview
+		const staleRatio = openTotal > 0 ? staleOnAuthor / openTotal : 0
+		const stalePenalty = Math.min(70, staleOnAuthor * 6 + staleRatio * 35)
+		const wipOverload = Math.min(20, Math.max(0, input.openReviewPrs - 10) * 1.2 + Math.max(0, input.openDraftPrs - 25) * 0.3)
+		// Stacked PRs count as the one piece of work they are, so splitting a change does not add evidence.
+		const flowSample = Math.min(input.prsMerged, Math.max(1, workUnits))
+		const mergeRate = smoothRate(settledMergePct, flowSample + input.closedUnmergedPrs, 65, 2)
+		const flowHealth = Math.max(10, mergeRate.value - stalePenalty - wipOverload)
+		const reviewTimeForScore = input.medianScoreReviewTimeMs ?? input.medianReviewTimeMs ?? input.medianLeadTimeMs
+		const rawLead =
+			input.leadTimeSamples > 0 && reviewTimeForScore !== null
+				? Math.max(20, Math.min(100, 100 - 12 * Math.log2(Math.max(1, reviewTimeForScore / HOUR_MS / 24))))
+				: null
+		const lead = smoothRate(rawLead, Math.min(input.leadTimeSamples, flowSample), 65, 2)
+		speedScore = clamp100(0.45 * lead.value + 0.55 * flowHealth)
+		speedSmoothed = lead.smoothed
+		const sParts: string[] = []
+		if (rawLead !== null) {
+			sParts.push(
+				input.medianLeadTimeMs !== null && input.medianDraftTimeMs !== null
+					? `${fmtDurationShort(reviewTimeForScore)} rev (${fmtDurationShort(input.medianLeadTimeMs)} total · ${fmtDurationShort(input.medianDraftTimeMs)} draft)`
+					: `${fmtDurationShort(reviewTimeForScore)} rev`
+			)
 		}
-		if (settledMergePct !== null) sParts.push(`${settledMergePct}% merged`)
-		if (input.staleOpenPrs > 0) sParts.push(`${input.staleOpenPrs} stale`)
+		sParts.push(`${settledMergePct}% merged`)
+		if (input.staleOpenPrs > 0) {
+			sParts.push(`${input.staleOpenPrs} stale${staleAwaitingReview > 0 ? ` (${staleAwaitingReview} waiting on review)` : ''}`)
+		}
 		if (wipOverload >= 3) sParts.push(`${openTotal} open`)
 		speedDetail = sParts.join(' · ')
-	} else if (input.prsMerged > 0) {
-		const mergeBase = settledMergePct !== null ? settledMergePct : 85
-		const flowHealth = Math.max(10, Math.min(100, mergeBase - stalePenalty - wipOverload))
-		speedScore = clamp100((0.45 * 65 + 0.55 * flowHealth) * shippedEvidence)
-		speedSmoothed = true
-		const sParts = [`${settledMergePct ?? 100}% merged`]
-		if (input.staleOpenPrs > 0) sParts.push(`${input.staleOpenPrs} stale`)
-		if (wipOverload >= 3) sParts.push(`${openTotal} open`)
-		speedDetail = sParts.join(' · ')
-	} else if (openTotal > 0) {
-		const baseOpen = input.activeOpenPrs > 0 ? 48 : 35
-		speedScore = clamp100(Math.max(5, baseOpen - stalePenalty - wipOverload))
-		speedSmoothed = true
-		speedDetail =
-			input.staleOpenPrs > 0
-				? `No merged PRs yet · ${input.staleOpenPrs} stale of ${openTotal} open`
-				: `No merged PRs yet · ${openTotal} active in flight`
 	}
 
 	// Role-balanced weighting: when a developer carries heavy peer-review volume during a low-delivery week
@@ -2042,8 +2050,6 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	// so staff/reviewer weeks stay fair without compressing normal delivery separation or creating cliffs.
 	let wDelivery = 0.35
 	let wReviews = 0.25
-	const wQuality = 0.25
-	const wSpeed = 0.15
 	if (input.reviewsDone >= Math.max(6, 12 * wScale) && deliveryScore < 65 && reviewsScore > deliveryScore + 15) {
 		const gapShift = ((reviewsScore - deliveryScore - 15) / 25) * 0.1
 		const lowDeliveryShift = ((65 - deliveryScore) / 35) * 0.1
@@ -2051,12 +2057,18 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 		wDelivery = Number((wDelivery - shift).toFixed(3))
 		wReviews = Number((wReviews + shift).toFixed(3))
 	}
+	if (!hasMerged) {
+		wDelivery = Number((wDelivery / (wDelivery + wReviews)).toFixed(3))
+		wReviews = Number((1 - wDelivery).toFixed(3))
+	}
+	const wQuality = hasMerged ? 0.25 : 0
+	const wSpeed = hasMerged ? 0.15 : 0
 
 	const rawPillars: Omit<DashboardScorePillar, 'points'>[] = [
-		{ key: 'delivery', label: 'Delivery & WIP', weight: wDelivery, score: deliveryScore, smoothed: false, detail: deliveryDetail },
-		{ key: 'reviews', label: 'Review leverage', weight: wReviews, score: reviewsScore, smoothed: reviewsSmoothed, detail: reviewsDetail },
-		{ key: 'quality', label: 'Quality', weight: wQuality, score: qualityScore, smoothed: qualitySmoothed, detail: qualityDetail },
-		{ key: 'speed', label: 'Flow & hygiene', weight: wSpeed, score: speedScore, smoothed: speedSmoothed, detail: speedDetail }
+		{ key: 'delivery', label: 'Delivery & WIP', weight: wDelivery, score: deliveryScore, smoothed: false, scored: true, detail: deliveryDetail },
+		{ key: 'reviews', label: 'Review leverage', weight: wReviews, score: reviewsScore, smoothed: reviewsSmoothed, scored: true, detail: reviewsDetail },
+		{ key: 'quality', label: 'Quality', weight: wQuality, score: qualityScore, smoothed: qualitySmoothed, scored: hasMerged, detail: qualityDetail },
+		{ key: 'speed', label: 'Flow & hygiene', weight: wSpeed, score: speedScore, smoothed: speedSmoothed, scored: hasMerged, detail: speedDetail }
 	]
 	const pillars: DashboardScorePillar[] = rawPillars.map((p) => ({
 		...p,
@@ -2065,7 +2077,7 @@ export function computeDeveloperScore(input: DeveloperScoreInput): DashboardDeve
 	const sumPoints = Number(pillars.reduce((sum, p) => sum + p.points, 0).toFixed(1))
 	const total = clamp100(sumPoints)
 	const provisional = workUnits + activeOpenWorkUnits + input.reviewsDone < 3
-	return { total, prevTotal: null, delta: null, provisional, pillars }
+	return { total, prevTotal: null, delta: null, provisional, lowActivity, pillars }
 }
 
 /** Pure end-to-end statistics computation for the Factory Dashboard. */
@@ -2360,11 +2372,10 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		}
 		return `pr:${cur.repo}#${cur.number}`
 	}
-	const prWorkUnitKeys = (p: DashboardPr): string[] => {
-		const ids = new Set<string>(linearIdsByPrUrl.get(prUrlKey(p.url)) ?? [])
-		for (const id of p.linearIds) ids.add(id.toUpperCase())
-		if (ids.size > 0) return [...ids].map((id) => `linear:${id}`)
-		return [stackRootKey(p)]
+	/** The one piece of work a PR belongs to. A PR that links several issues is still one PR of work. */
+	const prWorkUnitKey = (p: DashboardPr): string => {
+		const id = p.linearIds[0] ?? [...(linearIdsByPrUrl.get(prUrlKey(p.url)) ?? [])].sort()[0]
+		return id ? `linear:${id.toUpperCase()}` : stackRootKey(p)
 	}
 	for (const p of prsCreatedInWin) {
 		const lin = linearByPrUrl.get(prUrlKey(p.url))
@@ -2438,8 +2449,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	 * Measures review response time without penalizing backlog rescuers:
 	 * - When explicitly requested (`requestedAt`), clock starts at the request timestamp.
 	 * - Otherwise, unrequested jump-ins on PRs already waiting >24 business hours are queue rescues, not slow responses.
+	 * - A follow-up review after the reviewer already answered has no response time of its own.
 	 */
 	const measureReviewResponse = (r: DashboardReviewGiven, firstReviewAt: number): { wallMs: number; businessMs: number } | null => {
+		const askedAt = r.requestedAt ?? 0
+		if (r.myReviews.some((e) => e.substantive !== false && e.at < firstReviewAt && e.at >= askedAt)) return null
 		if (typeof r.requestedAt === 'number' && r.requestedAt > 0 && firstReviewAt >= r.requestedAt) {
 			const wallMs = firstReviewAt - r.requestedAt
 			if (wallMs > 30 * DAY_MS) return null
@@ -3398,13 +3412,19 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 	}
 
 	const NON_BLOCKING_PRE_APPROVAL_TYPES = new Set<DashboardReviewCommentType>(['question', 'nitpick', 'praise', 'thought', 'note'])
-	const classifyPrFeedbackOutcome = (p: DashboardPr): 'clean' | 'approved-with-comments' | 'blocking' | 'revision' | null => {
+	type PrFeedbackOutcome = 'clean' | 'approved-with-comments' | 'blocking' | 'revision'
+	/** How a PR's first review went, and which reviewers (lowercased) kept it from passing. */
+	const readPrFeedback = (p: DashboardPr): { outcome: PrFeedbackOutcome; objectors: Set<string> } | null => {
+		const objectors = new Set<string>()
 		const revs = [...(p.humanReviews ?? [])].sort((a, b) => a.at - b.at)
 		const comms = p.reviewComments ?? []
 		if (revs.length === 0 && comms.length === 0) return null
-		const prBlockingComments = comms.filter((c) => c.blocking).length
-		const hasChangesRequested = revs.some((r) => r.state === 'CHANGES_REQUESTED')
-		if (hasChangesRequested || prBlockingComments > 0) return 'blocking'
+		const changeRequests = revs.filter((r) => r.state === 'CHANGES_REQUESTED')
+		const blockingComments = comms.filter((c) => c.blocking)
+		if (changeRequests.length > 0 || blockingComments.length > 0) {
+			for (const { author } of [...changeRequests, ...blockingComments]) if (author) objectors.add(author.toLowerCase())
+			return { outcome: 'blocking', objectors }
+		}
 
 		const firstApprovedByAuthor = new Map<string, number>()
 		let firstApprovedAt: number | null = null
@@ -3434,9 +3454,59 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		const hadPreApprovalCommentRound = preApprovalCommentRevs.length > 0 && !onlyNonBlockingPreApproval
 
 		if (firstApprovedAt !== null && !hadPreApprovalCommentRound) {
-			return comms.length === 0 ? 'clean' : 'approved-with-comments'
+			return { outcome: comms.length === 0 ? 'clean' : 'approved-with-comments', objectors }
 		}
-		return 'revision'
+		const objections = firstApprovedAt !== null ? preApprovalCommentRevs : [...revs.filter((r) => r.substantive !== false), ...comms]
+		for (const { author } of objections) if (author) objectors.add(author.toLowerCase())
+		return { outcome: 'revision', objectors }
+	}
+	const classifyPrFeedbackOutcome = (p: DashboardPr): PrFeedbackOutcome | null => readPrFeedback(p)?.outcome ?? null
+
+	// Reviewers differ in how much they ask for. Each one's record on other authors' PRs, over the whole snapshot, says
+	// how their reviews usually go. An author whose reviewers are stricter than typical gets the difference back; one
+	// with lenient reviewers loses nothing.
+	type ReviewerRecord = [prs: number, objected: number, comments: number, blocking: number]
+	const reviewerRecords = new Map<string, ReviewerRecord>()
+	const recordOf = (key: string): ReviewerRecord => reviewerRecords.get(key) ?? [0, 0, 0, 0]
+	const EVERYONE = ''
+	const reviewersOf = (p: DashboardPr): Set<string> => {
+		const reviews = (p.humanReviews ?? []).filter((r) => r.substantive !== false)
+		const logins = [...reviews, ...(p.reviewComments ?? [])].map((r) => r.author?.toLowerCase())
+		return new Set(logins.filter((l): l is string => !isBotLogin(l)))
+	}
+	for (const p of rosterPrs) {
+		const feedback = readPrFeedback(p)
+		const author = prAuthorOf(p)?.toLowerCase()
+		if (!feedback || !author) continue
+		for (const reviewer of reviewersOf(p)) {
+			const comments = (p.reviewComments ?? []).filter((c) => c.author?.toLowerCase() === reviewer)
+			const add = [1, feedback.objectors.has(reviewer) ? 1 : 0, comments.length, comments.filter((c) => c.blocking).length]
+			for (const key of [EVERYONE, reviewer, `${reviewer}\n${author}`]) {
+				reviewerRecords.set(key, recordOf(key).map((v, i) => v + add[i]!) as ReviewerRecord)
+			}
+		}
+	}
+	/** PRs of typical behaviour mixed into each record, so a handful of reviews cannot label someone strict. */
+	const TYPICAL_PRS = 5
+	const reviewerStrictness = (prs: DashboardPr[]): ReviewerStrictness => {
+		const [reviewed, ...sums] = recordOf(EVERYONE)
+		const typical = sums.map((v) => v / Math.max(1, reviewed))
+		let [passLost, comments, blocking] = [0, 0, 0]
+		for (const p of prs) {
+			let [typicalPass, expectedPass] = [1, 1]
+			for (const reviewer of reviewersOf(p)) {
+				const all = recordOf(reviewer)
+				const own = recordOf(`${reviewer}\n${prAuthorOf(p)?.toLowerCase()}`)
+				const usual = typical.map((t, i) => (all[i + 1]! - own[i + 1]! + t * TYPICAL_PRS) / (all[0] - own[0] + TYPICAL_PRS))
+				typicalPass *= 1 - typical[0]!
+				expectedPass *= 1 - usual[0]!
+				comments += usual[1]! - typical[1]!
+				blocking += usual[2]! - typical[2]!
+			}
+			passLost += typicalPass - expectedPass
+		}
+		const perPr = (sum: number) => Math.max(0, sum / Math.max(1, prs.length))
+		return { firstPassPct: perPr(passLost * 100), commentsPerPr: perPr(comments), blockingPerPr: perPr(blocking) }
 	}
 
 	const evaluatePrFeedbackWindow = (prs: DashboardPr[]) => {
@@ -3718,7 +3788,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		acc.prsMerged++
 		if (isUnreviewedPr(p)) acc.unreviewedMergedPrs++
 		acc.mergedPrLines.push(p.additions + p.deletions)
-		for (const unitKey of prWorkUnitKeys(p)) acc.mergedWorkUnitKeys.add(unitKey)
+		acc.mergedWorkUnitKeys.add(prWorkUnitKey(p))
 		acc.mergedScopedLines += Math.min(p.additions + p.deletions, PR_SCOPE_LINE_CAP)
 		acc.additions += p.additions
 		acc.deletions += p.deletions
@@ -3842,7 +3912,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		if (!acc) continue
 		acc.openPrs.push(openInfo)
 		if (!openInfo.stale && (openInfo.createdAt >= startAt || openInfo.lastActivityAt >= startAt)) {
-			for (const unitKey of prWorkUnitKeys(pr)) acc.activeOpenWorkUnitKeys.add(unitKey)
+			acc.activeOpenWorkUnitKeys.add(prWorkUnitKey(pr))
 			acc.activeOpenScopedLines += Math.min(openInfo.additions + openInfo.deletions, PR_SCOPE_LINE_CAP)
 		}
 		markPrCommitDays(acc, pr)
@@ -3866,6 +3936,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		openReviewPrs: number
 		openLines: number
 		staleOpenPrs: number
+		staleAwaitingReviewPrs: number
 		reviewsDone: number
 		reviewResponseTimes: number[]
 		scoreReviewResponseTimes: number[]
@@ -3890,8 +3961,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 		winEnd: number,
 		scoreDays: DashboardWindowDays,
 		endInclusive: boolean
-	): Map<string, number> => {
-		const scores = new Map<string, number>()
+	): Map<string, DashboardDeveloperScore> => {
+		const scores = new Map<string, DashboardDeveloperScore>()
 		if (byDev.size === 0) return scores
 		const inWin = (ts: number) => ts >= winStart && (endInclusive ? ts <= winEnd : ts < winEnd)
 		const beforeEnd = (ts: number) => (endInclusive ? ts <= winEnd : ts < winEnd)
@@ -3918,6 +3989,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 					openReviewPrs: 0,
 					openLines: 0,
 					staleOpenPrs: 0,
+					staleAwaitingReviewPrs: 0,
 					reviewsDone: 0,
 					reviewResponseTimes: [],
 					scoreReviewResponseTimes: [],
@@ -3957,7 +4029,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 					pa.prsMerged++
 					if (isUnreviewedPr(p)) pa.unreviewedMergedPrs++
 					pa.mergedPrLines.push(lines)
-					for (const unitKey of prWorkUnitKeys(p)) pa.mergedWorkUnitKeys.add(unitKey)
+					pa.mergedWorkUnitKeys.add(prWorkUnitKey(p))
 					pa.mergedLines += lines
 					pa.mergedScopedLines += Math.min(lines, PR_SCOPE_LINE_CAP)
 					markWinDay(pa, mergedAt)
@@ -4008,9 +4080,15 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			}
 			if (staleAtBoundary) {
 				pa.staleOpenPrs++
+				const requested =
+					p.state === 'open' ? p.hasActiveReviewRequest : p.firstReviewRequestedAt !== null && beforeEnd(p.firstReviewRequestedAt)
+				const verdicts = standingVerdicts(p, winEnd)
+				if (!isDraftAtBoundary && requested && !verdicts.includes('CHANGES_REQUESTED') && !verdicts.includes('APPROVED')) {
+					pa.staleAwaitingReviewPrs++
+				}
 			} else if (p.createdAt >= winStart || lastAct >= winStart) {
 				pa.activeOpenPrs++
-				for (const unitKey of prWorkUnitKeys(p)) pa.activeOpenWorkUnitKeys.add(unitKey)
+				pa.activeOpenWorkUnitKeys.add(prWorkUnitKey(p))
 				pa.activeOpenScopedLines += Math.min(lines, PR_SCOPE_LINE_CAP)
 			}
 			markWinCommits(pa, p)
@@ -4060,6 +4138,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 					openLines: pa.openLines,
 					activeOpenScopedLines: pa.activeOpenScopedLines,
 					staleOpenPrs: pa.staleOpenPrs,
+					staleAwaitingReviewPrs: pa.staleAwaitingReviewPrs,
 					reviewsDone: pa.reviewsDone,
 					medianReviewResponseMs: median(pa.reviewResponseTimes),
 					medianScoreReviewResponseMs: median(pa.scoreReviewResponseTimes),
@@ -4072,13 +4151,14 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 					firstPassApprovedPct: pfb?.firstPassApprovedPct ?? null,
 					avgCommentsPerPr: pfb?.avgCommentsPerPr ?? null,
 					blockingCommentsPerPr: pfb?.avgBlockingPerPr ?? null,
+					reviewerStrictness: reviewerStrictness(pa.feedbackPrs),
 					medianPrLines: median(pa.mergedPrLines.length ? pa.mergedPrLines : pa.createdPrLines),
 					leadTimeSamples: pa.leadTimes.length,
 					medianLeadTimeMs: median(pa.leadTimes),
 					medianReviewTimeMs: median(pa.reviewTimes),
 					medianScoreReviewTimeMs: median(pa.scoreReviewTimes),
 					medianDraftTimeMs: median(pa.draftTimes)
-				}).total
+				})
 			)
 		}
 		return scores
@@ -4127,6 +4207,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			openLines,
 			activeOpenScopedLines: acc.activeOpenScopedLines,
 			staleOpenPrs,
+			staleAwaitingReviewPrs: openPrsSorted.filter((p) => p.awaitingReview).length,
 			reviewsDone: acc.reviewsDone,
 			medianReviewResponseMs,
 			medianScoreReviewResponseMs,
@@ -4139,6 +4220,7 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			firstPassApprovedPct: fb?.firstPassApprovedPct ?? null,
 			avgCommentsPerPr: fb?.avgCommentsPerPr ?? null,
 			blockingCommentsPerPr: fb?.avgBlockingPerPr ?? null,
+			reviewerStrictness: reviewerStrictness(acc.feedbackPrs),
 			medianPrLines,
 			leadTimeSamples: acc.leadTimes.length,
 			medianLeadTimeMs,
@@ -4146,10 +4228,11 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			medianScoreReviewTimeMs,
 			medianDraftTimeMs
 		})
-		if (prevScoreMap) {
-			const prevTotal = prevScoreMap.get(acc.login.toLowerCase()) ?? 0
-			score.prevTotal = prevTotal
-			score.delta = score.total - prevTotal
+		// No previous score means no activity at all in that window.
+		const prevScore = prevScoreMap?.get(acc.login.toLowerCase())
+		if (prevScore && !prevScore.lowActivity && !score.lowActivity) {
+			score.prevTotal = prevScore.total
+			score.delta = score.total - prevScore.total
 		}
 		return {
 			acc,
@@ -4228,7 +4311,8 @@ export function computeDashboardStats(input: ComputeDashboardStatsInput): Dashbo
 			} else {
 				const bEnd = Math.min(now, velocityPoints[i]!.endAt)
 				const bStart = bEnd - trendWinMs
-				devScoresByBucket.push(scoreDevelopersForWindow(bStart, bEnd, trendScoreWindowDays, true))
+				const scores = scoreDevelopersForWindow(bStart, bEnd, trendScoreWindowDays, true)
+				devScoresByBucket.push(new Map([...scores].map(([login, score]) => [login, score.total])))
 			}
 		}
 	}

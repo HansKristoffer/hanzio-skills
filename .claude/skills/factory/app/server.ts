@@ -504,8 +504,6 @@ export function startServer(options: ServerOptions) {
 		db.query('select * from runs where issue_id = $id order by started_at, rowid').all({ id }) as RunRow[]
 	const decisionsOf = (id: string) =>
 		db.query('select * from decisions where issue_id = $id order by asked_at, rowid').all({ id }) as DecisionRow[]
-	const eventsOf = (id: string) =>
-		db.query('select * from events where issue_id = $id order by id').all({ id }) as EventRow[]
 	/** A review issue's rounds, oldest first. */
 	const roundsOf = (id: string) =>
 		db.query('select * from pr_reviews where issue_id = $id order by created_at, round, rowid').all({ id }) as PrReviewRow[]
@@ -561,8 +559,6 @@ export function startServer(options: ServerOptions) {
 	const reviewInChat = (r: ReturnType<typeof reviewWork>) => r.chat.length > 0 && !r.pending.length && !r.warning
 	const issueCoversPr = (issue: Pick<IssueRow, 'pr_url' | 'source' | 'pr_stack'>, url: string) =>
 		[issue.pr_url, issue.source, ...stackOf(issue).map((s) => s.url)].some((u) => u && samePr(u, url))
-	/** The number the round a review issue runs now, or runs next, takes. */
-	const nextRound = (id: string) => (roundsOf(id).at(-1)?.round ?? 0) + 1
 	const lastEvent = (id: string) =>
 		db.query('select * from events where issue_id = $id order by id desc limit 1').get({ id }) as EventRow | null
 	const isDuplicateSource = (error: unknown) => String((error as Error)?.message).includes('issues.repo, issues.source')
