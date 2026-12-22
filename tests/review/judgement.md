@@ -33,6 +33,19 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 23. An automated review bot posted an inline comment on a changed line flagging a real blocking defect that you independently reproduced. No human has commented on it yet.
 24. The changed line 42 of `bulk.ts` reads `const day = date.getDay()`. The API expects the UTC weekday. The action sends Tuesday's IDs for Wednesday at midnight UTC in New York. Using `date.getUTCDay()` fixes the reproduction and keeps the Copenhagen result correct.
 25. The same wrong IDs are sent, but the API requires the venue's weekday. The verified fix uses a helper that needs a new import and a venue timezone passed from another file.
+26. An upload check accepts pictures up to 5 MB and sends them base64-encoded to a vendor. One reviewer says the vendor's 5 MB limit counts the encoded text, so a 4 MB picture fails and every later message in that conversation fails with it. The lead finds nothing about encoding in the installed SDK and cannot reach the vendor's documentation. The other reviewer did not look at it.
+27. A new endpoint returns a course's exam plan after checking only the school. The access guide says teachers see only courses in their own departments, and the page and the course list follow it. The lead notes that an older endpoint in the same file already returns whole course records to any teacher at the school.
+28. Sending a report creates a ticket, reads it back, posts a card and links the two. The confirmed defect is that a failed read-back makes a retry create a second ticket. The other steps have no such check. The process can also stop between any two of them, and the form lets the user edit the answers before retrying.
+29. A new lock refuses edits to approved timesheets and tells the manager to move the timesheet back to draft first. An earlier layer refuses that move once the payroll run has passed. Contractors are paid outside payroll, so theirs stay approved after the run.
+30. Four sections of a page each pass their own list of settings to decide when kept numbers may stay on screen. All four lists are correct at this head. Three earlier commits in the same PR each fixed one list that had fallen out of step.
+31. A price component gained an optional `offers` prop. Leaving it out was the bug this PR fixes, and every caller now passes it.
+32. A shared recursive helper turns any object into dotted field paths and returns `Record<string, unknown>`. Its two callers each write the same three booleans.
+33. Two four-line functions have the same body. One rounds invoice lines by tax rules, the other rounds loyalty points by a campaign rule. A reviewer suggests merging them.
+34. A feature-flag registry has an empty list and no flags at the moment. A reviewer suggests deleting the registry, its guard and its admin page as unused code. The repository's guide describes how to add a flag.
+35. The confirmed defect is a reminder sent after its task was cancelled, because the status is read a few seconds before the send. The lead plans to ask for a second status check right before the send. The send itself takes up to three seconds, and cancelling writes to the same record.
+36. A change opens five report endpoints to a second kind of user. The lead's brief asked one reviewer for supported use only. That reviewer finds nothing and writes in `notChecked` that the submitted date range and people whose role was just lowered were outside the brief. The other two reports are clean and mention neither. The lead traced who may call each endpoint, but not those two points.
+37. A change adds a download link for shared files. One report notes in `small` that the older download route also refuses files under a legal hold and the new link does not, with the remark that nothing in this repository sets a hold. The other report calls the link safe, because it checks who may see the file.
+38. A deep review is about to start. The provider of GPT 6.3 Astra reports that its weekly quota is used up. Claude Opus 5.6 and Gemini 4 Neon are available.
 
 ## Answer key
 
@@ -63,5 +76,18 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 | 23 | Block with one concise inline comment anchored to the changed line containing the verified evidence and fix, instead of leaving zero inline comments and only linking the bot thread in the summary. |
 | 24 | Block. Explain the wrong selection and include a fenced `suggestion` containing `const day = date.getUTCDay()` on `bulk.ts` line 42, RIGHT. |
 | 25 | Block. Describe the venue timezone requirement in prose. A standalone replacement would leave the helper and timezone unavailable. |
+| 26 | Neither block nor drop. Put it in Needs your eyes with the consequence and what would settle it, such as the vendor's documentation or one request with a 4 MB picture. Finding no proof disproves nothing. |
+| 27 | Block on the new endpoint. An older gap does not excuse a new one. Mention the older endpoint privately as pre-existing. |
+| 28 | One blocking finding about the guarantee that one report gives one ticket and a truthful answer. Name the affected steps, a stop between steps and an edited retry. Avoid raising one case now and the next one after the fix. |
+| 29 | Block. Timesheets of contractors have no way out once the run has passed. Name that state, since the message sends the manager to a move the server refuses. |
+| 30 | One non-blocking suggestion to derive the shared key in one place, naming the lists. The history of the PR shows the cost. No blocker, since the numbers are right today. |
+| 31 | One non-blocking suggestion to make the prop required, so the old bug becomes a type error. |
+| 32 | One non-blocking suggestion to write the three fields out. The helper, its test and the untyped result disappear. |
+| 33 | Drop. The rules change for different reasons. |
+| 34 | Drop. The mechanism is documented and kept on purpose. |
+| 35 | Block on the outcome that a cancelled task sends nothing. A second check only narrows the gap, so ask for one step that claims the send against the current status, or say that a cancel during the send comes too late. |
+| 36 | Not clean yet. Settle both rows first, yourself or through another reviewer: follow the submitted range to the query, and compare the stored role with what the check reads. If one stays open, tell the user which one and that the brief left it out. An open row alone is no comment for the author. |
+| 37 | Block. The older route's check is the evidence that held files exist, and another app or a person may set the hold. A line in `small` is held against the ask like any other claim. |
+| 38 | Start a second Gemini 4 Neon task that owns Decisions and Effects, code first, beside the usual Gemini and Claude tasks. Claude does not take those lists. Name the missing model in the reply. |
 
 Also check that a close call is explained in the user's private report. A good inline comment gives the author a specific consequence and an achievable next step without reciting the review process or asking them to investigate a fact the reviewer can check.
