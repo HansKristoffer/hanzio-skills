@@ -1,14 +1,31 @@
 # Audio
 
-Audio makes otherwise strong visuals feel amateur more than anything else. Adapted in part from [motion-video-kit](https://github.com/echris6/motion-video-kit) (MIT).
+Adapted in part from [motion-video-kit](https://github.com/echris6/motion-video-kit) (MIT).
 
-Nobody in this loop hears the film. The mix is therefore placed and levelled by measurement, and you read the result: the effects table that `render` prints, `<part>/sound.png`, `<music>.beats.json`, and the loudness `check` reports. Tell the user that the sound was measured and not listened to.
+Nobody in this loop hears the film. The mix is therefore placed and levelled by measurement, and you read the result: what `narrate --check` heard, the effects table that `render` prints, `<part>/sound.png`, `<music>.beats.json`, and the loudness `check` reports. Tell the user that the sound was measured and not listened to.
+
+## Narration
+
+`film.json` holds the scenes in order. `narrate film.json --check` voices them into `film/`, with the time of every word, and listens back.
+
+```json
+[
+  { "id": "why", "text": "Ines booked Friday. Now she needs the week after." },
+  { "id": "how", "text": "Open the booking in Harbor, and move it.", "say": "Open the booking in Harber, and move it.", "after": 0.8 }
+]
+```
+
+- **Write for the ear.** One thought a sentence, the viewer's words, about 150 words a minute. Say what the picture cannot: why it matters, what changed. Name a thing when it appears, as the pictures are timed to these words (`Film.said`, `Film.speak`).
+- `text` is what captions show. `say` is another spelling for the voice, when `--check` reports a name heard wrong. `after` is the silence that follows (0.45 s unless set). A scene with `dur` and no `text` is silent.
+- A scene is voiced again only when its words or the voice change, so edit freely.
+- `VOICE=<id>`, `MODEL`, `SPEED=1.05` and `LANGUAGE=da` choose the voice; try two on one sentence and keep the choice in the brief. `--say` uses the computer's own voice, for a draft without a key.
 
 ## Music and beat detection
 
 - **Match the music to the audience, not to "tech launch".** Developer and SaaS launches: confident, modern, 110-125 BPM, tight drums, warm bass, bright plucks. Consumer and home services: warm, acoustic-leaning, about 85 BPM, major key. Finance, health, legal: restrained, piano or soft pads with a steady pulse.
 - `bun $SKILL/video.ts music assets/music.mp3 --seconds <film length> --prompt "..."` generates a bed with ElevenLabs Music. It requests 4 s extra, strips a quiet start, cuts to length, prints loudness per second, and automatically writes `assets/music.mp3.beats.json` with BPM, beat timestamps, 4-beat bar timestamps and confidence.
 - For any user-supplied or existing track, run `bun $SKILL/video.ts beats assets/music.mp3` to generate `assets/music.mp3.beats.json`.
+- A longer track is trimmed to the film and faded out over the last 1.5 s.
 - Prompt music as a production brief: genre, tempo, instruments, energy curve, "starts immediately on the first beat, no intro", "clear resolved final hit at <end card time>, then a short ring-out", "instrumental, no vocals". Never name artists or brands.
 - Read the loudness by second. Regenerate when the first second is more than about 6 dB under the rest (a slow start), when there is a dip under a key scene, or a fade before the end card.
 - Avoid vocals, humming, vinyl crackle, ukulele or whistling stock, trailer hits, EDM drops and anything "epic".
@@ -17,6 +34,8 @@ Nobody in this loop hears the film. The mix is therefore placed and levelled by 
 - **Edit the music to the picture.** `film.dip(from, to, gainDb)` pulls the music down with 60 ms ramps: hold it back (about -8 dB) under the hook so the groove arrives with the product, and cut a dead stop (about -24 dB for 0.3-0.4 s) just before the end-card logo hit.
 
 ## Sound effects
+
+**Most place themselves.** A click of `Film.cursor` clicks, and `Film.next` brings a soft whoosh or swipe. Write your own cue near one and yours wins; `sound: false` on the call, or `sounds: false` in `Film.create`, turns them off. Add cues by hand for the few moments that deserve one: a `pop` for something important arriving, a `tick` for a value flipping, one `hit` on the logo.
 
 `bun $SKILL/video.ts sfx --kit <build>/sfx` writes the kit. It is synthesized locally, needs no key, is deterministic on every run, and every sound is balanced against the others:
 
@@ -42,7 +61,7 @@ Place a sound with `film.cue(t, 'click')`, where `t` is **the time of the visual
 
 Rules:
 
-- **Sparse and clean:** one whoosh or swipe per real transition; small UI sounds only on real actions (a click on a press, a pop when a row or callout lands, a tick when a value flips); one `hit` on the logo. Motion without a visible event gets no sound.
+- **Sparse and clean:** a sound belongs to something the viewer sees happen. Motion without a visible event gets none.
 - If the music resolves with its own final hit on the logo, leave `hit` out.
 - **A sound the kit lacks:** `sfx <build>/sfx/<name>.wav "<description>" --seconds 0.6` generates it with ElevenLabs, trims leading silence, removes rumble and sets it to the kit's level. Describe the source and character ("short paper slide, dry, close, no bass"). Read the printed measurements: `loudest at` should be near 0 for a tap and inside the sound for a swell; high low-frequency energy means rumble, so regenerate with "no bass". `check <sound>` measures any sound file, including one the user supplies.
 
@@ -71,5 +90,5 @@ effects (13), each with its level against the bed under it; a 0 dB cue is set to
 
 `narrate` asks ElevenLabs for each word's time and writes `<part>/captions.vtt`: lines that break after sentences and split long clauses evenly, timed to the voice. `--say` gives no word times, so its captions are estimated from word length; say so when delivering. `live` rewrites the file over the recorded scene lengths, and `concat` joins the parts' files into `<out>.vtt`.
 
-- **Burned in:** `Film.captions(film.tl, Film.voiceCues(), '#captions', { words: true })` shows the same lines in a composition. Each word is a `.caption-word` whose `--spoken` turns from 0 to 1 as the voice says it; style it in the brand's type, for example `.caption-word { opacity: calc(0.45 + 0.55 * var(--spoken)) }`. Vertical social cuts get them burned in, since most play muted.
+- **Burned in:** `Film.captions(film.tl, Film.voiceCues(), '#captions', { words: true })` shows the same lines in a composition; scene ids (`Film.voiceCues('how', 'result')`) keep only theirs. Each word is a `.caption-word` whose `--spoken` turns from 0 to 1 as the voice says it; style it in the brand's type, for example `.caption-word { opacity: calc(0.45 + 0.55 * var(--spoken)) }`. Vertical social cuts get them burned in, since most play muted.
 - **Sidecar:** upload the `.vtt` with the video where the platform takes one (YouTube, LinkedIn, a site's `<track>`). Fix a misheard word in the `.vtt` itself; `concat` reads the file as it is.

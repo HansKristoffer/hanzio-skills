@@ -3,7 +3,7 @@ import { $ } from 'bun'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
-import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from '../../.claude/skills/product-video/video.ts'
+import { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, defaultWorkers, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, misheard, parseVtt, planReviewTimes, probeBeginFrame, resolveSafeZone, respell, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment } from '../../.claude/skills/product-video/video.ts'
 
 describe('stillTimes', () => {
 	test('defaults to every 0.5 s clamped to duration', () => {
@@ -447,7 +447,7 @@ describe('captions', () => {
 		expect(words[1].end).toBe(3)
 	})
 
-	test('breaks lines after sentences, splits long clauses evenly, never across scenes', () => {
+	test('breaks lines after sentences, splits long clauses where a phrase ends, never across scenes', () => {
 		const one = wordsFromAlignment(alignment('Open the inbox. Pick any one of the eleven open threads today'))
 		const two = wordsFromAlignment(alignment('Done.'))
 		const cues = captionCues(
@@ -458,7 +458,7 @@ describe('captions', () => {
 			undefined,
 			{ maxWords: 7 }
 		)
-		expect(cues.map((cue) => cue.text)).toEqual(['Open the inbox.', 'Pick any one of the', 'eleven open threads today', 'Done.'])
+		expect(cues.map((cue) => cue.text)).toEqual(['Open the inbox.', 'Pick any one of the eleven', 'open threads today', 'Done.'])
 		// The second scene's words sit after the first scene's 4 s on the film clock.
 		expect(cues[3].start).toBe(4)
 		// A line stays until the next starts, or half a second past its last word.
@@ -483,4 +483,57 @@ describe('captions', () => {
 		expect(vtt).toContain('01:01:01.500 --> 01:01:02.000')
 		expect(parseVtt(vtt)).toEqual(cues)
 	})
+})
+
+test('a busy machine gets fewer browsers, never none', () => {
+	expect(defaultWorkers(0)).toBeGreaterThanOrEqual(defaultWorkers(1000))
+	expect(defaultWorkers(1000)).toBeGreaterThanOrEqual(1)
+	expect(defaultWorkers(0)).toBeLessThanOrEqual(24)
+})
+
+describe('narration', () => {
+	test('names what the voice got wrong, and lets spelling pass', () => {
+		expect(misheard('Rota moves the shift.', 'Rotor moves the shift')).toEqual([{ script: 'Rota', heard: 'Rotor' }])
+		expect(misheard('Open the inbox, then reply.', 'open the in box then reply')).toEqual([])
+		expect(misheard('Say it all', 'Say it')).toEqual([{ script: 'all', heard: '' }])
+	})
+
+	test('captions keep the script while the voice reads another spelling', () => {
+		const spoken = [
+			{ text: 'Row', start: 0, end: 0.2 },
+			{ text: 'tah', start: 0.2, end: 0.5 },
+			{ text: 'moves', start: 0.6, end: 0.9 },
+			{ text: 'it.', start: 1, end: 1.2 }
+		]
+		expect(respell(spoken, 'Rota moves it.')).toEqual([
+			{ text: 'Rota', start: 0, end: 0.5 },
+			{ text: 'moves', start: 0.6, end: 0.9 },
+			{ text: 'it.', start: 1, end: 1.2 }
+		])
+	})
+
+	test.skipIf(!Bun.which('ffmpeg'))('voices only the scenes that changed', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'video-narrate-'))
+		const video = join(import.meta.dir, '../../.claude/skills/product-video/video.ts')
+		// A voice that counts how often it is asked, in place of the computer's own.
+		const voice = process.platform === 'darwin' ? 'say' : 'espeak-ng'
+		await writeFile(join(dir, voice), `#!/bin/sh\necho x >> "${join(dir, 'asked')}"\nwhile [ $# -gt 1 ]; do case "$1" in -w|-o) out="$2";; esac; shift; done\nffmpeg -v error -y -f lavfi -t 1 -i anullsrc=r=22050:cl=mono -f \${FORMAT:-wav} "$out"\n`)
+		await chmod(join(dir, voice), 0o755)
+		const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FORMAT: process.platform === 'darwin' ? 'aiff' : 'wav' }
+		const run = async (scenes: object[]) => {
+			await writeFile(join(dir, 'film.json'), JSON.stringify(scenes))
+			await $`bun ${video} narrate film.json --say`.cwd(dir).env(env).quiet()
+			return { asked: (await Bun.file(join(dir, 'asked')).text()).trim().split('\n').length, timing: await Bun.file(join(dir, 'film/timing.json')).json() }
+		}
+		try {
+			const first = await run([{ id: 'a', text: 'One line.' }, { id: 'b', text: 'Another line.' }])
+			expect(first.asked).toBe(2)
+			const second = await run([{ id: 'a', text: 'One line.' }, { id: 'pause', dur: 2 }, { id: 'b', text: 'Another line, changed.', after: 1 }])
+			expect(second.asked).toBe(3)
+			expect(second.timing.map(({ id, dur }: { id: string; dur: number }) => [id, dur])).toEqual([['a', 1.45], ['pause', 2], ['b', 2]])
+			expect(run([{ id: 'a', text: 'x' }, { id: 'a', text: 'y' }])).rejects.toThrow()
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	}, 30_000)
 })

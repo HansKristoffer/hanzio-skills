@@ -1,4 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { $ } from 'bun'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 // @ts-expect-error a plain module without types
 import { find, frameDriver } from '../../.claude/skills/product-video/live.mjs'
 import { launchBrowser } from '../../.claude/skills/product-video/video.ts'
@@ -107,7 +111,7 @@ describe('find', () => {
 	const html = `<table><tr><td id="cell">Cancel</td></tr></table>
 		<div role="dialog" id="dialog"><p>Discard changes?</p><button id="option">Cancel</button></div>
 		<div role="dialog" hidden><button id="hidden-option">Cancel</button></div>
-		<button title="a text=b" id="titled">Titled</button>`
+		<button title="a text=b" id="titled">Titled</button><span id="guest"><i>ID</i> Ines Duarte</span>`
 	let browser: Awaited<ReturnType<typeof launchBrowser>>
 	let page: Awaited<ReturnType<typeof browser.newPage>>
 	beforeAll(async () => {
@@ -122,6 +126,10 @@ describe('find', () => {
 		expect(await found('text=Cancel')).toBe('cell')
 	})
 
+	test('text= finds words beside an icon or an avatar in the same element', async () => {
+		expect(await found('text=Ines Duarte')).toBe('guest')
+	})
+
 	test('CSS before text= scopes the search to its visible matches', async () => {
 		expect(await found('[role=dialog] text=Cancel')).toBe('option')
 		expect(await found('[role=dialog] text=Missing')).toBe(null)
@@ -131,3 +139,30 @@ describe('find', () => {
 		expect(await found('[title="a text=b"]')).toBe('titled')
 	})
 })
+
+test.skipIf(!Bun.which('ffmpeg'))('a take drags a card with the real mouse and comes out at the size of its window', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pv-walk-'))
+	const video = join(import.meta.dir, '../../.claude/skills/product-video/video.ts')
+	try {
+		await writeFile(join(dir, 'board.html'), `<!doctype html><body style="margin:0"><div id="card" style="position:absolute;left:40px;top:40px;width:120px;height:60px;background:#f52">Card</div><div id="done" style="position:absolute;left:400px;top:120px;width:200px;height:200px;background:#cde">Done</div><script>
+const card = document.getElementById('card'); let held = null; let moves = 0
+card.onpointerdown = (event) => { held = [event.clientX - card.offsetLeft, event.clientY - card.offsetTop]; card.setPointerCapture(event.pointerId) }
+card.onpointermove = (event) => { if (!held) return; moves++; card.style.left = event.clientX - held[0] + 'px'; card.style.top = event.clientY - held[1] + 'px' }
+card.onpointerup = () => { held = null; document.title = 'dropped at ' + card.offsetLeft + ' after ' + (moves > 8 ? 'many' : moves) + ' moves' }
+</script></body>`)
+		await writeFile(join(dir, 'move.json'), JSON.stringify([{ id: 'drag', dur: 1.6 }]))
+		await writeFile(join(dir, 'move.walk.mjs'), `export default async ({ page, record }) => {
+	await page.goto('file://${join(dir, 'board.html')}')
+	const rec = await record()
+	await rec.scene('drag', async () => { await rec.drag('#card', '#done') })
+	console.log(await page.title())
+}`)
+		await $`bun ${video} narrate move.json`.cwd(dir).quiet()
+		const said = await $`bun ${video} walk move.walk.mjs --headless --size 640x360 --scale 1`.cwd(dir).env({ ...process.env, VIDEO_PROFILE: join(dir, 'profile') }).text()
+		expect(said).toContain('dropped at 440 after many moves')
+		expect(said).toContain('drag #card')
+		expect((await $`ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 ${join(dir, 'move/video.mp4')}`.text()).trim()).toBe('640,360')
+	} finally {
+		await rm(dir, { recursive: true, force: true })
+	}
+}, 90_000)

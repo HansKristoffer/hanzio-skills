@@ -1,129 +1,140 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="film-size" content="1920x1080" />
 <!--
-	A narrated explainer: one <section class="scene" data-scene="<id>"> per scene in the part's
-	JSON, timed by its narration (window.TIMING). data-f="0.4" reveals an element 40% into the
-	scene's narration; add class "kinetic" to a heading to reveal it word by word. Restyle the
-	:root tokens to the brand. See references/motion.md before adding custom motion.
+	A narrated explainer with a sample product. The voice in film.json is the clock: every time
+	below is a phrase it says (Film.said, Film.speak), so a new script or voice moves the
+	pictures with it. Each scene of film.json has a section here with the same id.
+	Replace the tokens, the font, the copy and the sample shots with the brand's own.
 -->
 <style>
+@font-face { font-family: 'Instrument Sans'; src: url('assets/fonts/instrument-sans.woff2') format('woff2'); font-weight: 400 700; font-display: block; }
 :root {
-	--bg: #f6f5f0;
-	--surface: #ffffff;
-	--surface-2: #efede7;
-	--line: rgba(17, 17, 16, 0.11);
-	--line-strong: rgba(17, 17, 16, 0.22);
-	--text: #111110;
-	--muted: #52514c;
-	--accent: #2563eb;
-	--btn-fg: #ffffff;
-	--accent-soft: rgba(37, 99, 235, 0.10);
-	--good: #146c32;
-	--good-soft: rgba(20, 108, 50, 0.10);
-	--warn: #b45309;
-	--warn-soft: rgba(180, 83, 9, 0.12);
-	--bad: #b91c1c;
-	--bad-soft: rgba(185, 28, 28, 0.10);
-	--radius: 16px;
-	--font: 'Inter', -apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif;
-	--mono: 'SF Mono', Menlo, Consolas, monospace;
+	--ground: #f3f4ef;
+	--ink: #14150f;
+	--muted: #6a6c62;
+	--accent: #2447ff;
+	--on-accent: #ffffff;
+	--field: #ffd12e;
+	--slab: #14150f;
+	--on-slab: #ffffff;
+	--font: 'Instrument Sans', 'Helvetica Neue', Arial, sans-serif;
 }
 * { box-sizing: border-box; }
-body { background: var(--bg); color: var(--text); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+body { background: var(--ground); color: var(--ink); font-family: var(--font); -webkit-font-smoothing: antialiased; }
 
-.scene { position: absolute; inset: 0; padding: 110px 140px; display: flex; flex-direction: column; justify-content: center; }
-.inner { display: flex; flex-direction: column; gap: 38px; }
-.eyebrow {
-	display: inline-flex; align-items: center; gap: 12px;
-	font-family: var(--mono); font-size: 28px; color: var(--muted); font-weight: 500;
-}
-.eyebrow::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: none; }
-.rule { width: 100%; height: 1px; background: var(--line); }
-h1 { font-size: 88px; line-height: 1.04; margin: 0; font-weight: 700; letter-spacing: -0.032em; max-width: 1480px; }
-h2 { font-size: 64px; line-height: 1.08; margin: 0; font-weight: 700; letter-spacing: -0.025em; }
-.accent { color: var(--accent); }
-p.lead { font-size: 34px; color: var(--muted); margin: 0; line-height: 1.42; max-width: 1240px; }
-.small { font-size: 28px; color: var(--muted); }
-.mono { font-family: var(--mono); font-size: 28px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.row { display: flex; gap: 28px; align-items: stretch; }
-.col { display: flex; flex-direction: column; gap: 18px; }
-.card {
-	background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius);
-	padding: 36px 40px; box-shadow: 0 12px 36px rgba(17, 17, 16, 0.06);
-}
-.card.muted-card { background: var(--surface-2); border-color: var(--line); box-shadow: none; }
-.card.highlight { border-top: 4px solid var(--accent); }
-.pill { display: inline-flex; align-items: center; font-size: 28px; font-weight: 600; padding: 8px 18px; border-radius: 999px; white-space: nowrap; align-self: flex-start; }
-.pill.accent { background: var(--accent-soft); color: var(--accent); }
-.pill.good { background: var(--good-soft); color: var(--good); }
-.pill.warn { background: var(--warn-soft); color: var(--warn); }
-.pill.bad { background: var(--bad-soft); color: var(--bad); }
-.arrow { font-size: 40px; color: var(--muted); align-self: center; }
-/* A real screenshot of the product: <img class="shot" src="assets/cases.png"> */
-.shot {
-	max-width: 100%; max-height: 760px; border-radius: var(--radius);
-	border: 1px solid var(--line-strong); box-shadow: 0 24px 72px rgba(17, 17, 16, 0.14); align-self: center;
-}
+/* A scene fills the frame and has its own ground, so it can slide over, open or grow. */
+.scene { position: absolute; inset: 0; overflow: hidden; background: var(--ground); display: flex; flex-direction: column; justify-content: center; gap: 44px; padding: 0 120px; }
+.say { margin: 0; font-size: 232px; line-height: 0.9; letter-spacing: -0.06em; font-weight: 700; text-wrap: balance; }
+.say.soft { color: var(--muted); }
 
+/* The product is the picture, edge to edge. The camera is the only thing that moves it. */
+.camera, .product { position: absolute; inset: 0; }
+
+/* The few words a silent viewer needs, large enough for a phone. */
+.slab { position: absolute; left: 72px; bottom: 64px; z-index: 20; padding: 24px 42px 30px; border-radius: 24px; background: var(--slab); color: var(--on-slab); font-size: 76px; line-height: 1.1; font-weight: 650; letter-spacing: -0.035em; }
+
+/* On an upright film the voice is written out in place of the slab: most watch it on mute. */
+#captions { position: absolute; left: 64px; right: 160px; bottom: 450px; z-index: 20; }
+.caption-line { position: absolute; left: 0; bottom: 0; padding: 20px 34px 26px; border-radius: 24px; background: var(--slab); color: var(--on-slab); font-size: 66px; line-height: 1.12; font-weight: 650; letter-spacing: -0.03em; text-wrap: balance; }
+.caption-word { opacity: calc(0.5 + 0.5 * var(--spoken)); }
+
+#why { background: var(--field); }
+#why .soft { color: color-mix(in srgb, var(--ink) 62%, var(--field)); }
+#result { background: var(--accent); color: var(--on-accent); gap: 28px; }
+#result .say { font-size: 214px; }
+#end { background: var(--slab); color: var(--on-slab); align-items: center; }
+.lockup { display: flex; align-items: center; gap: 40px; font-size: 190px; line-height: 1; font-weight: 700; letter-spacing: -0.06em; }
+.lockup svg { width: 160px; height: 160px; }
+.cta { padding: 28px 56px 32px; border-radius: 999px; background: var(--field); color: #14150f; font-size: 60px; font-weight: 700; letter-spacing: -0.035em; }
+
+/* Upright film: inside the area TikTok, Reels and Shorts leave free. */
 @media (max-aspect-ratio: 1/1) {
-	.scene { padding: 220px 160px 440px 80px; }
-	h1 { font-size: 68px; }
-	h2 { font-size: 52px; }
-	p.lead { font-size: 30px; }
-	.row { flex-direction: column; }
-	.arrow { transform: rotate(90deg); }
+	.scene { padding: 200px 160px 430px 64px; }
+	.say, #result .say { font-size: 150px; }
+	.product { inset: 440px auto auto 0; width: 1300px; }
+	.slab { left: 64px; bottom: 450px; font-size: 62px; }
+	.lockup { font-size: 150px; gap: 28px; } .lockup svg { width: 130px; height: 130px; } .cta { font-size: 50px; }
 }
 </style>
 </head>
 <body>
 
-<section class="scene" data-scene="intro" data-hold>
-	<div class="inner">
-		<div class="eyebrow" data-f="0">Product · what changed</div>
-		<h1 class="kinetic" data-f="0">The change in one line.<br/>Why it matters in <span class="accent">another</span></h1>
-		<div class="rule" data-f="0"></div>
-		<p class="lead" data-f="0.35">One clear sentence of context while narration speaks.</p>
-	</div>
+<section class="scene" id="why">
+	<h1 class="say" id="ask">Noa needs<br />Friday off.</h1>
+	<p class="say soft" id="before">A group chat.<br />And a manager.</p>
 </section>
 
-<section class="scene" data-scene="how" data-hold>
-	<div class="inner">
-		<div class="eyebrow" data-f="0">How it works</div>
-		<div class="row" style="align-items:center">
-			<div class="card muted-card col" data-f="0.08" style="flex:1"><div class="small">Before</div><div style="font-size:36px;font-weight:700">What used to happen</div></div>
-			<div class="arrow" data-f="0.28">→</div>
-			<div class="card highlight col" data-f="0.4" style="flex:1"><div class="small" style="color:var(--accent)">Now</div><div style="font-size:36px;font-weight:700">What happens now</div><span class="pill good">Shipped</span></div>
-		</div>
+<section class="scene" id="how">
+	<div class="camera" id="camera">
+		<div class="product" id="week" data-ui="assets/sample/week"></div>
+		<div class="product" id="choose" data-ui="assets/sample/choose"></div>
+		<div class="product" id="done" data-ui="assets/sample/done"></div>
 	</div>
+	<div class="slab" id="line"></div>
+	<div id="captions"></div>
+</section>
+
+<section class="scene" id="result">
+	<p class="say">Noa is off.</p>
+	<p class="say">Elif knows.</p>
+	<p class="say">The week adds up.</p>
+</section>
+
+<section class="scene" id="end" data-hold>
+	<div class="lockup"><svg viewBox="0 0 30 30"><rect width="30" height="30" rx="9" fill="#2447ff" /><path d="M8 11h9a4 4 0 0 1 0 8h-4" stroke="#ffffff" stroke-width="2.6" fill="none" stroke-linecap="round" /><circle cx="9.5" cy="19" r="1.9" fill="#ffffff" /></svg>Rota</div>
+	<div class="cta" id="cta">Open any shift</div>
 </section>
 
 <script>
 Film.create({
-	// music: 'assets/music.mp3', musicGain: -14,   a quiet bed under the voice; it ducks while someone speaks
+	// music: 'assets/music.mp3', musicGain: -14,   a quiet bed; it ducks while someone speaks
 	build(film) {
 		const { tl } = film
-		const scenes = Film.scenes()
-		const sections = [...document.querySelectorAll('.scene')]
+		const at = Film.said
+		const scene = Film.scenes()
 
-		for (const [index, section] of sections.entries()) {
-			const scene = scenes[section.dataset.scene]
-			if (!scene) throw new Error(`scene "${section.dataset.scene}" is not in the narrated script`)
-			const inner = section.querySelector('.inner')
-			const last = index === sections.length - 1
+		// Why: the words light up as they are said. `rest` keeps the line there from frame 0.
+		Film.show(tl, '#why', 0)
+		Film.speak(tl, '#ask', { scene: 'why', rest: 0.35 })
+		// The first line has the frame to itself, then makes room for the second.
+		tl.fromTo('#ask', { yPercent: 55 }, { yPercent: 0, duration: 0.6, ease: 'swap' }, at('a group chat') - 0.4)
+		Film.speak(tl, '#before', { scene: 'why' })
 
-			Film.show(tl, section, scene.start, scene.end)
-			for (const el of section.querySelectorAll('[data-f]')) {
-				// Frame 0 is a finished composition: the opening's data-f="0" elements are already visible.
-				if (index === 0 && Number(el.dataset.f) === 0) continue
-				const at = scene.start + Number(el.dataset.f) * scene.dur
-				if (el.classList.contains('kinetic')) Film.headline(tl, el, at)
-				else Film.rise(tl, el, at, { y: 22, blur: 0, dur: 0.5 })
-			}
-			if (!last) Film.leave(tl, inner, scene.end - 0.32, { y: -18, blur: 4, dur: 0.3 })
-		}
+		// How: a hand-over that starts in the pause before the next scene is spoken.
+		Film.next(tl, '#why', '#how', scene.how.start - 0.5, { how: 'dive', into: '#ask' })
+		const upright = innerHeight > innerWidth
+		const words = upright ? { x: 0, y: innerHeight - 640, width: innerWidth, height: 640 } : '#line'
+		const tap = at('taps the shift')
+		const give = at('one more tap')
+		Film.cursor(tl, [
+			{ at: tap + 0.35, to: '#week #friday', click: true },
+			{ at: give + 0.6, to: '#choose [data-to=Elif]', click: true }
+		])
+		Film.focus(tl, '#camera', '#week #friday', scene.how.start + 0.5, { scale: 1.35 })
+		Film.become(tl, '#week', '#choose', tap + 0.42)
+		Film.focus(tl, '#camera', '#choose #give', tap + 0.5, { fill: 0.86, avoid: words })
+		Film.ring(tl, '#choose [data-to=Elif]', at('who is free'), { out: give + 0.6 })
+		Film.become(tl, '#choose', '#done', give + 0.68, { dur: 0.7 })
+		Film.focus(tl, '#camera', upright ? '#done #friday' : ['#done text=Elif', '#done #friday'], give + 0.75, { fill: upright ? 0.5 : 0.94, avoid: words })
+		if (upright) {
+			document.querySelector('#line').remove()
+			Film.captions(tl, Film.voiceCues('how'), '#captions', { words: true })
+		} else Film.lines(tl, '#line', [
+			{ at: tap, text: 'Tap the shift' },
+			{ at: at('who is free'), text: 'See who is free' },
+			{ at: at('Elif has it'), text: 'Elif has it' }
+		], { out: scene.result.start - 0.5 })
+
+		// Result: the shift she gave away grows into the frame it all led to.
+		Film.next(tl, '#how', '#result', scene.result.start - 0.4, { how: 'dive', into: '#done #friday' })
+		for (const line of document.querySelectorAll('#result .say')) Film.speak(tl, line, { scene: 'result', rest: 0.35 })
+
+		// End: what to do next, held long enough to act on.
+		Film.next(tl, '#result', '#end', scene.end.start - 0.35, { how: 'cover', dir: 'up' })
+		Film.rise(tl, '#cta', at('open any shift'), { y: 50 })
 	}
 })
 </script>

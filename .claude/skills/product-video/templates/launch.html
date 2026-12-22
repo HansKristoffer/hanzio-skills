@@ -1,306 +1,138 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="film-size" content="1920x1080" />
 <!--
-	A modern 18 s launch film starter (120 BPM grid). Rendered frame by frame by `video.ts render`,
-	which injects GSAP and `film.js`. Replace the :root brand tokens, copy and mock product with
-	the brand's real palette, fonts, screenshots or recorded clip. Keep every motion on `film.tl`;
-	see references/motion.md for transitions, pacing and clarity rules.
+	An 18 s launch film on a 120 BPM grid, with a sample product. Keep its way of working, not its
+	look: one real thing (here a Friday shift) carried from the first word to the last frame,
+	the product filling the frame, every change of scene growing out of something on screen.
+	Replace the tokens, the font, the copy and the sample shots with the brand's own.
 -->
 <style>
+@font-face { font-family: 'Instrument Sans'; src: url('assets/fonts/instrument-sans.woff2') format('woff2'); font-weight: 400 700; font-display: block; }
 :root {
-	--bg: #f6f5f0;
-	--surface: #ffffff;
-	--surface-2: #efede7;
-	--line: rgba(17, 17, 16, 0.11);
-	--line-strong: rgba(17, 17, 16, 0.22);
-	--text: #111110;
-	--muted: #52514c;
-	--dark: #111110;
-	--dark-text: #f6f5f0;
-	--dark-muted: #a8a7a0;
-	--accent: #2563eb;
-	--btn-fg: #ffffff;
-	--accent-soft: rgba(37, 99, 235, 0.10);
-	--good: #146c32;
-	--good-soft: rgba(20, 108, 50, 0.10);
-	--radius: 16px;
-	--font: 'Inter', -apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif;
-	--mono: 'SF Mono', Menlo, Consolas, monospace;
+	--ground: #f3f4ef;
+	--ink: #14150f;
+	--muted: #6a6c62;
+	--accent: #2447ff;
+	--on-accent: #ffffff;
+	--field: #ffd12e;
+	--slab: #14150f;
+	--on-slab: #ffffff;
+	--font: 'Instrument Sans', 'Helvetica Neue', Arial, sans-serif;
 }
 * { box-sizing: border-box; }
-body { background: var(--bg); color: var(--text); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+body { background: var(--ground); color: var(--ink); font-family: var(--font); -webkit-font-smoothing: antialiased; }
 
-.layer { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+/* A scene fills the frame and has its own ground, so it can slide over, open or grow. */
+.scene { position: absolute; inset: 0; overflow: hidden; background: var(--ground); display: flex; flex-direction: column; justify-content: center; padding: 0 120px; }
+.say { margin: 0; font-size: 252px; line-height: 0.9; letter-spacing: -0.06em; font-weight: 700; text-wrap: balance; }
 
-.eyebrow {
-	display: inline-flex; align-items: center; gap: 12px;
-	font-family: var(--mono); font-size: 28px; font-weight: 500; color: var(--muted);
-}
-.eyebrow .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: none; }
-.rule { width: 100%; height: 1px; background: var(--line); }
+/* The product is the picture, edge to edge. The camera is the only thing that moves it. */
+.camera, .product { position: absolute; inset: 0; }
 
-h1 { margin: 0; font-size: 124px; line-height: 1.02; letter-spacing: -0.04em; font-weight: 700; }
-h2 { margin: 0; font-size: 80px; line-height: 1.06; letter-spacing: -0.032em; font-weight: 700; }
-.accent { color: var(--accent); }
-.muted { color: var(--muted); }
-.lead { margin: 0; font-size: 36px; line-height: 1.38; color: var(--muted); max-width: 980px; }
+/* The few words a silent viewer needs, large enough for a phone. */
+.slab { position: absolute; left: 72px; bottom: 64px; z-index: 20; padding: 24px 42px 30px; border-radius: 24px; background: var(--slab); color: var(--on-slab); font-size: 76px; line-height: 1.1; font-weight: 650; letter-spacing: -0.035em; }
 
-/* Geometric brand mark: swap for the brand's real SVG logo. */
-.mark {
-	width: 56px; height: 56px; border-radius: 14px; background: var(--dark);
-	display: flex; align-items: center; justify-content: center; flex: none;
-}
-.mark::after { content: ''; width: 22px; height: 22px; border-radius: 6px; background: var(--accent); }
+#hook { background: var(--field); }
+#result { background: var(--accent); color: var(--on-accent); }
+.figure { display: flex; align-items: flex-end; gap: 56px; }
+.figure b { font-size: 760px; line-height: 0.74; letter-spacing: -0.075em; }
+.figure span { font-size: 196px; line-height: 0.92; letter-spacing: -0.06em; font-weight: 700; }
+.beat { align-items: center; }
+.beat .say { font-size: 330px; }
+#one { background: var(--field); } #two { background: var(--ground); } #three { background: var(--slab); color: var(--on-slab); }
+#end { background: var(--accent); color: var(--on-accent); align-items: center; gap: 64px; }
+.lockup { display: flex; align-items: center; gap: 44px; font-size: 230px; line-height: 1; font-weight: 700; letter-spacing: -0.06em; }
+.lockup svg { width: 190px; height: 190px; }
+.cta { padding: 28px 56px 32px; border-radius: 999px; background: var(--field); color: var(--ink); font-size: 60px; font-weight: 700; letter-spacing: -0.035em; }
 
-/* 1. Hook: complete at frame 0, clean left-aligned editorial lockup */
-#hook { justify-content: flex-start; padding: 0 140px; }
-#hook .inner { display: flex; flex-direction: column; align-items: flex-start; gap: 36px; max-width: 1520px; }
-
-/* 2. Product workspace: flat, crisp, fills ~82% of the frame so real UI reads clearly */
-#cam { position: relative; }
-#window {
-	position: relative; width: 1560px; height: 880px; border-radius: 18px; overflow: hidden;
-	background: var(--surface); border: 1px solid var(--line-strong);
-	box-shadow: 0 28px 80px rgba(17, 17, 16, 0.10), 0 2px 8px rgba(17, 17, 16, 0.05);
-	display: grid; grid-template-columns: 280px 1fr; grid-template-rows: 58px 1fr;
-}
-.titlebar {
-	grid-column: 1 / -1; display: flex; align-items: center; gap: 9px; padding: 0 22px;
-	border-bottom: 1px solid var(--line); background: var(--surface-2);
-}
-.titlebar i { width: 12px; height: 12px; border-radius: 50%; background: var(--line-strong); }
-.titlebar .url { margin-left: 18px; font-family: var(--mono); font-size: 16px; color: var(--muted); }
-.sidebar { border-right: 1px solid var(--line); padding: 24px 16px; display: flex; flex-direction: column; gap: 6px; background: var(--surface-2); }
-.nav { font-size: 19px; padding: 11px 14px; border-radius: 10px; color: var(--muted); font-weight: 500; }
-.nav.active { background: var(--surface); color: var(--text); font-weight: 600; border: 1px solid var(--line); }
-.main { padding: 34px 42px; display: flex; flex-direction: column; gap: 18px; }
-.main-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.main-head h3 { margin: 0; font-size: 32px; letter-spacing: -0.02em; font-weight: 600; }
-.btn { font-size: 19px; font-weight: 600; padding: 12px 22px; border-radius: 10px; background: var(--accent); color: var(--btn-fg); }
-.row {
-	display: grid; grid-template-columns: 1fr 160px 140px; align-items: center;
-	padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px; font-size: 21px;
-	background: var(--surface);
-}
-.row .tag {
-	justify-self: start; font-size: 16px; font-weight: 600; padding: 5px 12px;
-	border-radius: 999px; background: var(--surface-2); color: var(--muted);
-}
-.row .num { justify-self: end; font-family: var(--mono); font-size: 17px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.row.new { border-color: var(--accent); background: #fafcff; }
-.row.new .tag { background: var(--good-soft); color: var(--good); }
-
-#cursor { position: absolute; left: 0; top: 0; width: 34px; height: 34px; z-index: 5; }
-#cursor svg { position: absolute; left: 0; top: 0; filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.22)); }
-#cursor .ripple { position: absolute; left: -20px; top: -20px; width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--accent); opacity: 0; }
-
-/* External screen-size callout placed by Film.callout beside the zoomed subject, never over it */
-.callout {
-	z-index: 6; font-size: 34px; font-weight: 600; padding: 18px 28px; border-radius: 14px;
-	background: var(--dark); color: var(--dark-text); white-space: nowrap;
-	box-shadow: 0 18px 48px rgba(17, 17, 16, 0.24);
-}
-
-/* 3. Before / After comparison */
-#compare { padding: 0 140px; }
-#compare .inner { width: 100%; display: flex; flex-direction: column; gap: 48px; }
-.split { display: grid; grid-template-columns: 1fr 1px 1fr; gap: 56px; align-items: stretch; }
-.split .divider { background: var(--line-strong); }
-.panel { display: flex; flex-direction: column; gap: 24px; padding: 44px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2); }
-.panel.after { background: var(--surface); border-color: var(--line-strong); border-top: 4px solid var(--accent); box-shadow: 0 20px 60px rgba(17, 17, 16, 0.07); }
-.panel .label { font-family: var(--mono); font-size: 28px; font-weight: 600; color: var(--muted); }
-.panel.after .label { color: var(--accent); }
-.panel .headline { font-size: 48px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.12; }
-.panel .detail { font-size: 32px; color: var(--muted); line-height: 1.4; }
-.pill { display: inline-flex; align-self: flex-start; font-size: 28px; font-weight: 600; padding: 8px 18px; border-radius: 999px; background: var(--good-soft); color: var(--good); }
-
-/* 4. One true number */
-#number { justify-content: flex-start; padding: 0 140px; }
-#number .inner { width: 100%; display: flex; flex-direction: column; gap: 36px; }
-.stat-row { display: flex; align-items: baseline; gap: 56px; }
-.big { font-size: 290px; font-weight: 700; letter-spacing: -0.055em; line-height: 0.9; font-variant-numeric: tabular-nums; }
-.stat-copy { font-size: 52px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.18; max-width: 720px; }
-
-/* 5. End card (dark register via Film.flood) */
-#end { color: var(--dark-text); }
-#end .inner { display: flex; flex-direction: column; align-items: center; gap: 40px; }
-.lockup { display: flex; align-items: center; gap: 28px; }
-.lockup .mark { width: 88px; height: 88px; border-radius: 22px; background: var(--dark-text); }
-.lockup .mark::after { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); }
-.lockup .name { font-size: 104px; font-weight: 700; letter-spacing: -0.04em; color: var(--dark-text); }
-.cta { font-size: 44px; font-weight: 600; padding: 22px 52px; border-radius: 999px; background: var(--dark-text); color: var(--dark); }
-.domain { font-family: var(--mono); font-size: 30px; color: var(--dark-muted); }
-
-/* Vertical 9:16 layout stays inside social safe zones (top 10%, bottom 22%, right 14%, left 5%) */
+/* Upright film: inside the area TikTok, Reels and Shorts leave free. */
 @media (max-aspect-ratio: 1/1) {
-	#hook, #compare, #number { padding: 220px 160px 440px 72px; }
-	#product { justify-content: flex-start; padding: 220px 160px 440px 64px; }
-	h1 { font-size: 92px; }
-	h2 { font-size: 64px; }
-	.lead { font-size: 32px; }
-	#window { width: 840px; height: 900px; grid-template-columns: 1fr; }
-	.sidebar { display: none; }
-	.split { grid-template-columns: 1fr; gap: 28px; }
-	.split .divider { display: none; }
-	.stat-row { flex-direction: column; gap: 24px; }
-	.big { font-size: 210px; }
-	.stat-copy { font-size: 42px; }
-	.lockup .name { font-size: 80px; }
+	.scene { padding: 200px 160px 430px 64px; }
+	.say, .beat .say { font-size: 226px; }
+	.product { inset: 440px auto auto 0; width: 1300px; }
+	.slab { left: 64px; bottom: 450px; font-size: 62px; }
+	.figure { flex-direction: column; align-items: flex-start; gap: 90px; } .figure b { font-size: 560px; } .figure span { font-size: 130px; }
+	.lockup { font-size: 150px; gap: 28px; } .lockup svg { width: 130px; height: 130px; } .cta { font-size: 50px; }
 }
 </style>
 </head>
 <body>
 
-<section class="layer" id="hook">
-	<div class="inner">
-		<div class="eyebrow"><span class="dot"></span>Product release</div>
-		<h1>One clear promise<br/>that <span class="accent">proves itself</span></h1>
-		<p class="lead">One clean flow, from draft to ship.</p>
+<section class="scene" id="hook"><h1 class="say">Need <span id="friday">Friday</span><br />off?</h1></section>
+
+<section class="scene" id="app">
+	<div class="camera" id="camera">
+		<div class="product" id="week" data-ui="assets/sample/week"></div>
+		<div class="product" id="choose" data-ui="assets/sample/choose"></div>
+		<div class="product" id="done" data-ui="assets/sample/done"></div>
 	</div>
+	<div class="slab" id="line"></div>
 </section>
 
-<section class="layer" id="product">
-	<div id="cam">
-		<!-- Replace this mock with real screenshots or a recorded <video data-start> from `walk`. -->
-		<div id="window" data-lint="ui">
-			<div class="titlebar"><i></i><i></i><i></i><span class="url">app.product.com/releases</span></div>
-			<div class="sidebar">
-				<div class="nav active">Releases</div><div class="nav">Activity</div><div class="nav">Metrics</div><div class="nav">Settings</div>
-			</div>
-			<div class="main">
-				<div class="main-head"><h3>Releases</h3><div class="btn" id="create">+ New release</div></div>
-				<div class="row new" id="result"><span>Spring launch</span><span class="tag">Draft</span><span class="num">just now</span></div>
-				<div class="row"><span>Billing webhooks</span><span class="tag">In review</span><span class="num">2h</span></div>
-				<div class="row"><span>API v2 migration</span><span class="tag">Scheduled</span><span class="num">1d</span></div>
-				<div class="row"><span>Onboarding flow</span><span class="tag">Shipped</span><span class="num">3d</span></div>
-			</div>
-			<div id="cursor">
-				<span class="ripple"></span>
-				<svg width="34" height="34" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.6-3.4 6.9z" fill="#111110" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/></svg>
-			</div>
-		</div>
-	</div>
-	<div class="callout" id="callout">Live for your team in one click</div>
-</section>
+<!-- One figure that is true. Its colour is the colour of the thing it grows out of. -->
+<section class="scene" id="result"><div class="figure"><b>2</b><span id="taps">taps, not<br />a group chat</span></div></section>
 
-<section class="layer" id="compare">
-	<div class="inner">
-		<h2>Less busywork, clear result</h2>
-		<div class="split">
-			<div class="panel" id="before-panel">
-				<div class="label">Before</div>
-				<div class="headline">Manual checklists across five tabs</div>
-				<div class="detail">Slow handoffs and missed steps every release.</div>
-			</div>
-			<div class="divider"></div>
-			<div class="panel after" id="after-panel">
-				<div class="label">Now</div>
-				<div class="headline">One verified flow from start to ship</div>
-				<div class="detail">Real status updates everyone can trust.</div>
-				<span class="pill">Ready to ship</span>
-			</div>
-		</div>
-	</div>
-</section>
+<section class="scene beat" id="one"><h2 class="say">Swap.</h2></section>
+<section class="scene beat" id="two"><h2 class="say">Cover.</h2></section>
+<section class="scene beat" id="three"><h2 class="say">Publish.</h2></section>
 
-<section class="layer" id="number">
-	<div class="inner">
-		<div class="eyebrow"><span class="dot"></span>Measured result</div>
-		<div class="stat-row">
-			<div class="big"><span id="count">0</span><span class="accent">×</span></div>
-			<div class="stat-copy">Replace with one true, sourced figure from the product</div>
-		</div>
-		<div class="rule"></div>
-	</div>
-</section>
-
-<section class="layer" id="end" data-hold>
-	<div class="inner">
-		<div class="lockup"><div class="mark"></div><div class="name">Product</div></div>
-		<div class="cta">Try it free</div>
-		<div class="domain">product.com</div>
-	</div>
+<section class="scene" id="end" data-hold>
+	<div class="lockup" id="lockup"><svg viewBox="0 0 30 30"><rect width="30" height="30" rx="9" fill="#ffffff" /><path d="M8 11h9a4 4 0 0 1 0 8h-4" stroke="#2447ff" stroke-width="2.6" fill="none" stroke-linecap="round" /><circle cx="9.5" cy="19" r="1.9" fill="#2447ff" /></svg>Rota</div>
+	<div class="cta" id="cta">Try it free</div>
 </section>
 
 <script>
 Film.create({
 	duration: 18,
 	bpm: 120,
-	// music: 'assets/music.mp3', musicGain: -8,   after `video.ts music`; beats load automatically
+	// music: 'assets/music.mp3', musicGain: -8,   once it exists; its measured beats replace `bpm`
 	build(film) {
 		const { tl, cue } = film
-		const $ = (selector) => document.querySelector(selector)
+		const beat = (n) => film.beat(n)
 
-		// Measure layout before any tween moves elements.
-		const win = $('#window').getBoundingClientRect()
-		const button = $('#create').getBoundingClientRect()
-		const buttonX = button.left - win.left + button.width / 2
-		const buttonY = button.top - win.top + button.height / 2
+		// The question stands there from the first frame; the beat lights it word by word.
+		Film.show(tl, '#hook', 0)
+		Film.speak(tl, '#hook .say', { at: 0, every: beat(1) - beat(0), rest: 0.35 })
 
-		// 1. Hook (0.0-2.35s): frame 0 is already a finished, readable thumbnail composition.
-		// Titles hold dead still while read, then lift out crisply into the product workspace.
-		Film.show(tl, '#hook', 0, 2.35)
-		Film.leave(tl, '#hook .inner', 2.0, { y: -28, blur: 6, dur: 0.32 })
-		cue(2.25, 'whoosh')
+		// Into the word, out in the week it is about.
+		Film.next(tl, '#hook', '#app', beat(4), { how: 'dive', into: '#friday' })
 
-		// 2. Product workspace (2.25-8.90s): flat, sharp, cause-and-effect motion.
-		Film.show(tl, '#product', 2.25, 8.9)
-		tl.from('#window', { y: 64, scale: 0.96, autoAlpha: 0, duration: 0.65, ease: 'land' }, 2.28)
-		Film.rise(tl, '#window .row:not(#result)', 2.55, { stagger: 0.08, y: 18, blur: 0, dur: 0.45 })
-
-		// Cause -> effect: cursor glides in, clicks, new release materializes, status turns live.
-		tl.set('#result', { autoAlpha: 0 }, 0)
-		Film.cursor(tl, '#cursor', [
-			{ x: win.width - 140, y: win.height - 120 },
-			{ at: 4.2, x: buttonX, y: buttonY, click: true, dur: 1.0 }
+		// Two taps on the real thing. The camera goes where the hand goes, then stands still.
+		Film.cursor(tl, [
+			{ at: beat(8), to: '#week #friday', click: true },
+			{ at: beat(12), to: '#choose [data-to=Elif]', click: true }
 		])
-		cue(4.2, 'click')
-		tl.set('#result', { autoAlpha: 1 }, 4.35)
-		tl.from('#result', { y: -16, scaleY: 0.85, transformOrigin: '50% 0%', duration: 0.45, ease: 'land' }, 4.35)
-		cue(4.35, 'pop')
-		Film.swap(tl, '#result .tag', 5.25, 'Live')
-		cue(5.4, 'tick')
+		Film.focus(tl, '#camera', '#week #friday', beat(5), { scale: 1.35 })
+		Film.become(tl, '#week', '#choose', beat(8) + 0.06)
+		Film.focus(tl, '#camera', '#choose #give', beat(8) + 0.1, { fill: 0.86, avoid: '#line' })
+		Film.become(tl, '#choose', '#done', beat(12) + 0.06, { dur: 0.7 })
+		Film.focus(tl, '#camera', ['#done text=Elif', '#done #friday'], beat(12) + 0.1, { fill: 0.94, avoid: '#line' })
+		Film.focus(tl, '#camera', null, beat(16))
+		Film.lines(tl, '#line', [
+			{ at: beat(6), text: 'Tap the shift' },
+			{ at: beat(9), text: 'See who is free' },
+			{ at: beat(13), text: 'Elif has it' },
+			{ at: beat(17), text: 'Everyone knows' }
+		], { out: beat(19) + 0.2 })
 
-		// Focus on the updated row; Film.callout places the label cleanly beside it with zero overlap.
-		tl.to('#cursor', { autoAlpha: 0, duration: 0.25 }, 5.85)
-		const focused = Film.focus(tl, '#cam', '#result', 5.9, { scale: 1.48, dur: 0.8 })
-		cue(6.25, 'swipe')
-		Film.callout(tl, '#callout', focused, 6.55, { side: 'bottom', gap: 28, out: 8.4 })
-		Film.leave(tl, '#product', 8.55, { y: -20, blur: 6, dur: 0.32 })
-		cue(8.75, 'whoosh')
+		// The shift itself fills the frame and becomes the point.
+		Film.next(tl, '#app', '#result', beat(20), { how: 'dive', into: '#done #friday' })
+		Film.rise(tl, '#taps', beat(21) + 0.2, { y: 60 })
 
-		// 3. Before / After clarity beat (8.85-12.32s).
-		Film.show(tl, '#compare', 8.85, 12.32)
-		Film.headline(tl, '#compare h2', 8.9)
-		Film.rise(tl, '#before-panel', 9.05, { y: 24, blur: 0, dur: 0.45 })
-		Film.reveal(tl, '#after-panel', 9.55, { dir: 'up', dur: 0.65, y: 20 })
-		tl.to('#before-panel', { opacity: 0.58, duration: 0.45, ease: 'land' }, 9.75)
-		cue(9.6, 'pop', -2)
-		Film.leave(tl, '#compare .inner', 11.98, { y: -24, blur: 6, dur: 0.3 })
+		// A burst on the beat, after all that calm.
+		Film.next(tl, '#result', '#one', beat(26), { how: 'cut' })
+		Film.next(tl, '#one', '#two', beat(27), { how: 'cut' })
+		Film.next(tl, '#two', '#three', beat(28), { how: 'cut' })
+		cue(beat(26), 'tick'); cue(beat(27), 'tick', 0, { pitch: 2 }); cue(beat(28), 'tick', 0, { pitch: 4 })
 
-		// 4. One sourced number (12.34-15.25s).
-		Film.show(tl, '#number', 12.34, 15.25)
-		Film.rise(tl, ['#number .eyebrow', '#number .stat-copy'], 12.38, { stagger: 0.08, y: 20, blur: 0, dur: 0.48 })
-		Film.counter(tl, '#count', 12.42, { from: 0, to: 4, dur: 1.0 })
-		Film.reveal(tl, '#number .rule', 12.55, { dir: 'left', dur: 0.65 })
-		cue(12.5, 'tick', -2)
-		Film.leave(tl, '#number .inner', 14.92, { y: -24, blur: 6, dur: 0.3 })
-
-		// 5. Colour flood to dark register + end card (15.1-18.0s), held cleanly for 2.5 s.
-		Film.flood(tl, 'body', 15.1, { color: '#111110', dur: 0.36 })
-		cue(15.2, 'whoosh', -3)
-		Film.show(tl, '#end', 15.15)
-		tl.from('.lockup .mark', { scale: 0.78, autoAlpha: 0, duration: 0.42, ease: 'snappy' }, 15.16)
-		tl.from('.lockup .name', { x: -24, autoAlpha: 0, duration: 0.45, ease: 'land' }, 15.18)
-		Film.rise(tl, ['#end .cta', '#end .domain'], 15.48, { stagger: 0.08, y: 18, blur: 0, dur: 0.42 })
-		cue(15.3, 'hit')
-
-		// Music dynamics: hold back slightly under hook, cut a short dead stop before the end-card hit.
-		film.dip(0, 2.0, -7)
-		film.dip(15.05, 15.35, -24)
+		// And home. The last thing on screen is what to do next, long enough to act on.
+		Film.next(tl, '#three', '#end', beat(29) + 0.25, { how: 'cover', dir: 'up' })
+		Film.rise(tl, '#cta', beat(30) + 0.35, { y: 50 })
+		cue(beat(30), 'hit')
+		film.dip(beat(29) - 0.1, beat(30) - 0.1, -20)
 	}
 })
 </script>

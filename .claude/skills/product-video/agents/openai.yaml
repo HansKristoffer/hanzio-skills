@@ -1,4 +1,4 @@
 interface:
   display_name: "Product Video"
-  short_description: "Produce a narrated 60 fps product film with browser footage"
-  default_prompt: "Use $product-video to capture real browser footage and render a 60 fps video with timed audio, captions and a review page."
+  short_description: "Direct a 60 fps film on the product's real interface"
+  default_prompt: "Use $product-video to capture the real interface, direct a film on it and render it with voice or music, captions and a review page."
