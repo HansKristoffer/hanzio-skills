@@ -6,7 +6,7 @@ Use the language, labels and directness of this team's helpful peer reviews. Tre
 
 Read the draft from the author's side. What would I change or decide after reading this? What did the reviewer find that I can't already see on the highlighted lines? Cut any comment without a good answer. A clean approval needs no inline comments.
 
-Group one cause into one thread on the line where a fix belongs. Link the other affected path or list the few places that need the same change. For an existing human or own thread, link it in the summary only if the blocker still holds and skip a duplicate inline comment; when only an automated bot raised a confirmed blocker, place one concise inline comment on the changed line so the review is self-contained. If a team uses labels, match them. Otherwise use a short bold kind such as **issue**, **suggestion (non-blocking)** or **question (non-blocking)**. Be explicit about what can wait.
+Group one cause into one thread on the line where a fix belongs. Name the other cases that break the same rule in a few words each, so one push can fix them all. For an existing human or own thread, link it in the summary only if the blocker still holds and skip a duplicate inline comment; when only an automated bot raised a confirmed blocker, place one concise inline comment on the changed line so the review is self-contained. If a team uses labels, match them. Otherwise use a short bold kind such as **issue**, **suggestion (non-blocking)** or **question (non-blocking)**. Be explicit about what can wait.
 
 ## Write the shortest useful comment
 
