@@ -828,7 +828,7 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			],
 			updatedAt: NOW - 60_000
 		}
-		const res = joinCockpit({
+		const input: Parameters<typeof joinCockpit>[0] = {
 			scope: { kind: 'all' },
 			workspaces: [],
 			github: gh,
@@ -850,7 +850,8 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 			cold: false,
 			refreshing: false,
 			now: NOW
-		})
+		}
+		const res = joinCockpit(input)
 		// PA thread referenced 3+ clusters, so it is auto-detected as coordinator and excluded from work rows.
 		expect(res.coordinator).toMatchObject({ threadId: 'th-pa', title: 'PA', configured: false })
 		for (const item of [...res.buckets.react, ...res.buckets.waiting, ...res.buckets.pickup]) {
@@ -861,6 +862,8 @@ describe('cockpit pure rules: mergeReadiness, checks, Linear IDs, joins, inbox, 
 		expect(res.buckets.react[0]).toMatchObject({ urgent: true, factoryDecisions: [{ id: 'd-1', recommendation: 'Escalate now' }] })
 		expect(res.buckets.react[1]!.staleReact).toBeUndefined()
 		expect(res.buckets.react[2]!.staleReact).toBe(true)
+		// The page flashes a row whose data changed, so time passing alone must leave every row as it was.
+		expect(joinCockpit({ ...input, now: NOW + 60_000 }).buckets).toEqual(res.buckets)
 	})
 
 	test('a case joins its release and PR chats without a team listing or GitHub status, never a remote namesake or coordinator', () => {

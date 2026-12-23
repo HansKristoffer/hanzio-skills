@@ -14839,10 +14839,7 @@ function refreshOpenCard() {
 	const { item, reviewMode } = card
 	const current = reviewMode ? findCockpitTargetByKey(null, item.key) : findCockpitTargetByKey(item.key)
 	if (!current) cockpitDialog.el.close()
-	else if (current !== item) {
-		const signature = ({ movedSinceMs, ...rest }) => JSON.stringify(rest)
-		if (signature(item) !== signature(current)) openCockpitCardSheet(current, { reviewMode })
-	}
+	else if (current !== item && JSON.stringify(item) !== JSON.stringify(current)) openCockpitCardSheet(current, { reviewMode })
 }
 
 function onKanbanCardClick(e, item, reviewMode) {

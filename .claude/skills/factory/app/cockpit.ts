@@ -496,7 +496,6 @@ export type WorkItem = {
 	/** Stacks above this row's ready PR that still wait on review. Each moved to its own row, `rowKey`. */
 	splitRows: { rowKey: string; prs: StackPrPill[] }[]
 	updatedAt: number
-	movedSinceMs: number
 }
 
 export type StackedOn = {
@@ -2318,7 +2317,6 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			...allPrs.map((p) => p.updatedAt),
 			...c.threads.map((t) => t.updatedAt)
 		)
-		const movedSinceMs = updatedAt > 0 ? Math.max(0, now - updatedAt) : 0
 		const urgent =
 			!!c.factory?.urgent ||
 			/^(urgent|p[01])$/i.test(c.linear?.priority ?? '') ||
@@ -2334,7 +2332,8 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 			!hasOpenDecision &&
 			!hasRecentHumanComment &&
 			!hasPendingThreadInput &&
-			movedSinceMs > STALE_REACT_MS
+			updatedAt > 0 &&
+			now - updatedAt > STALE_REACT_MS
 		if (bucket === 'react') {
 			if (urgent) priorityScore += 250
 			else if (hasRecentHumanComment && !mergeReadyPr) priorityScore = Math.max(priorityScore, 880)
@@ -2432,8 +2431,7 @@ export function joinWorkItems(input: JoinWorkItemsInput): CockpitResponse {
 				const threads = clusters.get(r.rowKey)?.threads ?? []
 				return { rowKey: r.rowKey, prs: r.prs.map((p) => toPrPill(p, false, threads, mergedByHead, mentionsOf(p), openParentOf.has(prAliasOf(p.repo, p.number)))) }
 			}),
-			updatedAt,
-			movedSinceMs
+			updatedAt
 		}
 
 		if (snooze) {
@@ -3268,8 +3266,7 @@ export function buildStandup(input: BuildStandupInput): StandupResponse {
 		digest: null,
 		note: matchNoteForAliases(w.aliases, notesByAlias),
 		stackedOn: null,
-		splitRows: [],
-		movedSinceMs: Math.max(0, now - w.updatedAt)
+		splitRows: []
 	})
 
 	// Group standalone merged-and-done PRs by their Linear ticket so a merged stack becomes one Shipped item.
