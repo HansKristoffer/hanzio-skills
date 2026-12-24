@@ -699,19 +699,6 @@ export const publicPrReview = (row: PrReviewRow): PrReview => ({
 	reviewerNotes: row.reviewer_notes ?? null
 })
 
-/** A message the service gave a thread, until it shows in the thread's messages. */
-export type SendRow = {
-	id: number
-	issue_id: string
-	at: number
-	kind: string
-	/** The message's start, which is how it is found in the thread. */
-	head: string
-	arrived_at: number | null
-	/** When the page was told it has not arrived. */
-	flagged_at: number | null
-}
-
 /** One screenshot or video of the change. `file`, `poster` and `clip` are names in the issue's evidence folder. */
 export type EvidenceRow = {
 	id: string

@@ -791,6 +791,25 @@ test('changing the proposal invalidates an unanswered decision even without a PR
 
 const reactCase = async () => (await h.call('GET', '/api/cockpit')).body.buckets.react.find((r: any) => r.linear?.identifier === 'NINJ-1')
 
+test('a stale decision reads the live thread even when the sweep lists the project', async () => {
+	await start(1)
+	await post('situation', { ...facts, decision: 'Share the recovery steps?' })
+	await question('Share the recovery steps?')
+	await post('situation', { revision: 1, finding: 'Recovery unconfirmed' })
+	const { id: owner } = h.server.db.query(`select id from issues where state = 'open'`).get() as { id: string }
+	for (const id of ['quiet-1', 'quiet-2', 'quiet-3']) {
+		h.server.db.query(`insert into issues (id, title, repo, root, settings, created_at, updated_at) select $id, 'x', repo, root, settings, 1, 1 from issues where id = $owner`).run({ id, owner })
+	}
+	const before = h.calls().length
+	const list = { out: JSON.stringify([owner, 'quiet-1', 'quiet-2', 'quiet-3'].map((threadId) => ({ threadId, status: 'completed' }))) }
+	h.replies({ list, show: { out: JSON.stringify({ thread: { status: 'running' } }) } })
+	await h.server.checkQuiet()
+	const calls = (sub: string) => h.calls().slice(before).filter((c) => c.args[1] === sub)
+	expect(calls('list')).toHaveLength(1)
+	expect(calls('show').map((c) => c.args[2])).toEqual([owner])
+	expect(calls('send')).toHaveLength(0)
+})
+
 test('a stale decision goes back to its owner once without clearing a hold or advancing a scheduled reply check', async () => {
 	await start(1)
 	await post('situation', { ...facts, held: 'Profile changes', decision: 'Share the recovery steps?' })

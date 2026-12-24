@@ -115,6 +115,17 @@ export async function threadShow(threadId: string, messages = 0): Promise<Thread
 	}
 }
 
+/** A project's thread ids, empty when T3 Code gives no list. On 0.1.18-nightly the list has no paging but leaves
+ * out archived threads and subagents, so an id missing here can still exist. */
+export async function threadIds(project: string) {
+	const { out } = await run(['thread', 'list', '--project', project, '--json'])
+	try {
+		return new Set((JSON.parse(out) as { threadId: string }[]).map((thread) => thread.threadId))
+	} catch {
+		return new Set<string>()
+	}
+}
+
 export const isWorking = (state: ThreadState) => isActiveStatus(state.status)
 
 /** The turn ended, but the thread still waits on something that will wake it. */
