@@ -40,6 +40,8 @@ Context: <facts only: gates, contracts, relevant ADRs, release and data checks, 
 Impact check: <owner, command, base and head, outcome or in progress>. Leave this run to its owner.
 Repository rules: <paths>
 Skim only: <generated, vendored, snapshot and lockfile paths>
+Checks: <owner, command, commit and base, outcome and output file; or none yet>
+Heavy checks share one machine. Run focused tests for what you want to prove and cite the owner's full run with its commit. It holds while the tree and base are identical. When the tree changed, the base moved or nobody can point to the result, name the missing run in `notChecked` for its owner. Start a heavy command through `bunx buncargo slot --` where the repository has buncargo, unless it takes a slot itself.
 Test setup: <from the repository, or none>
 ```
 

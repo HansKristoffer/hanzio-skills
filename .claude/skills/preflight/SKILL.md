@@ -87,7 +87,7 @@ Skip this step in **Report only** mode.
    - When substantive code changed since the last `review` or during remediation, call the Skill tool with `review` scoped to the changed range (tell it not to re-invoke `preflight`; local `review` already runs `unslop`).
    - Call the Skill tool with `unslop` alone only when code changed after `unslop` and `review` did not re-run.
    - When prior gate status is `unknown (not observed in this session)` and code stayed untouched here, ask before running a full multi-layer `review` across an existing stack.
-   - Re-run affected builds, typechecks, tests, E2E specs and browser write flows on the final tree.
+   - Re-run affected builds, typechecks, tests, E2E specs and browser write flows on the final tree. A check that already passed on this exact tree and base, with a result you can point to, counts: cite it instead of running it again.
 3. **Refresh ground truth and clean up.** Re-run `workspace-snapshot.sh` and, when PRs exist, re-read every open layer's live checks, run attempts and threads with `audit-stack.ts` before computing the verdict. Remove only disposable read-only or clean worktrees and `$reads` temp files you created, and stop only dev servers or browser sessions you started.
 
 **Done when** all authorized local fixes and refreshed gates pass on the final tree, live workspace and PR states are freshly re-verified, and disposable resources are cleaned up.
