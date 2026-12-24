@@ -12,6 +12,27 @@ export const FAKE_GH = join(import.meta.dir, 'fake-gh.ts')
 export const FAKE_BUNCARGO = join(import.meta.dir, 'fake-buncargo.ts')
 for (const fake of [FAKE_T3, FAKE_GH, FAKE_BUNCARGO]) chmodSync(fake, 0o755)
 
+// Units a test starts get a time limit from this folder's systemd-run, so a test run killed before its cleanup leaks
+// nothing for good. It lives here and not in the app, so the machine's own service can never get the limit.
+process.env.PATH = `${join(import.meta.dir, 'bin')}:${process.env.PATH}`
+
+// While a test server runs, the CLIs a test spawns must agree with it on the version. Without the pin, an edit to the
+// app during a test makes the CLI replace the server with a systemd unit that close() does not know about.
+let pins = 0
+let unpinned: string | undefined
+
+function pinVersion() {
+	if (pins++ > 0) return
+	unpinned = process.env.FACTORY_VERSION
+	process.env.FACTORY_VERSION = 'test'
+}
+
+function unpinVersion() {
+	if (--pins > 0) return
+	if (unpinned === undefined) delete process.env.FACTORY_VERSION
+	else process.env.FACTORY_VERSION = unpinned
+}
+
 export function freePort() {
 	const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() })
 	const port = probe.port as number
@@ -111,6 +132,8 @@ export function setup(options: Partial<ServerOptions> = {}) {
 	process.env.FAKE_GH_LOG = ghLog
 	process.env.FAKE_GH_PR = ghPr
 	process.env.FAKE_GH_REPLY = ghReply
+	pinVersion()
+	let closed = false
 	let server = startServer({ home, port, timers: false, t3Events: false, onShutdown: () => {}, ...options })
 
 	const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -191,6 +214,8 @@ export function setup(options: Partial<ServerOptions> = {}) {
 		},
 		close() {
 			server.stop()
+			if (!closed) unpinVersion()
+			closed = true
 			if (prevSsh === undefined) delete process.env.GIT_SSH_COMMAND
 			else process.env.GIT_SSH_COMMAND = prevSsh
 			rmSync(dir, { recursive: true, force: true })
