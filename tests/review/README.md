@@ -63,6 +63,15 @@ Good versions of the skill solve all three fixtures, so they only catch regressi
    `matches` has one entry per known problem and report: `same` when the finding's fix would solve this problem, `partial` for a relative that leaves it in place, `noted` when only `notChecked` names it, otherwise `none`. `rulings` covers every other finding: `real`, `weak` when true but not worth the author's time, or `false` with what disproves it.
 6. **Score.** `bun tests/review/replay.ts score <dir>` prints recall, precision and a paired sign test. Read what the new version lost as well as what it gained, then confirm on the cases you set aside.
 
+### Measure what it costs the author too
+
+A version that finds more can still cost more than it gives. Score two more things per whole review: comments an author would not act on (`weak` or `false`), and change requests where an approval with the same comments would have done.
+
+- **Add changes with nothing to find.** Make a third of the cases PRs that were approved, needed no fix after review and were never repaired later. Add second looks too, with the earlier comments and replies. That is where needless change requests pile up.
+- **Check the judge first.** Show it past comments and change requests without what came of them, and compare its rulings with what the authors did. A judge asked only whether a comment is "worth the author's time" says yes too often. Tell it what leaves a comment `weak`: it is on purpose, a sibling change handles it, the comment itself says nobody is hurt, or the remedy costs more than the problem. For a change request, ask what would have happened if the PR had merged as it stood and been fixed some days later. Tune the wording on one part of the examples and check it on the rest.
+- **Test the lead's rules on saved reports.** Keep every reviewer's JSON from a whole run. Then start only the lead again with the new text and the same reports. That takes minutes instead of half an hour and leaves out the reviewers' variation. For the verdict rule alone, give the lead confirmed points of past rounds and compare its verdicts with what those rounds turned out to be worth.
+- **Give each judge a folder with one input.** Judges read what lies next to their input, including earlier rulings.
+
 One reviewer repeated finds nearly the same problems again. Compare the combined finds of a whole team when a change affects who looks at what. `bun tests/review/replay.ts score <dir> a+b a+b+c` prints what those versions find together, so you can see which reviewer earns its place.
 
 Before you reword the guide, look up each missed problem in the `checked` rows. If a reviewer looked at it and called it safe, another list or a stricter sentence rarely helps. Another model, more effort or a concrete comparison does.
