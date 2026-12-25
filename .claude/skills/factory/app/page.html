@@ -16986,11 +16986,9 @@ function decisionWorkbench(data, pending, planRes) {
 		const box = h('section', { class: 'card wb-card', id: 'decision-workbench' })
 		const rebuild = () => {
 			const errorEl = h('div', { class: 'error' })
-			const unselectedBlocking = openQuestions.filter((d) => !answerValueOf(d))
 			const differing = openPlan ? openQuestions.filter((d) => { const v = answerValueOf(d); return v && v !== d.recommendation }) : []
 			const fbKey = `plan-fb:${issue.id}`
 			const fbOpen = planChangeOpen.has(issue.id) || differing.length > 0
-			const fbText = (drafts.get(fbKey) || '').trim()
 			const willRevise = !!openPlan && (differing.length > 0 || planChangeOpen.has(issue.id))
 			const planText = openPlan?.body || planRes?.plan || ''
 
@@ -17313,7 +17311,6 @@ function mergeGateBox(data, status, pending, activeRun) {
 	const pr = data.pr
 	const gate = data.gate
 	const openDecs = (data.decisions || []).filter(isOpenDec)
-	const planRun = data.runs.findLast((r) => r.stage === 'plan' && r.result?.outcome === 'done')
 	const reviews = data.runs.filter((r) => r.stage === 'review' && r.subject === 'pr' && r.result?.outcome === 'done').map((r) => r.result.result)
 	const prFindings = (data.findings || []).filter((f) => f.subject === 'pr' && f.severity !== 'pre-existing')
 	const openFindings = prFindings.filter(isOpenFinding)

@@ -26,7 +26,7 @@ import {
 } from './workspaces.ts'
 import type { AgentgateFetch } from './agentgate.ts'
 import type { CockpitFactoryIssue } from './cockpit.ts'
-import { COCKPIT_POLL_MS, COCKPIT_SOURCES, createCockpitService, type CockpitSourceName } from './cockpit-service.ts'
+import { COCKPIT_POLL_MS, COCKPIT_SOURCES, createCockpitService } from './cockpit-service.ts'
 import {
 	DeveloperGroupValidationError,
 	normalizeDeveloperGroups,
@@ -52,7 +52,6 @@ import {
 	type CommentRow,
 	type FindingRow,
 	type IssueRow,
-	type SendRow,
 	type ItemRow,
 	type PrReviewRow,
 	type RoundRow,
@@ -170,8 +169,8 @@ import { check, checkPlan, failedReviewProof, lintAsk, outcomeShape } from './re
 import { runReplay } from './replay.ts'
 import { pickReviewers, reviewerCandidates, targetName } from './reviewers.ts'
 import { readReviewRequests, resolveStackForPr, startOrder, type ReviewItem, type ReviewStack } from './review-intake.ts'
-import { newCommitsSinceReview, nextStep, type RoundPatch, type RoundStep } from './rounds.ts'
-import { isWaiting, isWorking, projectList, t3WorkflowsDir, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
+import { newCommitsSinceReview, nextStep, type RoundPatch } from './rounds.ts'
+import { isWaiting, isWorking, projectList, t3WorkflowsDir, threadIds, threadSend, threadShow, threadStart, type T3Project } from './t3.ts'
 import { createT3Events, type Settled } from './t3events.ts'
 import { MISSING_LIMIT, normalizeThreadLink, type T3McpCaller, type T3ThreadSummary } from './t3mcp.ts'
 import { factoryTools, serveMcp } from './mcp.ts'
@@ -4258,21 +4257,27 @@ export function startServer(options: ServerOptions) {
 		const day = now - 24 * 60 * 60 * 1000
 		db.query('delete from sends where at < $day').run({ day })
 		const open = db.query(`select * from issues where state = 'open'`).all() as IssueRow[]
-		for (const issue of open) await checkIssueQuiet(issue, now)
+		const lists = new Map<string, Set<string>>()
+		// One list costs about two shows, so a project needs three open issues for it.
+		const isListed = async ({ id, root }: IssueRow) => {
+			if (!lists.has(root)) lists.set(root, open.filter((i) => i.root === root).length < 3 ? new Set() : await threadIds(root))
+			return lists.get(root)!.has(id)
+		}
+		for (const issue of open) await checkIssueQuiet(issue, now, isListed)
 	}
 
-	async function checkIssueQuiet(given: IssueRow, now: number) {
+	async function checkIssueQuiet(given: IssueRow, now: number, isListed: (issue: IssueRow) => Promise<boolean>) {
 		if (checking.has(given.id)) return
 		checking.add(given.id)
 		try {
 			const issue = getIssue(given.id)
-			if (issue?.state === 'open') await quietIssue(issue, now)
+			if (issue?.state === 'open') await quietIssue(issue, now, isListed)
 		} finally {
 			checking.delete(given.id)
 		}
 	}
 
-	async function quietIssue(issue: IssueRow, now: number) {
+	async function quietIssue(issue: IssueRow, now: number, isListed: (issue: IssueRow) => Promise<boolean>) {
 		if (issue.workflow_run_id) return
 		if (issue.pipeline !== 'resolve' && blockingOpen(issue.id)) return
 		if (issue.wake_at && now >= issue.wake_at) return wakeUp(issue, now)
@@ -4282,8 +4287,9 @@ export function startServer(options: ServerOptions) {
 		const last = Math.max(lastEvent(issue.id)?.at ?? issue.created_at, issue.round_started_at ?? 0)
 		// A thread already missing is looked for on every check, so its return clears the mark at once.
 		if (!reassess && now - last < QUIET_MS && !issue.thread_missing) return
-		const own = await threadShow(issue.id)
-		if (!own) {
+		const known = !reassess && (await isListed(issue))
+		const own = known ? null : await threadShow(issue.id)
+		if (!known && !own) {
 			const missing = Math.min(issue.thread_missing + 1, MISSING_LIMIT)
 			db.query('update issues set thread_missing = $missing where id = $id').run({ missing, id: issue.id })
 			if (missing === MISSING_LIMIT && issue.thread_missing < MISSING_LIMIT) {
@@ -4301,7 +4307,7 @@ export function startServer(options: ServerOptions) {
 			db.query('update issues set thread_missing = 0 where id = $id').run({ id: issue.id })
 			emit(issue.id)
 		}
-		if (reassess && !isWorking(own) && !isWaiting(own)) {
+		if (reassess && own && !isWorking(own) && !isWaiting(own)) {
 			try {
 				await sendTo(issue.id, 'nudge', `Factory: an earlier proposal is outdated. ${RESUME_TICKET}`)
 			} catch {

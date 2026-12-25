@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // A stand-in for T3 Code's `t3` command in tests. It records each call (arguments and stdin) as a
-// JSON line in FAKE_T3_LOG, and answers from FAKE_T3_REPLY: { send, start, show, showByThread, pairing }. Like T3 Code,
+// JSON line in FAKE_T3_LOG, and answers from FAKE_T3_REPLY: { send, start, show, showByThread, list, pairing }. Like T3 Code,
 // a `show` lists the messages sent to that thread, unless `stuckQueue` names it.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 

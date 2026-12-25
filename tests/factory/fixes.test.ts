@@ -78,6 +78,50 @@ test('three quiet checks where T3 cannot show the thread mark it gone; a show th
 	expect(board.body.issues[0].threadGone).toBe(false)
 })
 
+test('a sweep lists a project once and looks up only the threads the list leaves out', async () => {
+	const lists = () => h.calls().filter((c) => c.args[1] === 'list')
+	// Starting an issue looks its thread up too, so only the sweeps' own lookups count.
+	let atStart = 0
+	const shown = () => h.calls().slice(atStart).filter((c) => c.args[1] === 'show').map((c) => c.args[2])
+	const missing = () =>
+		h.server.db.query(`select id from issues where thread_missing > 0 order by id`).all().map((row) => (row as { id: string }).id)
+	for (const thread of ['listed-1', 'listed-2', 'archived', 'missing']) await start(thread)
+	atStart = h.calls().length
+	const root = (h.server.db.query(`select root from issues where id = 'archived'`).get() as { root: string }).root
+	const list = { out: JSON.stringify([{ threadId: 'listed-1' }, { threadId: 'listed-2' }, { threadId: 'someone-else' }]) }
+	const showByThread = { archived: ended }
+
+	h.replies({ list, showByThread })
+	await h.server.checkQuiet(later(30))
+	expect(lists().map((c) => c.args)).toEqual([['thread', 'list', '--project', root, '--json']])
+	expect(shown().sort()).toEqual(['archived', 'missing'])
+	expect(missing()).toEqual(['missing'])
+
+	// The list answers for a thread that came back, so its mark clears without a lookup.
+	h.replies({ list: { out: JSON.stringify([{ threadId: 'listed-1' }, { threadId: 'listed-2' }, { threadId: 'missing' }]) }, showByThread })
+	await h.server.checkQuiet(later(35))
+	expect(shown()).toHaveLength(3)
+	expect(missing()).toEqual([])
+
+	// No usable list: every thread is looked up, as before.
+	for (const broken of [{ code: 1, out: '' }, { out: 'not json' }, { out: '{}' }]) {
+		const before = shown().length
+		h.replies({ list: broken, show: ended })
+		await h.server.checkQuiet(later(40))
+		expect(shown().length - before).toBe(4)
+	}
+	expect(missing()).toEqual([])
+})
+
+test('a sweep with one or two quiet threads in a project looks them up without a list', async () => {
+	await start('t1')
+	await start('t2')
+	const before = h.calls().length
+	h.replies({ show: ended })
+	await h.server.checkQuiet(later(30))
+	expect(h.calls().slice(before).map((c) => c.args[1])).toEqual(['show', 'show'])
+})
+
 test('drop closes the issue, ends its runs, and tells a thread T3 still has', async () => {
 	await start('t1')
 	await h.as('t1')('POST', '/api/issue/run', { stage: 'research' })
