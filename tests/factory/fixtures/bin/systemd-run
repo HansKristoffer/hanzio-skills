@@ -1,0 +1,5 @@
+#!/bin/sh
+# In front of the real systemd-run in tests: a unit ends on its own, so a killed test run cannot leave it behind.
+here=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf %s "$PATH" | tr ':' '\n' | grep -vxF "$here" | paste -sd: -)
+exec systemd-run "--property=RuntimeMaxSec=${FACTORY_TEST_UNIT_MAX_SEC:-900}" "$@"

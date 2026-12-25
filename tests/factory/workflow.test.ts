@@ -216,7 +216,6 @@ describe('workflow sync, config, CLI and shape conversion', () => {
 				FACTORY_PORT: String(h.port),
 				...(threadId ? { T3CODE_THREAD_ID: threadId } : {})
 			}
-			delete env.FACTORY_VERSION
 			const proc = Bun.spawn([process.execPath, cliPath, ...args], {
 				env,
 				stdout: 'pipe',
