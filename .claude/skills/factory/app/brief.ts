@@ -16,6 +16,7 @@ const SHARED_RULES = [
 	'Never show a secret in a report or your result: write `<REDACTED>`. Never print, copy or commit the values of an `.env` file. A setup command the repository documents may write a local one.',
 	'With buncargo, prefer the in-repo config, then a matching external config and its project launcher. Use that launcher in place of `bunx buncargo` for tests and typechecks through `slot -- <command>` or `exec --slot -- <command>` when the run environment is needed.',
 	'Keep existing or borrowed sessions running. Before claiming a flow passed, verify its revision, role, flags, services and persisted result. Label simulated inputs.',
+	'Heavy checks share one machine. While editing, run only the tests your change touches. The owner runs the full suite once on the final tree, output to a file; reviewers and subagents run focused tests and cite that result with its commit. A commit or push alone needs no new run; a changed tree, a moved base or a result nobody can point to does. With buncargo, start heavy commands through `bunx buncargo slot --` unless they take a slot themselves.',
 	'Leave expensive release checks to one owner per revision and parent. A cancelled check leaves impact unknown.',
 	'Lower no quality floor: no suppression, skipped or focused test, softened CI step or deleted assertion.',
 	'Stop what you started (dev servers, browsers, background jobs) before you finish, and never end your turn while your own background work still runs.'
