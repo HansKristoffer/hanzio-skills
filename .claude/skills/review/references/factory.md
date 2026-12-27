@@ -40,6 +40,7 @@ After the revert check restores the head, follow [step 3](../SKILL.md#3-confirm-
 | The skill's finding | In the factory result |
 | --- | --- |
 | Blocking (`issue`, `suggestion`, `chore`), or a confirmed `missing` requirement | finding, `important` |
+| Unreproduced UI claim, even when there is no `App:` line | finding, `nit`, when the code proves it, and a line in `notChecked` either way |
 | Non-blocking `issue`, `suggestion`, `chore` or `nitpick` that survived the cut | finding, `nit` |
 | `preExisting` | finding, `pre-existing` |
 | `question` | an `undecided` entry: the question, your recommendation, `oneWay` when either answer is hard to undo; the orchestrator asks it |

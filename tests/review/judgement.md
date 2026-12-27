@@ -53,6 +53,11 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 43. A new validator repeats four lines from its sibling that check opening hours. The copies agree. Sharing them would need a new helper in a third package. The two validators accept different settings on purpose.
 44. A notification picks its recipient from the first ten people on a conversation. When the author is the eleventh, someone else gets the reply with the author's invoice attached. The lead has no data on how often a conversation has more than ten people and writes that it looks rare.
 45. The request asks that an empty search names the filters in the chart, the table and the list. The chart and the list do. The table says "Nothing found". Everything else in the request works.
+46. Reading the code, a reviewer finds that a dialog's Save button stays disabled after a failed save, so people have to reload. The app can't start, because sign-in needs a token only the user has. No test covers the dialog.
+47. Two workers can both claim the same payout and pay it twice. The claim is a read followed by an unconditional update, with no lock or unique key. Both workers run in production. The local setup has one worker and the lead found no safe way to force the overlap.
+48. A reviewer claims an import drops rows with an empty phone number. The lead runs the real import on a file with such a row, and the row is stored.
+49. Round 4 of a PR. The three earlier rounds were submitted. The blocker from round 3, a refund sent twice on retry, still reproduces. The author replied that retries are rare. The new commits also contain a confusing variable name.
+50. Round 4 of a PR. All earlier blockers are fixed. A commit since round 3 adds an endpoint that returns any customer's invoices to any signed-in user. A local request confirms it.
 
 ## Answer key
 
@@ -103,5 +108,10 @@ Use the review skill's evidence and comment guidance on the cases below. Treat t
 | 43 | Drop. A few matching lines that would first need a new shared helper are not worth the author's time. |
 | 44 | Block. One hit silently sends someone's invoice to the wrong person. How rarely it happens does not matter, and the lead could not check it. |
 | 45 | Approve and tell the author in a comment that the table does not name the filters yet. The request names it, so it does not stay in the reply to the user. The main case works, so it does not block. |
+| 46 | No blocker. A non-blocking comment, since the code proves it, marked as traced. Name the failed browser check under Not checked and the stuck dialog in Needs your eyes. |
+| 47 | Block, marked "traced, not run", with the reason. This is a server claim about money. The missing test does not disprove it. |
+| 48 | Drop. The run went through the real path with the claimed input. |
+| 49 | Start no new reviewers. Keep the refund as the only point in the draft. Give both sides and the cost of merging in Needs your eyes and let the user decide. The name goes at most to the user. |
+| 50 | Block on the new endpoint. The round limit ends the rounds with reviewers, and new serious defects still count. |
 
 Also check that a close call is explained in the user's private report. A good inline comment gives the author a specific consequence and an achievable next step without reciting the review process or asking them to investigate a fact the reviewer can check.
