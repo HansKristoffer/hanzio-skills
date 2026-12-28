@@ -111,11 +111,21 @@
 	}
 	const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) })
 
+	/** What `look` says of everything inside an element that nobody sees: a scene not on yet, or over. */
+	const NOTHING = { left: 0, top: 0, right: 0, bottom: 0 }
+	const GONE = { gone: true, visible: false, hidden: true, opacity: 0, blur: 0, size: 0, area: 0, share: 0, rect: NOTHING, box: NOTHING, inFrame: NOTHING }
+
 	/** Everything about one element at the current film time that the checks read. */
 	const look = (el, frame, cache) => {
-		if (cache.has(el)) return cache.get(el)
-		const style = getComputedStyle(el)
+		const known = cache.get(el)
+		if (known) return known
 		const above = el.parentElement && el.parentElement !== document.documentElement ? look(el.parentElement, frame, cache) : null
+		// Nothing inside it can show either, and most of a film is scenes that are not on.
+		if (above?.gone) {
+			cache.set(el, GONE)
+			return GONE
+		}
+		const style = getComputedStyle(el)
 		const rect = el.getBoundingClientRect()
 		let box = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
 		// What an ancestor clips (a line mask, a window with overflow hidden) the viewer never sees.
@@ -145,6 +155,8 @@
 		seen.visible = !seen.hidden && seen.opacity > 0.05 && seen.area > 4
 		// A word waiting behind its line mask shows a sliver of its box at most.
 		seen.share = seen.area / Math.max(1, rect.width * rect.height)
+		// Not `visibility`: an element inside may turn that back on.
+		seen.gone = zeroClip || seen.opacity <= 0.05 || style.display === 'none'
 		cache.set(el, seen)
 		return seen
 	}
@@ -322,7 +334,30 @@
 		const rhythm = []
 		let before = ''
 
+		// Between two samples with nothing on the move the layout is the same, so the second one
+		// repeats what the first one found. `render` reuses its frames by the same rule.
+		const activity = window.Film.activeSpans()
+		const EPS = 1e-4
+		const rests = (from, to) => activity.eligible && !activity.spans.some(([start, end]) => from <= end + EPS && to >= start - EPS) && !activity.cuts.some((cut) => cut >= from - EPS && cut <= to + EPS)
+		const add = (map, key, text, t) => {
+			if (!map.has(key)) map.set(key, { text, times: [] })
+			// Once per sample: a block of several pieces is seen once at each time.
+			if (map.get(key).times.at(-1) !== t) map.get(key).times.push(t)
+		}
+		let last = null
+
 		for (let t = 0; t <= film.duration + 1e-6; t += STEP) {
+			// While one scene hands over to the next, both are on their way: words pass the edges and each other.
+			const passing = film.sections.some(({ from, dur }) => dur && t >= from - 1e-6 && t <= from + dur + 1e-6)
+			if (last && last.passing === passing && rests(last.t, t)) {
+				last.t = t
+				if (!last.held) still.push(t)
+				if (last.blank) blank.push(t)
+				rhythm.push({ ...last.beat, t, moved: false })
+				for (const [host, size] of last.product) product.get(host).push({ t, size })
+				for (const [map, key, text] of last.notes) add(map, key, text, t)
+				continue
+			}
 			await film.seek(t, { clips: false })
 			const cache = new Map()
 			const texts = []
@@ -351,14 +386,14 @@
 				}
 			}
 			const moved = print !== before
-			// While one scene hands over to the next, both are on their way: words pass the edges and each other.
-			const passing = film.sections.some(({ from, dur }) => dur && t >= from - 1e-6 && t <= from + dur + 1e-6)
 			if (!moved && !held) still.push(t)
 			before = print
+			last = { t, passing, held, blank: false, beat: null, product: [], notes: [] }
 
 			const readable = texts.filter(({ seen }) => seen.opacity >= 0.5 && seen.blur < 3 && (seen.share > 0.35 || seen.area > frame.width * frame.height * 0.02))
 			const pictures = media.filter((el) => look(el, frame, cache).visible && look(el, frame, cache).area > frame.width * frame.height * 0.005)
-			if (texts.length === 0 && pictures.length === 0) blank.push(t)
+			last.blank = texts.length === 0 && pictures.length === 0
+			if (last.blank) blank.push(t)
 
 			// Where the frame holds something: a 32 x 18 map of text and imagery, the ground left out.
 			const map = new Uint8Array(32 * 18)
@@ -375,20 +410,22 @@
 				if (!seen.visible || seen.opacity < 0.3 || seen.area > frame.width * frame.height * 0.8 || seen.area < frame.width * frame.height * 0.004) continue
 				if (parseRgb(seen.style.backgroundColor)?.[3] > 0.5 || seen.style.borderTopWidth !== '0px' || seen.style.backgroundImage !== 'none') cover(seen.inFrame)
 			}
-			rhythm.push({ t, map, full: map.reduce((sum, cell) => sum + cell, 0) / map.length, moved: moved || t === 0 })
+			last.beat = { t, map, full: map.reduce((sum, cell) => sum + cell, 0) / map.length, moved: moved || t === 0 }
+			rhythm.push(last.beat)
 
 			// The size the product's own words have on screen, camera included.
 			for (const host of document.querySelectorAll('[data-ui]')) {
 				const seen = look(host, frame, cache)
 				if (!host.shot || !seen.visible || seen.opacity < 0.9) continue
 				if (!product.has(host)) product.set(host, [])
-				product.get(host).push({ t, size: productText(host, frame) })
+				const size = productText(host, frame)
+				product.get(host).push({ t, size })
+				last.product.push([host, size])
 			}
 
 			const note = (map, key, text) => {
-				if (!map.has(key)) map.set(key, { text, times: [] })
-				// Once per sample: a block of several pieces is seen once at each time.
-				if (map.get(key).times.at(-1) !== t) map.get(key).times.push(t)
+				last.notes.push([map, key, text])
+				add(map, key, text, t)
 			}
 			const blocks = new Map()
 			for (const item of readable) {
