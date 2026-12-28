@@ -54,9 +54,12 @@ done < <(find .claude/skills tests -name node_modules -prune -o -name '*.test.ts
 
 if [ "${#test_dirs[@]}" -gt 0 ]; then
   if command -v bun > /dev/null 2>&1; then
+    # Files side by side, each in a process of its own; more than this only makes them wait on each other.
+    jobs=$(getconf _NPROCESSORS_ONLN)
+    [ "$jobs" -le 12 ] || jobs=12
     for dir in "${test_dirs[@]}"; do
       step "bun test $dir"
-      (cd "$dir" && bun test) || fail "bun test $dir"
+      (cd "$dir" && bun test --parallel="$jobs") || fail "bun test $dir"
     done
   else
     fail "bun is not installed, and ${#test_dirs[@]} folders have Bun tests"

@@ -1,8 +1,8 @@
 // How a rendered film moves, read from its pixels: how much changes from frame to frame, where it
 // stands still, single frames that do not belong, and one picture of it all against the scenes,
 // the voice and the sounds. An agent cannot play a film; this is how it sees its pacing.
-import { $ } from 'bun'
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { readdir, rm, writeFile } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 
 /** What `render` writes beside a film (`timeline.json`), so `check` can name what it sees. */
@@ -17,53 +17,88 @@ export type Motion = {
 	energy: number[]
 	/** Frame numbers whose picture differs from both neighbours while those two agree. */
 	flashes: number[]
+	/** The same change as `energy`, from the second frame on, measured on a larger picture: fine enough to tell a stall. */
+	steps: number[]
 	/** Every `every`th frame, back to back, for finding holds. */
 	samples: Uint8Array
 	width: number
 	height: number
+	/** Small pictures of the film at even steps, for the strip. */
+	thumbs: string[]
 }
 
 const CELL = 8
 
 /**
  * Reads a film frame by frame as small grayscale pictures. `every` keeps that many frames apart
- * for `samples`.
+ * for `samples`. Decoding is most of the work, so everything `check` reads from the pictures comes
+ * out of one pass: each frame at two sizes, one above the other, and into `strip.dir` a thumbnail
+ * every twelfth of a row.
  */
-export async function readMotion(video: string, size: { width: number; height: number }, every: number): Promise<Motion> {
+export async function readMotion(video: string, size: { width: number; height: number }, every: number, strip?: { duration: number; dir: string }): Promise<Motion> {
 	const width = 160
 	const height = Math.round((width * size.height) / size.width / 2) * 2
 	const length = width * height
-	const decoder = Bun.spawn(['ffmpeg', '-v', 'error', '-i', video, '-vf', `scale=${width}:${height}:flags=area,format=gray`, '-an', '-f', 'rawvideo', '-'], { stdout: 'pipe', stderr: 'ignore' })
+	const wide = 480
+	const tall = Math.round((wide * size.height) / size.width)
+	const large = wide * tall
+	const graph = [
+		`[0:v]split=${strip ? 3 : 2}[a][b]${strip ? '[c]' : ''}`,
+		`[a]scale=${wide}:${tall},format=gray[large]`,
+		`[b]scale=${width}:${height}:flags=area,format=gray,pad=${wide}:${height}:0:0[small]`,
+		'[large][small]vstack[both]',
+		...(strip ? [`[c]fps=1/${rowSeconds(strip.duration) / 12}:start_time=0:round=up,scale=320:-2:in_color_matrix=bt709:out_color_matrix=smpte170m:out_range=full,format=yuvj420p[thumbs]`] : [])
+	]
+	const decoder = Bun.spawn(
+		['ffmpeg', '-v', 'error', '-y', '-threads', String(Math.min(32, availableParallelism())), '-i', video, '-filter_complex', graph.join(';'), '-map', '[both]', '-f', 'rawvideo', '-', ...(strip ? ['-map', '[thumbs]', '-q:v', '3', join(strip.dir, '%04d.jpg')] : [])],
+		{ stdout: 'pipe', stderr: 'ignore' }
+	)
 	const energy: number[] = [0]
 	const flashes: number[] = []
+	const steps: number[] = []
 	const kept: Uint8Array[] = []
 	const columns = Math.ceil(width / CELL)
 	const cells = columns * Math.ceil(height / CELL)
+	const cellOf = Uint16Array.from({ length }, (_, i) => ((i / width / CELL) | 0) * columns + (((i % width) / CELL) | 0))
 	const change = (a: Uint8Array, b: Uint8Array) => {
 		const sums = new Float32Array(cells)
 		let total = 0
 		for (let i = 0; i < length; i++) {
 			const off = Math.abs(a[i] - b[i])
 			total += off
-			sums[((i / width / CELL) | 0) * columns + (((i % width) / CELL) | 0)] += off
+			sums[cellOf[i]] += off
 		}
 		for (let cell = 0; cell < cells; cell++) sums[cell] /= CELL * CELL
 		return { mean: total / length, sums }
+	}
+	const difference = (a: Uint8Array, b: Uint8Array) => {
+		if (Buffer.compare(a, b) === 0) return 0
+		let total = 0
+		for (let i = 0; i < large; i++) total += Math.abs(a[i] - b[i])
+		return total / large
+	}
+	/** The small picture of a frame, from its corner of the two. */
+	const small = (both: Uint8Array) => {
+		const picture = new Uint8Array(length)
+		for (let row = 0; row < height; row++) picture.set(both.subarray(large + row * wide, large + row * wide + width), row * width)
+		return picture
 	}
 
 	let [older, old]: (Uint8Array | null)[] = [null, null]
 	let into: ReturnType<typeof change> | null = null
 	let frame = 0
-	let buffer = new Uint8Array(length)
+	const whole = large + wide * height
+	let [buffer, spare] = [new Uint8Array(whole), new Uint8Array(whole)]
 	let filled = 0
 	for await (const chunk of decoder.stdout) {
 		for (let at = 0; at < chunk.length; ) {
-			const take = Math.min(length - filled, chunk.length - at)
+			const take = Math.min(whole - filled, chunk.length - at)
 			buffer.set(chunk.subarray(at, at + take), filled)
 			filled += take
 			at += take
-			if (filled < length) continue
-			const now = buffer
+			if (filled < whole) continue
+			const now = small(buffer)
+			if (old) steps.push(difference(spare.subarray(0, large), buffer.subarray(0, large)))
 			if (frame % every === 0) kept.push(now)
 			if (old) {
 				const step = change(old, now)
@@ -79,7 +114,7 @@ export async function readMotion(video: string, size: { width: number; height: n
 				into = step
 			}
 			;[older, old] = [old, now]
-			buffer = new Uint8Array(length)
+			;[buffer, spare] = [spare, buffer]
 			filled = 0
 			frame++
 		}
@@ -91,7 +126,9 @@ export async function readMotion(video: string, size: { width: number; height: n
 		const jump = Math.min(energy[at], energy[at + 1])
 		return (energy[at - 1] ?? 0) < jump * 0.4 && (energy[at + 2] ?? 0) < jump * 0.4
 	})
-	return { energy, flashes: calm, samples, width, height }
+	await decoder.exited
+	const thumbs = strip ? (await readdir(strip.dir)).sort().map((file) => join(strip.dir, file)) : []
+	return { energy, flashes: calm, steps, samples, width, height, thumbs }
 }
 
 /** The share of the film's tenths of a second in which something visibly moves. */
@@ -161,16 +198,6 @@ section{position:relative;margin-bottom:12px;border-bottom:1px solid #333}sectio
 .graph{overflow:hidden}.graph i{position:absolute;bottom:0}.graph s{position:absolute;top:0;bottom:0;width:4px;background:#ffd23d}
 .scenes{height:20px}.scenes b{color:#fff;font-weight:700;padding-left:4px;border-left:2px solid #fff}.scenes em{color:#9fd3ff;font-style:normal;font-weight:400}
 .words{height:32px;color:#c9c9c9}.sounds{height:28px;color:#7fe0a3}</style>${html.join('')}`
-}
-
-/** Small pictures of the film at even steps, for the strip. */
-export async function stripThumbs(video: string, duration: number, dir: string) {
-	await rm(dir, { recursive: true, force: true })
-	await mkdir(dir, { recursive: true })
-	const step = rowSeconds(duration) / 12
-	const rate = `fps=1/${step}:start_time=0:round=up,scale=320:-2:in_color_matrix=bt709:out_color_matrix=smpte170m:out_range=full,format=yuvj420p`
-	await $`ffmpeg -v error -y -i ${video} -an -vf ${rate} -q:v 3 ${join(dir, '%04d.jpg')}`.quiet()
-	return (await readdir(dir)).sort().map((file) => join(dir, file))
 }
 
 /** Draws the strip to `out` on `page`. */

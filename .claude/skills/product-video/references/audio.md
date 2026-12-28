@@ -81,7 +81,7 @@ effects (13), each with its level against the bed under it; a 0 dB cue is set to
 
 ## Mix and master
 
-`render` mixes narration, music (ducked under voice) and cues in parallel with frame capture, then masters with two-pass linear loudnorm to about -14 LUFS integrated for music-led films and -16 LUFS for narrated ones, true peak at or below -1 dBFS. `check` measures the final video.
+`render` mixes narration, music (ducked under voice) and cues in parallel with frame capture, then masters with one gain for the whole film and a peak limiter, so dips and builds survive, to about -14 LUFS integrated for music-led films and -16 LUFS for narrated ones, true peak at or below -1 dBFS. `check` measures the final video.
 
 - Aim for loudness range around 3 LU or more on energetic films; a flat wall of sound reads as stock.
 - Measurements cannot judge taste. Offer the user a music-only alternative (`effectsGain: -60`) if they are unsure about the sound effects.

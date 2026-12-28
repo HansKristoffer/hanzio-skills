@@ -10,7 +10,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { KIT_SOUNDS, REFERENCE_LEVEL, analyzeBeats, atLevel, describeBeats, describeSound, kitSound, levelBetween, readAudio, soundCard, trimmed, wav, withoutRumble, type BeatAnalysis, type SoundCard, type Stereo } from './sound.ts'
 import { Footage } from './footage.ts'
-import { drawStrip, movingShare, perTenth, readMotion, stripHtml, stripThumbs, type FilmTimeline } from './rhythm.ts'
+import { drawStrip, movingShare, perTenth, readMotion, stripHtml, type FilmTimeline } from './rhythm.ts'
 import { UI_BASE, hideOverlays, loadShots, saveFonts, shooter } from './shot.ts'
 import { addMarker, annotateMarkerFrame, buildReviewHtml, cleanDir, formatMarkerReport, readMarkers, removeMarkers, resolveCompositionFor, resolveMarkersPath, resolveVideoFor, startReviewServer, type MediaMeta } from './review.ts'
 
@@ -672,6 +672,15 @@ async function stills(file: string, ...rest: string[]) {
 	await mkdir(out, { recursive: true })
 
 	const prep = await prepareComposition(file, { safe, renderMode: { stills: true, fps: 60 } })
+	// The layout is read in a browser of its own, while the others draw.
+	const reading = openPrepared(prep, 1).then(async ({ browser, page, film }) => {
+		try {
+			return await lintFindings(page, film)
+		} finally {
+			await browser.close()
+		}
+	})
+	reading.catch(() => {})
 	const first = await openPrepared(prep, 1)
 	const plan = values.review ? planReviewTimes(first.film.duration, first.film.sections, first.film.moments) : null
 	const times = plan ? [...new Set([...plan.beats, ...plan.seams])].sort((a, b) => a - b) : stillTimes(values, first.film.duration)
@@ -691,20 +700,28 @@ async function stills(file: string, ...rest: string[]) {
 			}
 		})
 	)
-	const findings = await lintFindings(first.page, first.film)
-	await Promise.all(others.map(({ browser }) => browser.close()))
 
 	let sheets: string[] = []
 	if (plan) {
 		const pick = (list: number[]) => list.map((t) => byTime.get(t)).filter((f): f is { t: number; file: string } => Boolean(f))
-		const beatSheets = await contactSheets(pick(plan.beats), join(dir, 'review-beats'), first.size, { safe, openPage: first.page })
-		const seamSheets = plan.seams.length > 0 ? await contactSheets(pick(plan.seams), join(dir, 'review-seams'), first.size, { safe, openPage: first.page }) : []
-		const phoneSheets = await contactSheets(pick(plan.phone), join(dir, 'review-phone'), first.size, { tileWidth: 360, safe, openPage: first.page })
-		sheets = [...beatSheets, ...seamSheets, ...phoneSheets]
+		const jobs = [
+			{ times: plan.beats, name: 'review-beats', tileWidth: undefined },
+			...(plan.seams.length > 0 ? [{ times: plan.seams, name: 'review-seams', tileWidth: undefined }] : []),
+			{ times: plan.phone, name: 'review-phone', tileWidth: 360 }
+		]
+		// Side by side on the browsers that are open; each page draws one sheet at a time.
+		const made: string[][] = []
+		await Promise.all(
+			pages.slice(0, jobs.length).map(async ({ page }, at, using) => {
+				for (let job = at; job < jobs.length; job += using.length) made[job] = await contactSheets(pick(jobs[job].times), join(dir, jobs[job].name), first.size, { tileWidth: jobs[job].tileWidth, safe, openPage: page })
+			})
+		)
+		sheets = made.flat()
 	} else {
 		sheets = await contactSheets(frames, join(dir, 'stills'), first.size, { safe, openPage: first.page })
 	}
-	await first.browser.close()
+	await Promise.all(pages.map(({ browser }) => browser.close()))
+	const findings = await reading
 	console.log(`${sheets.join('\n')}\n${frames.length} frames; full size in ${out}/`)
 	printLint(findings)
 }
@@ -1494,12 +1511,12 @@ function jpegWidth(data: Buffer) {
 	return 0
 }
 
-/** Joins picture and sound into the part's video; `comment` travels in the file for `check` to read. */
+/** Joins picture and encoded sound into the part's video; `comment` travels in the file for `check` to read. */
 async function mux(video: string, audio: string, out: string, comment = '') {
 	// What `check` and `stills` drew from the video this replaces would only mislead.
 	const base = basename(out).replace(/\.[^.]+$/, '.stills')
 	for (const old of await readdir(dirname(out))) if (old === base || (old.startsWith(base) && old.endsWith('.png'))) await rm(join(dirname(out), old), { recursive: true, force: true })
-	await $`ffmpeg -v error -y -i ${video} -i ${audio} -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest -metadata comment=${comment} -movflags +faststart ${out}`
+	await $`ffmpeg -v error -y -i ${video} -i ${audio} -map 0:v -map 1:a -c copy -shortest -metadata comment=${comment} -movflags +faststart ${out}`
 	console.log(out)
 }
 
@@ -1769,23 +1786,21 @@ async function check(video: string) {
 	const [num, den] = rateRaw.split('/').map(Number)
 	const rate = num / (den || 1)
 
-	// Run frame extraction, the motion scan, the judder scan and loudness measurement concurrently.
+	// Run frame extraction, the scan of every frame and loudness measurement concurrently.
 	const every = Math.max(1, Math.round(rate / 10))
 	const thumbDir = await mkdtemp(join(tmpdir(), 'pv-strip-'))
 	const timelineFile = join(dirname(video), 'timeline.json')
-	const [sheets, motion, thumbs, page, full, loud] = await Promise.all([
+	const [sheets, motion, page, loud] = await Promise.all([
 		videoFrames(video, Array.from({ length: 24 }, (_, i) => round(((i + 0.5) * seconds) / 24)), base).then((frames) => contactSheets(frames, base, size)),
-		readMotion(video, size, every),
-		stripThumbs(video, seconds, thumbDir),
+		readMotion(video, size, every, { duration: seconds, dir: thumbDir }),
 		launchBrowser().then((browser) => browser.newPage()),
-		$`ffmpeg -hide_banner -i ${video} -vf scale=480:-1,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG -an -f null -`.nothrow().quiet(),
-		hasAudio ? $`ffmpeg -hide_banner -i ${video} -af ebur128=peak=true -f null -`.nothrow().quiet().then((r) => r.stderr.toString()) : Promise.resolve('')
+		hasAudio ? $`ffmpeg -hide_banner -i ${video} -vn -af ebur128=peak=true -f null -`.nothrow().quiet().then((r) => r.stderr.toString()) : Promise.resolve('')
 	])
 
 	const frozen = stillStretches(motion.samples, motion.width, motion.height, rate / every)
 	const flashes = motion.flashes.map((frame) => round(frame / rate))
 	const timeline: FilmTimeline | null = basename(video) === 'video.mp4' && existsSync(timelineFile) ? await Bun.file(timelineFile).json() : null
-	const strip = await drawStrip(page, stripHtml({ duration: seconds, thumbs, tenths: perTenth(motion.energy, rate), holds: frozen, flashes, timeline, aspect: size.width / size.height }), `${base}-rhythm.png`)
+	const strip = await drawStrip(page, stripHtml({ duration: seconds, thumbs: motion.thumbs, tenths: perTenth(motion.energy, rate), holds: frozen, flashes, timeline, aspect: size.width / size.height }), `${base}-rhythm.png`)
 	await page.context().browser()?.close()
 	await rm(thumbDir, { recursive: true, force: true })
 
@@ -1808,7 +1823,7 @@ async function check(video: string) {
 	// Judder: at the full frame rate, a frame that repeats its predecessor while the frames on either
 	// side move. A smooth scroll or zoom changes every frame; one assembled or seeked at the wrong
 	// rate stalls every second or third frame, which reads as stutter.
-	const steps = [...full.stderr.toString().matchAll(/YAVG=([0-9.eE+-]+)/g)].map((match) => Number(match[1]))
+	const { steps } = motion
 	const stalls = steps.flatMap((diff, i) => (i > 0 && diff < 0.05 && steps[i - 1] > 0.6 && steps[i + 1] > 0.6 ? [i + 1] : []))
 	const stretches = judderStretches(stalls)
 	const span = ([from, to]: number[]) => `${round(from / rate)}-${round(to / rate)}s`
@@ -2074,7 +2089,17 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 	const base = dirname(source)
 	const dir = source.replace(/\.html$/, '')
 	const length = round(film.duration)
-	const out = join(dir, 'mix.wav')
+	const mix = join(dir, 'mix.wav')
+
+	const soundFile = (sound: string) => ['wav', 'mp3'].map((ext) => join(base, 'sfx', `${sound}.${ext}`)).find((path) => existsSync(path))
+	// Read while the bed mixes; a failure surfaces where the cards are awaited.
+	const reading = Promise.all(
+		[...new Set(film.cues.map((cue) => cue.sound))].map(async (sound) => {
+			const file = soundFile(sound)
+			return { sound, file, card: file ? soundCard(await readAudio(file)) : undefined }
+		})
+	)
+	reading.catch(() => {})
 
 	// The bed: narration and music, the music ducked while someone speaks.
 	const inputs: string[] = []
@@ -2120,11 +2145,9 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 	let bed: Stereo | null = null
 	let bedLoudness = Number.NaN
 	if (beds.length > 0) {
-		filters.push(`${beds.join('')}amix=inputs=${beds.length}:normalize=0:duration=longest,apad=whole_dur=${length},atrim=0:${length}[out]`)
-		await $`ffmpeg -v error -y ${inputs} -filter_complex ${filters.join(';')} -map ${'[out]'} -c:a pcm_f32le ${bedFile}`
+		filters.push(`${beds.join('')}amix=inputs=${beds.length}:normalize=0:duration=longest,apad=whole_dur=${length},atrim=0:${length},${MEASURE}[out]`)
+		bedLoudness = await writeMeasured([...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-c:a', 'pcm_f32le', bedFile])
 		bed = await readAudio(bedFile)
-		const measured = (await $`ffmpeg -hide_banner -i ${bedFile} -af ebur128 -f null -`.nothrow().quiet()).stderr.toString()
-		bedLoudness = Number(measured.slice(measured.lastIndexOf('Summary:')).match(/I:\s+(-?[0-9.]+)/)?.[1])
 	}
 
 	// The effects bus. With a bed, a reference-level sound at 0 dB lands at the music's own
@@ -2132,9 +2155,8 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 	// inside the mix; `effectsGain` moves them all.
 	const cards = new Map<string, { file: string; card: SoundCard }>()
 	const missing = new Set<string>()
-	for (const sound of new Set(film.cues.map((cue) => cue.sound))) {
-		const file = ['wav', 'mp3'].map((ext) => join(base, 'sfx', `${sound}.${ext}`)).find((path) => existsSync(path))
-		if (file) cards.set(sound, { file, card: soundCard(await readAudio(file)) })
+	for (const { sound, file, card } of await reading) {
+		if (file && card) cards.set(sound, { file, card })
 		else missing.add(sound)
 	}
 	if (missing.size > 0) console.warn(`no sfx/ file for ${[...missing].join(', ')}; those cues are silent (run: sfx --kit ${join(base, 'sfx')})`)
@@ -2178,8 +2200,8 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 	}
 
 	if (!bed && placed.length === 0) {
-		await $`ffmpeg -v error -y -f lavfi -t ${length} -i anullsrc=r=48000:cl=stereo ${out}`
-		return out
+		await $`ffmpeg -v error -y -f lavfi -t ${length} -i anullsrc=r=48000:cl=stereo ${mix}`
+		return encodeSound(mix)
 	}
 
 	// What each effect plays against: the agent's ears.
@@ -2200,23 +2222,36 @@ async function mixAudio(htmlFile: string, film: FilmState) {
 	}
 
 	const premix = join(dir, 'premix.wav')
-	if (bed && placed.length > 0) await $`ffmpeg -v error -y -i ${bedFile} -i ${effectsFile} -filter_complex amix=inputs=2:normalize=0:duration=longest -c:a pcm_f32le ${premix}`
+	let loudness = bedLoudness
+	if (bed && placed.length > 0) loudness = await writeMeasured(['-i', bedFile, '-i', effectsFile, '-filter_complex', `amix=inputs=2:normalize=0:duration=longest,${MEASURE}`, '-c:a', 'pcm_f32le', premix])
 	else await copyFile(bed ? bedFile : effectsFile, premix)
 
-	if (!audible) {
-		// Effects alone: nothing to master against, so they keep their designed levels.
-		await $`ffmpeg -v error -y -i ${premix} -af alimiter=limit=0.7:level=false -c:a pcm_s16le ${out}`
-	} else {
-		// Two-pass, linear loudness normalisation: one gain for the whole film, so the dips and
-		// builds survive. Single-pass loudnorm compresses dynamically and flattens them. The limiter
-		// sits at -3 dBFS because AAC encoding adds over 1 dB of inter-sample peaks on top.
-		const target = narrated ? -16 : -14
-		const measure = await $`ffmpeg -hide_banner -i ${premix} -af loudnorm=I=${target}:TP=-1.5:LRA=20:print_format=json -f null -`.nothrow().quiet()
-		const stats = JSON.parse(measure.stderr.toString().match(/\{[\s\S]*?\}/)![0])
-		const normalize = `loudnorm=I=${target}:TP=-1.5:LRA=20:linear=true:measured_I=${stats.input_i}:measured_TP=${stats.input_tp}:measured_LRA=${stats.input_lra}:measured_thresh=${stats.input_thresh}:offset=${stats.target_offset}`
-		await $`ffmpeg -v error -y -i ${premix} -af ${normalize},aresample=48000,alimiter=limit=0.7:level=false -c:a pcm_s16le ${out}`
-	}
-	console.log(`sound picture: ${await soundPicture(out, join(dir, 'sound.png'), length, placed, film.audio.dips)}`)
+	// One gain for the whole film, so the dips and builds survive. Not `loudnorm`: where that gain
+	// would push a peak over its ceiling, it switches to dynamic compression even with `linear=true`.
+	// The limiter sits at -3 dBFS because AAC encoding adds over 1 dB of inter-sample peaks on top.
+	// Effects alone have nothing to master against, so they keep their designed levels.
+	const gain = audible ? (narrated ? -16 : -14) - loudness : 0
+	await $`ffmpeg -v error -y -i ${premix} -af ${`volume=${round(gain)}dB,aresample=48000,alimiter=limit=0.7:level=false`} -c:a pcm_s16le ${mix}`
+	const [encoded, picture] = await Promise.all([encodeSound(mix), soundPicture(mix, join(dir, 'sound.png'), length, placed, film.audio.dips)])
+	console.log(`sound picture: ${picture}`)
+	return encoded
+}
+
+/** Passes sound through and has ffmpeg print its loudness at the end, for `writeMeasured`. */
+const MEASURE = 'ebur128=framelog=verbose'
+
+/** Runs an ffmpeg command whose filters end in `MEASURE`; returns the integrated loudness in LUFS of what it wrote. */
+async function writeMeasured(args: string[]) {
+	const { exitCode, stderr } = await $`ffmpeg -hide_banner -nostats -y ${args}`.nothrow().quiet()
+	const said = stderr.toString()
+	if (exitCode !== 0) throw new Error(`ffmpeg could not mix the sound: ${said.trim().split('\n').slice(-5).join('\n')}`)
+	return Number(said.slice(said.lastIndexOf('Summary:')).match(/I:\s+(-?[0-9.]+)/)?.[1])
+}
+
+/** The mix as the film carries it, encoded here so `mux` only copies it in after the last frame. */
+async function encodeSound(mix: string) {
+	const out = mix.replace(/\.wav$/, '.m4a')
+	await $`ffmpeg -v error -y -i ${mix} -c:a aac -b:a 192k ${out}`
 	return out
 }
 
@@ -2847,7 +2882,7 @@ async function doctor(flag?: string) {
 		const encoders = await $`ffmpeg -hide_banner -encoders`.nothrow().text()
 		const filters = await $`ffmpeg -hide_banner -filters`.nothrow().text()
 		const missing = ['libx264', 'libvpx-vp9', 'aac'].filter((name) => !encoders.includes(name))
-		missing.push(...['loudnorm', 'sidechaincompress', 'ebur128', 'tblend'].filter((name) => !filters.includes(name)))
+		missing.push(...['alimiter', 'sidechaincompress', 'ebur128', 'tblend'].filter((name) => !filters.includes(name)))
 		add(missing.length === 0, `ffmpeg ${missing.length ? `lacks ${missing.join(', ')}` : 'with x264, VP9 and the audio filters'}`, missing.length ? 'install a full ffmpeg build (the distro package or a static build)' : undefined)
 		const gpu = await detectGpuEncoder()
 		add(gpu ? true : null, gpu ? `hardware H.264 encoder (${gpu}): used by --draft and render --hw` : 'no hardware H.264 encoder: CPU libx264 handles all renders')
@@ -3347,7 +3382,7 @@ async function markers(...rest: string[]) {
 	console.log(`After fixing each marker, remove it: bun $SKILL/video.ts markers remove ${target} <id...>`)
 }
 
-export { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, defaultWorkers, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, launchBrowser, misheard, openPrepared, parseVtt, planBlur, planReviewTimes, prepareComposition, probeBeginFrame, resolveSafeZone, respell, seekFast, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment }
+export { beginFrameStart, buildStaticFrameSet, captionCues, chooseCapture, chunkEncodeArgs, contactSheets, defaultWorkers, elevenLabsKey, estimateWords, frameWatchdog, judderStretches, launchBrowser, misheard, mixAudio, openPrepared, parseVtt, planBlur, planReviewTimes, prepareComposition, probeBeginFrame, resolveSafeZone, respell, seekFast, stillStretches, stillTimes, toVtt, waitForFilm, withoutCuts, wordsFromAlignment }
 
 const commands: Record<string, (...args: string[]) => Promise<void>> = {
 	init,

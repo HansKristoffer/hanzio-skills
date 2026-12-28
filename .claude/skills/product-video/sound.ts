@@ -687,11 +687,11 @@ export function withoutRumble({ left, right }: Stereo): Stereo {
 
 /** The level of a stretch of sound, in dBFS: what is playing under a cue. */
 export function levelBetween(sound: Stereo, from: number, to: number) {
-	const energy = power(sound)
+	const { left, right } = sound
 	const start = Math.max(0, samples(from))
-	const end = Math.min(energy.length, samples(to))
+	const end = Math.min(left.length, samples(to))
 	let sum = 0
-	for (let i = start; i < end; i++) sum += energy[i]
+	for (let i = start; i < end; i++) sum += (left[i] * left[i] + right[i] * right[i]) / 2
 	return end > start ? db(Math.sqrt(sum / (end - start))) : -120
 }
 
